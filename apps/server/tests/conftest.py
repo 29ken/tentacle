@@ -1,0 +1,49 @@
+import io
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "omr"
+
+
+@pytest.fixture(autouse=True)
+def _hermetic(monkeypatch):
+    """Keep the suite offline: no Claude API, no live IMSLP HTTP.
+
+    Tests that exercise repair inject a fake client; the IMSLP tests set their own
+    fetch_json mock (which overrides this stub). Everything else must hit no network.
+    """
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    # Default IMSLP search to an empty response so the "all sources" merge never
+    # makes a real HTTP call unless a test explicitly mocks it.
+    monkeypatch.setattr(
+        "app.library.providers.imslp.fetch_json",
+        lambda *a, **k: {"query": {"search": [], "searchinfo": {"totalhits": 0}}},
+    )
+
+
+@pytest.fixture(scope="session")
+def truth_xml() -> str:
+    return (TESTDATA / "scale_c_major.musicxml").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="session")
+def errors_xml() -> str:
+    return (TESTDATA / "scale_c_major_errors.musicxml").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="session")
+def tiny_png_bytes() -> bytes:
+    """A real (if blank) PNG — the pipeline now preprocesses input for real."""
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), "white").save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def tiny_png_path(tmp_path, tiny_png_bytes) -> str:
+    p = tmp_path / "tiny.png"
+    p.write_bytes(tiny_png_bytes)
+    return str(p)

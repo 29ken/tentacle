@@ -1,0 +1,177 @@
+"""/library/* endpoints — search the corpus, fetch a score's MusicXML / notes.
+
+Thin layer over the provider registry. ``musicxml_url`` is server-built (and URL-
+encoded) so the frontend uses it directly, exactly like the OMR ``result_musicxml_url``.
+"""
+
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import asdict
+from urllib.parse import quote
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from ..scoring.score_pipeline import get_tempo_bpm, parse_score
+from . import catalog
+from .providers import REGISTRY, get_provider
+from .titles import normalize_title
+
+router = APIRouter(prefix="/library", tags=["library"])
+
+_MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
+
+
+class LibraryScore(BaseModel):
+    uid: str
+    source: str
+    ext_id: str
+    title: str
+    composer: str | None = None
+    genre: str | None = None
+    instrument: str | None = None
+    is_solo: bool | None = None
+    n_notes: int | None = None
+    tempo_bpm: float | None = None
+    license: str | None = None
+    # "musicxml" = renderable/scoreable in-app; "external" = links out (e.g. an
+    # IMSLP PDF page) and is not playable here.
+    kind: str = "musicxml"
+    external_url: str | None = None
+    musicxml_url: str = ""
+
+
+class LibrarySearchResponse(BaseModel):
+    results: list[LibraryScore]
+    total: int
+    page: int
+    per_page: int
+    sources: list[str]
+
+
+def _to_score(row: dict) -> LibraryScore:
+    source, ext = row["source"], str(row["ext_id"])
+    kind = row.get("kind", "musicxml")
+    musicxml_url = (
+        ""
+        if kind == "external"
+        else f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
+    )
+    return LibraryScore(
+        uid=row["uid"],
+        source=source,
+        ext_id=ext,
+        # Normalise at display time so every title — catalog rows (even pre-dating
+        # the title cleanup) and live providers (IMSLP) alike — shows consistent,
+        # number-bearing names ("Caprice No. 24"), making pieces easy to tell apart.
+        title=normalize_title(row.get("title")) or "Untitled",
+        composer=row.get("composer"),
+        genre=row.get("genre"),
+        instrument=row.get("instrument"),
+        is_solo=None if row.get("is_solo") is None else bool(row.get("is_solo")),
+        n_notes=row.get("n_notes"),
+        tempo_bpm=row.get("tempo_bpm"),
+        license=row.get("license"),
+        kind=kind,
+        external_url=row.get("external_url"),
+        musicxml_url=musicxml_url,
+    )
+
+
+def _provider_or_404(source: str):
+    provider = get_provider(source)
+    if provider is None:
+        raise HTTPException(404, f"unknown library source '{source}'. Have: {list(REGISTRY)}")
+    return provider
+
+
+@router.get("/search", response_model=LibrarySearchResponse)
+def search(
+    q: str = Query("", description="search text (title/composer/genre); empty = browse"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    source: str | None = Query(None, description="restrict to one source; omit = all sources"),
+    sort: str = Query("relevance", description="relevance | composer | title"),
+    instrument: str | None = Query(None, description="filter: instrument substring (e.g. violin)"),
+    solo: bool | None = Query(None, description="filter: solo (single-part) pieces only"),
+    genre: str | None = Query(None, description="filter: genre substring (e.g. classical)"),
+) -> LibrarySearchResponse:
+    if source is not None and source not in REGISTRY:
+        raise HTTPException(404, f"unknown library source '{source}'. Have: {list(REGISTRY)}")
+
+    # Category filters only exist in the local catalog, so live providers (IMSLP)
+    # can't honor them — skip the live merge whenever any filter is active.
+    has_filter = bool(instrument or genre) or solo is not None
+    cat = dict(instrument=instrument, solo=solo, genre=genre)
+
+    provider = get_provider(source) if source else None
+    if provider is not None and getattr(provider, "live", False):
+        # A single live source (e.g. IMSLP), ordered by its own relevance.
+        try:
+            rows, total = ([], 0) if has_filter else provider.search(q, page, per_page)
+        except Exception as exc:  # noqa: BLE001 - a flaky external API shouldn't 500 us
+            raise HTTPException(502, f"{source} search failed: {exc}")
+    elif source is not None:
+        # A single catalog-backed source.
+        with closing(catalog.connect()) as conn:
+            rows, total = catalog.search(conn, q, page, per_page, source=source, sort=sort, **cat)
+    else:
+        # ALL sources: local catalog + every live provider (e.g. IMSLP), merged —
+        # so a plain search for "Bach" surfaces IMSLP results even though the local
+        # catalog has no classical content. Live providers only run for a real
+        # query (no network on empty-query browse), are best-effort, and are skipped
+        # when a category filter is active (they have no instrument/solo metadata).
+        with closing(catalog.connect()) as conn:
+            rows, total = catalog.search(conn, q, page, per_page, sort=sort, **cat)
+        if q.strip() and not has_filter:
+            for prov in REGISTRY.values():
+                if not getattr(prov, "live", False):
+                    continue
+                try:
+                    live_rows, live_total = prov.search(q, page, per_page)
+                    rows = rows + live_rows
+                    total += live_total
+                except Exception:  # noqa: BLE001 - skip a flaky external source
+                    continue
+
+    return LibrarySearchResponse(
+        results=[_to_score(r) for r in rows],
+        total=total,
+        page=page,
+        per_page=per_page,
+        sources=list(REGISTRY),
+    )
+
+
+@router.get("/{source}/{ext_id}", response_model=LibraryScore)
+def get_score(source: str, ext_id: str) -> LibraryScore:
+    provider = _provider_or_404(source)
+    row = provider.get(f"{source}:{ext_id}")
+    if row is None:
+        raise HTTPException(404, "score not found")
+    return _to_score(row)
+
+
+@router.get("/{source}/{ext_id}/musicxml")
+def get_musicxml(source: str, ext_id: str) -> Response:
+    provider = _provider_or_404(source)
+    try:
+        xml = provider.musicxml(f"{source}:{ext_id}")
+    except FileNotFoundError:
+        raise HTTPException(404, "MusicXML not found for this score")
+    return Response(content=xml, media_type=_MUSICXML_MEDIA)
+
+
+@router.get("/{source}/{ext_id}/notes")
+def get_notes(source: str, ext_id: str) -> dict:
+    """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along."""
+    provider = _provider_or_404(source)
+    path = provider.musicxml_path(f"{source}:{ext_id}")
+    if path is None:
+        raise HTTPException(404, "score file not found")
+    return {
+        "tempo_bpm": get_tempo_bpm(str(path)),
+        "notes": [asdict(n) for n in parse_score(str(path))],
+    }

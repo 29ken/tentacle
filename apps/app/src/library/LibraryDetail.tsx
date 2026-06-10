@@ -1,0 +1,85 @@
+import { Suspense, lazy } from "react";
+import { api, type LibraryScore } from "../api/client.ts";
+import type { ScoreMode } from "./useActiveScore.ts";
+
+// Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
+const ScoreView = lazy(() =>
+  import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
+);
+
+interface LibraryDetailProps {
+  score: LibraryScore;
+  onBack: () => void;
+  onPractice: (score: LibraryScore, mode: ScoreMode) => void;
+}
+
+export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps) {
+  const isExternal = score.kind === "external";
+  const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
+  const meta = [
+    score.composer,
+    score.instrument,
+    score.is_solo ? "Solo" : null,
+    score.genre,
+    score.n_notes ? `${score.n_notes} notes` : null,
+    score.source,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="panel">
+      <div className="row">
+        <button className="text-btn" onClick={onBack}>
+          ← Library
+        </button>
+        {score.license && <span className="hint">{score.license}</span>}
+      </div>
+
+      <h2 className="library-title">{score.title}</h2>
+      {meta && <p className="hint">{meta}</p>}
+
+      {isExternal ? (
+        // PDF scans (e.g. IMSLP) can't be rendered or scored in-app — link out.
+        <div className="external-score">
+          <div className="omr-status">
+            <span>📄 This is a PDF scan on {score.source.toUpperCase()} — not playable in-app.</span>
+          </div>
+          <a className="primary download-link" href={url} target="_blank" rel="noreferrer">
+            Open on {score.source.toUpperCase()} ↗
+          </a>
+          <p className="hint">
+            IMSLP hosts public-domain PDF scans, not digital notation, so it can't be rendered or
+            scored here. Open the page to view or download the PDF.
+          </p>
+        </div>
+      ) : (
+        <>
+          <Suspense
+            fallback={
+              <div className="omr-status">
+                <span className="spinner" /> Loading notation…
+              </div>
+            }
+          >
+            <ScoreView musicXmlUrl={url} flaggedMeasures={[]} />
+          </Suspense>
+
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 14, gap: 8 }}>
+            <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
+              Download MusicXML
+            </a>
+            <div className="row" style={{ gap: 8 }}>
+              <button className="text-btn" onClick={() => onPractice(score, "upload")}>
+                Score a recording
+              </button>
+              <button className="primary" onClick={() => onPractice(score, "live")}>
+                ▶ Play along live
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

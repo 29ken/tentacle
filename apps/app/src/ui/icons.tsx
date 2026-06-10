@@ -1,0 +1,73 @@
+/** Minimal 24px line icons (Material-style) for the navigation bar. */
+type IconProps = { filled?: boolean };
+
+const base = {
+  width: 24,
+  height: 24,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+};
+
+export function TuneIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="9" cy="7" r="2.4" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="17" r="2.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function TargetIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="4" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function PlayIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M8 6.5v11l9-5.5z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+export function ScoreIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <line x1="6" y1="20" x2="6" y2="13" />
+      <line x1="12" y1="20" x2="12" y2="8" />
+      <line x1="18" y1="20" x2="18" y2="11" />
+    </svg>
+  );
+}
+
+export function SearchIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <line x1="16.5" y1="16.5" x2="21" y2="21" />
+    </svg>
+  );
+}
+
+export function ScanIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+      <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+      <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+      <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+      <line x1="8" y1="12" x2="16" y2="12" />
+    </svg>
+  );
+}

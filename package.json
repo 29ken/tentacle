@@ -1,0 +1,23 @@
+{
+  "name": "tentacle",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Karaoke for violin & string instruments",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace apps/app",
+    "build": "npm run build --workspace apps/app",
+    "typecheck": "npm run typecheck --workspace apps/app",
+    "test": "npm run test --workspace apps/app",
+    "server": "cd apps/server && ./run.sh",
+    "ios": "npm run ios --workspace apps/app",
+    "android": "npm run android --workspace apps/app",
+    "sync": "npm run sync --workspace apps/app"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

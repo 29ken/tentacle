@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    # music21 emits deprecation chatter from its deep dependency tree; keep
+    # test output focused on our own signals.
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "Built-in starter library. Each entry points to a public-domain MusicXML file (and optional backing track). Populated in Phase 4.",
+  "songs": []
+}

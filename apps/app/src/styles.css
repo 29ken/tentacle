@@ -1,0 +1,907 @@
+/* =========================================================================
+   Material 3 design system for Tentacle.
+   Color roles are the M3 baseline tokens (light + dark via prefers-color-scheme).
+   Single codebase: this WebView UI renders identically on iOS (Capacitor) and
+   Android. Safe-area insets keep it clear of notches / home indicators.
+   ========================================================================= */
+
+@import "@fontsource/roboto/latin-400.css";
+@import "@fontsource/roboto/latin-500.css";
+@import "@fontsource/roboto/latin-700.css";
+
+:root {
+  /* ---- M3 light color scheme (baseline) ---- */
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #eaddff;
+  --md-on-primary-container: #21005d;
+  --md-secondary: #625b71;
+  --md-on-secondary: #ffffff;
+  --md-secondary-container: #e8def8;
+  --md-on-secondary-container: #1d192b;
+  --md-tertiary: #7d5260;
+  --md-on-tertiary: #ffffff;
+  --md-tertiary-container: #ffd8e4;
+  --md-on-tertiary-container: #31111d;
+  --md-error: #b3261e;
+  --md-on-error: #ffffff;
+  --md-error-container: #f9dedc;
+  --md-on-error-container: #410e0b;
+  --md-surface: #fef7ff;
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-outline: #79747e;
+  --md-outline-variant: #cac4d0;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f7f2fa;
+  --md-surface-container: #f3edf7;
+  --md-surface-container-high: #ece6f0;
+  --md-surface-container-highest: #e6e0e9;
+
+  /* ---- Functional tuning colors (semantic, kept across themes) ---- */
+  --tune-green: #2e7d32;
+  --tune-yellow: #b8860b;
+  --tune-red: #c62828;
+
+  /* ---- Shape (M3 corner sizes) ---- */
+  --md-corner-xs: 4px;
+  --md-corner-s: 8px;
+  --md-corner-m: 12px;
+  --md-corner-l: 16px;
+  --md-corner-xl: 28px;
+  --md-corner-full: 999px;
+
+  /* ---- Elevation ---- */
+  --md-elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
+  --md-elev-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
+
+  color-scheme: light;
+  font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bg: var(--md-surface);
+  --text: var(--md-on-surface);
+  --muted: var(--md-on-surface-variant);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-primary: #d0bcff;
+    --md-on-primary: #381e72;
+    --md-primary-container: #4f378b;
+    --md-on-primary-container: #eaddff;
+    --md-secondary: #ccc2dc;
+    --md-on-secondary: #332d41;
+    --md-secondary-container: #4a4458;
+    --md-on-secondary-container: #e8def8;
+    --md-tertiary: #efb8c8;
+    --md-on-tertiary: #492532;
+    --md-tertiary-container: #633b48;
+    --md-on-tertiary-container: #ffd8e4;
+    --md-error: #f2b8b5;
+    --md-on-error: #601410;
+    --md-error-container: #8c1d18;
+    --md-on-error-container: #f9dedc;
+    --md-surface: #141218;
+    --md-on-surface: #e6e0e9;
+    --md-on-surface-variant: #cac4d0;
+    --md-outline: #938f99;
+    --md-outline-variant: #49454f;
+    --md-surface-container-lowest: #0f0d13;
+    --md-surface-container-low: #1d1b20;
+    --md-surface-container: #211f26;
+    --md-surface-container-high: #2b2930;
+    --md-surface-container-highest: #36343b;
+
+    --tune-green: #6ee7b7;
+    --tune-yellow: #fbbf24;
+    --tune-red: #f87171;
+
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  -webkit-font-smoothing: antialiased;
+  /* Native-app feel inside the WKWebView: no long-press callout menu, no blue
+     tap-flash, and no accidental text selection on UI chrome. This also trims
+     the WebKit text-interaction / synthetic-tap gesture chatter in the iOS log. */
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  overscroll-behavior: none; /* no rubber-band bounce past the app edges */
+}
+
+/* Re-enable selection/callout where text entry actually needs it. */
+input,
+textarea,
+[contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* App shell: top app bar, scrolling content, fixed bottom nav. */
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Top app bar (M3 small) ---- */
+.m3-top-app-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: calc(env(safe-area-inset-top) + 14px) 16px 12px;
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+}
+.m3-top-app-bar .title {
+  font-size: 1.375rem; /* M3 title-large */
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.m3-top-app-bar .subtitle {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+
+/* ---- Content area ---- */
+main {
+  flex: 1;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 16px 16px calc(96px + env(safe-area-inset-bottom));
+}
+
+/* ---- Card (M3 filled card) ---- */
+.panel {
+  background: var(--md-surface-container-low);
+  border-radius: var(--md-corner-l);
+  padding: 20px 18px;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0;
+}
+.subtitle {
+  color: var(--md-on-surface-variant);
+}
+
+/* ---- Buttons (M3 filled button with state layer) ---- */
+button.primary {
+  position: relative;
+  overflow: hidden;
+  padding: 10px 24px;
+  border: none;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-radius: var(--md-corner-full);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: box-shadow 120ms;
+}
+button.primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--md-on-primary);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+button.primary:hover::after {
+  opacity: 0.08;
+}
+button.primary:active::after {
+  opacity: 0.12;
+}
+button.primary:hover {
+  box-shadow: var(--md-elev-1);
+}
+button.primary:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  box-shadow: none;
+  cursor: default;
+}
+button.primary:disabled::after {
+  opacity: 0;
+}
+
+/* ---- Bottom navigation bar (M3) ---- */
+.m3-nav-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: space-around;
+  gap: 4px;
+  padding: 10px 8px calc(10px + env(safe-area-inset-bottom));
+  background: var(--md-surface-container);
+  border-top: 1px solid var(--md-outline-variant);
+}
+.m3-nav-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: none;
+  color: var(--md-on-surface-variant);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+}
+.m3-nav-item .indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 32px;
+  border-radius: var(--md-corner-full);
+  transition: background 120ms;
+}
+.m3-nav-item .label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.m3-nav-item[aria-selected="true"] {
+  color: var(--md-on-surface);
+}
+.m3-nav-item[aria-selected="true"] .indicator {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.m3-nav-item:active .indicator {
+  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+}
+
+/* ---- Rows / text helpers ---- */
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.hint {
+  color: var(--md-on-surface-variant);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  margin-top: 12px;
+}
+.mono {
+  font-variant-numeric: tabular-nums;
+  font-family: "Roboto Mono", ui-monospace, monospace;
+}
+.status-ok {
+  color: var(--md-primary);
+}
+.status-bad {
+  color: var(--md-error);
+}
+
+/* ---- Selects (M3 outlined) ---- */
+select,
+.a-ref select,
+.drill-select {
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline);
+  border-radius: var(--md-corner-xs);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 0.875rem;
+}
+.a-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--md-on-surface-variant);
+  font-size: 0.85rem;
+}
+
+/* ---- Meter / progress ---- */
+.meter {
+  height: 8px;
+  border-radius: var(--md-corner-full);
+  background: var(--md-surface-container-highest);
+  overflow: hidden;
+  border: none;
+  margin: 14px 0 6px;
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--md-primary);
+  transition: width 80ms linear;
+}
+
+/* ---- Tuner ---- */
+.tuner-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 24px 0 10px;
+  --tune-color: var(--md-on-surface-variant);
+}
+.tuner-note.in-tune {
+  --tune-color: var(--tune-green);
+}
+.tuner-note.near-tune {
+  --tune-color: var(--tune-yellow);
+}
+.tuner-note.off-tune {
+  --tune-color: var(--tune-red);
+}
+.tuner-name {
+  font-size: 4rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--tune-color);
+}
+.tuner-name sub {
+  font-size: 1.4rem;
+  color: var(--md-on-surface-variant);
+  font-weight: 400;
+}
+.muted-note {
+  color: var(--md-outline-variant);
+}
+.tuner-cents {
+  font-size: 1.1rem;
+  color: var(--tune-color);
+}
+
+.needle {
+  position: relative;
+  height: 26px;
+  margin-top: 10px;
+  background: var(--md-surface-container-highest);
+  border-radius: var(--md-corner-s);
+  overflow: hidden;
+}
+.needle-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--md-outline);
+  transform: translateX(-1px);
+}
+.needle-mark {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 4px;
+  border-radius: var(--md-corner-full);
+  transform: translateX(-2px);
+  background: var(--tune-color, var(--md-primary));
+  transition: left 140ms ease-out;
+}
+.needle-mark.in-tune {
+  background: var(--tune-green);
+}
+.needle-mark.near-tune {
+  background: var(--tune-yellow);
+}
+.needle-mark.off-tune {
+  background: var(--tune-red);
+}
+.needle-scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--md-on-surface-variant);
+  font-size: 0.72rem;
+  margin-top: 4px;
+}
+
+/* ---- Score-based scoring ---- */
+.score-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 18px 0 10px;
+}
+.big-score {
+  font-size: 2.6rem;
+  font-weight: 500;
+  color: var(--md-primary);
+}
+.note-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.note-row {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--md-surface-container);
+  border-radius: var(--md-corner-m);
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+}
+.note-row .note-name {
+  font-weight: 500;
+}
+.grade-tag {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  padding: 3px 10px;
+  border-radius: var(--md-corner-full);
+  letter-spacing: 0.04em;
+}
+.grade-green .grade-tag,
+.grade-tag.grade-green {
+  background: color-mix(in srgb, var(--tune-green) 22%, transparent);
+  color: var(--tune-green);
+}
+.grade-yellow .grade-tag,
+.grade-tag.grade-yellow {
+  background: color-mix(in srgb, var(--tune-yellow) 22%, transparent);
+  color: var(--tune-yellow);
+}
+.grade-red .grade-tag,
+.grade-tag.grade-red {
+  background: color-mix(in srgb, var(--tune-red) 22%, transparent);
+  color: var(--tune-red);
+}
+.grade-missing .grade-tag,
+.grade-tag.grade-missing {
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+}
+.note-row.grade-green {
+  border-left: 3px solid var(--tune-green);
+}
+.note-row.grade-yellow {
+  border-left: 3px solid var(--tune-yellow);
+}
+.note-row.grade-red {
+  border-left: 3px solid var(--tune-red);
+}
+.note-row.grade-missing {
+  border-left: 3px solid var(--md-outline-variant);
+}
+
+/* ---- Practice / live play chips ---- */
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+.chip {
+  padding: 6px 12px;
+  border-radius: var(--md-corner-s);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+  transition: background 80ms, color 80ms, border-color 80ms, transform 80ms;
+}
+.chip.grade-green {
+  background: color-mix(in srgb, var(--tune-green) 18%, transparent);
+  color: var(--tune-green);
+  border-color: var(--tune-green);
+}
+.chip.grade-yellow {
+  background: color-mix(in srgb, var(--tune-yellow) 18%, transparent);
+  color: var(--tune-yellow);
+  border-color: var(--tune-yellow);
+}
+.chip.grade-red {
+  background: color-mix(in srgb, var(--tune-red) 18%, transparent);
+  color: var(--tune-red);
+  border-color: var(--tune-red);
+}
+.chip.grade-missing {
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+}
+.chip.chip-active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-color: var(--md-primary);
+  transform: scale(1.06);
+}
+
+/* Horizontally-scrolling note strip for live play-along (follows the cursor). */
+.play-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-top: 14px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-behavior: smooth;
+}
+.play-strip .chip {
+  flex: 0 0 auto;
+}
+
+/* ---- Segmented control (Score tab: Play live / Score a recording) ---- */
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--md-corner-l);
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+}
+.segment {
+  flex: 1;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--md-corner-m);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: background 100ms, color 100ms;
+}
+.segment-active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 600;
+}
+
+/* ---- OMR status ---- */
+.omr-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--md-corner-m);
+  background: var(--md-surface-container);
+  font-size: 0.9rem;
+}
+.omr-status.omr-done {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.omr-status.omr-error {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--md-outline-variant);
+  border-top-color: var(--md-primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  flex: none;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* =========================================================================
+   OMR wizard (PDF/image -> MusicXML), modeled on the ACE Studio step flow.
+   ========================================================================= */
+.omr-wizard .text-btn {
+  border: none;
+  background: none;
+  color: var(--md-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: var(--md-corner-full);
+}
+.omr-wizard .text-btn:hover {
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+}
+
+/* ---- Stepper ---- */
+.stepper {
+  display: flex;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 14px 0 18px;
+}
+.stepper-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+  position: relative;
+}
+.stepper-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 60%;
+  width: 80%;
+  height: 2px;
+  background: var(--md-outline-variant);
+}
+.stepper-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+  font-size: 0.85rem;
+  z-index: 1;
+}
+.stepper-item.active .stepper-dot {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+.stepper-item.done .stepper-dot {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.stepper-item.active .stepper-label {
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+
+/* ---- Dropzone (step 1) ---- */
+.dropzone {
+  border: 2px dashed var(--md-outline-variant);
+  border-radius: var(--md-corner-l);
+  padding: 40px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 120ms, background 120ms;
+  background: var(--md-surface-container-lowest);
+}
+.dropzone:hover,
+.dropzone.dragging {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 6%, transparent);
+}
+.dropzone-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+/* ---- Convert / review / download steps ---- */
+.convert-step,
+.review-step,
+.download-step {
+  margin-top: 4px;
+}
+a.download-link {
+  display: inline-block;
+  margin: 14px 0 4px;
+  text-decoration: none;
+}
+
+/* ---- Rendered score + flagged-measure highlights ---- */
+.score-wrap {
+  position: relative;
+  margin-top: 12px;
+  overflow-x: auto;
+  border-radius: var(--md-corner-m);
+  background: #ffffff;
+  padding: 8px;
+}
+.score-host {
+  position: relative;
+}
+.score-flag {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--md-error) 18%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--md-error) 55%, transparent);
+}
+
+/* ---- OMR engine selector ---- */
+.engine-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.engine-select select {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: var(--md-corner-m);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+/* =========================================================================
+   Library (searchable PDMX MusicXML corpus)
+   ========================================================================= */
+.library-search {
+  display: flex;
+  gap: 8px;
+  margin: 14px 0;
+}
+.library-search input[type="search"] {
+  flex: 1;
+  padding: 10px 12px;
+  border-radius: var(--md-corner-m);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.library-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.library-card {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-corner-m);
+  background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms;
+}
+.library-card:hover {
+  background: color-mix(in srgb, var(--md-primary) 6%, transparent);
+}
+.library-card-title {
+  font-weight: 500;
+}
+.library-title {
+  margin: 12px 0 2px;
+  font-size: 1.2rem;
+}
+
+/* =========================================================================
+   Sheet-music viewer (OSMD) — zoom toolbar + polished canvas
+   ========================================================================= */
+.score-viewer {
+  margin-top: 12px;
+}
+.score-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.zoom-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--md-corner-full);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.zoom-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+}
+.zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.zoom-level {
+  min-width: 44px;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+  font-size: 0.85rem;
+}
+/* Stronger canvas: bounded height with scroll, soft elevation, always-white paper. */
+.score-wrap {
+  max-height: 60vh;
+  overflow: auto;
+  box-shadow: var(--md-elev-1, 0 1px 3px rgba(0, 0, 0, 0.18));
+  padding: 14px;
+}
+
+/* PDF / external badge on result cards */
+.badge-pdf {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: var(--md-corner-full);
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+  font-size: 0.68rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.badge-solo {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: var(--md-corner-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: 0.68rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.library-card-title {
+  display: flex;
+  align-items: center;
+}
+
+/* External (PDF) score detail */
+.external-score {
+  margin-top: 12px;
+}
+.external-score .download-link {
+  display: inline-block;
+  margin: 12px 0 4px;
+  text-decoration: none;
+}
+
+/* Library source/sort controls row */
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.library-controls .a-ref {
+  flex: 1;
+  min-width: 130px;
+  /* Stack label over select so neither overflows into the neighbouring control's box. */
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.library-controls .a-ref select {
+  width: 100%;
+  min-width: 0;
+}
+.library-solo-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.library-solo-toggle input {
+  width: auto;
+  margin: 0;
+}
