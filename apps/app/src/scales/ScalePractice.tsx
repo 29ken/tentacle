@@ -1,0 +1,322 @@
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type PerformanceReport } from "../api/client.ts";
+import { useLiveScore } from "../live/useLiveScore.ts";
+import { scaleToTimeline } from "../live/timeline.ts";
+import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
+import { LivePlayView } from "../live/LivePlayView.tsx";
+import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
+import {
+  ROOTS,
+  SCALE_TYPES,
+  buildScale,
+  rootByName,
+  scaleLabel,
+  scaleTypeById,
+} from "./scales.ts";
+import { scaleToMusicXml } from "./scaleMusicXml.ts";
+import { ReportNotes } from "../scoring/ReportNotes.tsx";
+import { ReportSummary } from "../scoring/ReportSummary.tsx";
+
+// OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
+const ScoreView = lazy(() =>
+  import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
+);
+
+const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
+const MIN_BPM = 40;
+const MAX_BPM = 208;
+
+// Scale types grouped for the dropdown's <optgroup>s.
+const GROUPS = [...new Set(SCALE_TYPES.map((t) => t.group))];
+
+type Mode = "live" | "audio";
+
+/**
+ * Scales practice (the dedicated scale section): pick any root + mode/scale type,
+ * see the notation rendered in front, set the tempo, then either play it live for
+ * real-time note-by-note feedback or record a take for the server grader. Built on
+ * the same timeline scorer as the library play-along.
+ */
+export function ScalePractice() {
+  const [rootName, setRootName] = useState("A");
+  const [typeId, setTypeId] = useState("ionian");
+  const [startOctave, setStartOctave] = useState(4);
+  const [octaves, setOctaves] = useState(1);
+  const [bpm, setBpm] = useState(80);
+  const [a4, setA4] = useState(442);
+  const [mode, setMode] = useState<Mode>("live");
+  const [expressive, setExpressive] = useState(false);
+
+  const [report, setReport] = useState<PerformanceReport | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  // Playback line on the notation + tap/drag-to-seek (starts the preview there).
+  const [listenBeat, setListenBeat] = useState<number | null>(null);
+  const listenRef = useRef<ListenHandle>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const live = useLiveScore();
+  const settings = useLiveSettings();
+  const active = live.phase === "countin" || live.phase === "playing";
+
+  // Keep the live pitch hook's A4 in sync with the selector (audio path uses `a4`).
+  useEffect(() => {
+    live.setA4(a4);
+  }, [a4, live]);
+
+  const root = rootByName(rootName);
+  const type = scaleTypeById(typeId);
+  const label = scaleLabel(root, type);
+
+  const notes = useMemo(
+    () => buildScale(root, type, startOctave, octaves),
+    [root, type, startOctave, octaves],
+  );
+  // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
+  const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
+  const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
+
+  const analyze = useCallback(
+    async (file: File) => {
+      setAudioError(null);
+      setBusy(true);
+      setReport(null);
+      try {
+        const xml = scaleToMusicXml(notes, bpm, label, true);
+        setReport(await api.analyzeWithScore(file, xml, a4, expressive));
+      } catch (e) {
+        setAudioError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [notes, bpm, label, a4, expressive],
+  );
+
+  return (
+    <div className="panel">
+      <div className="row" style={{ gap: 12, alignItems: "center" }}>
+        <strong>Scales</strong>
+        <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
+          <input
+            type="checkbox"
+            checked={expressive}
+            onChange={(e) => setExpressive(e.target.checked)}
+            disabled={active}
+          />
+          Expressive
+        </label>
+        <label className="a-ref">
+          A4
+          <select value={a4} onChange={(e) => setA4(Number(e.target.value))} disabled={active}>
+            {A4_OPTIONS.map((hz) => (
+              <option key={hz} value={hz}>
+                {hz} Hz
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="scale-controls">
+        <label className="a-ref">
+          Root
+          <select value={rootName} onChange={(e) => setRootName(e.target.value)} disabled={active}>
+            {ROOTS.map((r) => (
+              <option key={r.name} value={r.name}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="a-ref scale-type">
+          Scale / mode
+          <select value={typeId} onChange={(e) => setTypeId(e.target.value)} disabled={active}>
+            {GROUPS.map((g) => (
+              <optgroup key={g} label={g}>
+                {SCALE_TYPES.filter((t) => t.group === g).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <label className="a-ref">
+          Octave
+          <select
+            value={startOctave}
+            onChange={(e) => setStartOctave(Number(e.target.value))}
+            disabled={active}
+          >
+            {[3, 4, 5].map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="a-ref">
+          Octaves
+          <select
+            value={octaves}
+            onChange={(e) => setOctaves(Number(e.target.value))}
+            disabled={active}
+          >
+            {[1, 2].map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="scale-tempo">
+        <label className="a-ref" style={{ flex: 1 }}>
+          Tempo · {bpm} bpm
+          <input
+            type="range"
+            min={MIN_BPM}
+            max={MAX_BPM}
+            value={bpm}
+            onChange={(e) => setBpm(Number(e.target.value))}
+            disabled={active}
+          />
+        </label>
+        <div className="scale-bpm-step">
+          <button className="zoom-btn" onClick={() => setBpm((b) => Math.max(MIN_BPM, b - 1))} disabled={active}>
+            −
+          </button>
+          <button className="zoom-btn" onClick={() => setBpm((b) => Math.min(MAX_BPM, b + 1))} disabled={active}>
+            +
+          </button>
+        </div>
+      </div>
+
+      <Suspense
+        fallback={
+          <div className="omr-status">
+            <span className="spinner" /> Rendering notation…
+          </div>
+        }
+      >
+        <ScoreView
+          musicXml={displayXml}
+          flaggedMeasures={[]}
+          cursorBeat={listenBeat}
+          onSeekBeat={
+            active || busy ? undefined : (b) => listenRef.current?.playFrom(b)
+          }
+        />
+      </Suspense>
+
+      <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
+        <button
+          role="tab"
+          aria-selected={mode === "live"}
+          className={`segment ${mode === "live" ? "segment-active" : ""}`}
+          onClick={() => setMode("live")}
+          disabled={active}
+        >
+          Play live
+        </button>
+        <button
+          role="tab"
+          aria-selected={mode === "audio"}
+          className={`segment ${mode === "audio" ? "segment-active" : ""}`}
+          onClick={() => setMode("audio")}
+          disabled={active}
+        >
+          Record audio
+        </button>
+      </div>
+
+      {mode === "live" ? (
+        <LivePlayView
+          live={live}
+          title={label}
+          wrapperClass=""
+          controls={
+            <>
+              <LiveSettingsBar settings={settings} disabled={active || previewing} />
+              <div className="row" style={{ marginTop: 12, gap: 8 }}>
+                <span className="hint" style={{ flex: 1 }}>
+                  {notes.length} notes · {bpm} bpm
+                </span>
+                <ListenButton
+                  ref={listenRef}
+                  timeline={timeline}
+                  a4={a4}
+                  disabled={active}
+                  onBeat={setListenBeat}
+                  onPlayingChange={setPreviewing}
+                />
+                <button
+                  className="primary"
+                  disabled={previewing}
+                  onClick={
+                    active
+                      ? live.stop
+                      : () => void live.start(timeline, { accompaniment: settings.accompaniment, expressive })
+                  }
+                >
+                  {active ? "Stop" : "Play live"}
+                </button>
+              </div>
+            </>
+          }
+          hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device."
+        />
+      ) : (
+        <>
+          <div className="row" style={{ marginTop: 12, gap: 8 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="audio/*,.wav,.aiff,.aif,.m4a,.mp3"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void analyze(f);
+                e.target.value = "";
+              }}
+            />
+            <ListenButton
+              ref={listenRef}
+              timeline={timeline}
+              a4={a4}
+              disabled={busy}
+              onBeat={setListenBeat}
+              onPlayingChange={setPreviewing}
+            />
+            <button className="primary" onClick={() => fileRef.current?.click()} disabled={busy}>
+              {busy ? "Analyzing…" : "Upload recording"}
+            </button>
+          </div>
+
+          {report && (
+            <>
+              <div className="score-summary">
+                <span className="big-score">{report.overall_score}</span>
+                <span className="hint">
+                  / 100 &nbsp;·&nbsp; pitch {report.pitch_score} &nbsp;·&nbsp; rhythm{" "}
+                  {report.rhythm_score ?? "n/a"}
+                </span>
+              </div>
+              <ReportSummary report={report} />
+              <ReportNotes notes={report.notes} />
+            </>
+          )}
+          {audioError && <p className="status-bad mono">{audioError}</p>}
+          <p className="hint">
+            Play the scale to a metronome at {bpm} bpm and upload the recording; the engine grades
+            each note for intonation and timing. Requires the backend running.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}

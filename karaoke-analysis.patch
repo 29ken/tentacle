@@ -1,0 +1,3509 @@
+diff -ruN a/apps/app/src/App.tsx b/apps/app/src/App.tsx
+--- a/apps/app/src/App.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/App.tsx	2026-06-11 14:19:43
+@@ -2,11 +2,13 @@
+ import { Tuner } from "./tuner/Tuner.tsx";
+ import { ScalePractice } from "./scales/ScalePractice.tsx";
+ import { ScorePractice } from "./components/ScorePractice.tsx";
++import { ProCompare } from "./compare/ProCompare.tsx";
+ import { OmrWizard } from "./omr/OmrWizard.tsx";
+ import { LibrarySearch } from "./library/LibrarySearch.tsx";
+ import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
+ import type { LibraryScore } from "./api/client.ts";
+ import {
++  PlayIcon,
+   ScanIcon,
+   ScoreIcon,
+   SearchIcon,
+@@ -14,7 +16,7 @@
+   TuneIcon,
+ } from "./ui/icons.tsx";
+ 
+-type Tab = "tuner" | "scales" | "score" | "library" | "omr";
++type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
+ 
+ export function App() {
+   const [tab, setTab] = useState<Tab>("tuner");
+@@ -31,6 +33,7 @@
+     { id: "tuner", label: "Tuner", icon: <TuneIcon />, node: <Tuner /> },
+     { id: "scales", label: "Scales", icon: <TargetIcon />, node: <ScalePractice /> },
+     { id: "score", label: "Score", icon: <ScoreIcon />, node: <ScorePractice /> },
++    { id: "pro", label: "Pro", icon: <PlayIcon />, node: <ProCompare /> },
+     { id: "library", label: "Library", icon: <SearchIcon />, node: <LibrarySearch onPractice={handlePractice} /> },
+     { id: "omr", label: "OMR", icon: <ScanIcon />, node: <OmrWizard /> },
+   ];
+diff -ruN a/apps/app/src/api/client.ts b/apps/app/src/api/client.ts
+--- a/apps/app/src/api/client.ts	2026-06-11 14:19:43
++++ b/apps/app/src/api/client.ts	2026-06-11 14:19:43
+@@ -123,23 +123,34 @@
+       : api.getLibraryNotes(target.source, target.id);
+   },
+ 
++  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
++  scoreNotesFromXml(musicXml: string | File): Promise<ScoreTimeline> {
++    const form = new FormData();
++    if (musicXml instanceof File) {
++      form.append("score", musicXml, musicXml.name);
++    } else {
++      form.append("score", new Blob([musicXml], { type: "application/xml" }), "score.musicxml");
++    }
++    return request<ScoreTimeline>("/score/notes", { method: "POST", body: form });
++  },
++
+   /**
+    * Score a recording against raw MusicXML (e.g. a generated scale) — uploads the
+    * XML as the `score` so it needn't exist in the library.
+    */
+   analyzeWithScore(
+     audio: File,
+-    musicXml: string,
++    musicXml: string | File,
+     tuningA = 440,
+     expressive = false,
+   ): Promise<PerformanceReport> {
+     const form = new FormData();
+     form.append("audio", audio);
+-    form.append(
+-      "score",
+-      new Blob([musicXml], { type: "application/xml" }),
+-      "scale.musicxml",
+-    );
++    if (musicXml instanceof File) {
++      form.append("score", musicXml, musicXml.name);
++    } else {
++      form.append("score", new Blob([musicXml], { type: "application/xml" }), "scale.musicxml");
++    }
+     form.append("tuning_a", String(tuningA));
+     if (expressive) form.append("expressive", "true");
+     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
+@@ -172,6 +183,19 @@
+   scoreMusicXmlUrl(id: string): string {
+     return `${BASE_URL}/scores/${encodeURIComponent(id)}/musicxml`;
+   },
++
++  /**
++   * "Play against a pro" (Phase 5): compare your take to a reference recording via
++   * chroma + DTW. Returns an overall similarity, a per-segment breakdown, and where
++   * you ran ahead of / behind the reference. No score needed — pure audio-to-audio.
++   */
++  compare(audio: File, reference: File, segments = 12): Promise<ComparisonReport> {
++    const form = new FormData();
++    form.append("audio", audio);
++    form.append("reference", reference);
++    form.append("segments", String(segments));
++    return request<ComparisonReport>("/compare", { method: "POST", body: form });
++  },
+ };
+ 
+ /** Either a built-in score id, or a library reference. */
+@@ -249,6 +273,8 @@
+   beats_per_measure?: number;
+   /** Anacrusis length in beats — the offset of the first downbeat (0 = no pickup). */
+   pickup_beats?: number;
++  /** Embedded work title, when present (uploaded-MusicXML path). */
++  title?: string | null;
+   notes: ExpectedNote[];
+ }
+ 
+@@ -263,6 +289,15 @@
+   grade: NoteGrade;
+ }
+ 
++/** Expressive/tone metrics for one note (vibrato, steadiness, dynamics). */
++export interface NoteMetrics {
++  vibrato_rate_hz: number | null;
++  vibrato_extent_cents: number | null;
++  steadiness_cents: number | null;
++  drift_cents: number | null;
++  loudness_db: number | null;
++}
++
+ export interface NoteResult {
+   index: number;
+   pitch_name: string;
+@@ -273,11 +308,51 @@
+   timing_ms_off: number | null;
+   /** Per-pitch breakdown for a double stop / chord (empty for single notes). */
+   chord_notes?: PitchResult[];
++  /** Richer expressive metrics (present when the report was enriched). */
++  metrics?: NoteMetrics | null;
+ }
+ 
++/** Take-level qualitative analysis: tendencies, tone, and what to practise. */
++export interface ReportAnalysis {
++  detector_engine: string;
++  pitch_tendency_cents: number | null;
++  sharp_note_count: number;
++  flat_note_count: number;
++  steadiness_cents: number | null;
++  vibrato_rate_hz: number | null;
++  vibrato_extent_cents: number | null;
++  vibrato_coverage: number | null;
++  dynamic_range_db: number | null;
++  weakest_notes: { index: number; pitch_name: string; grade: NoteGrade; cents_off: number | null }[];
++  recommendations: string[];
++}
++
+ export interface PerformanceReport {
+   overall_score: number;
+   pitch_score: number;
+   rhythm_score: number | null;
+   notes: NoteResult[];
++  /** Qualitative analysis + coaching (present when enriched). */
++  analysis?: ReportAnalysis | null;
++}
++
++/** One slice of the reference timeline, scored against the user's take (Phase 5). */
++export interface SegmentScore {
++  index: number;
++  start_ref_s: number;
++  end_ref_s: number;
++  similarity: number;
++  timing_offset_s: number;
++  grade: "green" | "yellow" | "red";
++}
++
++/** Result of "play against a pro" — audio-to-audio DTW comparison. */
++export interface ComparisonReport {
++  overall_score: number;
++  duration_user_s: number;
++  duration_ref_s: number;
++  tempo_ratio: number;
++  mean_timing_offset_s: number;
++  segments: SegmentScore[];
++  recommendations: string[];
+ }
+diff -ruN a/apps/app/src/compare/ProCompare.tsx b/apps/app/src/compare/ProCompare.tsx
+--- a/apps/app/src/compare/ProCompare.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/compare/ProCompare.tsx	2026-06-11 14:19:43
+@@ -0,0 +1,128 @@
++import { useState } from "react";
++import { api, type ComparisonReport } from "../api/client.ts";
++
++/**
++ * "Play against a pro" (Phase 5): upload your take and a reference recording and
++ * see how closely they match — overall, section by section, and where you ran
++ * ahead of or behind the reference. Pure audio-to-audio (chroma + DTW on the
++ * server); no score needed, so it works on pieces that aren't transcribed.
++ */
++export function ProCompare() {
++  const [take, setTake] = useState<File | null>(null);
++  const [reference, setReference] = useState<File | null>(null);
++  const [report, setReport] = useState<ComparisonReport | null>(null);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++
++  const run = async () => {
++    if (!take || !reference) return;
++    setBusy(true);
++    setError(null);
++    setReport(null);
++    try {
++      setReport(await api.compare(take, reference));
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  return (
++    <div className="panel">
++      <div className="row">
++        <strong>Play against a pro</strong>
++      </div>
++
++      <div className="row" style={{ gap: 16, flexWrap: "wrap", marginTop: 12 }}>
++        <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
++          <span className="hint">Your take</span>
++          <input type="file" accept="audio/*" onChange={(e) => setTake(e.target.files?.[0] ?? null)} />
++        </label>
++        <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
++          <span className="hint">Reference recording</span>
++          <input
++            type="file"
++            accept="audio/*"
++            onChange={(e) => setReference(e.target.files?.[0] ?? null)}
++          />
++        </label>
++        <button className="primary" disabled={!take || !reference || busy} onClick={run}>
++          {busy ? "Comparing…" : "Compare"}
++        </button>
++      </div>
++
++      {error && <p className="status-bad">{error}</p>}
++
++      {report && (
++        <div className="report-analysis" style={{ marginTop: 16 }}>
++          <h4>Match: {report.overall_score}/100</h4>
++          <div className="metrics-grid">
++            <div className="metric">
++              <span className="label">Your length</span>
++              <span className="value">{report.duration_user_s.toFixed(1)}s</span>
++            </div>
++            <div className="metric">
++              <span className="label">Reference</span>
++              <span className="value">{report.duration_ref_s.toFixed(1)}s</span>
++            </div>
++            <div className="metric">
++              <span className="label">Tempo</span>
++              <span className="value">
++                {report.tempo_ratio === 1
++                  ? "matched"
++                  : report.tempo_ratio > 1
++                    ? `${((report.tempo_ratio - 1) * 100).toFixed(0)}% slower`
++                    : `${((1 - report.tempo_ratio) * 100).toFixed(0)}% faster`}
++              </span>
++            </div>
++            <div className="metric">
++              <span className="label">Avg lead/lag</span>
++              <span className="value">
++                {report.mean_timing_offset_s > 0 ? "+" : ""}
++                {(report.mean_timing_offset_s * 1000).toFixed(0)} ms
++              </span>
++            </div>
++          </div>
++
++          <strong style={{ fontSize: "0.85rem" }}>Section by section</strong>
++          <div className="compare-segments">
++            {report.segments.map((s) => (
++              <div key={s.index} className="compare-seg">
++                <span className="mono">
++                  {s.start_ref_s.toFixed(0)}–{s.end_ref_s.toFixed(0)}s
++                </span>
++                <span className="bar">
++                  <span className={s.grade} style={{ width: `${s.similarity}%` }} />
++                </span>
++                <span>
++                  {s.similarity.toFixed(0)}
++                  {Math.abs(s.timing_offset_s) > 0.12 && (
++                    <span className="hint" style={{ fontSize: 11 }}>
++                      {" "}
++                      {s.timing_offset_s > 0 ? "lag" : "rush"}
++                    </span>
++                  )}
++                </span>
++              </div>
++            ))}
++          </div>
++
++          {report.recommendations.length > 0 && (
++            <ul className="recs" style={{ marginTop: 10 }}>
++              {report.recommendations.map((r, i) => (
++                <li key={i}>{r}</li>
++              ))}
++            </ul>
++          )}
++        </div>
++      )}
++
++      <p className="hint" style={{ marginTop: 14 }}>
++        Upload a recording of yourself and a professional/reference recording of the same piece.
++        The server aligns them (chroma + DTW) and scores how closely your phrasing and timing track
++        the reference — section by section. Best with reasonably clean, similar-length recordings.
++      </p>
++    </div>
++  );
++}
+diff -ruN a/apps/app/src/components/ScorePractice.tsx b/apps/app/src/components/ScorePractice.tsx
+--- a/apps/app/src/components/ScorePractice.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/components/ScorePractice.tsx	2026-06-11 14:19:43
+@@ -1,29 +1,34 @@
+ import { useCallback, useEffect, useRef, useState } from "react";
+-import {
+-  api,
+-  type AnalyzeTarget,
+-  type PerformanceReport,
+-  type ScoreInfo,
+-} from "../api/client.ts";
++import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+ import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
+ import { ListenButton } from "../live/ListenButton.tsx";
+ import { PlayAlong } from "../live/PlayAlong.tsx";
++import { timelineFromNotes, type PlayTimeline } from "../live/timeline.ts";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
++import { ReportSummary } from "../scoring/ReportSummary.tsx";
+ import { TempoSlider, useTempo } from "./TempoSlider.tsx";
+ 
+ const A4_OPTIONS = [440, 441, 442, 443];
+ 
++/** A user-uploaded MusicXML piece (parsed into a playable timeline). */
++interface OwnPiece {
++  file: File;
++  title: string;
++  timeline: PlayTimeline;
++}
++
+ /**
+- * Score tab (Phase 4) — practice a piece two ways:
++ * Score tab (Phase 4) — practice your own piece two ways:
+  *  • Play live: play it directly to a metronome and get real-time, note-by-note
+  *    intonation feedback on-device (SmartMusic/MakeMusic style).
+  *  • Score a recording: upload a finished take for the server engine (librosa,
+  *    adapted from 29ken/main-tentacles) to grade.
+- * The piece can be a built-in library piece or one chosen from the Library tab.
++ * The piece is one you upload as MusicXML, or one chosen from the Library tab.
+  */
+ export function ScorePractice() {
+-  const [scores, setScores] = useState<ScoreInfo[]>([]);
+-  const [scoreId, setScoreId] = useState<string>("");
++  const [own, setOwn] = useState<OwnPiece | null>(null);
++  const [ownLoading, setOwnLoading] = useState(false);
++  const [ownError, setOwnError] = useState<string | null>(null);
+   const [tuningA, setTuningA] = useState(442);
+   const [report, setReport] = useState<PerformanceReport | null>(null);
+   const [error, setError] = useState<string | null>(null);
+@@ -33,90 +38,133 @@
+   const tempo = useTempo();
+   const [previewing, setPreviewing] = useState(false);
+   const fileRef = useRef<HTMLInputElement>(null);
++  const xmlRef = useRef<HTMLInputElement>(null);
+   const libraryScore = useActiveScore((s) => s.score);
+   const storeMode = useActiveScore((s) => s.mode);
+   const setActiveScore = useActiveScore((s) => s.setScore);
+ 
+-  useEffect(() => {
+-    api
+-      .listScores()
+-      .then((d) => {
+-        setScores(d.scores);
+-        if (d.scores[0]) setScoreId(d.scores[0].id);
+-      })
+-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+-  }, []);
+-
+   // Adopt the mode chosen when arriving from the Library tab ("Play along" vs
+   // "Score a recording"). Keyed on the score + store mode so a fresh hand-off wins.
+   useEffect(() => {
+     setMode(storeMode);
+   }, [storeMode, libraryScore?.uid]);
+ 
+-  const builtInTitle = scores.find((s) => s.id === scoreId)?.title ?? scoreId;
+-  const target: AnalyzeTarget | null = libraryScore
+-    ? { source: libraryScore.source, id: libraryScore.ext_id }
+-    : scoreId || null;
+-  const pieceTitle = libraryScore?.title ?? builtInTitle;
+-  const pieceSubtitle = libraryScore?.composer ?? undefined;
+-  // MusicXML URL so live play can show the notation in front.
+-  const pieceXmlUrl = libraryScore
+-    ? api.libraryMusicXmlUrl(libraryScore)
+-    : scoreId
+-      ? api.scoreMusicXmlUrl(scoreId)
+-      : undefined;
++  // Your own uploaded piece takes precedence; otherwise a Library hand-off.
++  const usingOwn = own != null;
++  const target: AnalyzeTarget | null = usingOwn
++    ? null
++    : libraryScore
++      ? { source: libraryScore.source, id: libraryScore.ext_id }
++      : null;
++  const havePiece = usingOwn || target != null;
++  const pieceTitle = usingOwn ? own!.title : (libraryScore?.title ?? "");
++  const pieceSubtitle = usingOwn ? undefined : (libraryScore?.composer ?? undefined);
++  const pieceXmlUrl =
++    !usingOwn && libraryScore ? api.libraryMusicXmlUrl(libraryScore) : undefined;
+ 
+   // Re-seed the Listen tempo when the practiced piece changes; pieces with no
+   // catalog tempo adopt it from the timeline fetched on first Listen.
+-  const knownBpm =
+-    libraryScore?.tempo_bpm ?? scores.find((s) => s.id === scoreId)?.tempo_bpm ?? null;
++  const knownBpm = usingOwn
++    ? Math.round(own!.timeline.bpm)
++    : (libraryScore?.tempo_bpm ?? null);
+   useEffect(
+     () => tempo.reset(knownBpm),
+-    [libraryScore?.uid, scoreId, knownBpm, tempo.reset], // eslint-disable-line react-hooks/exhaustive-deps
++    [own, libraryScore?.uid, knownBpm, tempo.reset], // eslint-disable-line react-hooks/exhaustive-deps
+   );
+ 
++  const pickOwn = useCallback(
++    async (file: File) => {
++      setOwnError(null);
++      setOwnLoading(true);
++      try {
++        const tl = await api.scoreNotesFromXml(file);
++        const playable = tl.notes.filter((n) => !n.is_rest);
++        if (playable.length === 0) {
++          setOwnError("This MusicXML has no playable notes.");
++          return;
++        }
++        const title = tl.title || file.name.replace(/\.[^.]+$/, "");
++        const timeline = timelineFromNotes(
++          title,
++          tl.tempo_bpm,
++          tl.notes,
++          tl.beats_per_measure,
++          tl.pickup_beats,
++        );
++        setOwn({ file, title, timeline });
++        setActiveScore(null); // a fresh upload supersedes any library hand-off
++        setReport(null);
++      } catch (e) {
++        setOwnError(e instanceof Error ? e.message : String(e));
++      } finally {
++        setOwnLoading(false);
++      }
++    },
++    [setActiveScore],
++  );
++
++  const clearPiece = useCallback(() => {
++    setOwn(null);
++    setActiveScore(null);
++    setReport(null);
++  }, [setActiveScore]);
++
+   const analyze = useCallback(
+     async (file: File) => {
+-      if (!target) return;
++      if (!havePiece) return;
+       setError(null);
+       setBusy(true);
+       setReport(null);
+       try {
+-        setReport(await api.analyze(file, target, tuningA));
++        const r = usingOwn
++          ? await api.analyzeWithScore(file, own!.file, tuningA)
++          : await api.analyze(file, target!, tuningA);
++        setReport(r);
+       } catch (e) {
+         setError(e instanceof Error ? e.message : String(e));
+       } finally {
+         setBusy(false);
+       }
+     },
+-    [target, tuningA],
++    [havePiece, usingOwn, own, target, tuningA],
+   );
+ 
+-  const canAnalyze = !!target;
+-
+-  const pieceSelector = libraryScore ? (
+-    <div className="row" style={{ marginTop: 12 }}>
++  const pieceBar = (
++    <div className="row" style={{ marginTop: 12, gap: 8, alignItems: "center" }}>
++      <input
++        ref={xmlRef}
++        type="file"
++        accept=".musicxml,.xml,.mxl,application/xml,text/xml"
++        style={{ display: "none" }}
++        onChange={(e) => {
++          const f = e.target.files?.[0];
++          if (f) void pickOwn(f);
++          e.target.value = "";
++        }}
++      />
++      <button className="tonal" onClick={() => xmlRef.current?.click()} disabled={ownLoading}>
++        {ownLoading ? "Loading…" : "Add your own MusicXML"}
++      </button>
+       <span className="hint" style={{ flex: 1 }}>
+-        From library: <strong>{libraryScore.title}</strong>
+-        {libraryScore.composer ? ` · ${libraryScore.composer}` : ""}
++        {usingOwn ? (
++          <>
++            Your piece: <strong>{own!.title}</strong>
++          </>
++        ) : libraryScore ? (
++          <>
++            From library: <strong>{libraryScore.title}</strong>
++            {libraryScore.composer ? ` · ${libraryScore.composer}` : ""}
++          </>
++        ) : (
++          "Upload a MusicXML (.musicxml, .xml, .mxl) to practice it."
++        )}
+       </span>
+-      <button className="text-btn" onClick={() => setActiveScore(null, mode)}>
+-        Use built-in
+-      </button>
++      {havePiece && (
++        <button className="text-btn" onClick={clearPiece}>
++          Clear
++        </button>
++      )}
+     </div>
+-  ) : (
+-    <div className="row" style={{ marginTop: 12 }}>
+-      <label className="a-ref" style={{ flex: 1 }}>
+-        Piece
+-        <select value={scoreId} onChange={(e) => setScoreId(e.target.value)} style={{ flex: 1 }}>
+-          {scores.map((s) => (
+-            <option key={s.id} value={s.id}>
+-              {s.title} · {s.note_count} notes · {s.tempo_bpm} bpm
+-            </option>
+-          ))}
+-        </select>
+-      </label>
+-    </div>
+   );
+ 
+   return (
+@@ -145,7 +193,7 @@
+           className={`segment ${mode === "live" ? "segment-active" : ""}`}
+           onClick={() => setMode("live")}
+         >
+-          ▶ Play live
++          Play live
+         </button>
+         <button
+           role="tab"
+@@ -157,14 +205,16 @@
+         </button>
+       </div>
+ 
+-      {pieceSelector}
++      {pieceBar}
++      {ownError && <p className="status-bad mono">{ownError}</p>}
+ 
+       {mode === "live" ? (
+-        target ? (
+-          // Remount on target change so PlayAlong reloads the timeline cleanly.
++        havePiece ? (
++          // Remount on piece change so PlayAlong reloads the timeline cleanly.
+           <PlayAlong
+-            key={typeof target === "string" ? target : `${target.source}:${target.id}`}
+-            target={target}
++            key={usingOwn ? `own:${own!.title}` : typeof target === "string" ? target : `${target!.source}:${target!.id}`}
++            target={usingOwn ? undefined : target!}
++            suppliedTimeline={usingOwn ? own!.timeline : undefined}
+             title={pieceTitle}
+             subtitle={pieceSubtitle}
+             musicXmlUrl={pieceXmlUrl}
+@@ -172,7 +222,7 @@
+           />
+         ) : (
+           <p className="hint" style={{ marginTop: 12 }}>
+-            Pick a piece to play along to.
++            Add your own MusicXML (or pick a piece from the Library tab) to play along to.
+           </p>
+         )
+       ) : (
+@@ -198,10 +248,11 @@
+               }}
+             />
+             <ListenButton
+-              target={target}
++              target={usingOwn ? undefined : target}
++              timeline={usingOwn ? own!.timeline : undefined}
+               title={pieceTitle}
+               a4={tuningA}
+-              disabled={busy}
++              disabled={busy || !havePiece}
+               bpm={tempo.bpm ?? undefined}
+               onTimeline={(tl) => tempo.adopt(tl.bpm)}
+               onPlayingChange={setPreviewing}
+@@ -209,7 +260,7 @@
+             <button
+               className="primary"
+               onClick={() => fileRef.current?.click()}
+-              disabled={busy || !canAnalyze}
++              disabled={busy || !havePiece}
+             >
+               {busy ? "Analyzing…" : "Upload recording"}
+             </button>
+@@ -224,15 +275,16 @@
+                   {report.rhythm_score ?? "n/a"}
+                 </span>
+               </div>
++              <ReportSummary report={report} />
+               <ReportNotes notes={report.notes} />
+             </>
+           )}
+ 
+           <p className="hint">
+-            Play the piece to a metronome at the listed tempo and upload the recording.
+-            The engine grades each note for intonation (cents) and timing. Requires the backend
+-            running (<code>cd apps/server &amp;&amp; ./run.sh</code>). Generate a demo take with{" "}
+-            <code>python scripts/make_samples.py</code>.
++            {havePiece
++              ? "Play the piece to a metronome at the listed tempo and upload the recording. The engine grades each note for intonation (cents) and timing."
++              : "Add your own MusicXML (or pick a piece from the Library tab) first, then upload a recording to grade."}{" "}
++            Requires the backend running (<code>cd apps/server &amp;&amp; ./run.sh</code>).
+           </p>
+         </>
+       )}
+diff -ruN a/apps/app/src/library/LibraryDetail.tsx b/apps/app/src/library/LibraryDetail.tsx
+--- a/apps/app/src/library/LibraryDetail.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/library/LibraryDetail.tsx	2026-06-11 14:19:43
+@@ -107,7 +107,7 @@
+                 Score a recording
+               </button>
+               <button className="primary" onClick={() => onPractice(score, "live")}>
+-                ▶ Play along live
++                Play along live
+               </button>
+             </div>
+           </div>
+diff -ruN a/apps/app/src/live/ListenButton.tsx b/apps/app/src/live/ListenButton.tsx
+--- a/apps/app/src/live/ListenButton.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/live/ListenButton.tsx	2026-06-11 14:19:43
+@@ -32,7 +32,7 @@
+ }
+ 
+ /**
+- * "🔊 Listen" — synthesized preview of a score's melody (see melodyPlayer.ts).
++ * "Listen" — synthesized preview of a score's melody (see melodyPlayer.ts).
+  * Listen-only by design: no mic, no scoring. Reused anywhere a MusicXML piece
+  * shows (Library detail, Score tab, Scales, play-along). The optional ref exposes
+  * `playFrom(beat)` so a notation cursor can seek playback.
+@@ -146,7 +146,7 @@
+         onClick={playing ? stop : () => void play()}
+         title="Hear the melody (no mic, no scoring)"
+       >
+-        {playing ? "Stop" : loading ? "Loading…" : "🔊 Listen"}
++        {playing ? "Stop" : loading ? "Loading…" : "Listen"}
+       </button>
+       {error && <span className="status-bad">{error}</span>}
+     </>
+diff -ruN a/apps/app/src/live/LivePlayView.tsx b/apps/app/src/live/LivePlayView.tsx
+--- a/apps/app/src/live/LivePlayView.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/live/LivePlayView.tsx	2026-06-11 14:19:43
+@@ -96,6 +96,13 @@
+           <span className="big-score">{live.overall}</span>
+           <span className="hint">
+             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
++            {live.tone && (
++              <>
++                {" "}
++                &nbsp;·&nbsp; vibrato ±{(live.tone.vibratoCents / 2).toFixed(0)}¢ &nbsp;·&nbsp;
++                steadiness ±{live.tone.steadinessCents.toFixed(0)}¢
++              </>
++            )}
+           </span>
+         </div>
+       )}
+diff -ruN a/apps/app/src/live/LiveSettings.tsx b/apps/app/src/live/LiveSettings.tsx
+--- a/apps/app/src/live/LiveSettings.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/live/LiveSettings.tsx	2026-06-11 14:19:43
+@@ -0,0 +1,173 @@
++/**
++ * Live play-along settings: what to sound while you're scored (the accompaniment),
++ * a headphone gate for the melody/drone (so they don't bleed into the mic), and a
++ * one-tap mic/output latency calibration.
++ *
++ * `useLiveSettings` holds the state; `LiveSettingsBar` renders it. The host passes
++ * `settings.accompaniment` into `live.start(timeline, { accompaniment })`.
++ */
++import { useCallback, useEffect, useState } from "react";
++import {
++  DEFAULT_ACCOMPANIMENT,
++  needsHeadphones,
++  type AccompanimentOptions,
++} from "./accompaniment.ts";
++import { detectHeadphones, type HeadphoneStatus } from "./headphones.ts";
++import { measureRoundTripLatency } from "./latency.ts";
++import { useLatency } from "./useLatency.ts";
++
++export interface LiveSettings {
++  accompaniment: AccompanimentOptions;
++  setMetronome: (on: boolean) => void;
++  setMelody: (on: boolean) => void;
++  setDrone: (on: boolean) => void;
++  headphones: HeadphoneStatus | null;
++  recheck: () => void;
++  confirmed: boolean;
++  setConfirmed: (on: boolean) => void;
++  /** Whether guide audio (melody/drone) is allowed (detected or confirmed). */
++  canGuide: boolean;
++}
++
++export function useLiveSettings(): LiveSettings {
++  const [accompaniment, setAccompaniment] = useState<AccompanimentOptions>(DEFAULT_ACCOMPANIMENT);
++  const [headphones, setHeadphones] = useState<HeadphoneStatus | null>(null);
++  const [confirmed, setConfirmed] = useState(false);
++
++  const recheck = useCallback(() => {
++    void detectHeadphones().then(setHeadphones);
++  }, []);
++
++  useEffect(() => {
++    recheck();
++  }, [recheck]);
++
++  const canGuide = (headphones?.likely ?? false) || confirmed;
++
++  // If headphones become unavailable, silence the guide audio to protect grading.
++  useEffect(() => {
++    if (!canGuide && needsHeadphones(accompaniment)) {
++      setAccompaniment((a) => ({ ...a, melody: false, drone: false }));
++    }
++  }, [canGuide, accompaniment]);
++
++  return {
++    accompaniment,
++    setMetronome: (on) => setAccompaniment((a) => ({ ...a, metronome: on })),
++    setMelody: (on) => setAccompaniment((a) => ({ ...a, melody: on && canGuide })),
++    setDrone: (on) => setAccompaniment((a) => ({ ...a, drone: on && canGuide })),
++    headphones,
++    recheck,
++    confirmed,
++    setConfirmed,
++    canGuide,
++  };
++}
++
++export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings; disabled?: boolean }) {
++  const { accompaniment: a, canGuide } = settings;
++  return (
++    <div className="live-settings">
++      <div className="row" style={{ gap: 14, flexWrap: "wrap", alignItems: "center" }}>
++        <span className="hint" style={{ minWidth: 86 }}>
++          Play along:
++        </span>
++        <label className="check">
++          <input
++            type="checkbox"
++            checked={a.metronome}
++            disabled={disabled}
++            onChange={(e) => settings.setMetronome(e.target.checked)}
++          />
++          Metronome
++        </label>
++        <label className="check" title={canGuide ? undefined : "Headphones required"}>
++          <input
++            type="checkbox"
++            checked={a.melody}
++            disabled={disabled || !canGuide}
++            onChange={(e) => settings.setMelody(e.target.checked)}
++          />
++          Melody guide
++        </label>
++        <label className="check" title={canGuide ? undefined : "Headphones required"}>
++          <input
++            type="checkbox"
++            checked={a.drone}
++            disabled={disabled || !canGuide}
++            onChange={(e) => settings.setDrone(e.target.checked)}
++          />
++          Drone
++        </label>
++      </div>
++      <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
++        <label className="check">
++          <input
++            type="checkbox"
++            checked={settings.confirmed}
++            disabled={disabled}
++            onChange={(e) => settings.setConfirmed(e.target.checked)}
++          />
++          I'm using headphones
++        </label>
++        <span className="hint" style={{ fontSize: 12 }}>
++          {settings.headphones?.likely
++            ? `headphones detected (${settings.headphones.reason})`
++            : canGuide
++              ? "guide audio enabled"
++              : "guide audio needs headphones (would bleed into the mic)"}
++        </span>
++        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={settings.recheck}>
++          Re-check
++        </button>
++        <CalibrateLatencyButton disabled={disabled} />
++      </div>
++    </div>
++  );
++}
++
++/** Standalone latency calibration button — speaker-only (mic must hear the clicks). */
++export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
++  const inputMs = useLatency((s) => s.inputMs);
++  const setInputMs = useLatency((s) => s.setInputMs);
++  const clear = useLatency((s) => s.clear);
++  const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
++  const [msg, setMsg] = useState<string | null>(null);
++
++  const run = useCallback(async () => {
++    setStatus("running");
++    setMsg("Listening… keep quiet, speakers on");
++    try {
++      const res = await measureRoundTripLatency();
++      if (res.clicksDetected < 2) {
++        setStatus("error");
++        setMsg("Couldn't hear the clicks — turn speakers up, remove headphones, retry");
++        return;
++      }
++      setInputMs(res.inputMs);
++      setStatus("idle");
++      setMsg(`round-trip ${res.roundTripMs} ms → input ${res.inputMs} ms (${res.clicksDetected}/${res.clicksTotal})`);
++    } catch (e) {
++      setStatus("error");
++      setMsg(e instanceof Error ? e.message : "calibration failed");
++    }
++  }, [setInputMs]);
++
++  return (
++    <span className="row" style={{ gap: 8, alignItems: "center" }}>
++      <button className="tonal" style={{ fontSize: 12 }} disabled={disabled || status === "running"} onClick={run}>
++        {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
++      </button>
++      {inputMs > 0 && status !== "running" && (
++        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={clear} title="Clear calibration">
++          ✕
++        </button>
++      )}
++      {msg && (
++        <span className="hint" style={{ fontSize: 12, color: status === "error" ? "var(--md-sys-color-error, #b00)" : undefined }}>
++          {msg}
++        </span>
++      )}
++    </span>
++  );
++}
+diff -ruN a/apps/app/src/live/PlayAlong.tsx b/apps/app/src/live/PlayAlong.tsx
+--- a/apps/app/src/live/PlayAlong.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/live/PlayAlong.tsx	2026-06-11 14:19:43
+@@ -5,6 +5,7 @@
+ import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+ import { ListenButton, type ListenHandle } from "./ListenButton.tsx";
+ import { LivePlayView } from "./LivePlayView.tsx";
++import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
+ 
+ // OSMD notation, lazy (shared chunk with the library/OMR viewers).
+ const ScoreView = lazy(() =>
+@@ -14,24 +15,38 @@
+ const A4_OPTIONS = [440, 441, 442, 443];
+ 
+ interface PlayAlongProps {
+-  /** Built-in piece id (string) or a library reference. */
+-  target: AnalyzeTarget;
++  /** Built-in piece id (string) or a library reference. Omit when supplying a timeline. */
++  target?: AnalyzeTarget;
++  /** A ready-made timeline (e.g. an uploaded MusicXML) — skips the backend fetch. */
++  suppliedTimeline?: PlayTimeline | null;
+   title: string;
+   subtitle?: string;
+   /** MusicXML URL to show the notation in front during play (optional). */
+   musicXmlUrl?: string;
++  /** Raw MusicXML to show the notation in front (for an uploaded piece). */
++  musicXml?: string;
+   /** Outer wrapper class — "" when embedded inside another panel. */
+   wrapperClass?: string;
+ }
+ 
+ /**
+  * Live play-along against a real piece (SmartMusic/MakeMusic style): fetch the
+- * note timeline from the backend, count you in with a metronome, then grade your
+- * intonation note-by-note in real time as you play. Complements the upload-and-
+- * grade path (server-side librosa) — this one runs entirely on-device.
++ * note timeline from the backend (or use a supplied one), count you in with a
++ * metronome, then grade your intonation note-by-note in real time as you play.
++ * Complements the upload-and-grade path (server-side librosa) — this one runs
++ * entirely on-device.
+  */
+-export function PlayAlong({ target, title, subtitle, musicXmlUrl, wrapperClass }: PlayAlongProps) {
++export function PlayAlong({
++  target,
++  suppliedTimeline,
++  title,
++  subtitle,
++  musicXmlUrl,
++  musicXml,
++  wrapperClass,
++}: PlayAlongProps) {
+   const live = useLiveScore();
++  const settings = useLiveSettings();
+   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
+   // Playback tempo — defaults to the score's marking, then the player can adjust
+   // it (slower to learn, faster to push). null until the timeline loads.
+@@ -50,10 +65,28 @@
+ 
+   const active = live.phase === "countin" || live.phase === "playing";
+   const busy = active || previewing;
+-  // Stable key so the effect re-runs only when the actual target changes.
+-  const targetKey = typeof target === "string" ? target : `${target.source}:${target.id}`;
++  // Stable key so the effect re-runs only when the actual source changes.
++  const targetKey = target
++    ? typeof target === "string"
++      ? target
++      : `${target.source}:${target.id}`
++    : "supplied";
+ 
+   useEffect(() => {
++    // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
++    if (suppliedTimeline) {
++      live.stop();
++      setLoading(false);
++      setLoadError(null);
++      setTimeline(suppliedTimeline);
++      setBpm(Math.round(suppliedTimeline.bpm));
++      return;
++    }
++    if (!target) {
++      setTimeline(null);
++      setLoading(false);
++      return;
++    }
+     let cancelled = false;
+     setLoading(true);
+     setLoadError(null);
+@@ -80,7 +113,7 @@
+       cancelled = true;
+     };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [targetKey, title]);
++  }, [targetKey, title, suppliedTimeline]);
+ 
+   const noteCount = useMemo(
+     () => timeline?.notes.filter((n) => !n.isRest).length ?? 0,
+@@ -121,7 +154,7 @@
+       }
+       controls={
+         <>
+-          {musicXmlUrl && (
++          {(musicXmlUrl || musicXml) && (
+             <Suspense
+               fallback={
+                 <div className="omr-status">
+@@ -130,7 +163,8 @@
+               }
+             >
+               <ScoreView
+-                musicXmlUrl={musicXmlUrl}
++                musicXmlUrl={musicXml ? undefined : musicXmlUrl}
++                musicXml={musicXml}
+                 cursorBeat={listenBeat}
+                 onSeekBeat={active ? undefined : (b) => listenRef.current?.playFrom(b)}
+               />
+@@ -139,6 +173,7 @@
+           {timeline && bpm !== null && (
+             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
+           )}
++          {timeline && <LiveSettingsBar settings={settings} disabled={busy} />}
+           {previewing && timeline && (
+             <div className="play-strip" ref={previewStripRef} style={{ marginTop: 12 }}>
+               {timeline.notes.map((n, i) =>
+@@ -183,7 +218,12 @@
+                 onClick={
+                   active
+                     ? live.stop
+-                    : () => timeline && void live.start({ ...timeline, bpm: bpm ?? timeline.bpm })
++                    : () =>
++                        timeline &&
++                        void live.start(
++                          { ...timeline, bpm: bpm ?? timeline.bpm },
++                          { accompaniment: settings.accompaniment },
++                        )
+                 }
+               >
+                 {active ? "Stop" : "Play live"}
+@@ -196,7 +236,7 @@
+         loadError ? (
+           <span className="status-bad">{loadError}</span>
+         ) : (
+-          "Tap Listen to hear the melody first. Play live gives a 4-beat count-in, then you play along to the metronome — each note colors green/yellow/red live and the final score is your average intonation. On-device; needs the backend for the note timeline. (Use headphones for the most accurate live scoring so the metronome doesn't bleed into the mic.)"
++          "Tap Listen to hear the melody first. Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live and the final score is your average intonation. With headphones on you can play along to a melody guide or a tonic drone (off by default so they don't bleed into the mic). Calibrate latency once per device for tighter timing. On-device; needs the backend for the note timeline."
+         )
+       }
+     />
+diff -ruN a/apps/app/src/live/accompaniment.test.ts b/apps/app/src/live/accompaniment.test.ts
+--- a/apps/app/src/live/accompaniment.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/accompaniment.test.ts	2026-06-11 14:19:43
+@@ -0,0 +1,17 @@
++import { describe, expect, it } from "vitest";
++import { DEFAULT_ACCOMPANIMENT, needsHeadphones } from "./accompaniment.ts";
++
++describe("accompaniment options", () => {
++  it("defaults to metronome only (speaker-safe)", () => {
++    expect(DEFAULT_ACCOMPANIMENT).toEqual({ metronome: true, melody: false, drone: false });
++  });
++
++  it("metronome alone does not need headphones", () => {
++    expect(needsHeadphones({ metronome: true, melody: false, drone: false })).toBe(false);
++  });
++
++  it("melody or drone needs headphones (mic-bleed guard)", () => {
++    expect(needsHeadphones({ metronome: true, melody: true, drone: false })).toBe(true);
++    expect(needsHeadphones({ metronome: false, melody: false, drone: true })).toBe(true);
++  });
++});
+diff -ruN a/apps/app/src/live/accompaniment.ts b/apps/app/src/live/accompaniment.ts
+--- a/apps/app/src/live/accompaniment.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/accompaniment.ts	2026-06-11 14:19:43
+@@ -0,0 +1,171 @@
++/**
++ * Accompaniment + master clock for live play-along (the "karaoke" layer).
++ *
++ * Until now live scoring only clicked a metronome — there was nothing to play
++ * *along to*. This module schedules, on ONE shared AudioContext (the master
++ * "transport"): the count-in + per-beat metronome, an optional melody guide (the
++ * tune, in the violin voice), and an optional tonic drone for intonation. The
++ * scorer anchors its beat-0 to the same clock and the OSMD cursor follows the
++ * scorer, so accompaniment + cursor + scorer all run off one timeline.
++ *
++ * Mic bleed: a melody/drone through the speakers would leak into the mic and
++ * corrupt grading, so anything but the (short, transient) metronome click is gated
++ * behind headphone confirmation by the caller (see `headphones.ts`). This module
++ * just plays what it's told.
++ *
++ * Implemented in raw Web Audio rather than pulling in Tone.js as a dependency; the
++ * single-AudioContext design keeps a later swap to Tone.Transport localized.
++ */
++import { isDownbeat } from "./metronome.ts";
++import { buildBody, scheduleVoice } from "./melodyPlayer.ts";
++import { soundingHzsFor, type PlayTimeline } from "./timeline.ts";
++
++/** What to sound while the player is being scored. Metronome is always safe. */
++export interface AccompanimentOptions {
++  metronome: boolean; // count-in + per-beat click (speaker-safe)
++  melody: boolean; // play the tune as a guide (needs headphones)
++  drone: boolean; // sustained tonic + fifth reference (needs headphones)
++}
++
++export const DEFAULT_ACCOMPANIMENT: AccompanimentOptions = {
++  metronome: true,
++  melody: false,
++  drone: false,
++};
++
++/** True if the chosen options would sound the melody/drone (and so need headphones). */
++export function needsHeadphones(o: AccompanimentOptions): boolean {
++  return o.melody || o.drone;
++}
++
++export interface AccompanimentHandle {
++  /** performance.now() timestamp of beat 0 (the top of the piece, after count-in). */
++  beatZeroPerf: number;
++  /** The shared AudioContext, so the caller can read its output latency. */
++  ctx: AudioContext;
++  /** Stop everything and release the context. */
++  dispose: () => void;
++}
++
++export interface StartAccompanimentArgs {
++  bpm: number;
++  a4: number;
++  countInBeats: number;
++  options: AccompanimentOptions;
++}
++
++const LEAD_SEC = 0.15; // head start so the first click/note isn't clipped
++
++function scheduleClick(ctx: AudioContext, when: number, accent: boolean): void {
++  const osc = ctx.createOscillator();
++  const gain = ctx.createGain();
++  osc.frequency.value = accent ? 1320 : 880;
++  gain.gain.setValueAtTime(0.0001, when);
++  gain.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, when + 0.001);
++  gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
++  osc.connect(gain).connect(ctx.destination);
++  osc.start(when);
++  osc.stop(when + 0.06);
++}
++
++/**
++ * A soft, sustained drone at the piece's tonic (its first sounding pitch), plus a
++ * perfect fifth — an open-string-like reference to tune against. The root is folded
++ * into a low register so it sits under the melody.
++ */
++function scheduleDrone(
++  ctx: AudioContext,
++  out: AudioNode,
++  rootHz: number,
++  start: number,
++  dur: number,
++): void {
++  let root = rootHz;
++  while (root > 330) root /= 2; // fold down near the G/D/A string range
++  const fifth = root * 1.5;
++  const make = (hz: number, level: number) => {
++    const osc = ctx.createOscillator();
++    osc.type = "sawtooth";
++    osc.frequency.value = hz;
++    const filter = ctx.createBiquadFilter();
++    filter.type = "lowpass";
++    filter.frequency.value = Math.min(Math.max(hz * 5, 800), 4000);
++    const gain = ctx.createGain();
++    gain.gain.setValueAtTime(0.0001, start);
++    gain.gain.exponentialRampToValueAtTime(level, start + 0.4);
++    gain.gain.setValueAtTime(level, start + dur - 0.4);
++    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
++    osc.connect(filter).connect(gain).connect(out);
++    osc.start(start);
++    osc.stop(start + dur + 0.05);
++  };
++  make(root, 0.06);
++  make(fifth, 0.04);
++}
++
++function firstSoundingHz(timeline: PlayTimeline, a4: number): number | null {
++  for (const n of timeline.notes) {
++    if (n.isRest) continue;
++    const hzs = soundingHzsFor(n, a4);
++    if (hzs.length) return hzs[0];
++  }
++  return null;
++}
++
++/**
++ * Schedule the accompaniment and return the master-clock anchor. The caller feeds
++ * `beatZeroPerf` into the scorer so grading, the metronome, and any melody/drone all
++ * share this single AudioContext timeline.
++ */
++export function startAccompaniment(
++  timeline: PlayTimeline,
++  args: StartAccompanimentArgs,
++): AccompanimentHandle {
++  const ctx = new AudioContext();
++  const beatSec = 60 / args.bpm;
++  const audio0 = ctx.currentTime + LEAD_SEC; // count-in beat 0 (audio time)
++  const pieceAudio0 = audio0 + args.countInBeats * beatSec; // top of the piece
++  const beatZeroPerf = performance.now() + (pieceAudio0 - ctx.currentTime) * 1000;
++
++  const pieceBeats = Math.ceil(timeline.totalBeats);
++  const beatsPerMeasure = timeline.beatsPerMeasure || 4;
++  const pickupBeats = timeline.pickupBeats || 0;
++
++  if (args.options.metronome) {
++    const totalBeats = args.countInBeats + pieceBeats;
++    for (let b = 0; b < totalBeats; b++) {
++      const accent = isDownbeat(b, args.countInBeats, beatsPerMeasure, pickupBeats);
++      scheduleClick(ctx, audio0 + b * beatSec, accent);
++    }
++  }
++
++  if (args.options.melody || args.options.drone) {
++    const bus = buildBody(ctx);
++    if (args.options.melody) {
++      for (const n of timeline.notes) {
++        if (n.isRest) continue;
++        const hzs = soundingHzsFor(n, args.a4);
++        if (!hzs.length) continue;
++        const startAt = pieceAudio0 + n.beatStart * beatSec;
++        const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
++        // Quieter than the standalone preview so it sits under the player.
++        const level = 0.11 / Math.sqrt(hzs.length);
++        for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
++      }
++    }
++    if (args.options.drone) {
++      const root = firstSoundingHz(timeline, args.a4);
++      if (root != null) {
++        scheduleDrone(ctx, bus, root, pieceAudio0, pieceBeats * beatSec);
++      }
++    }
++  }
++
++  return {
++    beatZeroPerf,
++    ctx,
++    dispose: () => {
++      void ctx.close();
++    },
++  };
++}
+diff -ruN a/apps/app/src/live/headphones.test.ts b/apps/app/src/live/headphones.test.ts
+--- a/apps/app/src/live/headphones.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/headphones.test.ts	2026-06-11 14:19:43
+@@ -0,0 +1,43 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { detectHeadphones } from "./headphones.ts";
++
++function mockOutputs(labels: string[]) {
++  const devices = labels.map((label) => ({ kind: "audiooutput", label }));
++  vi.stubGlobal("navigator", {
++    mediaDevices: { enumerateDevices: () => Promise.resolve(devices) },
++  });
++}
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe("detectHeadphones", () => {
++  it("flags headphones from the device label", async () => {
++    mockOutputs(["AirPods Pro", "MacBook Pro Speakers"]);
++    const s = await detectHeadphones();
++    expect(s.likely).toBe(true);
++    expect(s.known).toBe(true);
++  });
++
++  it("reports built-in speakers as not headphones", async () => {
++    mockOutputs(["MacBook Pro Speakers"]);
++    const s = await detectHeadphones();
++    expect(s.likely).toBe(false);
++    expect(s.known).toBe(true);
++  });
++
++  it("is unknown when labels are unavailable", async () => {
++    mockOutputs(["", ""]);
++    const s = await detectHeadphones();
++    expect(s.likely).toBe(false);
++    expect(s.known).toBe(false);
++  });
++
++  it("degrades gracefully without the API", async () => {
++    vi.stubGlobal("navigator", {});
++    const s = await detectHeadphones();
++    expect(s.likely).toBe(false);
++    expect(s.known).toBe(false);
++  });
++});
+diff -ruN a/apps/app/src/live/headphones.ts b/apps/app/src/live/headphones.ts
+--- a/apps/app/src/live/headphones.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/headphones.ts	2026-06-11 14:19:43
+@@ -0,0 +1,49 @@
++/**
++ * Best-effort headphone detection for the accompaniment gate.
++ *
++ * Playing the melody/drone through *speakers* while we score the mic would bleed
++ * the guide into the recording and wreck grading. Headphones remove that, so the
++ * melody/drone options are only offered when we believe headphones are connected.
++ *
++ * The web platform gives no reliable "are headphones plugged in" API, so this is a
++ * heuristic over `enumerateDevices()` output labels (available once mic permission
++ * is granted, which it is during live play). It can be wrong, so the UI always
++ * pairs it with an explicit "I'm wearing headphones" confirmation — detection just
++ * sets the sensible default.
++ */
++
++export interface HeadphoneStatus {
++  /** Our best guess that headphones are connected. */
++  likely: boolean;
++  /** Whether we could read device labels at all (false => truly unknown). */
++  known: boolean;
++  /** Human-readable reason / matched device, for a hint. */
++  reason: string;
++}
++
++const HEADPHONE_RX = /head(phone|set)|earphone|ear ?bud|airpod|buds|bluetooth|hands-?free|a2dp/i;
++const SPEAKER_RX = /speaker|built-?in|internal|display audio|imac|macbook speaker/i;
++
++export async function detectHeadphones(): Promise<HeadphoneStatus> {
++  try {
++    if (!navigator.mediaDevices?.enumerateDevices) {
++      return { likely: false, known: false, reason: "device enumeration unavailable" };
++    }
++    const devices = await navigator.mediaDevices.enumerateDevices();
++    const outputs = devices.filter((d) => d.kind === "audiooutput");
++    const labelled = outputs.filter((d) => d.label);
++    if (labelled.length === 0) {
++      return { likely: false, known: false, reason: "output labels unavailable (grant mic access)" };
++    }
++    const hp = labelled.find((d) => HEADPHONE_RX.test(d.label));
++    if (hp) return { likely: true, known: true, reason: hp.label };
++    const onlySpeakers = labelled.every((d) => SPEAKER_RX.test(d.label));
++    if (onlySpeakers) {
++      return { likely: false, known: true, reason: "built-in speakers" };
++    }
++    // Some non-speaker output we can't classify — don't claim headphones.
++    return { likely: false, known: true, reason: labelled[0].label };
++  } catch {
++    return { likely: false, known: false, reason: "detection failed" };
++  }
++}
+diff -ruN a/apps/app/src/live/latency.test.ts b/apps/app/src/live/latency.test.ts
+--- a/apps/app/src/live/latency.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/latency.test.ts	2026-06-11 14:19:43
+@@ -0,0 +1,59 @@
++import { describe, expect, it } from "vitest";
++import { estimateLatency } from "./latency.ts";
++
++const SR = 44100;
++
++/** Build a recording with a sharp spike `delaySec` after each click time. */
++function withEchoes(clickTimes: number[], delaySec: number, totalSec = 3): Float32Array {
++  const samples = new Float32Array(Math.round(totalSec * SR));
++  for (const tc of clickTimes) {
++    const idx = Math.round((tc + delaySec) * SR);
++    for (let k = 0; k < 50 && idx + k < samples.length; k++) {
++      // A short decaying burst.
++      samples[idx + k] = (1 - k / 50) * (k % 2 ? 1 : -1);
++    }
++  }
++  return samples;
++}
++
++describe("estimateLatency", () => {
++  it("recovers a known round-trip delay", () => {
++    const clicks = [0.2, 0.8, 1.4];
++    const samples = withEchoes(clicks, 0.05); // 50 ms round-trip
++    const res = estimateLatency({
++      samples,
++      sampleRate: SR,
++      recStartCtxTime: 0,
++      clickCtxTimes: clicks,
++      outputLatencySec: 0,
++    });
++    expect(res.clicksDetected).toBe(3);
++    expect(Math.abs(res.roundTripMs - 50)).toBeLessThan(5);
++    expect(res.inputMs).toBeCloseTo(res.roundTripMs, 0); // no output latency subtracted
++  });
++
++  it("subtracts output latency for the input-side estimate", () => {
++    const clicks = [0.3, 0.9];
++    const samples = withEchoes(clicks, 0.06); // 60 ms round-trip
++    const res = estimateLatency({
++      samples,
++      sampleRate: SR,
++      recStartCtxTime: 0,
++      clickCtxTimes: clicks,
++      outputLatencySec: 0.02, // 20 ms reported output latency
++    });
++    expect(Math.abs(res.roundTripMs - 60)).toBeLessThan(6);
++    expect(Math.abs(res.inputMs - 40)).toBeLessThan(6);
++  });
++
++  it("reports zero detections when the recording is silent", () => {
++    const res = estimateLatency({
++      samples: new Float32Array(SR),
++      sampleRate: SR,
++      recStartCtxTime: 0,
++      clickCtxTimes: [0.2, 0.8],
++      outputLatencySec: 0,
++    });
++    expect(res.clicksDetected).toBe(0);
++  });
++});
+diff -ruN a/apps/app/src/live/latency.ts b/apps/app/src/live/latency.ts
+--- a/apps/app/src/live/latency.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/latency.ts	2026-06-11 14:19:43
+@@ -0,0 +1,193 @@
++/**
++ * Per-device audio round-trip latency calibration (click + mic).
++ *
++ * There is always a delay between a sound happening and the app receiving the
++ * pitch reading for it: output buffering, the mic capture buffer, the worklet
++ * window, and smoothing. That delay smears note boundaries in live scoring (and,
++ * once live rhythm grading lands, throws off onset timing). This measures it on
++ * the actual device so the live scorer can compensate instead of guessing.
++ *
++ * Method: play a handful of short clicks through the output at known clock times,
++ * record the mic, find each click's echo in the recording, and take the median
++ * delay. Round-trip = output buffering + acoustic flight + input buffering. For
++ * grading we care about the INPUT side (mic-capture delay), which we estimate by
++ * subtracting the context's reported output latency.
++ *
++ * The envelope analysis is a pure function (`estimateLatency`) so it's unit-tested
++ * without any audio hardware.
++ */
++
++export interface LatencyResult {
++  /** Full output→air→mic round-trip, milliseconds (median across clicks). */
++  roundTripMs: number;
++  /** Estimated mic-capture/processing delay = round-trip − output latency. */
++  inputMs: number;
++  /** How many of the scheduled clicks were detected (confidence signal). */
++  clicksDetected: number;
++  clicksTotal: number;
++}
++
++export interface EnvelopeAnalysisInput {
++  /** Mono recording samples (the mic). */
++  samples: Float32Array;
++  sampleRate: number;
++  /** ctx.currentTime that the first recorded sample corresponds to. */
++  recStartCtxTime: number;
++  /** Output (ctx) times at which clicks were scheduled. */
++  clickCtxTimes: number[];
++  /** Reported output latency (seconds) to subtract for the input-side estimate. */
++  outputLatencySec: number;
++}
++
++const SEARCH_WINDOW_SEC = 0.5; // look this far after a click for its echo
++const MIN_PEAK_RATIO = 4.0; // a real echo must rise this far above the noise floor
++
++/**
++ * Recover the latency from a recorded envelope. Pure + deterministic so a test can
++ * synthesize "click at T → spike at T+delay" and assert the delay is recovered.
++ */
++export function estimateLatency(input: EnvelopeAnalysisInput): LatencyResult {
++  const { samples, sampleRate, recStartCtxTime, clickCtxTimes, outputLatencySec } = input;
++  // Rectified, lightly-smoothed envelope.
++  const env = smoothAbs(samples, Math.max(1, Math.round(sampleRate * 0.001)));
++  const noise = median(env) + 1e-6;
++
++  const delays: number[] = [];
++  for (const tc of clickCtxTimes) {
++    // Sample index in the recording where the click was emitted.
++    const startIdx = Math.round((tc - recStartCtxTime) * sampleRate);
++    const endIdx = Math.min(env.length, startIdx + Math.round(SEARCH_WINDOW_SEC * sampleRate));
++    if (startIdx < 0 || startIdx >= env.length) continue;
++    let peakIdx = -1;
++    let peakVal = 0;
++    for (let i = Math.max(0, startIdx); i < endIdx; i++) {
++      if (env[i] > peakVal) {
++        peakVal = env[i];
++        peakIdx = i;
++      }
++    }
++    if (peakIdx < 0 || peakVal < noise * MIN_PEAK_RATIO) continue;
++    const delaySec = (peakIdx - startIdx) / sampleRate;
++    if (delaySec >= 0) delays.push(delaySec);
++  }
++
++  const roundTripSec = delays.length ? median(delays) : 0;
++  const roundTripMs = Math.round(roundTripSec * 1000 * 10) / 10;
++  const inputMs = Math.max(0, Math.round((roundTripSec - outputLatencySec) * 1000 * 10) / 10);
++  return {
++    roundTripMs,
++    inputMs,
++    clicksDetected: delays.length,
++    clicksTotal: clickCtxTimes.length,
++  };
++}
++
++function smoothAbs(x: Float32Array, win: number): Float32Array {
++  const out = new Float32Array(x.length);
++  let acc = 0;
++  const w = Math.max(1, win);
++  for (let i = 0; i < x.length; i++) {
++    acc += Math.abs(x[i]);
++    if (i >= w) acc -= Math.abs(x[i - w]);
++    out[i] = acc / Math.min(i + 1, w);
++  }
++  return out;
++}
++
++function median(values: ArrayLike<number>): number {
++  const a = Array.from(values).sort((p, q) => p - q);
++  if (a.length === 0) return 0;
++  const m = Math.floor(a.length / 2);
++  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
++}
++
++export interface CalibrationOptions {
++  clicks?: number; // how many clicks to fire (default 6)
++  intervalSec?: number; // spacing between clicks (default 0.6)
++  onProgress?: (done: number, total: number) => void;
++}
++
++/**
++ * Run the live calibration: open the mic, fire clicks through the output, record,
++ * and analyse. Resolves with the measured latency. Requires speakers (the mic must
++ * hear the clicks) — the caller should ask the user to take headphones off first.
++ */
++export async function measureRoundTripLatency(opts: CalibrationOptions = {}): Promise<LatencyResult> {
++  const clicks = opts.clicks ?? 6;
++  const intervalSec = opts.intervalSec ?? 0.6;
++
++  const stream = await navigator.mediaDevices.getUserMedia({
++    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
++  });
++  const ctx = new AudioContext();
++  await ctx.resume();
++  const source = ctx.createMediaStreamSource(stream);
++
++  // Capture mic samples via a ScriptProcessor (deprecated but universal + precise
++  // for a one-off measurement). Route through a silent gain so it keeps running
++  // without feeding the mic back to the speakers.
++  const bufSize = 2048;
++  const proc = ctx.createScriptProcessor(bufSize, 1, 1);
++  const silent = ctx.createGain();
++  silent.gain.value = 0;
++  const chunks: Float32Array[] = [];
++  let recStartCtxTime = -1;
++  proc.onaudioprocess = (e) => {
++    if (recStartCtxTime < 0) {
++      // First callback already holds `bufSize` captured samples.
++      recStartCtxTime = ctx.currentTime - bufSize / ctx.sampleRate;
++    }
++    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
++  };
++  source.connect(proc).connect(silent).connect(ctx.destination);
++
++  // Schedule the clicks.
++  const t0 = ctx.currentTime + 0.3;
++  const clickTimes: number[] = [];
++  for (let i = 0; i < clicks; i++) {
++    const when = t0 + i * intervalSec;
++    clickTimes.push(when);
++    const osc = ctx.createOscillator();
++    const gain = ctx.createGain();
++    osc.frequency.value = 1000;
++    gain.gain.setValueAtTime(0.0001, when);
++    gain.gain.exponentialRampToValueAtTime(0.6, when + 0.001);
++    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.03);
++    osc.connect(gain).connect(ctx.destination);
++    osc.start(when);
++    osc.stop(when + 0.04);
++    opts.onProgress?.(i + 1, clicks);
++  }
++
++  const endTime = t0 + (clicks - 1) * intervalSec + SEARCH_WINDOW_SEC + 0.2;
++  await new Promise<void>((resolve) => {
++    const waitMs = (endTime - ctx.currentTime) * 1000 + 100;
++    setTimeout(resolve, Math.max(0, waitMs));
++  });
++
++  // Tear down audio.
++  proc.onaudioprocess = null;
++  source.disconnect();
++  proc.disconnect();
++  silent.disconnect();
++  stream.getTracks().forEach((t) => t.stop());
++  const outputLatencySec = (ctx as AudioContext & { outputLatency?: number }).outputLatency ?? ctx.baseLatency ?? 0;
++  void ctx.close();
++
++  // Concatenate the recording.
++  const total = chunks.reduce((s, c) => s + c.length, 0);
++  const samples = new Float32Array(total);
++  let off = 0;
++  for (const c of chunks) {
++    samples.set(c, off);
++    off += c.length;
++  }
++
++  return estimateLatency({
++    samples,
++    sampleRate: ctx.sampleRate,
++    recStartCtxTime: recStartCtxTime < 0 ? 0 : recStartCtxTime,
++    clickCtxTimes: clickTimes,
++    outputLatencySec,
++  });
++}
+diff -ruN a/apps/app/src/live/liveMetrics.test.ts b/apps/app/src/live/liveMetrics.test.ts
+--- a/apps/app/src/live/liveMetrics.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/liveMetrics.test.ts	2026-06-11 14:19:43
+@@ -0,0 +1,32 @@
++import { describe, expect, it } from "vitest";
++import { summarizeCents } from "./liveMetrics.ts";
++
++describe("summarizeCents", () => {
++  it("returns null for an empty buffer", () => {
++    expect(summarizeCents([])).toBeNull();
++  });
++
++  it("centres on the median, robust to vibrato swing", () => {
++    // A +10¢ centre with ±25¢ vibrato: the centre should read ~+10, not be dragged.
++    const buf: number[] = [];
++    for (let i = 0; i < 40; i++) buf.push(10 + 25 * Math.sin(i / 2));
++    const s = summarizeCents(buf)!;
++    expect(Math.abs(s.center - 10)).toBeLessThan(6);
++    // Extent reflects the ~50¢ peak-to-peak swing.
++    expect(s.extentCents).toBeGreaterThan(35);
++  });
++
++  it("ignores onset/outlier glitches via trimming", () => {
++    const buf = [5, 6, 5, 7, 6, 5, 6, 7, 6, 5, 6, 7, -400, 380]; // two wild outliers
++    const s = summarizeCents(buf)!;
++    expect(Math.abs(s.center - 6)).toBeLessThan(4);
++  });
++
++  it("reports low steadiness for a dead-steady note", () => {
++    const buf = new Array(20).fill(3);
++    const s = summarizeCents(buf)!;
++    expect(s.center).toBeCloseTo(3, 1);
++    expect(s.steadinessCents).toBeLessThan(1);
++    expect(s.extentCents).toBeLessThan(1);
++  });
++});
+diff -ruN a/apps/app/src/live/liveMetrics.ts b/apps/app/src/live/liveMetrics.ts
+--- a/apps/app/src/live/liveMetrics.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/liveMetrics.ts	2026-06-11 14:19:43
+@@ -0,0 +1,52 @@
++/**
++ * Vibrato-aware summary of a note's live cents readings.
++ *
++ * The live scorer buffers per-frame cents-from-target for each note. A plain mean
++ * is fooled by vibrato (the wobble drags it around) and by onset/bow-noise
++ * outliers. This summarises the buffer the way the server's analysis does:
++ *
++ *  - center: a trimmed median — the intonation *centre* the player is aiming at,
++ *    robust to vibrato swing and stray frames. This is what we grade.
++ *  - extentCents: the peak-to-peak swing (p5..p95), i.e. how wide the vibrato is.
++ *  - steadinessCents: the spread around the centre (how settled the pitch is).
++ *
++ * Pure + deterministic so it's unit-tested without any audio.
++ */
++
++export interface CentsSummary {
++  center: number;
++  extentCents: number;
++  steadinessCents: number;
++}
++
++function quantile(sorted: number[], q: number): number {
++  if (sorted.length === 0) return 0;
++  const pos = (sorted.length - 1) * q;
++  const lo = Math.floor(pos);
++  const hi = Math.ceil(pos);
++  if (lo === hi) return sorted[lo];
++  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
++}
++
++export function summarizeCents(buf: number[]): CentsSummary | null {
++  if (buf.length === 0) return null;
++  const sorted = [...buf].sort((a, b) => a - b);
++
++  // Trimmed median: drop the extreme 10% each side before taking the middle, so
++  // onset glitches and the vibrato extremes don't move the centre.
++  const trim = Math.floor(sorted.length * 0.1);
++  const core = sorted.length > 4 ? sorted.slice(trim, sorted.length - trim) : sorted;
++  const center = core[Math.floor(core.length / 2)];
++
++  const extentCents = quantile(sorted, 0.95) - quantile(sorted, 0.05);
++
++  const mean = core.reduce((s, v) => s + v, 0) / core.length;
++  const variance = core.reduce((s, v) => s + (v - mean) * (v - mean), 0) / core.length;
++  const steadinessCents = Math.sqrt(variance);
++
++  return {
++    center: Math.round(center * 10) / 10,
++    extentCents: Math.round(extentCents * 10) / 10,
++    steadinessCents: Math.round(steadinessCents * 10) / 10,
++  };
++}
+diff -ruN a/apps/app/src/live/melodyPlayer.ts b/apps/app/src/live/melodyPlayer.ts
+--- a/apps/app/src/live/melodyPlayer.ts	2026-06-11 14:19:43
++++ b/apps/app/src/live/melodyPlayer.ts	2026-06-11 14:19:43
+@@ -67,7 +67,7 @@
+  * real string) through a pitch-tracking lowpass, with a bow-speed attack (no
+  * pluck), a release, and vibrato that fades in once a held note settles.
+  */
+-function scheduleVoice(
++export function scheduleVoice(
+   ctx: AudioContext,
+   out: AudioNode,
+   hz: number,
+@@ -122,7 +122,7 @@
+  * gentle limiter so multi-voice chords don't clip. Returns the bus voices
+  * connect to.
+  */
+-function buildBody(ctx: AudioContext): GainNode {
++export function buildBody(ctx: AudioContext): GainNode {
+   const bus = ctx.createGain();
+   bus.gain.value = 0.9;
+   const air = ctx.createBiquadFilter();
+diff -ruN a/apps/app/src/live/tone.test.ts b/apps/app/src/live/tone.test.ts
+--- a/apps/app/src/live/tone.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/tone.test.ts	2026-06-11 14:19:43
+@@ -0,0 +1,21 @@
++import { describe, expect, it } from "vitest";
++import { computeTone, type LiveNoteState } from "./useLiveScore.ts";
++
++function note(extentCents: number | null): LiveNoteState {
++  return { note: "A4", isRest: false, grade: "green", cents: 2, extentCents };
++}
++
++describe("computeTone", () => {
++  it("returns null when nothing was played", () => {
++    expect(computeTone([], [])).toBeNull();
++    expect(computeTone([note(null), note(null)], [])).toBeNull();
++  });
++
++  it("medians the per-note extents and steadiness", () => {
++    const notes = [note(20), note(40), note(30)];
++    const steadiness = [5, 9, 7];
++    const tone = computeTone(notes, steadiness)!;
++    expect(tone.vibratoCents).toBe(30);
++    expect(tone.steadinessCents).toBe(7);
++  });
++});
+diff -ruN a/apps/app/src/live/useLatency.ts b/apps/app/src/live/useLatency.ts
+--- a/apps/app/src/live/useLatency.ts	1970-01-01 09:00:00
++++ b/apps/app/src/live/useLatency.ts	2026-06-11 14:19:43
+@@ -0,0 +1,59 @@
++/**
++ * Persisted per-device latency, set by the calibration tool and read by the live
++ * scorer to compensate mic-capture delay. Stored in localStorage directly (guarded
++ * so it no-ops under a non-functional localStorage, e.g. Node/vitest) to avoid a
++ * dependency on any larger settings store.
++ */
++import { create } from "zustand";
++
++const KEY = "tentacle.latency.inputMs";
++
++function canStore(): boolean {
++  try {
++    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
++  } catch {
++    return false;
++  }
++}
++
++function load(): number {
++  if (!canStore()) return 0;
++  try {
++    const raw = localStorage.getItem(KEY);
++    const v = raw == null ? 0 : Number(raw);
++    return Number.isFinite(v) && v >= 0 ? v : 0;
++  } catch {
++    return 0;
++  }
++}
++
++function persist(v: number): void {
++  if (!canStore()) return;
++  try {
++    localStorage.setItem(KEY, String(v));
++  } catch {
++    /* ignore */
++  }
++}
++
++interface LatencyState {
++  /** Estimated mic-capture latency in ms (0 = uncalibrated). */
++  inputMs: number;
++  /** Persist a freshly-measured input latency. */
++  setInputMs: (ms: number) => void;
++  /** Forget the calibration (back to 0/uncompensated). */
++  clear: () => void;
++}
++
++export const useLatency = create<LatencyState>((set) => ({
++  inputMs: load(),
++  setInputMs: (ms) => {
++    const v = Math.max(0, Math.round(ms));
++    persist(v);
++    set({ inputMs: v });
++  },
++  clear: () => {
++    persist(0);
++    set({ inputMs: 0 });
++  },
++}));
+diff -ruN a/apps/app/src/live/useLiveScore.ts b/apps/app/src/live/useLiveScore.ts
+--- a/apps/app/src/live/useLiveScore.ts	2026-06-11 14:19:43
++++ b/apps/app/src/live/useLiveScore.ts	2026-06-11 14:19:43
+@@ -2,7 +2,14 @@
+ import { usePitch } from "../pitch/usePitch.ts";
+ import { type NoteReading } from "../pitch/notes.ts";
+ import { centsCredit, centsToTarget, gradeCents, type Grade } from "../scoring/grade.ts";
+-import { isDownbeat } from "./metronome.ts";
++import {
++  startAccompaniment,
++  DEFAULT_ACCOMPANIMENT,
++  type AccompanimentHandle,
++  type AccompanimentOptions,
++} from "./accompaniment.ts";
++import { useLatency } from "./useLatency.ts";
++import { summarizeCents } from "./liveMetrics.ts";
+ import { targetHzFor, type PlayTimeline } from "./timeline.ts";
+ 
+ const COUNT_IN_BEATS = 4;
+@@ -17,8 +24,18 @@
+   isRest: boolean;
+   grade: LiveGrade; // null = not yet reached
+   cents: number | null;
++  /** Peak-to-peak vibrato swing measured for this note, cents (null = not played). */
++  extentCents: number | null;
+ }
+ 
++/** Take-level tone readout, computed when a run completes. */
++export interface LiveTone {
++  /** Median vibrato extent across played notes (±half shown in the UI). */
++  vibratoCents: number;
++  /** Median within-note steadiness across played notes. */
++  steadinessCents: number;
++}
++
+ export interface LiveScoreState {
+   phase: LivePhase;
+   countdown: number;
+@@ -26,6 +43,7 @@
+   notes: LiveNoteState[];
+   liveCents: number | null;
+   overall: number | null;
++  tone: LiveTone | null;
+   a4: number;
+ }
+ 
+@@ -33,22 +51,28 @@
+   status: string;
+   error: string | null;
+   setA4: (hz: number) => void;
+-  start: (timeline: PlayTimeline) => Promise<void>;
++  /** Begin a graded play-along. `accompaniment` controls what sounds while you play. */
++  start: (timeline: PlayTimeline, opts?: { accompaniment?: AccompanimentOptions }) => Promise<void>;
+   stop: () => void;
+ }
+ 
+-function scheduleClick(ctx: AudioContext, when: number, accent: boolean) {
+-  const osc = ctx.createOscillator();
+-  const gain = ctx.createGain();
+-  osc.frequency.value = accent ? 1320 : 880;
+-  gain.gain.setValueAtTime(0.0001, when);
+-  gain.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, when + 0.001);
+-  gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
+-  osc.connect(gain).connect(ctx.destination);
+-  osc.start(when);
+-  osc.stop(when + 0.06);
++function median(xs: number[]): number {
++  if (xs.length === 0) return 0;
++  const s = [...xs].sort((a, b) => a - b);
++  return s[Math.floor(s.length / 2)];
+ }
+ 
++/** Take-level tone from the per-note extents + steadiness (null if nothing played). */
++export function computeTone(notes: LiveNoteState[], steadiness: number[]): LiveTone | null {
++  const extents = notes.filter((n) => n.extentCents != null).map((n) => n.extentCents!);
++  const steadies = steadiness.filter((s) => s != null && Number.isFinite(s));
++  if (extents.length === 0) return null;
++  return {
++    vibratoCents: Math.round(median(extents) * 10) / 10,
++    steadinessCents: Math.round(median(steadies) * 10) / 10,
++  };
++}
++
+ export function useLiveScore(): UseLiveScore {
+   const timelineRef = useRef<PlayTimeline | null>(null);
+   const beatMsRef = useRef(750);
+@@ -56,10 +80,19 @@
+   const indexRef = useRef(-1);
+   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
+   const bufRef = useRef<number[]>([]); // cents readings for the current note
++  const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
+   const rafRef = useRef<number | null>(null);
+-  const metroRef = useRef<AudioContext | null>(null);
++  const accRef = useRef<AccompanimentHandle | null>(null);
+   const a4Ref = useRef(442);
+ 
++  // Per-device mic-capture latency (from calibration). Readings arrive this many ms
++  // after the sound was made, so we shift the grading clock back by it — a reading
++  // received now is graded against the note that was sounding `latency` ago. 0 (un-
++  // calibrated) leaves behaviour identical to before.
++  const latencyMs = useLatency((s) => s.inputMs);
++  const latencyMsRef = useRef(0);
++  latencyMsRef.current = latencyMs;
++
+   const [state, setState] = useState<LiveScoreState>({
+     phase: "idle",
+     countdown: 0,
+@@ -67,6 +100,7 @@
+     notes: [],
+     liveCents: null,
+     overall: null,
++    tone: null,
+     a4: 442,
+   });
+   const notesRef = useRef<LiveNoteState[]>([]);
+@@ -89,19 +123,21 @@
+   const finalizeNote = useCallback((i: number) => {
+     const tl = timelineRef.current;
+     if (!tl || i < 0 || i >= notesRef.current.length) return;
+-    const buf = bufRef.current;
++    const summary = summarizeCents(bufRef.current);
+     if (tl.notes[i].isRest) {
+-      notesRef.current[i] = { ...notesRef.current[i], grade: "rest", cents: null };
+-    } else if (buf.length === 0) {
+-      notesRef.current[i] = { ...notesRef.current[i], grade: "missing", cents: null };
++      notesRef.current[i] = { ...notesRef.current[i], grade: "rest", cents: null, extentCents: null };
++    } else if (summary === null) {
++      notesRef.current[i] = { ...notesRef.current[i], grade: "missing", cents: null, extentCents: null };
+     } else {
+-      const sorted = [...buf].sort((a, b) => a - b);
+-      const median = sorted[Math.floor(sorted.length / 2)];
++      // Grade the vibrato CENTRE (trimmed median) — a wide but centred vibrato
++      // shouldn't be marked out of tune. Extent/steadiness are kept for the readout.
+       notesRef.current[i] = {
+         ...notesRef.current[i],
+-        grade: gradeCents(median),
+-        cents: Math.round(median * 10) / 10,
++        grade: gradeCents(summary.center),
++        cents: summary.center,
++        extentCents: summary.extentCents,
+       };
++      steadyRef.current[i] = summary.steadinessCents;
+     }
+     bufRef.current = [];
+   }, []);
+@@ -114,18 +150,20 @@
+     const overall = graded.length
+       ? Math.round((graded.reduce((s, n) => s + centsCredit(n.cents!), 0) / graded.length) * 10) / 10
+       : 0;
++    const tone = computeTone(notesRef.current, steadyRef.current);
+     timelineRef.current = null;
+     stopPitch();
+-    void metroRef.current?.close();
+-    metroRef.current = null;
+-    sync({ phase: "done", overall, notes: [...notesRef.current], liveCents: null });
++    accRef.current?.dispose();
++    accRef.current = null;
++    sync({ phase: "done", overall, tone, notes: [...notesRef.current], liveCents: null });
+   }, [stopPitch, sync]);
+ 
+   const tick = useCallback(() => {
+     const tl = timelineRef.current;
+     if (!tl) return;
+     const beatMs = beatMsRef.current;
+-    const elapsedMs = performance.now() - pieceStartPerfRef.current;
++    // Shift the grading clock back by the measured mic-capture latency.
++    const elapsedMs = performance.now() - pieceStartPerfRef.current - latencyMsRef.current;
+ 
+     if (elapsedMs < 0) {
+       const beatsLeft = Math.ceil(-elapsedMs / beatMs);
+@@ -162,17 +200,19 @@
+   }, [finalizeNote, finish, sync]);
+ 
+   const start = useCallback(
+-    async (timeline: PlayTimeline) => {
++    async (timeline: PlayTimeline, opts?: { accompaniment?: AccompanimentOptions }) => {
+       timelineRef.current = timeline;
+       beatMsRef.current = 60000 / timeline.bpm;
+       indexRef.current = -1;
+       targetHzRef.current = 0;
+       bufRef.current = [];
++      steadyRef.current = [];
+       notesRef.current = timeline.notes.map((n) => ({
+         note: n.display,
+         isRest: n.isRest,
+         grade: null,
+         cents: null,
++        extentCents: null,
+       }));
+       setState({
+         phase: "countin",
+@@ -181,28 +221,23 @@
+         notes: [...notesRef.current],
+         liveCents: null,
+         overall: null,
++        tone: null,
+         a4: pitch.a4,
+       });
+ 
+       await pitch.start();
+ 
+-      // Schedule the metronome (count-in + one click per beat) on its own ctx.
+-      const mctx = new AudioContext();
+-      metroRef.current = mctx;
+-      const beatSec = beatMsRef.current / 1000;
+-      const lead = 0.15;
+-      const audio0 = mctx.currentTime + lead;
+-      const pieceBeats = Math.ceil(timeline.totalBeats);
+-      const totalBeats = COUNT_IN_BEATS + pieceBeats;
+-      const beatsPerMeasure = timeline.beatsPerMeasure || 4;
+-      const pickupBeats = timeline.pickupBeats || 0;
+-      for (let b = 0; b < totalBeats; b++) {
+-        const accent = isDownbeat(b, COUNT_IN_BEATS, beatsPerMeasure, pickupBeats);
+-        scheduleClick(mctx, audio0 + b * beatSec, accent);
+-      }
+-      // Beat 0 (top of the piece) in performance.now() terms.
+-      const pieceAudioStart = audio0 + COUNT_IN_BEATS * beatSec;
+-      pieceStartPerfRef.current = performance.now() + (pieceAudioStart - mctx.currentTime) * 1000;
++      // The accompaniment owns the master clock: it schedules the count-in +
++      // metronome (and any melody/drone guide) on one AudioContext and hands back
++      // the performance.now() time of beat 0, which the scorer anchors to.
++      const acc = startAccompaniment(timeline, {
++        bpm: timeline.bpm,
++        a4: pitch.a4,
++        countInBeats: COUNT_IN_BEATS,
++        options: opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT,
++      });
++      accRef.current = acc;
++      pieceStartPerfRef.current = acc.beatZeroPerf;
+ 
+       rafRef.current = requestAnimationFrame(tick);
+     },
+@@ -215,8 +250,8 @@
+     timelineRef.current = null;
+     targetHzRef.current = 0;
+     pitch.stop();
+-    void metroRef.current?.close();
+-    metroRef.current = null;
++    accRef.current?.dispose();
++    accRef.current = null;
+     sync({ phase: "idle", index: -1, liveCents: null, countdown: 0 });
+   }, [pitch, sync]);
+ 
+diff -ruN a/apps/app/src/scales/ScalePractice.tsx b/apps/app/src/scales/ScalePractice.tsx
+--- a/apps/app/src/scales/ScalePractice.tsx	2026-06-11 14:19:43
++++ b/apps/app/src/scales/ScalePractice.tsx	2026-06-11 14:19:43
+@@ -4,6 +4,7 @@
+ import { scaleToTimeline } from "../live/timeline.ts";
+ import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
+ import { LivePlayView } from "../live/LivePlayView.tsx";
++import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
+ import {
+   ROOTS,
+   SCALE_TYPES,
+@@ -14,6 +15,7 @@
+ } from "./scales.ts";
+ import { scaleToMusicXml } from "./scaleMusicXml.ts";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
++import { ReportSummary } from "../scoring/ReportSummary.tsx";
+ 
+ // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
+ const ScoreView = lazy(() =>
+@@ -54,6 +56,7 @@
+   const fileRef = useRef<HTMLInputElement>(null);
+ 
+   const live = useLiveScore();
++  const settings = useLiveSettings();
+   const active = live.phase === "countin" || live.phase === "playing";
+ 
+   // Keep the live pitch hook's A4 in sync with the selector (audio path uses `a4`).
+@@ -208,7 +211,7 @@
+           onClick={() => setMode("live")}
+           disabled={active}
+         >
+-          ▶ Play live
++          Play live
+         </button>
+         <button
+           role="tab"
+@@ -227,26 +230,33 @@
+           title={label}
+           wrapperClass=""
+           controls={
+-            <div className="row" style={{ marginTop: 12, gap: 8 }}>
+-              <span className="hint" style={{ flex: 1 }}>
+-                {notes.length} notes · {bpm} bpm
+-              </span>
+-              <ListenButton
+-                ref={listenRef}
+-                timeline={timeline}
+-                a4={a4}
+-                disabled={active}
+-                onBeat={setListenBeat}
+-                onPlayingChange={setPreviewing}
+-              />
+-              <button
+-                className="primary"
+-                disabled={previewing}
+-                onClick={active ? live.stop : () => void live.start(timeline)}
+-              >
+-                {active ? "Stop" : "Play live"}
+-              </button>
+-            </div>
++            <>
++              <LiveSettingsBar settings={settings} disabled={active || previewing} />
++              <div className="row" style={{ marginTop: 12, gap: 8 }}>
++                <span className="hint" style={{ flex: 1 }}>
++                  {notes.length} notes · {bpm} bpm
++                </span>
++                <ListenButton
++                  ref={listenRef}
++                  timeline={timeline}
++                  a4={a4}
++                  disabled={active}
++                  onBeat={setListenBeat}
++                  onPlayingChange={setPreviewing}
++                />
++                <button
++                  className="primary"
++                  disabled={previewing}
++                  onClick={
++                    active
++                      ? live.stop
++                      : () => void live.start(timeline, { accompaniment: settings.accompaniment })
++                  }
++                >
++                  {active ? "Stop" : "Play live"}
++                </button>
++              </div>
++            </>
+           }
+           hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device."
+         />
+@@ -286,6 +296,7 @@
+                   {report.rhythm_score ?? "n/a"}
+                 </span>
+               </div>
++              <ReportSummary report={report} />
+               <ReportNotes notes={report.notes} />
+             </>
+           )}
+diff -ruN a/apps/app/src/scoring/ReportSummary.tsx b/apps/app/src/scoring/ReportSummary.tsx
+--- a/apps/app/src/scoring/ReportSummary.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/scoring/ReportSummary.tsx	2026-06-11 14:19:43
+@@ -0,0 +1,75 @@
++import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
++
++function tendencyLabel(cents: number | null): string {
++  if (cents == null) return "—";
++  if (Math.abs(cents) < 3) return "centered";
++  return `${cents > 0 ? "+" : ""}${cents.toFixed(0)}¢ ${cents > 0 ? "sharp" : "flat"}`;
++}
++
++function Metric({ label, value }: { label: string; value: string }) {
++  return (
++    <div className="metric">
++      <span className="label">{label}</span>
++      <span className="value">{value}</span>
++    </div>
++  );
++}
++
++/**
++ * The qualitative analysis above the per-note list: overall + component scores,
++ * intonation tendency, tone/vibrato/dynamics metrics, weakest notes, and the
++ * plain-language practice recommendations. Renders nothing if not enriched.
++ */
++export function ReportSummary({ report }: { report: PerformanceReport }) {
++  const a: ReportAnalysis | null | undefined = report.analysis;
++
++  return (
++    <>
++      <div className="report-analysis">
++        <h4>Performance</h4>
++        <div className="metrics-grid">
++          <Metric label="Overall" value={`${report.overall_score}`} />
++          <Metric label="Intonation" value={`${report.pitch_score}`} />
++          <Metric label="Rhythm" value={report.rhythm_score == null ? "—" : `${report.rhythm_score}`} />
++          {a && <Metric label="Tendency" value={tendencyLabel(a.pitch_tendency_cents)} />}
++          {a && a.steadiness_cents != null && (
++            <Metric label="Steadiness" value={`±${a.steadiness_cents.toFixed(0)}¢`} />
++          )}
++          {a && a.vibrato_rate_hz != null && (
++            <Metric
++              label="Vibrato"
++              value={`${a.vibrato_rate_hz.toFixed(1)} Hz${a.vibrato_extent_cents != null ? ` · ±${(a.vibrato_extent_cents / 2).toFixed(0)}¢` : ""}`}
++            />
++          )}
++          {a && a.dynamic_range_db != null && (
++            <Metric label="Dynamics" value={`${a.dynamic_range_db.toFixed(0)} dB range`} />
++          )}
++          {a && <Metric label="Engine" value={a.detector_engine.toUpperCase()} />}
++        </div>
++
++        {a && a.recommendations.length > 0 && (
++          <>
++            <strong style={{ fontSize: "0.85rem" }}>What to practise</strong>
++            <ul className="recs">
++              {a.recommendations.map((r, i) => (
++                <li key={i}>{r}</li>
++              ))}
++            </ul>
++          </>
++        )}
++
++        {a && a.weakest_notes.length > 0 && (
++          <div className="weak-notes">
++            Weakest notes:{" "}
++            {a.weakest_notes
++              .map(
++                (w) =>
++                  `${w.pitch_name}${w.cents_off != null ? ` (${w.cents_off > 0 ? "+" : ""}${w.cents_off}¢)` : ""}`,
++              )
++              .join(", ")}
++          </div>
++        )}
++      </div>
++    </>
++  );
++}
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-11 14:19:43
++++ b/apps/app/src/styles.css	2026-06-11 14:19:43
+@@ -986,3 +986,103 @@
+   width: auto;
+   margin: 0;
+ }
++
++/* ---- Live play-along settings (accompaniment + latency) ---- */
++.live-settings {
++  margin-top: 12px;
++  padding: 10px 12px;
++  border-radius: var(--md-corner-medium, 12px);
++  background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
++}
++.check {
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++  font-size: 0.85rem;
++  white-space: nowrap;
++  cursor: pointer;
++}
++.check input {
++  width: auto;
++  margin: 0;
++  cursor: pointer;
++}
++.check input:disabled {
++  cursor: default;
++}
++
++/* ---- Performance analysis (richer report) ---- */
++.report-analysis {
++  margin: 14px 0;
++  padding: 14px 16px;
++  border-radius: var(--md-corner-medium, 12px);
++  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
++}
++.report-analysis h4 {
++  margin: 0 0 8px;
++  font-size: 0.95rem;
++}
++.report-analysis .metrics-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
++  gap: 8px 16px;
++  margin-bottom: 10px;
++}
++.report-analysis .metric .label {
++  display: block;
++  font-size: 0.72rem;
++  opacity: 0.7;
++  text-transform: uppercase;
++  letter-spacing: 0.03em;
++}
++.report-analysis .metric .value {
++  font-size: 1.05rem;
++  font-weight: 600;
++}
++.report-analysis ul.recs {
++  margin: 6px 0 0;
++  padding-left: 18px;
++}
++.report-analysis ul.recs li {
++  margin-bottom: 4px;
++  font-size: 0.875rem;
++}
++.report-analysis .weak-notes {
++  margin-top: 8px;
++  font-size: 0.82rem;
++  opacity: 0.85;
++}
++
++/* ---- Pro-comparison (Phase 5) ---- */
++.compare-segments {
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++  margin-top: 10px;
++}
++.compare-seg {
++  display: grid;
++  grid-template-columns: 90px 1fr 70px;
++  align-items: center;
++  gap: 10px;
++  font-size: 0.82rem;
++}
++.compare-seg .bar {
++  height: 12px;
++  border-radius: 6px;
++  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
++  overflow: hidden;
++}
++.compare-seg .bar > span {
++  display: block;
++  height: 100%;
++}
++.compare-seg .bar > span.green {
++  background: var(--grade-green, #2e9e5b);
++}
++.compare-seg .bar > span.yellow {
++  background: var(--grade-yellow, #d6a700);
++}
++.compare-seg .bar > span.red {
++  background: var(--grade-red, #d2402f);
++}
+diff -ruN a/apps/server/app/compare/__init__.py b/apps/server/app/compare/__init__.py
+--- a/apps/server/app/compare/__init__.py	2026-06-11 14:19:43
++++ b/apps/server/app/compare/__init__.py	2026-06-11 14:19:43
+@@ -1,9 +1,11 @@
+ """Audio-to-audio comparison (Phase 5) + OMR audio cross-check.
+ 
+-Planned: extract chroma (and/or f0 via pyin/CREPE) from the user take and a
+-reference recording, align with DTW (librosa), and score per-segment deviation
+-along the warp path. The same alignment is reused in Phase 1 as an independent
+-OMR validation channel (score vs recording mismatches => likely OMR errors).
+-
+-Currently a placeholder.
++Extract chroma (and/or f0 via pyin/CREPE) from the user take and a reference
++recording, align with DTW (librosa), and score per-segment deviation along the
++warp path. The same alignment is reused in Phase 1 as an independent OMR
++validation channel (score vs recording mismatches => likely OMR errors).
+ """
++
++from .dtw_compare import ComparisonReport, SegmentScore, compare_recordings
++
++__all__ = ["ComparisonReport", "SegmentScore", "compare_recordings"]
+diff -ruN a/apps/server/app/compare/dtw_compare.py b/apps/server/app/compare/dtw_compare.py
+--- a/apps/server/app/compare/dtw_compare.py	1970-01-01 09:00:00
++++ b/apps/server/app/compare/dtw_compare.py	2026-06-11 14:19:43
+@@ -0,0 +1,194 @@
++"""Audio-to-audio comparison (Phase 5): "play against a pro".
++
++Align a user's take to a reference recording with DTW over chroma features, then
++score how closely they match — overall and per segment — and where the user ran
++ahead of or behind the reference. No score / MusicXML needed: this works straight
++from two audio files, so it covers pieces that aren't transcribed.
++
++Pure librosa/numpy (chroma + ``librosa.sequence.dtw``); reuses the scoring audio
++pipeline's silence-trim so both takes share a zero point. The same alignment is
++the seed for the Phase-1 OMR audio cross-check (score-vs-recording mismatches =>
++likely OMR errors).
++
++Run standalone:  python -m app.compare.dtw_compare take.wav reference.wav
++"""
++
++from __future__ import annotations
++
++import json
++from dataclasses import asdict, dataclass, field
++
++import librosa
++import numpy as np
++
++from ..scoring.audio_pipeline import load_trimmed
++
++# Chroma frame hop. 23 ms at 22.05 kHz (hop 512) is librosa's default and a good
++# resolution/cost trade-off for DTW over a few minutes of audio.
++HOP_LENGTH = 512
++# How many segments to break the reference into for the per-section breakdown.
++DEFAULT_SEGMENTS = 12
++# Chroma cosine distance (0 identical .. 1 orthogonal) mapped to a 0..100 score:
++# distances at/above this read as "no resemblance".
++DISTANCE_ZERO_SCORE = 0.6
++
++
++@dataclass
++class SegmentScore:
++    """How one slice of the reference timeline matched the user's take."""
++
++    index: int
++    start_ref_s: float
++    end_ref_s: float
++    similarity: float            # 0 - 100, harmonic match along the warp path
++    timing_offset_s: float       # +ve => user lagged the reference here, -ve => rushed
++    grade: str                   # "green" | "yellow" | "red"
++
++
++@dataclass
++class ComparisonReport:
++    overall_score: float          # 0 - 100 overall harmonic similarity
++    duration_user_s: float
++    duration_ref_s: float
++    tempo_ratio: float            # user_duration / ref_duration (>1 => user slower overall)
++    mean_timing_offset_s: float   # average lead/lag across the piece
++    segments: list[SegmentScore] = field(default_factory=list)
++    recommendations: list[str] = field(default_factory=list)
++
++    def to_json(self) -> str:
++        return json.dumps(asdict(self), indent=2)
++
++
++def _chroma(y: np.ndarray, sr: int) -> tuple[np.ndarray, float]:
++    """L2-normalised CQT chroma (12 x frames) + seconds-per-frame."""
++    chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP_LENGTH)
++    # Normalise each frame so DTW's cosine distance ignores loudness.
++    norm = np.linalg.norm(chroma, axis=0, keepdims=True)
++    chroma = chroma / (norm + 1e-9)
++    sec_per_frame = HOP_LENGTH / sr
++    return chroma, sec_per_frame
++
++
++def _distance_to_score(dist: float) -> float:
++    """Cosine distance (0..~1) -> 0..100 similarity, clamped."""
++    return float(max(0.0, min(100.0, 100.0 * (1.0 - dist / DISTANCE_ZERO_SCORE))))
++
++
++def _grade(score: float) -> str:
++    if score >= 80.0:
++        return "green"
++    if score >= 55.0:
++        return "yellow"
++    return "red"
++
++
++def compare_recordings(
++    user_wav: str,
++    reference_wav: str,
++    segments: int = DEFAULT_SEGMENTS,
++) -> ComparisonReport:
++    """Align take to reference (DTW over chroma) and score the match per segment."""
++    yu, sru = load_trimmed(user_wav)
++    yr, srr = load_trimmed(reference_wav)
++
++    cu, spf_u = _chroma(yu, sru)
++    cr, spf_r = _chroma(yr, srr)
++    dur_user = cu.shape[1] * spf_u
++    dur_ref = cr.shape[1] * spf_r
++
++    # DTW: cosine cost matrix between reference (X) and user (Y) chroma frames.
++    # wp is the warp path, reference-frame -> user-frame, returned end -> start.
++    cost, wp = librosa.sequence.dtw(X=cr, Y=cu, metric="cosine")
++    wp = wp[::-1]  # chronological order
++
++    ref_frames = wp[:, 0]
++    user_frames = wp[:, 1]
++    # Per-aligned-pair harmonic distance + the lead/lag in seconds at that point.
++    dists = np.array([float(librosa_cosine(cr[:, rf], cu[:, uf])) for rf, uf in wp])
++    timing = user_frames * spf_u - ref_frames * spf_r
++
++    overall = round(_distance_to_score(float(np.mean(dists))), 1)
++    mean_off = round(float(np.mean(timing)), 3)
++    tempo_ratio = round(dur_user / dur_ref, 3) if dur_ref > 0 else 1.0
++
++    seg_scores: list[SegmentScore] = []
++    n_seg = max(1, segments)
++    ref_total = cr.shape[1]
++    bounds = np.linspace(0, ref_total, n_seg + 1).astype(int)
++    for i in range(n_seg):
++        lo, hi = bounds[i], bounds[i + 1]
++        if hi <= lo:
++            continue
++        mask = (ref_frames >= lo) & (ref_frames < hi)
++        if not np.any(mask):
++            continue
++        seg_score = round(_distance_to_score(float(np.mean(dists[mask]))), 1)
++        seg_off = round(float(np.mean(timing[mask])), 3)
++        seg_scores.append(
++            SegmentScore(
++                index=i,
++                start_ref_s=round(lo * spf_r, 2),
++                end_ref_s=round(hi * spf_r, 2),
++                similarity=seg_score,
++                timing_offset_s=seg_off,
++                grade=_grade(seg_score),
++            )
++        )
++
++    return ComparisonReport(
++        overall_score=overall,
++        duration_user_s=round(dur_user, 2),
++        duration_ref_s=round(dur_ref, 2),
++        tempo_ratio=tempo_ratio,
++        mean_timing_offset_s=mean_off,
++        segments=seg_scores,
++        recommendations=_recommendations(overall, tempo_ratio, seg_scores),
++    )
++
++
++def librosa_cosine(a: np.ndarray, b: np.ndarray) -> float:
++    """Cosine DISTANCE between two chroma vectors (0 identical .. 1 orthogonal)."""
++    na = float(np.linalg.norm(a))
++    nb = float(np.linalg.norm(b))
++    if na == 0.0 or nb == 0.0:
++        return 1.0
++    return 1.0 - float(np.dot(a, b)) / (na * nb)
++
++
++def _recommendations(overall: float, tempo_ratio: float, segs: list[SegmentScore]) -> list[str]:
++    recs: list[str] = []
++    if tempo_ratio > 1.08:
++        recs.append(
++            f"Your take ran ~{(tempo_ratio - 1) * 100:.0f}% slower than the reference overall — "
++            f"try matching the pro's pace."
++        )
++    elif tempo_ratio < 0.92:
++        recs.append(
++            f"Your take ran ~{(1 - tempo_ratio) * 100:.0f}% faster than the reference overall — "
++            f"ease back toward the pro's pace."
++        )
++
++    weak = [s for s in segs if s.grade == "red"]
++    if weak:
++        spans = ", ".join(f"{s.start_ref_s:.0f}–{s.end_ref_s:.0f}s" for s in weak[:3])
++        recs.append(f"Weakest match around {spans} — focus practice on those sections.")
++
++    drifters = [s for s in segs if abs(s.timing_offset_s) > 0.25]
++    if len(drifters) >= 2:
++        recs.append("Your timing drifts against the reference — play along with it to lock in.")
++
++    if overall >= 85 and not recs:
++        recs.append("Excellent match to the reference — phrasing and timing both close. Great work.")
++    elif not recs:
++        recs.append("Solid overall match. Tighten the yellow sections to close the gap.")
++    return recs
++
++
++if __name__ == "__main__":
++    import sys
++
++    if len(sys.argv) < 3:
++        print("usage: python -m app.compare.dtw_compare take.wav reference.wav")
++        raise SystemExit(2)
++    rep = compare_recordings(sys.argv[1], sys.argv[2])
++    print(rep.to_json())
+diff -ruN a/apps/server/app/main.py b/apps/server/app/main.py
+--- a/apps/server/app/main.py	2026-06-11 14:19:43
++++ b/apps/server/app/main.py	2026-06-11 14:19:43
+@@ -29,6 +29,7 @@
+ from pydantic import BaseModel
+ 
+ from . import __version__
++from .compare import compare_recordings
+ from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
+ from .library.api import router as library_router
+ from .library.providers import get_provider
+@@ -36,6 +37,8 @@
+ from .scoring import (
+     ChordAnalyzer,
+     analyze_audio,
++    attach_note_metrics,
++    build_analysis,
+     build_report,
+     detect_onsets,
+     get_meter,
+@@ -216,6 +219,73 @@
+     }
+ 
+ 
++@app.post("/score/notes")
++def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
++    """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
++
++    Same shape as ``/scores/{id}/notes`` but parses a MusicXML the user uploaded
++    instead of a built-in file, so live play-along + Listen work on any score the
++    user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
++    upload) for the recorded-take path.
++    """
++    suffix = Path(score.filename or "").suffix or ".musicxml"
++    fd, tmp = tempfile.mkstemp(suffix=suffix)
++    with os.fdopen(fd, "wb") as f:
++        f.write(score.file.read())
++    try:
++        beats_per_measure, pickup_beats = get_meter(tmp)
++        notes = parse_score(tmp)
++        if not any(not n.is_rest for n in notes):
++            raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
++        return {
++            "tempo_bpm": get_tempo_bpm(tmp),
++            "beats_per_measure": beats_per_measure,
++            "pickup_beats": pickup_beats,
++            "title": get_title(tmp),
++            "notes": [asdict(n) for n in notes],
++        }
++    except HTTPException:
++        raise
++    except Exception as e:  # noqa: BLE001 - surface parse failures to the client
++        raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
++    finally:
++        if os.path.exists(tmp):
++            os.remove(tmp)
++
++
++@app.post("/compare")
++def compare(
++    audio: UploadFile = File(...),
++    reference: UploadFile = File(...),
++    segments: int = Form(12),
++) -> dict:
++    """Audio-to-audio "play against a pro" (Phase 5).
++
++    Upload your take (``audio``) and a reference/professional recording
++    (``reference``); returns an overall harmonic-similarity score, a per-segment
++    breakdown along the DTW warp path, and where you ran ahead of / behind the
++    reference. No MusicXML needed — works straight from the two recordings.
++
++    Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
++    """
++    paths: list[str] = []
++    try:
++        for up in (audio, reference):
++            suffix = Path(up.filename or "").suffix or ".wav"
++            fd, p = tempfile.mkstemp(suffix=suffix)
++            with os.fdopen(fd, "wb") as f:
++                f.write(up.file.read())
++            paths.append(p)
++        report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
++        return asdict(report)
++    except Exception as e:  # noqa: BLE001 - surface comparison failures to the client
++        raise HTTPException(status_code=500, detail=f"comparison failed: {e}")
++    finally:
++        for p in paths:
++            if p and os.path.exists(p):
++                os.remove(p)
++
++
+ @app.post("/analyze")
+ def analyze(
+     audio: UploadFile = File(...),
+@@ -276,6 +346,13 @@
+         report = build_report(
+             expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
+         )
++        # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
++        # a failure here must not lose the user their grade, so we keep the report.
++        try:
++            attach_note_metrics(report, expected, bpm, points, onsets, audio_path)
++            report.analysis = build_analysis(report)
++        except Exception as e:  # noqa: BLE001
++            logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
+         return asdict(report)
+     except Exception as e:  # noqa: BLE001 - surface analysis failures to the client
+         raise HTTPException(status_code=500, detail=f"analysis failed: {e}")
+diff -ruN a/apps/server/app/scoring/__init__.py b/apps/server/app/scoring/__init__.py
+--- a/apps/server/app/scoring/__init__.py	2026-06-11 14:19:43
++++ b/apps/server/app/scoring/__init__.py	2026-06-11 14:19:43
+@@ -9,8 +9,18 @@
+   scoring         -> PerformanceReport (onset-anchored alignment + cents grading)
+ """
+ 
++from .analysis import attach_note_metrics, build_analysis
+ from .audio_pipeline import ChordAnalyzer, analyze_audio, detect_onsets
+-from .contract import ExpectedNote, NoteResult, PerformanceReport, PitchPoint, PitchResult
++from .contract import (
++    ExpectedNote,
++    NoteMetrics,
++    NoteResult,
++    PerformanceReport,
++    PitchPoint,
++    PitchResult,
++    ReportAnalysis,
++)
++from .pitch_detectors import active_engine, selected_engine
+ from .score_pipeline import get_meter, get_tempo_bpm, get_title, parse_score
+ from .scoring import build_report, cents_between, effective_abs_cents
+ 
+@@ -19,15 +29,21 @@
+     "ChordAnalyzer",
+     "detect_onsets",
+     "ExpectedNote",
++    "NoteMetrics",
+     "NoteResult",
+     "PerformanceReport",
+     "PitchPoint",
+     "PitchResult",
++    "ReportAnalysis",
+     "get_meter",
+     "get_tempo_bpm",
+     "get_title",
+     "parse_score",
+     "build_report",
++    "build_analysis",
++    "attach_note_metrics",
++    "active_engine",
++    "selected_engine",
+     "cents_between",
+     "effective_abs_cents",
+ ]
+diff -ruN a/apps/server/app/scoring/analysis.py b/apps/server/app/scoring/analysis.py
+--- a/apps/server/app/scoring/analysis.py	1970-01-01 09:00:00
++++ b/apps/server/app/scoring/analysis.py	2026-06-11 14:19:43
+@@ -0,0 +1,293 @@
++"""Richer post-performance analysis (Phase 4+).
++
++The numeric scores in ``scoring.build_report`` answer "how in-tune / in-time was
++each note". This module answers the *coaching* questions on top of them, without
++touching the grade math:
++
++  * vibrato — rate (Hz) and extent (cents) on sustained notes
++  * steadiness — how much the pitch centre wavers within a note
++  * intonation tendency — do you systematically play sharp or flat?
++  * dynamics — loudness spread across the take
++  * a short, ordered list of plain-language things to practise next
++
++It re-derives the same per-note time windows that ``build_report`` used (via
++``scoring.align_notes``) and reads the pitch contour + a loudness envelope, then
++attaches a ``NoteMetrics`` to each note and a take-level ``ReportAnalysis`` to the
++report. ``build_report`` itself is deliberately untouched.
++"""
++
++from __future__ import annotations
++
++import math
++
++import numpy as np
++
++from .audio_pipeline import load_trimmed
++from .contract import (
++    ExpectedNote,
++    NoteMetrics,
++    NoteResult,
++    PerformanceReport,
++    PitchPoint,
++    ReportAnalysis,
++)
++from .pitch_detectors import active_engine
++from .scoring import EDGE_TRIM, align_notes, cents_between
++
++# A note must last at least this long for vibrato to be meaningful (shorter notes
++# don't give the oscillation room to develop).
++VIBRATO_MIN_MS = 350.0
++# A believable violin vibrato sits roughly in this band; outside it we treat the
++# wobble as bow noise / pitch instability rather than intentional vibrato.
++VIBRATO_MIN_RATE_HZ = 3.5
++VIBRATO_MAX_RATE_HZ = 9.0
++# Below this peak-to-peak swing there's no real vibrato to report.
++VIBRATO_MIN_EXTENT_CENTS = 8.0
++# Notes at least this long count as "sustained" for the vibrato-coverage stat.
++SUSTAINED_MS = 500.0
++# How far the take's average pitch must lean before we call it a sharp/flat habit.
++TENDENCY_FLAG_CENTS = 7.0
++# Within-note wobble above this reads as an unsteady pitch centre.
++STEADY_FLAG_CENTS = 20.0
++
++
++def _cents_series(points: list[PitchPoint], target_hz: float) -> tuple[np.ndarray, np.ndarray]:
++    """(times_s, cents_off) for one note's matched pitch points, octave-folded."""
++    if not points or target_hz <= 0:
++        return np.array([]), np.array([])
++    t = np.array([p.timestamp_ms / 1000.0 for p in points], dtype=float)
++    c = np.array([cents_between(p.detected_hz, target_hz) for p in points], dtype=float)
++    return t, c
++
++
++def _vibrato(times_s: np.ndarray, cents: np.ndarray) -> tuple[float | None, float | None]:
++    """Estimate (rate_hz, extent_cents) from a note's detrended pitch contour.
++
++    Rate comes from mean-crossing spacing of the detrended signal; extent is a
++    robust peak-to-peak (5th..95th percentile) of the oscillation. Returns
++    (None, None) when there's no believable vibrato.
++    """
++    n = len(cents)
++    if n < 6 or times_s[-1] <= times_s[0]:
++        return None, None
++    # Remove the slow pitch drift so we measure the oscillation, not the slide.
++    coeffs = np.polyfit(times_s, cents, 1)
++    osc = cents - np.polyval(coeffs, times_s)
++
++    extent = float(np.percentile(osc, 95) - np.percentile(osc, 5))
++    if extent < VIBRATO_MIN_EXTENT_CENTS:
++        return None, None
++
++    # Mean crossings (signal already ~zero-mean after detrend).
++    signs = np.sign(osc)
++    signs[signs == 0] = 1
++    crossings = np.where(np.diff(signs) != 0)[0]
++    if len(crossings) < 2:
++        return None, None
++    duration = float(times_s[-1] - times_s[0])
++    # Each full cycle has two mean-crossings.
++    rate = (len(crossings) / 2.0) / duration if duration > 0 else 0.0
++    if not (VIBRATO_MIN_RATE_HZ <= rate <= VIBRATO_MAX_RATE_HZ):
++        return None, None
++    return round(rate, 2), round(extent, 1)
++
++
++def _loudness_envelope(y: np.ndarray, sr: int, hop_ms: float = 10.0):
++    """Per-frame RMS (dBFS) and the hop in seconds, for windowed loudness reads."""
++    hop = max(1, int(sr * hop_ms / 1000.0))
++    frame = hop * 2
++    rms = np.array(
++        [
++            math.sqrt(float(np.mean(np.square(y[i : i + frame]))) + 1e-12)
++            for i in range(0, max(1, len(y) - frame), hop)
++        ]
++    )
++    db = 20.0 * np.log10(rms + 1e-9)
++    return db, hop / sr
++
++
++def _window_loudness_db(db: np.ndarray, hop_s: float, start_ms: float, end_ms: float) -> float | None:
++    """Median dBFS over a note's central window (edges trimmed like the grader)."""
++    if len(db) == 0 or end_ms <= start_ms:
++        return None
++    pad = (end_ms - start_ms) * EDGE_TRIM
++    a = int((start_ms + pad) / 1000.0 / hop_s)
++    b = int((end_ms - pad) / 1000.0 / hop_s)
++    a = max(0, min(a, len(db) - 1))
++    b = max(a + 1, min(b, len(db)))
++    seg = db[a:b]
++    return float(np.median(seg)) if len(seg) else None
++
++
++def _note_metrics(
++    points: list[PitchPoint],
++    target_hz: float,
++    db: np.ndarray,
++    hop_s: float,
++    start_ms: float,
++    end_ms: float,
++) -> NoteMetrics:
++    times_s, cents = _cents_series(points, target_hz)
++    m = NoteMetrics()
++    m.loudness_db = _window_loudness_db(db, hop_s, start_ms, end_ms)
++    if len(cents) >= 3:
++        # Steadiness: spread of the contour after removing slow drift.
++        if len(cents) >= 4 and times_s[-1] > times_s[0]:
++            coeffs = np.polyfit(times_s, cents, 1)
++            resid = cents - np.polyval(coeffs, times_s)
++            m.steadiness_cents = round(float(np.std(resid)), 1)
++            m.drift_cents = round(float(np.polyval(coeffs, times_s[-1]) - np.polyval(coeffs, times_s[0])), 1)
++        else:
++            m.steadiness_cents = round(float(np.std(cents)), 1)
++        if (end_ms - start_ms) >= VIBRATO_MIN_MS:
++            rate, extent = _vibrato(times_s, cents)
++            m.vibrato_rate_hz = rate
++            m.vibrato_extent_cents = extent
++    return m
++
++
++def _points_in_window(points: list[PitchPoint], start_ms: float, end_ms: float) -> list[PitchPoint]:
++    pad = (end_ms - start_ms) * EDGE_TRIM
++    return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
++
++
++def attach_note_metrics(
++    report: PerformanceReport,
++    expected: list[ExpectedNote],
++    bpm: float,
++    points: list[PitchPoint],
++    onsets: list[float] | None,
++    audio_path: str,
++) -> None:
++    """Compute + attach a ``NoteMetrics`` to every non-rest, detected note (in place)."""
++    windows = align_notes(expected, bpm, onsets or [])
++    try:
++        y, sr = load_trimmed(audio_path)
++        db, hop_s = _loudness_envelope(y, sr)
++    except Exception:
++        db, hop_s = np.array([]), 0.01
++
++    by_index = {n.index: n for n in expected}
++    for res, (start_ms, end_ms, _timing) in zip(report.notes, windows):
++        note = by_index.get(res.index)
++        if note is None or note.is_rest or res.detected_hz is None:
++            continue
++        win_points = _points_in_window(points, start_ms, end_ms)
++        target = res.target_hz or note.target_hz
++        res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms)
++
++
++def build_analysis(report: PerformanceReport) -> ReportAnalysis:
++    """Roll per-note results + metrics into take-level tendencies + advice."""
++    analysis = ReportAnalysis(detector_engine=active_engine())
++
++    # --- Intonation tendency (single notes + chord components) -------------
++    cents_vals: list[float] = []
++    for r in report.notes:
++        if r.chord_notes:
++            cents_vals += [p.cents_off for p in r.chord_notes if p.cents_off is not None]
++        elif r.cents_off is not None and r.pitch_name != "rest":
++            cents_vals.append(r.cents_off)
++    if cents_vals:
++        analysis.pitch_tendency_cents = round(float(np.mean(cents_vals)), 1)
++    analysis.sharp_note_count = sum(1 for c in cents_vals if c > 15)
++    analysis.flat_note_count = sum(1 for c in cents_vals if c < -15)
++
++    # --- Steadiness + vibrato + dynamics (from attached metrics) -----------
++    steadiness = [r.metrics.steadiness_cents for r in report.notes if r.metrics and r.metrics.steadiness_cents is not None]
++    if steadiness:
++        analysis.steadiness_cents = round(float(np.median(steadiness)), 1)
++
++    sustained = [r for r in report.notes if r.metrics and r.metrics.loudness_db is not None
++                 and _is_sustained(r)]
++    vib_rates = [r.metrics.vibrato_rate_hz for r in report.notes if r.metrics and r.metrics.vibrato_rate_hz is not None]
++    vib_ext = [r.metrics.vibrato_extent_cents for r in report.notes if r.metrics and r.metrics.vibrato_extent_cents is not None]
++    if vib_rates:
++        analysis.vibrato_rate_hz = round(float(np.median(vib_rates)), 2)
++    if vib_ext:
++        analysis.vibrato_extent_cents = round(float(np.median(vib_ext)), 1)
++    if sustained:
++        with_vib = sum(1 for r in sustained if r.metrics.vibrato_rate_hz is not None)
++        analysis.vibrato_coverage = round(with_vib / len(sustained), 2)
++
++    louds = [r.metrics.loudness_db for r in report.notes if r.metrics and r.metrics.loudness_db is not None]
++    if len(louds) >= 2:
++        analysis.dynamic_range_db = round(float(max(louds) - min(louds)), 1)
++
++    # --- Weakest notes (worst graded, then largest |cents|) ----------------
++    rank = {"red": 0, "missing": 1, "yellow": 2, "green": 3}
++    scored = [r for r in report.notes if r.pitch_name != "rest"]
++    worst = sorted(
++        scored,
++        key=lambda r: (rank.get(r.grade, 4), -(abs(r.cents_off) if r.cents_off is not None else 0)),
++    )
++    analysis.weakest_notes = [
++        {
++            "index": r.index,
++            "pitch_name": r.pitch_name,
++            "grade": r.grade,
++            "cents_off": r.cents_off,
++        }
++        for r in worst
++        if r.grade in {"red", "yellow", "missing"}
++    ][:5]
++
++    analysis.recommendations = _recommendations(report, analysis)
++    return analysis
++
++
++def _is_sustained(r: NoteResult) -> bool:
++    """Heuristic: a note carrying vibrato-eligible metrics is treated as sustained."""
++    return r.metrics is not None and (
++        r.metrics.vibrato_rate_hz is not None or r.metrics.steadiness_cents is not None
++    )
++
++
++def _recommendations(report: PerformanceReport, a: ReportAnalysis) -> list[str]:
++    recs: list[str] = []
++
++    if a.pitch_tendency_cents is not None and a.pitch_tendency_cents >= TENDENCY_FLAG_CENTS:
++        recs.append(
++            f"You tend to play sharp (~{a.pitch_tendency_cents:+.0f}¢ on average). "
++            f"Practise against a drone and aim a touch lower, especially on rising lines."
++        )
++    elif a.pitch_tendency_cents is not None and a.pitch_tendency_cents <= -TENDENCY_FLAG_CENTS:
++        recs.append(
++            f"You tend to play flat (~{a.pitch_tendency_cents:+.0f}¢ on average). "
++            f"Check your hand frame and lift each finger's pitch slightly."
++        )
++
++    if a.steadiness_cents is not None and a.steadiness_cents >= STEADY_FLAG_CENTS:
++        recs.append(
++            f"Your pitch centre wavers within notes (~{a.steadiness_cents:.0f}¢). "
++            f"Long-tone drills holding a steady centre will tighten this up."
++        )
++
++    if a.vibrato_coverage is not None and a.vibrato_coverage < 0.34:
++        recs.append(
++            "Most sustained notes had little or no vibrato — add a gentle, even "
++            "vibrato on held notes for a warmer tone."
++        )
++    elif a.vibrato_extent_cents is not None and a.vibrato_extent_cents > 60.0:
++        recs.append(
++            f"Your vibrato is quite wide (~{a.vibrato_extent_cents:.0f}¢ swing). "
++            f"Narrowing it will keep the pitch centre clearer."
++        )
++
++    if report.rhythm_score is not None and report.rhythm_score < 75.0:
++        recs.append(
++            f"Rhythm came in at {report.rhythm_score:.0f}/100 — practise with the "
++            f"metronome and lock each note's start to the click."
++        )
++
++    missing = sum(1 for r in report.notes if r.grade == "missing" and r.pitch_name != "rest")
++    real = max(1, sum(1 for r in report.notes if r.pitch_name != "rest"))
++    if missing / real > 0.15:
++        recs.append(
++            f"{missing} notes weren't detected — play a bit louder into the mic, or "
++            f"check the take didn't drop notes."
++        )
++
++    if not recs:
++        recs.append("Clean, even take — nicely in tune and steady. Try a faster tempo or a harder piece next.")
++    return recs
+diff -ruN a/apps/server/app/scoring/audio_pipeline.py b/apps/server/app/scoring/audio_pipeline.py
+--- a/apps/server/app/scoring/audio_pipeline.py	2026-06-11 14:19:43
++++ b/apps/server/app/scoring/audio_pipeline.py	2026-06-11 14:19:43
+@@ -18,6 +18,7 @@
+ import numpy as np
+ 
+ from .contract import PitchPoint
++from .pitch_detectors import detect_f0
+ 
+ # How often we measure pitch. 10 ms steps = 100 measurements per second.
+ HOP_MS = 10
+@@ -62,20 +63,14 @@
+ def detect_pitch(y: np.ndarray, sr: int):
+     """Return (frequencies_hz, confidences, hop_seconds).
+ 
+-    THIS is the only function to change when upgrading to CREPE. Currently pYIN.
++    Delegates the actual f0 estimation to ``pitch_detectors`` so the engine is
++    swappable (pYIN by default; CREPE when configured + installed). Everything
++    downstream — vibrato smoothing, octave fixing, alignment, chord analysis —
++    consumes this same shape unchanged.
+     """
+     hop_length = int(sr * HOP_MS / 1000)
+-    f0, _voiced_flag, voiced_prob = librosa.pyin(
+-        y,
+-        sr=sr,
+-        fmin=float(librosa.note_to_hz("C2")),
+-        fmax=float(librosa.note_to_hz("C7")),
+-        hop_length=hop_length,
+-        resolution=0.05,  # ~5-cent pitch resolution
+-    )
++    freqs, confs = detect_f0(y, sr, hop_length)
+     hop_seconds = hop_length / sr
+-    freqs = np.nan_to_num(f0, nan=0.0)        # pYIN returns NaN where unvoiced
+-    confs = np.nan_to_num(voiced_prob, nan=0.0)
+     return freqs, confs, hop_seconds
+ 
+ 
+diff -ruN a/apps/server/app/scoring/contract.py b/apps/server/app/scoring/contract.py
+--- a/apps/server/app/scoring/contract.py	2026-06-11 14:19:43
++++ b/apps/server/app/scoring/contract.py	2026-06-11 14:19:43
+@@ -64,6 +64,22 @@
+ 
+ 
+ @dataclass
++class NoteMetrics:
++    """Expressive/tone metrics for one played note, beyond pure right/wrong pitch.
++
++    All optional (None when unmeasurable, e.g. a too-short or undetected note).
++    Computed in ``analysis.py`` from the note's pitch contour + loudness envelope;
++    purely additive to ``NoteResult`` so the core grade is unaffected.
++    """
++
++    vibrato_rate_hz: float | None = None      # oscillations per second (~5-7 is typical)
++    vibrato_extent_cents: float | None = None # peak-to-peak pitch swing of the vibrato
++    steadiness_cents: float | None = None     # how much the pitch centre wavers (std, detrended)
++    drift_cents: float | None = None          # net pitch drift across the note (+sharp / -flat)
++    loudness_db: float | None = None          # loudness relative to the take's loudest note (<= 0)
++
++
++@dataclass
+ class NoteResult:
+     """The graded outcome for a single expected note."""
+ 
+@@ -78,14 +94,45 @@
+     # parent fields above summarise it: grade = weakest pitch, detected/cents = the
+     # lowest sounding pitch.
+     chord_notes: list[PitchResult] = field(default_factory=list)
++    # Richer expressive metrics (vibrato/steadiness/dynamics). None until enriched.
++    metrics: NoteMetrics | None = None
+ 
+ 
+ @dataclass
++class ReportAnalysis:
++    """Take-level qualitative analysis: tendencies, tone, and what to practise.
++
++    Additive on top of the numeric scores. Generated by ``analysis.build_analysis``
++    from the per-note results + metrics; surfaced as plain-language feedback.
++    """
++
++    detector_engine: str = "pyin"          # which f0 engine produced the grades
++    # Intonation tendency: signed mean cents bias (+ you play sharp, - you play flat).
++    pitch_tendency_cents: float | None = None
++    sharp_note_count: int = 0
++    flat_note_count: int = 0
++    # Tone / steadiness: median within-note wobble across the take.
++    steadiness_cents: float | None = None
++    # Vibrato across sustained notes.
++    vibrato_rate_hz: float | None = None
++    vibrato_extent_cents: float | None = None
++    vibrato_coverage: float | None = None  # fraction of sustained notes that had vibrato
++    # Dynamics: spread between loudest and softest note (dB).
++    dynamic_range_db: float | None = None
++    # The indices of the notes most worth re-practising (worst first), with labels.
++    weakest_notes: list[dict] = field(default_factory=list)
++    # Plain-language, actionable practice suggestions (ordered, most useful first).
++    recommendations: list[str] = field(default_factory=list)
++
++
++@dataclass
+ class PerformanceReport:
+     overall_score: float         # 0 - 100
+     pitch_score: float           # 0 - 100, intonation only
+     rhythm_score: float | None = None   # 0 - 100, timing (None if not measured)
+     notes: list[NoteResult] = field(default_factory=list)
++    # Qualitative analysis (tendencies, tone, recommendations). None if not enriched.
++    analysis: ReportAnalysis | None = None
+ 
+     def to_json(self) -> str:
+         return json.dumps(asdict(self), indent=2)
+diff -ruN a/apps/server/app/scoring/pitch_detectors.py b/apps/server/app/scoring/pitch_detectors.py
+--- a/apps/server/app/scoring/pitch_detectors.py	1970-01-01 09:00:00
++++ b/apps/server/app/scoring/pitch_detectors.py	2026-06-11 14:19:43
+@@ -0,0 +1,132 @@
++"""Swappable pitch detectors for the audio pipeline (Phase 4/5).
++
++``audio_pipeline.detect_pitch`` delegates here so the underlying f0 estimator can
++be swapped without touching anything downstream (vibrato smoothing, octave fixing,
++alignment, chord analysis all consume the same ``(freqs, confs, hop_seconds)``
++shape).
++
++Two engines:
++
++* **pYIN** (librosa) — the default. Installs everywhere, runs on CPU, no model
++  download. Primary engine per ROADMAP.
++* **CREPE** — a neural (deep-learning) f0 estimator that is markedly more accurate
++  on noisy / breathy / vibrato-heavy violin tone. It is **optional and
++  self-disabling**: it needs the ``crepe`` package (which pulls in TensorFlow), so
++  if it is not installed it silently degrades to pYIN. Matches the OMR optional-
++  engine pattern (``app/omr/vision.py`` etc.): availability is probed with
++  ``importlib.util.find_spec`` and a missing engine never raises at import time.
++
++Selection:
++    TENTACLE_PITCH_ENGINE = "pyin" (default) | "crepe" | "auto"
++      - "pyin"  : always pYIN.
++      - "crepe" : CREPE if available, else pYIN (with a warning).
++      - "auto"  : CREPE if available, else pYIN (no warning — best-effort upgrade).
++"""
++
++from __future__ import annotations
++
++import importlib.util
++import logging
++import os
++
++import numpy as np
++
++log = logging.getLogger("tentacle.scoring")
++
++# Pitch search range — a violin's open G3 (196 Hz) up to high positions; shared by
++# both engines so their outputs are directly comparable. C2..C7 mirrors pYIN's
++# historical bounds and comfortably brackets the instrument.
++FMIN_HZ = 65.41   # C2
++FMAX_HZ = 2093.0  # C7
++
++
++def _crepe_available() -> bool:
++    """Whether CREPE can run here (package present). Cheap, import-free probe."""
++    return importlib.util.find_spec("crepe") is not None
++
++
++def selected_engine() -> str:
++    """The configured engine name, normalised. Unknown values fall back to pyin."""
++    name = (os.environ.get("TENTACLE_PITCH_ENGINE") or "pyin").strip().lower()
++    return name if name in {"pyin", "crepe", "auto"} else "pyin"
++
++
++def active_engine() -> str:
++    """The engine that will actually run, after availability resolution.
++
++    Useful for reporting which detector produced a result (surfaced in the report
++    so a user knows whether the high-accuracy path was used).
++    """
++    choice = selected_engine()
++    if choice in {"crepe", "auto"} and _crepe_available():
++        return "crepe"
++    return "pyin"
++
++
++def _detect_pyin(y: np.ndarray, sr: int, hop_length: int):
++    import librosa
++
++    f0, _voiced_flag, voiced_prob = librosa.pyin(
++        y,
++        sr=sr,
++        fmin=FMIN_HZ,
++        fmax=FMAX_HZ,
++        hop_length=hop_length,
++        resolution=0.05,  # ~5-cent pitch resolution
++    )
++    freqs = np.nan_to_num(f0, nan=0.0)            # pYIN returns NaN where unvoiced
++    confs = np.nan_to_num(voiced_prob, nan=0.0)
++    return freqs, confs
++
++
++def _detect_crepe(y: np.ndarray, sr: int, hop_length: int):
++    """Neural f0 via CREPE. Returns the same shape as pYIN.
++
++    CREPE works at a fixed 10 ms step internally; we resample its output onto the
++    pipeline's hop grid so the timestamps line up with everything else. Raises if
++    CREPE cannot run, so the caller can fall back.
++    """
++    import crepe  # type: ignore  # optional dependency
++
++    step_ms = max(1, int(round(1000.0 * hop_length / sr)))
++    # model_capacity="full" is the most accurate; "tiny"/"small" trade accuracy for
++    # speed and let constrained boxes still use the neural path.
++    capacity = os.environ.get("TENTACLE_CREPE_CAPACITY", "full").strip() or "full"
++    time, frequency, confidence, _activation = crepe.predict(
++        y,
++        sr,
++        model_capacity=capacity,
++        step_size=step_ms,
++        viterbi=True,            # smooth f0 path; reduces octave hops
++        center=True,
++        verbose=0,
++    )
++    freqs = np.asarray(frequency, dtype=float)
++    confs = np.asarray(confidence, dtype=float)
++    # CREPE has no notion of our fmin/fmax — zero out anything out of range so the
++    # downstream confidence/Hz gates behave identically to pYIN.
++    out_of_range = (freqs < FMIN_HZ) | (freqs > FMAX_HZ)
++    freqs = np.where(out_of_range, 0.0, freqs)
++    confs = np.where(out_of_range, 0.0, confs)
++    return freqs, confs
++
++
++def detect_f0(y: np.ndarray, sr: int, hop_length: int):
++    """Return ``(frequencies_hz, confidences)`` for the chosen engine.
++
++    Never raises for a missing optional engine: an unavailable or failing CREPE
++    degrades to pYIN so scoring always produces a result.
++    """
++    choice = selected_engine()
++    want_crepe = choice in {"crepe", "auto"}
++    if want_crepe and _crepe_available():
++        try:
++            return _detect_crepe(y, sr, hop_length)
++        except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
++            log.warning("CREPE pitch detection failed (%s); falling back to pYIN", e)
++    elif choice == "crepe" and not _crepe_available():
++        log.warning(
++            "TENTACLE_PITCH_ENGINE=crepe but the 'crepe' package is not installed; "
++            "falling back to pYIN. Install with: pip install crepe"
++        )
++    return _detect_pyin(y, sr, hop_length)
+diff -ruN a/apps/server/requirements.txt b/apps/server/requirements.txt
+--- a/apps/server/requirements.txt	2026-06-11 14:19:43
++++ b/apps/server/requirements.txt	2026-06-11 14:19:43
+@@ -20,8 +20,13 @@
+ #       Ship only after legal review (see ROADMAP.md → Licensing).
+ 
+ # --- Phase 4: score-based intonation scoring (adapted from 29ken/main-tentacles) ---
+-librosa>=0.10                # pYIN pitch detection + onset detection
++librosa>=0.10                # pYIN pitch detection + onset detection; chroma + DTW (Phase 5)
+ soundfile>=0.12              # WAV/AIFF I/O for librosa + sample generation
++# Optional, self-disabling: neural (deep-learning) pitch detection. More accurate on
++# noisy/vibrato-heavy violin tone, but pulls in TensorFlow, so NOT installed by default.
++# Enable with TENTACLE_PITCH_ENGINE=crepe once installed; falls back to pYIN when the
++# package is absent (see app/scoring/pitch_detectors.py).
++# crepe>=0.0.15              # + tensorflow
+ 
+ # Dev/test
+ pytest>=8
+@@ -29,7 +34,7 @@
+ verovio>=4                # render MusicXML -> image to generate OMR test fixtures
+ 
+ # Added in later phases (kept here as a roadmap, commented out until needed):
+-# --- Phase 5: audio-to-audio comparison (DTW vs a reference recording) ---
+-#   reuses librosa above (chroma + DTW); audio_pipeline alignment is the seed.
++# --- Phase 5: audio-to-audio comparison (DTW vs a reference recording) — IMPLEMENTED ---
++#   app/compare/dtw_compare.py; reuses librosa above (chroma + librosa.sequence.dtw).
+ # --- LLM repair pass ---
+ # anthropic        # Claude, used as targeted repair/validator on flagged spots only
+diff -ruN a/apps/server/tests/test_analysis_compare.py b/apps/server/tests/test_analysis_compare.py
+--- a/apps/server/tests/test_analysis_compare.py	1970-01-01 09:00:00
++++ b/apps/server/tests/test_analysis_compare.py	2026-06-11 14:19:43
+@@ -0,0 +1,283 @@
++"""Tests for the richer analysis, swappable pitch engine, and DTW comparison.
++
++Covers the additive Phase-4 report enrichment (vibrato / steadiness / tendency /
++recommendations), the optional CREPE engine selection (self-disabling), and the
++Phase-5 audio-to-audio comparison (chroma + DTW).
++"""
++
++import os
++from pathlib import Path
++
++import numpy as np
++import pytest
++import soundfile as sf
++
++from app.compare import compare_recordings
++from app.scoring import (
++    ChordAnalyzer,
++    NoteMetrics,
++    active_engine,
++    analyze_audio,
++    attach_note_metrics,
++    build_analysis,
++    build_report,
++    detect_onsets,
++    get_tempo_bpm,
++    parse_score,
++)
++from app.scoring.pitch_detectors import _crepe_available, selected_engine
++
++SCORES = Path(__file__).resolve().parent.parent / "scores"
++SR = 22050
++
++
++def _synth_notes(expected, bpm, sr=SR, cents_bias=0.0, vibrato_hz=0.0, count=24) -> np.ndarray:
++    """Render the first ``count`` expected notes to sines, optionally biased + vibrato'd."""
++    spb = 60.0 / bpm
++    chunks = []
++    for n in expected[:count]:
++        ns = int(n.duration_beats * spb * sr)
++        if n.is_rest or n.target_hz <= 0:
++            chunks.append(np.zeros(ns, dtype=np.float64))
++            continue
++        t = np.arange(ns) / sr
++        hz = n.target_hz * (2 ** (cents_bias / 1200.0))
++        dur = ns / sr
++        vib = (np.sin(2 * np.pi * vibrato_hz * t) * 0.004) if (vibrato_hz and dur > 0.35) else 0.0
++        wave = np.sin(2 * np.pi * hz * t * (1 + vib)) + 0.25 * np.sin(2 * np.pi * 2 * hz * t)
++        env = np.ones(ns)
++        fade = int(0.012 * sr)
++        if ns > 2 * fade:
++            env[:fade] = np.linspace(0, 1, fade)
++            env[-fade:] = np.linspace(1, 0, fade)
++        chunks.append(wave * env * 0.3)
++    return np.concatenate(chunks).astype(np.float32) if chunks else np.zeros(1, np.float32)
++
++
++@pytest.fixture(scope="module")
++def minuet():
++    path = str(SCORES / "minuet_g.musicxml")
++    return path, parse_score(path), get_tempo_bpm(path)
++
++
++def _enriched_report(tmp_path, minuet, cents_bias=0.0, vibrato_hz=0.0):
++    path, expected, bpm = minuet
++    audio = _synth_notes(expected, bpm, cents_bias=cents_bias, vibrato_hz=vibrato_hz)
++    wav = str(tmp_path / "take.wav")
++    sf.write(wav, audio, SR)
++    exp = expected[:24]
++    points = analyze_audio(wav)
++    onsets = detect_onsets(wav)
++    report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
++    attach_note_metrics(report, exp, bpm, points, onsets, wav)
++    report.analysis = build_analysis(report)
++    return report
++
++
++# --- pitch engine selection ---------------------------------------------------
++
++def test_default_engine_is_pyin(monkeypatch):
++    monkeypatch.delenv("TENTACLE_PITCH_ENGINE", raising=False)
++    assert selected_engine() == "pyin"
++    assert active_engine() == "pyin"  # crepe isn't installed in CI
++
++
++def test_unknown_engine_falls_back_to_pyin(monkeypatch):
++    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "banana")
++    assert selected_engine() == "pyin"
++
++
++def test_crepe_self_disables_when_unavailable(monkeypatch):
++    """Requesting crepe without the package present resolves to pyin, never errors."""
++    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "crepe")
++    assert selected_engine() == "crepe"
++    if not _crepe_available():
++        assert active_engine() == "pyin"
++
++
++def test_pitch_detection_still_works_through_delegation(minuet):
++    """detect_pitch now delegates; the pYIN path must still produce real pitch."""
++    _, expected, bpm = minuet
++    import tempfile
++
++    audio = _synth_notes(expected, bpm)
++    f = tempfile.mktemp(suffix=".wav")
++    sf.write(f, audio, SR)
++    try:
++        points = analyze_audio(f)
++        assert len(points) > 30
++        assert all(0 < p.detected_hz < 5000 for p in points)
++    finally:
++        os.remove(f)
++
++
++# --- richer report enrichment -------------------------------------------------
++
++def test_metrics_attached_to_detected_notes(tmp_path, minuet):
++    report = _enriched_report(tmp_path, minuet)
++    detected = [n for n in report.notes if n.detected_hz is not None and n.pitch_name != "rest"]
++    assert detected, "expected some detected notes"
++    assert any(isinstance(n.metrics, NoteMetrics) for n in detected)
++    # Every detected note should carry a loudness + steadiness read.
++    with_metrics = [n for n in detected if n.metrics]
++    assert any(n.metrics.loudness_db is not None for n in with_metrics)
++    assert any(n.metrics.steadiness_cents is not None for n in with_metrics)
++
++
++def test_sharp_take_reports_sharp_tendency(tmp_path, minuet):
++    report = _enriched_report(tmp_path, minuet, cents_bias=14.0)
++    assert report.analysis is not None
++    assert report.analysis.pitch_tendency_cents is not None
++    assert report.analysis.pitch_tendency_cents > 7.0
++    assert any("sharp" in r.lower() for r in report.analysis.recommendations)
++
++
++def test_vibrato_is_detected(tmp_path, minuet):
++    report = _enriched_report(tmp_path, minuet, vibrato_hz=5.5)
++    assert report.analysis is not None
++    # At least one sustained note should register vibrato near the synthesized rate.
++    rates = [n.metrics.vibrato_rate_hz for n in report.notes if n.metrics and n.metrics.vibrato_rate_hz]
++    assert rates, "expected vibrato to be detected on sustained notes"
++    assert any(4.0 <= r <= 7.5 for r in rates)
++
++
++def test_analysis_always_has_a_recommendation(tmp_path, minuet):
++    report = _enriched_report(tmp_path, minuet)
++    assert report.analysis is not None
++    assert len(report.analysis.recommendations) >= 1
++
++
++# --- Phase 5: audio-to-audio comparison --------------------------------------
++
++@pytest.fixture(scope="module")
++def two_takes(tmp_path_factory, minuet):
++    _, expected, bpm = minuet
++    d = tmp_path_factory.mktemp("compare")
++    a = _synth_notes(expected, bpm)
++    b = _synth_notes(expected, bpm)
++    pa, pb = str(d / "a.wav"), str(d / "b.wav")
++    sf.write(pa, a, SR)
++    sf.write(pb, b, SR)
++    return pa, pb
++
++
++def test_identical_takes_score_high(two_takes):
++    pa, pb = two_takes
++    report = compare_recordings(pa, pb, segments=6)
++    assert report.overall_score >= 85.0
++    assert 0.9 <= report.tempo_ratio <= 1.1
++    assert len(report.segments) >= 1
++    assert all(0.0 <= s.similarity <= 100.0 for s in report.segments)
++
++
++def test_different_material_scores_lower(tmp_path, minuet):
++    _, expected, bpm = minuet
++    take = _synth_notes(expected, bpm)
++    # Reference = pure noise: no harmonic resemblance at all.
++    rng = np.random.default_rng(0)
++    noise = (rng.standard_normal(len(take)) * 0.2).astype(np.float32)
++    pa, pb = str(tmp_path / "take.wav"), str(tmp_path / "noise.wav")
++    sf.write(pa, take, SR)
++    sf.write(pb, noise, SR)
++    report = compare_recordings(pa, pb, segments=4)
++    matching = compare_recordings(pa, pa, segments=4)
++    assert report.overall_score < matching.overall_score
++
++
++def test_compare_http(two_takes):
++    """The /compare endpoint accepts two uploads and returns a comparison report."""
++    from fastapi.testclient import TestClient
++
++    from app.main import app
++
++    pa, pb = two_takes
++    with TestClient(app) as client, open(pa, "rb") as fa, open(pb, "rb") as fb:
++        resp = client.post(
++            "/compare",
++            files={"audio": ("a.wav", fa, "audio/wav"), "reference": ("b.wav", fb, "audio/wav")},
++            data={"segments": "5"},
++        )
++    assert resp.status_code == 200
++    body = resp.json()
++    assert "overall_score" in body and "segments" in body
++    assert body["overall_score"] >= 85.0
++
++
++def test_analyze_http_includes_analysis(minuet):
++    """The /analyze endpoint now returns the richer analysis block."""
++    import tempfile
++
++    from fastapi.testclient import TestClient
++
++    from app.main import app
++
++    _, expected, bpm = minuet
++    audio = _synth_notes(expected, bpm)
++    wav = tempfile.mktemp(suffix=".wav")
++    sf.write(wav, audio, SR)
++    try:
++        with TestClient(app) as client, open(wav, "rb") as fa:
++            resp = client.post(
++                "/analyze",
++                files={"audio": ("take.wav", fa, "audio/wav")},
++                data={"score_id": "minuet_g"},
++            )
++        assert resp.status_code == 200
++        body = resp.json()
++        assert body.get("analysis") is not None
++        assert "recommendations" in body["analysis"]
++        assert body["analysis"]["detector_engine"] in {"pyin", "crepe"}
++        # A detected note should carry metrics.
++        assert any(n.get("metrics") for n in body["notes"])
++    finally:
++        os.remove(wav)
++
++
++def test_score_notes_from_upload(minuet):
++    """POST /score/notes parses an uploaded MusicXML into a playable timeline."""
++    from fastapi.testclient import TestClient
++
++    from app.main import app
++
++    path, _expected, _bpm = minuet
++    with TestClient(app) as client, open(path, "rb") as f:
++        resp = client.post(
++            "/score/notes", files={"score": ("minuet_g.musicxml", f, "application/xml")}
++        )
++    assert resp.status_code == 200
++    body = resp.json()
++    assert body["tempo_bpm"] > 0
++    assert any(not n["is_rest"] for n in body["notes"])
++    assert "beats_per_measure" in body
++
++
++def test_score_notes_rejects_garbage():
++    from fastapi.testclient import TestClient
++
++    from app.main import app
++
++    with TestClient(app) as client:
++        resp = client.post(
++            "/score/notes", files={"score": ("bad.musicxml", b"<not-music/>", "application/xml")}
++        )
++    assert resp.status_code == 400
++
++
++def test_compare_report_serializes():
++    """ComparisonReport.to_json round-trips (used by the /compare endpoint)."""
++    from app.compare import ComparisonReport, SegmentScore
++
++    rep = ComparisonReport(
++        overall_score=90.0,
++        duration_user_s=10.0,
++        duration_ref_s=10.0,
++        tempo_ratio=1.0,
++        mean_timing_offset_s=0.0,
++        segments=[SegmentScore(0, 0.0, 5.0, 90.0, 0.0, "green")],
++        recommendations=["nice"],
++    )
++    import json
++
++    parsed = json.loads(rep.to_json())
++    assert parsed["overall_score"] == 90.0
++    assert parsed["segments"][0]["grade"] == "green"

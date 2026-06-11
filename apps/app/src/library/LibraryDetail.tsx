@@ -1,5 +1,7 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
+import { TempoSlider, useTempo } from "../components/TempoSlider.tsx";
+import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
@@ -14,6 +16,15 @@ interface LibraryDetailProps {
 }
 
 export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps) {
+  // Listen-preview tempo: seeded from the catalog's tempo when it has one,
+  // otherwise adopted from the timeline the ListenButton fetches on first press.
+  const tempo = useTempo();
+  const [previewing, setPreviewing] = useState(false);
+  // Playback line on the notation + tap/drag-to-seek (starts the preview there).
+  const [listenBeat, setListenBeat] = useState<number | null>(null);
+  const listenRef = useRef<ListenHandle>(null);
+  useEffect(() => tempo.reset(score.tempo_bpm), [score.uid, score.tempo_bpm, tempo.reset]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
   const meta = [
@@ -62,19 +73,41 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
               </div>
             }
           >
-            <ScoreView musicXmlUrl={url} flaggedMeasures={[]} />
+            <ScoreView
+              musicXmlUrl={url}
+              flaggedMeasures={[]}
+              cursorBeat={listenBeat}
+              onSeekBeat={(b) => listenRef.current?.playFrom(b)}
+            />
           </Suspense>
 
+          {tempo.bpm !== null && (
+            <TempoSlider
+              bpm={tempo.bpm}
+              onChange={tempo.setBpm}
+              scoreBpm={tempo.scoreBpm}
+              disabled={previewing}
+            />
+          )}
           <div className="row" style={{ justifyContent: "space-between", marginTop: 14, gap: 8 }}>
             <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
               Download MusicXML
             </a>
             <div className="row" style={{ gap: 8 }}>
+              <ListenButton
+                ref={listenRef}
+                target={{ source: score.source, id: score.ext_id }}
+                title={score.title}
+                bpm={tempo.bpm ?? undefined}
+                onTimeline={(tl) => tempo.adopt(tl.bpm)}
+                onBeat={setListenBeat}
+                onPlayingChange={setPreviewing}
+              />
               <button className="text-btn" onClick={() => onPractice(score, "upload")}>
                 Score a recording
               </button>
               <button className="primary" onClick={() => onPractice(score, "live")}>
-                ▶ Play along live
+                Play along live
               </button>
             </div>
           </div>

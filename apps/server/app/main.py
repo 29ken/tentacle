@@ -29,11 +29,25 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__
+from .compare import compare_recordings
 from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
 from .library.api import router as library_router
 from .library.providers import get_provider
 from .library.titles import normalize_title
-from .scoring import analyze_audio, build_report, detect_onsets, get_tempo_bpm, parse_score
+from .scoring import (
+    ChordAnalyzer,
+    analyze_audio,
+    attach_note_metrics,
+    audio_quality,
+    build_analysis,
+    build_report,
+    detect_onsets,
+    fit_tempo_from_onsets,
+    get_meter,
+    get_tempo_bpm,
+    get_title,
+    parse_score,
+)
 
 queue = JobQueue(num_workers=2)
 
@@ -165,10 +179,12 @@ def list_scores() -> dict:
             score_id = path.stem
             try:
                 real_notes = [n for n in parse_score(str(path)) if not n.is_rest]
+                # Prefer the score's embedded title; fall back to the filename.
+                title = get_title(str(path)) or normalize_title(score_id.replace("_", " ").title())
                 items.append(
                     {
                         "id": score_id,
-                        "title": normalize_title(score_id.replace("_", " ").title()),
+                        "title": title,
                         "tempo_bpm": get_tempo_bpm(str(path)),
                         "note_count": len(real_notes),
                     }
@@ -176,6 +192,15 @@ def list_scores() -> dict:
             except Exception:
                 continue  # a broken score file shouldn't take down the list
     return {"scores": items}
+
+
+@app.get("/scores/{score_id}/musicxml")
+def score_musicxml(score_id: str) -> FileResponse:
+    """The raw MusicXML for a built-in piece — for OSMD notation during play-along."""
+    path = _score_path_for_id(score_id)
+    return FileResponse(
+        path, media_type="application/vnd.recordare.musicxml+xml", filename=path.name
+    )
 
 
 @app.get("/scores/{score_id}/notes")
@@ -187,10 +212,81 @@ def score_notes(score_id: str) -> dict:
     library too, not just searchable library scores.
     """
     path = _score_path_for_id(score_id)
+    beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
-        "notes": [asdict(n) for n in parse_score(str(path))],
+        "beats_per_measure": beats_per_measure,
+        "pickup_beats": pickup_beats,
+        # Annotate leading tones so live play-along can grade in expressive mode.
+        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
     }
+
+
+@app.post("/score/notes")
+def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
+    """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
+
+    Same shape as ``/scores/{id}/notes`` but parses a MusicXML the user uploaded
+    instead of a built-in file, so live play-along + Listen work on any score the
+    user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
+    upload) for the recorded-take path.
+    """
+    suffix = Path(score.filename or "").suffix or ".musicxml"
+    fd, tmp = tempfile.mkstemp(suffix=suffix)
+    with os.fdopen(fd, "wb") as f:
+        f.write(score.file.read())
+    try:
+        beats_per_measure, pickup_beats = get_meter(tmp)
+        notes = parse_score(tmp, annotate_expressive=True)
+        if not any(not n.is_rest for n in notes):
+            raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
+        return {
+            "tempo_bpm": get_tempo_bpm(tmp),
+            "beats_per_measure": beats_per_measure,
+            "pickup_beats": pickup_beats,
+            "title": get_title(tmp),
+            "notes": [asdict(n) for n in notes],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 - surface parse failures to the client
+        raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+@app.post("/compare")
+def compare(
+    audio: UploadFile = File(...),
+    reference: UploadFile = File(...),
+    segments: int = Form(12),
+) -> dict:
+    """Audio-to-audio "play against a pro" (Phase 5).
+
+    Upload your take (``audio``) and a reference/professional recording
+    (``reference``); returns an overall harmonic-similarity score, a per-segment
+    breakdown along the DTW warp path, and where you ran ahead of / behind the
+    reference. No MusicXML needed — works straight from the two recordings.
+
+    Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
+    """
+    paths: list[str] = []
+    try:
+        for up in (audio, reference):
+            suffix = Path(up.filename or "").suffix or ".wav"
+            fd, p = tempfile.mkstemp(suffix=suffix)
+            with os.fdopen(fd, "wb") as f:
+                f.write(up.file.read())
+            paths.append(p)
+        report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
+        return asdict(report)
+    except Exception as e:  # noqa: BLE001 - surface comparison failures to the client
+        raise HTTPException(status_code=500, detail=f"comparison failed: {e}")
+    finally:
+        for p in paths:
+            if p and os.path.exists(p):
+                os.remove(p)
 
 
 @app.post("/analyze")
@@ -202,6 +298,7 @@ def analyze(
     library_id: str | None = Form(None),
     tuning_a: float = Form(440.0),
     expressive: bool = Form(False),
+    auto_tempo: bool = Form(False),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -244,10 +341,40 @@ def analyze(
 
     try:
         bpm = get_tempo_bpm(score_path)
-        expected = parse_score(score_path)
+        expected = parse_score(score_path, annotate_expressive=expressive)
         points = analyze_audio(audio_path)
         onsets = detect_onsets(audio_path)
-        report = build_report(expected, bpm, points, onsets, tuning_a, expressive)
+        # Auto-detect the tempo the player actually used by fitting the score's note
+        # grid to the detected onsets, so rhythm/alignment follow their pace (robust
+        # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
+        if auto_tempo:
+            bpm = fit_tempo_from_onsets(expected, onsets, bpm)
+        # Double stops / chords are measured straight from the spectrum by the
+        # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
+        chord_analyzer = ChordAnalyzer(audio_path)
+        report = build_report(
+            expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
+        )
+        # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
+        # the app can suggest a re-record instead of trusting a meaningless score.
+        try:
+            report.warnings = audio_quality(audio_path)
+            real = [r for r in report.notes if r.pitch_name != "rest"]
+            detected = [r for r in real if r.detected_hz is not None]
+            if real and len(detected) / len(real) < 0.6:
+                report.warnings.append(
+                    f"Only {len(detected)} of {len(real)} notes were detected — wrong piece, "
+                    f"wrong tuning reference, or a recording problem?"
+                )
+        except Exception:  # noqa: BLE001 - warnings are advisory, never fatal
+            pass
+        # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
+        # a failure here must not lose the user their grade, so we keep the report.
+        try:
+            attach_note_metrics(report, expected, bpm, points, onsets, audio_path)
+            report.analysis = build_analysis(report)
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
         return asdict(report)
     except Exception as e:  # noqa: BLE001 - surface analysis failures to the client
         raise HTTPException(status_code=500, detail=f"analysis failed: {e}")

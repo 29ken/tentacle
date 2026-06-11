@@ -1,0 +1,170 @@
+diff -ruN a/apps/server/app/main.py b/apps/server/app/main.py
+--- a/apps/server/app/main.py	2026-06-11 15:27:47
++++ b/apps/server/app/main.py	2026-06-11 15:27:47
+@@ -38,15 +38,14 @@
+     ChordAnalyzer,
+     analyze_audio,
+     attach_note_metrics,
+-    audio_duration,
+     audio_quality,
+     build_analysis,
+     build_report,
+     detect_onsets,
++    fit_tempo_from_onsets,
+     get_meter,
+     get_tempo_bpm,
+     get_title,
+-    infer_tempo_bpm,
+     parse_score,
+ )
+ 
+@@ -342,12 +341,13 @@
+     try:
+         bpm = get_tempo_bpm(score_path)
+         expected = parse_score(score_path)
+-        # Auto-detect the tempo the player actually used (from the take's length vs
+-        # the piece's total beats), so rhythm grades on their pace, not the marking.
+-        if auto_tempo:
+-            bpm = infer_tempo_bpm(expected, audio_duration(audio_path), bpm)
+         points = analyze_audio(audio_path)
+         onsets = detect_onsets(audio_path)
++        # Auto-detect the tempo the player actually used by fitting the score's note
++        # grid to the detected onsets, so rhythm/alignment follow their pace (robust
++        # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
++        if auto_tempo:
++            bpm = fit_tempo_from_onsets(expected, onsets, bpm)
+         # Double stops / chords are measured straight from the spectrum by the
+         # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
+         chord_analyzer = ChordAnalyzer(audio_path)
+diff -ruN a/apps/server/app/scoring/__init__.py b/apps/server/app/scoring/__init__.py
+--- a/apps/server/app/scoring/__init__.py	2026-06-11 15:27:47
++++ b/apps/server/app/scoring/__init__.py	2026-06-11 15:27:47
+@@ -28,7 +28,13 @@
+ )
+ from .pitch_detectors import active_engine, selected_engine
+ from .score_pipeline import get_meter, get_tempo_bpm, get_title, parse_score
+-from .scoring import build_report, cents_between, effective_abs_cents, infer_tempo_bpm
++from .scoring import (
++    build_report,
++    cents_between,
++    effective_abs_cents,
++    fit_tempo_from_onsets,
++    infer_tempo_bpm,
++)
+ 
+ __all__ = [
+     "analyze_audio",
+@@ -36,6 +42,7 @@
+     "audio_quality",
+     "ChordAnalyzer",
+     "detect_onsets",
++    "fit_tempo_from_onsets",
+     "infer_tempo_bpm",
+     "ExpectedNote",
+     "NoteMetrics",
+diff -ruN a/apps/server/app/scoring/scoring.py b/apps/server/app/scoring/scoring.py
+--- a/apps/server/app/scoring/scoring.py	2026-06-11 15:27:47
++++ b/apps/server/app/scoring/scoring.py	2026-06-11 15:27:47
+@@ -91,13 +91,12 @@
+ 
+ 
+ def infer_tempo_bpm(expected: list[ExpectedNote], duration_s: float, fallback_bpm: float) -> float:
+-    """Estimate the tempo the player ACTUALLY used, from how long the take ran.
++    """Rough average tempo from the take's length vs the piece's total beats.
+ 
+-    For a known score we don't need beat-tracking: the piece is ``total_beats``
+-    long, and the (silence-trimmed) recording lasted ``duration_s`` seconds, so the
+-    average tempo is ``total_beats * 60 / duration_s``. This makes rhythm grading
+-    follow the player's own pace instead of the score's printed marking. Falls back
+-    to the score tempo if the result is implausible.
++    A coarse estimate only — assumes uniform tempo and that the recording is exactly
++    the piece. NOT used for alignment (it's too fragile: a 1-2% error drifts a long
++    piece's grid onto the wrong notes); ``fit_tempo_from_onsets`` is the robust one.
++    Kept as a utility. Falls back to the score tempo if the result is implausible.
+     """
+     total_beats = max((n.beat_start + n.duration_beats for n in expected), default=0.0)
+     if duration_s > 0 and total_beats > 0:
+@@ -105,6 +104,50 @@
+         if 20.0 <= bpm <= 400.0:
+             return round(bpm, 1)
+     return fallback_bpm
++
++
++def fit_tempo_from_onsets(
++    expected: list[ExpectedNote],
++    onsets: list[float],
++    score_bpm: float,
++    lo: float = 0.5,
++    hi: float = 2.0,
++) -> float:
++    """Estimate the tempo the player ACTUALLY used by fitting the score's note
++    onsets to the detected audio onsets.
++
++    Why not duration-based: a global average tempo applied as a rigid grid drifts
++    over a long piece (a 1-2% error pushes later notes a whole note off, so every
++    window grades the wrong pitch — the "all notes right yet a 37" bug). Instead we
++    search tempos around the score marking and pick the one whose note grid best
++    lands on the real onsets (robust mean of capped nearest-onset distances). This
++    is robust to a handful of spurious onsets and recovers the right tempo even from
++    a wrong/absent score marking (e.g. a 2x-off default). Falls back to the score
++    tempo when nothing aligns well (bad take / wrong piece).
++    """
++    starts = np.array([n.beat_start for n in expected if not n.is_rest], dtype=float)
++    ons = np.array(sorted(float(o) for o in onsets), dtype=float)
++    if len(ons) < 3 or len(starts) < 3:
++        return score_bpm
++    # Cap the work on very long pieces (evenly sample the note grid).
++    if len(starts) > 600:
++        starts = starts[np.linspace(0, len(starts) - 1, 600).astype(int)]
++
++    best_cost, best_bpm = float("inf"), score_bpm
++    for bpm in np.linspace(score_bpm * lo, score_bpm * hi, 240):
++        spb = 60000.0 / bpm
++        exp = starts * spb
++        cap = 0.5 * spb
++        # Try a few offsets (align the first note to each of the earliest onsets).
++        for off in ons[:6] - exp[0]:
++            d = np.abs((exp + off)[:, None] - ons[None, :]).min(axis=1)
++            cost = float(np.mean(np.minimum(d, cap))) / spb
++            if cost < best_cost:
++                best_cost, best_bpm = cost, bpm
++    # Only trust the fit if the onsets genuinely align to a tempo.
++    if best_cost > 0.25:
++        return score_bpm
++    return round(best_bpm, 1)
+ 
+ 
+ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
+diff -ruN a/apps/server/tests/test_analysis_compare.py b/apps/server/tests/test_analysis_compare.py
+--- a/apps/server/tests/test_analysis_compare.py	2026-06-11 15:27:47
++++ b/apps/server/tests/test_analysis_compare.py	2026-06-11 15:27:47
+@@ -332,6 +332,29 @@
+     assert infer_tempo_bpm(exp, 0.0, score_bpm) == score_bpm
+ 
+ 
++def test_fit_tempo_from_onsets_recovers_played_tempo(minuet):
++    """The onset-fit recovers the tempo the take was played at — even from a
++    wrong/absent score marking — instead of the fragile duration average."""
++    from app.scoring import detect_onsets, fit_tempo_from_onsets
++
++    _, expected, score_bpm = minuet
++    exp = expected[:32]
++    played_bpm = score_bpm * 0.8  # play it slower than written
++    audio = _synth_notes(expected, played_bpm, count=32)
++    wav = __import__("tempfile").mktemp(suffix=".wav")
++    sf.write(wav, audio, SR)
++    try:
++        onsets = detect_onsets(wav)
++        # From the score marking, and from a wrong marking (within the search
++        # range), it lands near the tempo actually played.
++        fit_a = fit_tempo_from_onsets(exp, onsets, score_bpm)
++        fit_b = fit_tempo_from_onsets(exp, onsets, score_bpm * 1.4)
++        assert abs(fit_a - played_bpm) < 0.1 * played_bpm
++        assert abs(fit_b - played_bpm) < 0.15 * played_bpm
++    finally:
++        os.remove(wav)
++
++
+ def test_analyze_accepts_auto_tempo(minuet):
+     """/analyze accepts auto_tempo and still returns a graded report."""
+     import tempfile

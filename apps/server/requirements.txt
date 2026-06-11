@@ -20,8 +20,13 @@ anthropic>=0.69              # Claude VISION OMR (primary engine, reads the page
 #       Ship only after legal review (see ROADMAP.md → Licensing).
 
 # --- Phase 4: score-based intonation scoring (adapted from 29ken/main-tentacles) ---
-librosa>=0.10                # pYIN pitch detection + onset detection
+librosa>=0.10                # pYIN pitch detection + onset detection; chroma + DTW (Phase 5)
 soundfile>=0.12              # WAV/AIFF I/O for librosa + sample generation
+# Optional, self-disabling: neural (deep-learning) pitch detection. More accurate on
+# noisy/vibrato-heavy violin tone, but pulls in TensorFlow, so NOT installed by default.
+# Enable with TENTACLE_PITCH_ENGINE=crepe once installed; falls back to pYIN when the
+# package is absent (see app/scoring/pitch_detectors.py).
+# crepe>=0.0.15              # + tensorflow
 
 # Dev/test
 pytest>=8
@@ -29,7 +34,7 @@ httpx>=0.27               # FastAPI TestClient transport
 verovio>=4                # render MusicXML -> image to generate OMR test fixtures
 
 # Added in later phases (kept here as a roadmap, commented out until needed):
-# --- Phase 5: audio-to-audio comparison (DTW vs a reference recording) ---
-#   reuses librosa above (chroma + DTW); audio_pipeline alignment is the seed.
+# --- Phase 5: audio-to-audio comparison (DTW vs a reference recording) — IMPLEMENTED ---
+#   app/compare/dtw_compare.py; reuses librosa above (chroma + librosa.sequence.dtw).
 # --- LLM repair pass ---
 # anthropic        # Claude, used as targeted repair/validator on flagged spots only

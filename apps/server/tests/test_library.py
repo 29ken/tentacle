@@ -353,13 +353,8 @@ def test_imslp_search_endpoint_is_external(monkeypatch):
     assert score["musicxml_url"] == ""  # external -> nothing to render in-app
 
 
-def test_all_sources_search_merges_catalog_and_imslp(monkeypatch, tmp_path, truth_xml):
-    # A plain search (no source filter) must include live IMSLP results alongside
-    # the local catalog — so "famous composer" searches work even with no classical
-    # content ingested locally.
-    from fastapi.testclient import TestClient
-
-    from app import main
+def _scale_catalog_and_imslp(monkeypatch, tmp_path, truth_xml):
+    """One local pdmx row ("Scale") + a mocked live IMSLP; returns nothing."""
     from app.library.providers import imslp as imslp_mod
 
     db = tmp_path / "library.db"
@@ -372,12 +367,84 @@ def test_all_sources_search_merges_catalog_and_imslp(monkeypatch, tmp_path, trut
     ingest.ingest(root=root, db_path=db)
     monkeypatch.setattr(imslp_mod, "fetch_json", lambda *a, **k: _IMSLP_RESPONSE)
 
+
+def test_all_formats_search_merges_catalog_and_imslp(monkeypatch, tmp_path, truth_xml):
+    # With format=all, a no-source search includes live IMSLP results alongside
+    # the local catalog — so "famous composer" searches surface IMSLP's PDFs too.
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    _scale_catalog_and_imslp(monkeypatch, tmp_path, truth_xml)
     with TestClient(main.app) as client:
-        body = client.get("/library/search", params={"q": "scale"}).json()  # no source = all
+        body = client.get("/library/search", params={"q": "scale", "format": "all"}).json()
 
     got = {r["source"] for r in body["results"]}
     assert "pdmx" in got and "imslp" in got
     assert body["total"] >= 3  # 1 local + 2 IMSLP
+
+
+def test_default_format_is_playable_musicxml_only(monkeypatch, tmp_path, truth_xml):
+    # The DEFAULT search shows only playable MusicXML: external (PDF) results from
+    # live providers are excluded unless format=pdf/all is asked for.
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    _scale_catalog_and_imslp(monkeypatch, tmp_path, truth_xml)
+    with TestClient(main.app) as client:
+        body = client.get("/library/search", params={"q": "scale"}).json()  # no format
+
+    assert {r["source"] for r in body["results"]} == {"pdmx"}
+    assert all(r["kind"] == "musicxml" for r in body["results"])
+
+
+def test_format_pdf_returns_only_external_links(monkeypatch, tmp_path, truth_xml):
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    _scale_catalog_and_imslp(monkeypatch, tmp_path, truth_xml)
+    with TestClient(main.app) as client:
+        body = client.get("/library/search", params={"q": "scale", "format": "pdf"}).json()
+        bad = client.get("/library/search", params={"q": "x", "format": "vinyl"})
+
+    assert body["results"] and {r["source"] for r in body["results"]} == {"imslp"}
+    assert all(r["kind"] == "external" for r in body["results"])
+    assert bad.status_code == 422  # whitelisted values only
+
+
+def test_huge_scores_are_hidden_from_search(monkeypatch, tmp_path):
+    # Scores with more than MAX_NOTES (10k) notes are hidden from search/browse —
+    # both across all sources and within a single source; unknown counts are kept.
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    db = tmp_path / "library.db"
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(db))
+    conn = catalog.connect(db)
+    rows = [
+        {"uid": f"pdmx:{i}", "source": "pdmx", "ext_id": str(i), "title": t,
+         "composer": None, "genre": "opera", "instrument": None, "is_solo": 1,
+         "n_notes": n, "tempo_bpm": None, "rel_path": f"{i}.mxl", "license": None}
+        for i, (t, n) in enumerate(
+            [("Tiny Aria", 120), ("Unknown Size Aria", None), ("Monster Opera", 20_000)]
+        )
+    ]
+    catalog.insert_many(conn, rows)
+    conn.close()
+
+    with TestClient(main.app) as client:
+        browse = client.get("/library/search").json()  # empty q = browse
+        search = client.get("/library/search", params={"q": "aria opera"}).json()
+        one_src = client.get("/library/search", params={"source": "pdmx"}).json()
+
+    for body in (browse, search, one_src):
+        titles = {r["title"] for r in body["results"]}
+        assert "Monster Opera" not in titles
+        assert "Tiny Aria" in titles
+        assert "Unknown Size Aria" in titles  # NULL note count is kept
 
 
 def test_analyze_with_library_ref_resolves(library_client):

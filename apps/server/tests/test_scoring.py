@@ -19,7 +19,9 @@ from app.scoring import (
     cents_between,
     detect_onsets,
     effective_abs_cents,
+    get_meter,
     get_tempo_bpm,
+    get_title,
     parse_score,
 )
 
@@ -132,8 +134,96 @@ def test_score_notes_endpoint_returns_timeline():
         # Shape the frontend timeline relies on for live, on-device scoring.
         assert {"pitch_name", "target_hz", "beat_start", "duration_beats", "is_rest"} <= first.keys()
         assert first["target_hz"] > 0
+        # Meter info the metronome uses to accent each bar's downbeat.
+        assert data["beats_per_measure"] == 4.0
+        assert data["pickup_beats"] == 0.0
 
         assert client.get("/scores/does-not-exist/notes").status_code == 404
+
+
+# --- Meter / metronome downbeats (time signature + pickup) ---
+
+PICKUP_MUSICXML = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN"
+ "http://www.musicxml.org/dtds/partwise.dtd">
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes><divisions>1</divisions>
+        <time><beats>3</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_get_meter_simple_four_four():
+    # A plain 4/4 piece with no pickup: 4 beats per bar, first downbeat at beat 0.
+    assert get_meter(str(SCORES / "twinkle.musicxml")) == (4.0, 0.0)
+    assert get_meter(str(SCORES / "double_stops.musicxml")) == (4.0, 0.0)
+
+
+def test_get_meter_reads_time_signature_and_pickup(tmp_path):
+    # 3/4 with a one-beat pickup: bar length 3, first downbeat one beat in.
+    path = tmp_path / "pickup.musicxml"
+    path.write_text(PICKUP_MUSICXML)
+    assert get_meter(str(path)) == (3.0, 1.0)
+
+
+_TEMPO_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    <direction placement="above"><direction-type><metronome>{mark}</metronome></direction-type></direction>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+  </measure></part>
+</score-partwise>"""
+
+
+def test_get_tempo_survives_text_only_metronome_mark(tmp_path):
+    # Real-world scores carry marks like "quarter = ca. 60" — music21 parses them
+    # to number=None. That must fall back to the default, not crash (the bug that
+    # 500'd /library/{...}/notes).
+    path = tmp_path / "ca60.musicxml"
+    path.write_text(_TEMPO_XML.format(
+        mark="<beat-unit>quarter</beat-unit><per-minute>ca. 60</per-minute>"))
+    assert get_tempo_bpm(str(path)) == 120.0  # default
+
+
+def test_get_tempo_converts_beat_unit_to_quarter_bpm(tmp_path):
+    # "half = 60" means 120 quarter-note bpm — the unit every beat in the engine
+    # uses. Returning the raw 60 would run playback/scoring at half speed.
+    path = tmp_path / "half60.musicxml"
+    path.write_text(_TEMPO_XML.format(
+        mark="<beat-unit>half</beat-unit><per-minute>60</per-minute>"))
+    assert get_tempo_bpm(str(path)) == 120.0
+
+
+def test_builtin_minuet_in_g_is_playable():
+    # The famous Minuet in G (Petzold, BWV Anh. 114) ships as a built-in piece:
+    # a single violin-range melody line, 3/4, opening on the iconic D5.
+    path = SCORES / "minuet_g.musicxml"
+    assert path.exists()
+    assert get_title(str(path)) == "Minuet in G (BWV Anh. 114)"
+    assert get_meter(str(path)) == (3.0, 0.0)
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert len(notes) > 100
+    assert notes[0].pitch_name == "D5"
+
+
+def test_get_title_prefers_embedded_but_ignores_placeholder():
+    # double_stops carries a real embedded title; the generated scale does not
+    # (music21 stamps a placeholder we treat as "no title").
+    assert get_title(str(SCORES / "double_stops.musicxml")) == "Double Stops"
+    assert get_title(str(SCORES / "scale.musicxml")) is None
 
 
 # --- expressive intonation (from 29ken/main-tentacles) ---
@@ -186,6 +276,22 @@ def test_expressive_mode_flips_a_sharp_high_note_to_green():
     assert loose.notes[0].cents_off == pytest.approx(20.0, abs=0.6)
 
 
+def test_looser_pitch_tolerance_bands():
+    # The bands are deliberately a little looser than studio-strict (green ≤15¢,
+    # yellow ≤35¢), so notes that the old 10/25 thresholds would have dinged now
+    # pass. Strict (non-expressive) mode, mid register, so only the threshold moves.
+    def grade_at(cents: float) -> str:
+        note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                            beat_start=0.0, duration_beats=1.0)
+        report = build_report([note], bpm=60.0, points=_flat_points(440.0, cents),
+                              expressive=False)
+        return report.notes[0].grade
+
+    assert grade_at(14.0) == "green"    # was yellow under the old 10¢ green band
+    assert grade_at(30.0) == "yellow"   # was red under the old 25¢ yellow band
+    assert grade_at(45.0) == "red"      # still clearly out of tune
+
+
 def test_expressive_does_not_rescue_a_flat_note():
     # Same magnitude, but flat: expressive must NOT help.
     note = ExpectedNote(index=0, pitch_name="A5", target_hz=880.0,
@@ -221,3 +327,68 @@ def test_out_of_tune_note_is_penalized(twinkle_clean_wav, tmp_path):
     note2 = next(r for r in report.notes if r.index == 2)
     assert note2.grade in ("red", "yellow")
     assert note2.cents_off is not None and note2.cents_off > 20
+
+
+# --- Double stops / chords (score-informed multi-pitch, from 29ken/main-tentacles) ---
+
+from app.scoring import ChordAnalyzer  # noqa: E402
+
+
+def _synth_dyad(hz_pairs, dur_s=1.0, sr=44100, cents=None) -> np.ndarray:
+    """Render a sequence of two-note double stops to a harmonic signal."""
+    cents = cents or {}
+    chunks = []
+    for i, (lo, hi) in enumerate(hz_pairs):
+        clo = lo * 2 ** (cents.get((i, 0), 0.0) / 1200.0)
+        chi = hi * 2 ** (cents.get((i, 1), 0.0) / 1200.0)
+        t = np.arange(int(dur_s * sr)) / sr
+        sig = np.zeros_like(t)
+        for f in (clo, chi):
+            sig += sum((1.0 / h) * np.sin(2 * np.pi * f * h * t) for h in range(1, 5))
+        chunks.append((0.25 * sig).astype(np.float64))
+    return np.concatenate(chunks).astype(np.float32)
+
+
+def test_parse_score_reads_double_stops():
+    notes = parse_score(str(SCORES / "double_stops.musicxml"))
+    chords = [n for n in notes if n.is_chord]
+    assert len(chords) == 8
+    assert chords[0].chord_names == ["G3", "D4"]
+    assert chords[0].is_chord and len(chords[0].chord_hzs) == 2
+
+
+def test_chord_analyzer_measures_both_pitches_in_tune(tmp_path):
+    path = tmp_path / "dyad.wav"
+    sf.write(str(path), _synth_dyad([(196.0, 293.66)]), 44100)
+    got = ChordAnalyzer(str(path)).measure(50, 950, [196.0, 293.66])
+    assert all(g is not None for g in got)
+    for target, g in zip([196.0, 293.66], got):
+        assert abs(cents_between(g, target)) < 15  # both within ~15 cents
+
+
+def test_chord_analyzer_catches_an_out_of_tune_upper_note(tmp_path):
+    path = tmp_path / "sharp.wav"
+    # Upper note (A4) played +35 cents sharp; lower (D4) in tune.
+    sf.write(str(path), _synth_dyad([(293.66, 440.0)], cents={(0, 1): 35.0}), 44100)
+    lo, hi = ChordAnalyzer(str(path)).measure(50, 950, [293.66, 440.0])
+    assert abs(cents_between(lo, 293.66)) < 15
+    assert cents_between(hi, 440.0) > 20  # detected as sharp
+
+
+def test_build_report_grades_a_chord_with_per_pitch_breakdown(tmp_path):
+    path = tmp_path / "chord.wav"
+    sf.write(str(path), _synth_dyad([(293.66, 440.0)], cents={(0, 1): 40.0}), 44100)
+    chord = ExpectedNote(
+        index=0, pitch_name="D4", target_hz=293.66, beat_start=0.0, duration_beats=1.0,
+        chord_names=["D4", "A4"], chord_hzs=[293.66, 440.0],
+    )
+    report = build_report(
+        [chord], bpm=60, points=[], onsets=[], chord_analyzer=ChordAnalyzer(str(path))
+    )
+    r = report.notes[0]
+    assert len(r.chord_notes) == 2
+    assert r.pitch_name == "D4 + A4"
+    grades = {p.pitch_name: p.grade for p in r.chord_notes}
+    assert grades["D4"] == "green"          # in tune
+    assert grades["A4"] in ("yellow", "red")  # +40 cents
+    assert r.grade == grades["A4"]          # parent = weakest pitch

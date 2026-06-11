@@ -8,13 +8,25 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
-from music21 import converter, note, tempo
+from music21 import chord, converter, meter, note, stream, tempo
+from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
 
+# Expressive intonation — cents SHARP a leading tone may legitimately be played.
+# A leading tone that actually resolves up to its tonic earns the full allowance;
+# a 7th degree that doesn't (descending / held in harmony) earns less.
+LEADING_TONE_BONUS = 12.0       # resolves up by a semitone -> true leading tone
+LEADING_TONE_BONUS_WEAK = 6.0   # 7th degree, but not functioning as a leading tone
 
-def parse_score(musicxml_path: str) -> list[ExpectedNote]:
-    """Read a MusicXML file and return the ordered list of expected notes."""
+
+def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[ExpectedNote]:
+    """Read a MusicXML file and return the ordered list of expected notes.
+
+    ``annotate_expressive=True`` also tags leading tones with a per-note sharp
+    allowance (key + scale-degree + resolution analysis). Opt-in because the key
+    analysis isn't free — the expressive grading path turns it on.
+    """
     score = converter.parse(musicxml_path)
     flat = score.flatten()  # notes/rests in time order across all measures
 
@@ -48,18 +60,133 @@ def parse_score(musicxml_path: str) -> list[ExpectedNote]:
                 )
             )
             idx += 1
-        # Chords are ignored for now — single-line string melodies only.
+        elif isinstance(element, chord.Chord):
+            # A double stop / chord — every simultaneous pitch, sorted low->high.
+            pitches = sorted(element.pitches, key=lambda p: p.frequency)
+            names = [p.nameWithOctave for p in pitches]
+            hzs = [round(p.frequency, 3) for p in pitches]
+            expected.append(
+                ExpectedNote(
+                    index=idx,
+                    pitch_name=names[0],          # primary mirrors the lowest pitch
+                    target_hz=hzs[0],
+                    beat_start=beat_start,
+                    duration_beats=duration_beats,
+                    is_rest=False,
+                    chord_names=names,
+                    chord_hzs=hzs,
+                )
+            )
+            idx += 1
 
+    if annotate_expressive:
+        _annotate_leading_tones(score, expected)
     return expected
 
 
+def _annotate_leading_tones(score, expected: list[ExpectedNote]) -> None:
+    """Tag each melodic note that is a leading tone with a sharp allowance.
+
+    Two kinds (adapted from 29ken/main-tentacles):
+      * the DIATONIC leading tone — the key's 7th degree (e.g. F# in G major);
+      * a CHROMATIC / secondary leading tone — an out-of-key note that resolves up
+        by a semitone (e.g. D#->E tonicising E).
+    A note that genuinely resolves UP earns the full allowance; a 7th degree that
+    doesn't earns less. Chords are skipped (leading-tone tendency is melodic).
+    """
+    try:
+        key = score.analyze("key")
+    except Exception:
+        return
+    tonic_pc = key.tonic.pitchClass
+    scale_pcs = {p.pitchClass for p in key.pitches}
+
+    melodic = [n for n in expected if not n.is_rest and not n.is_chord]
+    try:
+        pitches = [m21pitch.Pitch(n.pitch_name) for n in melodic]
+    except Exception:
+        return
+    for i, n in enumerate(melodic):
+        pc = pitches[i].pitchClass
+        semis_above_tonic = (pc - tonic_pc) % 12
+        resolves_up = i + 1 < len(melodic) and pitches[i + 1].midi - pitches[i].midi == 1
+        if semis_above_tonic == 11:  # 7th degree = leading tone
+            if resolves_up:
+                n.expressive_bonus, n.expressive_role = LEADING_TONE_BONUS, "leading tone"
+            else:
+                n.expressive_bonus, n.expressive_role = LEADING_TONE_BONUS_WEAK, "leading tone (unresolved)"
+        elif pc not in scale_pcs and resolves_up:  # chromatic secondary leading tone
+            n.expressive_bonus, n.expressive_role = LEADING_TONE_BONUS, "secondary leading tone"
+
+
 def get_tempo_bpm(musicxml_path: str, default_bpm: float = 120.0) -> float:
-    """Read the tempo marking from the score, or fall back to a default."""
+    """The score's tempo in QUARTER-NOTE bpm, or ``default_bpm`` if unreadable.
+
+    Quarter-note bpm because every beat in this engine (``ExpectedNote.beat_start``,
+    the live timeline, the metronome) is a quarterLength — so a "half = 60" marking
+    must come back as 120, not 60. Real-world scores also carry marks with no
+    usable number at all (e.g. ``<per-minute>ca. 60</per-minute>`` parses to
+    ``number=None``); those are skipped rather than crashing.
+    """
     score = converter.parse(musicxml_path)
-    marks = score.flatten().getElementsByClass(tempo.MetronomeMark)
-    if marks:
-        return float(marks[0].number)
+    for mark in score.flatten().getElementsByClass(tempo.MetronomeMark):
+        bpm = mark.getQuarterBPM()  # beat-unit-corrected; None if no usable number
+        if bpm is None:
+            bpm = mark.number
+        if bpm is not None and bpm > 0:
+            return float(bpm)
     return default_bpm
+
+
+# music21 stamps this placeholder on scores built in-memory with no real title;
+# treat it as "no title" so we fall back to a filename-derived name instead.
+_PLACEHOLDER_TITLES = {"music21 fragment", "music21fragment", "untitled"}
+
+
+def get_title(musicxml_path: str) -> str | None:
+    """The score's embedded title (``<work-title>`` / movement name), or None.
+
+    Built-in pieces use this for a human-readable name instead of the filename.
+    music21's default placeholder titles are ignored (treated as no title).
+    """
+    score = converter.parse(musicxml_path)
+    md = score.metadata
+    if md is None:
+        return None
+    title = (md.title or md.movementName or "").strip()
+    if not title or title.lower() in _PLACEHOLDER_TITLES:
+        return None
+    return title
+
+
+def get_meter(musicxml_path: str) -> tuple[float, float]:
+    """Return ``(beats_per_measure, pickup_beats)`` in quarter-note units.
+
+    ``beats_per_measure`` is the bar length from the first time signature (4.0 for
+    4/4, 3.0 for 3/4 or 6/8, …), defaulting to 4.0. ``pickup_beats`` is the length
+    of any anacrusis — i.e. the beat offset of the FIRST downbeat — so a metronome
+    can accent each bar's beat one even when the piece starts on an upbeat. Both are
+    measured in quarter notes, matching ``ExpectedNote.beat_start``.
+    """
+    score = converter.parse(musicxml_path)
+    ts = score.recurse().getElementsByClass(meter.TimeSignature).first()
+    beats_per_measure = float(ts.barDuration.quarterLength) if ts is not None else 4.0
+
+    pickup = 0.0
+    m1 = score.recurse().getElementsByClass(stream.Measure).first()
+    if m1 is not None:
+        pad = float(getattr(m1, "paddingLeft", 0.0) or 0.0)
+        dur = float(m1.duration.quarterLength)
+        number = getattr(m1, "number", None)
+        if pad > 0:
+            # music21 pads a pickup bar's missing front beats; the first downbeat
+            # sits at the bar length minus that padding (== the pickup's content).
+            pickup = max(0.0, beats_per_measure - pad)
+        elif dur + 1e-6 < beats_per_measure and number in (0, None):
+            # Short, unnumbered/implicit first bar with no padding flag: treat its
+            # whole content as the pickup.
+            pickup = dur
+    return beats_per_measure, pickup
 
 
 if __name__ == "__main__":

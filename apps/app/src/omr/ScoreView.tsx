@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
 
 interface Overlay {
   left: number;
@@ -11,10 +11,26 @@ interface Overlay {
 
 interface ScoreViewProps {
   /** Absolute URL of the MusicXML to render. */
-  musicXmlUrl: string;
+  musicXmlUrl?: string;
+  /** Raw MusicXML to render directly (e.g. a generated scale). Takes precedence. */
+  musicXml?: string;
   /** music21 measure numbers the pipeline flagged for review (1-based). */
-  flaggedMeasures: number[];
+  flaggedMeasures?: number[];
+  /**
+   * Playback position to mark with OSMD's cursor line, in quarter-note beats from
+   * the top of the piece (the unit `ExpectedNote.beat_start` uses). null/undefined
+   * hides the line.
+   */
+  cursorBeat?: number | null;
+  /**
+   * Seek: tap anywhere on the notation (or drag the cursor line itself) to call
+   * this with the beat that was landed on. Omit to disable seeking.
+   */
+  onSeekBeat?: (beat: number) => void;
 }
+
+// Stable default so callers passing nothing don't churn the load effect.
+const NO_FLAGS: number[] = [];
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.0;
@@ -42,12 +58,75 @@ function loadMusicXml(url: string): Promise<string> {
 }
 
 /**
+ * Position OSMD's playback cursor (the vertical line) at a beat — quarter notes
+ * from the top, the unit the scoring timeline uses. OSMD's iterator timestamps
+ * are in whole notes, so beat = RealValue * 4. Best-effort across OSMD versions.
+ */
+function placeCursorAtBeat(osmd: OpenSheetMusicDisplay, beat: number, scroll: boolean): void {
+  try {
+    const cursor = (osmd as any).cursor;
+    if (!cursor) return;
+    cursor.reset();
+    const it = cursor.Iterator ?? cursor.iterator;
+    while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < beat - 1e-3) {
+      it.moveToNext();
+    }
+    cursor.update();
+    cursor.show();
+    const el: HTMLElement | undefined = cursor.cursorElement;
+    if (el) {
+      // The line itself is draggable (seek) — keep touch from scrolling instead.
+      el.style.touchAction = "none";
+      el.style.cursor = "ew-resize";
+      if (scroll) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  } catch {
+    /* cursor is decorative — never break rendering over it */
+  }
+}
+
+/** The beat of the note nearest a click/drag point on the rendered sheet. */
+function beatAtPoint(
+  osmd: OpenSheetMusicDisplay,
+  host: HTMLElement,
+  clientX: number,
+  clientY: number,
+): number | null {
+  try {
+    const rect = host.getBoundingClientRect();
+    // OSMD geometry is in "units": 10 px per unit, scaled by the current zoom.
+    const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
+    const pos = new PointF2D((clientX - rect.left) / unit, (clientY - rect.top) / unit);
+    const gs = (osmd as any).GraphicSheet ?? (osmd as any).graphic;
+    let gNote: any = null;
+    if (gs?.GetNearestNote) gNote = gs.GetNearestNote(pos, new PointF2D(15, 15));
+    else if (gs?.GetNearestVoiceEntry) gNote = gs.GetNearestVoiceEntry(pos)?.notes?.[0];
+    const ts = gNote?.sourceNote?.getAbsoluteTimestamp?.();
+    return ts ? ts.RealValue * 4 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Renders MusicXML with OpenSheetMusicDisplay, with zoom controls and an overlay
  * highlight on flagged measures (used by the OMR review; library passes []).
  * Highlighting is best-effort from OSMD geometry; the page renders on a white
  * canvas regardless of app theme so notation stays legible.
+ *
+ * With `cursorBeat`/`onSeekBeat` it also shows a playback line and lets the user
+ * tap the sheet (or drag the line) to seek.
  */
-export function ScoreView({ musicXmlUrl, flaggedMeasures }: ScoreViewProps) {
+export function ScoreView({
+  musicXmlUrl,
+  musicXml,
+  flaggedMeasures = NO_FLAGS,
+  cursorBeat,
+  onSeekBeat,
+}: ScoreViewProps) {
+  // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
+  // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
+  const flaggedKey = flaggedMeasures.join(",");
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
@@ -66,6 +145,76 @@ export function ScoreView({ musicXmlUrl, flaggedMeasures }: ScoreViewProps) {
     },
     [flaggedMeasures],
   );
+
+  // ---- playback cursor line + tap/drag-to-seek -------------------------------
+  const seekDragRef = useRef<{ pointerId: number; beat: number | null } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  // Place/hide the line whenever the beat (or zoom/load, which move geometry) changes.
+  useEffect(() => {
+    const osmd = osmdRef.current;
+    if (!osmd || !loadedRef.current || loading) return;
+    if (cursorBeat == null) {
+      try {
+        (osmd as any).cursor?.hide();
+      } catch {
+        /* noop */
+      }
+      return;
+    }
+    placeCursorAtBeat(osmd, cursorBeat, true);
+  }, [cursorBeat, zoom, loading]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onSeekBeat || loading) return;
+    // Only a grab ON (near) the cursor line starts a drag — anywhere else must
+    // keep scrolling the sheet. Taps elsewhere seek via the click handler.
+    const el: HTMLElement | undefined = (osmdRef.current as any)?.cursor?.cursorElement;
+    if (!el || el.style.display === "none") return;
+    const r = el.getBoundingClientRect();
+    if (
+      e.clientX < r.left - 22 || e.clientX > r.right + 22 ||
+      e.clientY < r.top - 10 || e.clientY > r.bottom + 10
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    seekDragRef.current = { pointerId: e.pointerId, beat: null };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = seekDragRef.current;
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!drag || e.pointerId !== drag.pointerId || !osmd || !host) return;
+    const beat = beatAtPoint(osmd, host, e.clientX, e.clientY);
+    if (beat != null) {
+      drag.beat = beat;
+      placeCursorAtBeat(osmd, beat, false); // live line preview while dragging
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = seekDragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    seekDragRef.current = null;
+    suppressClickRef.current = true; // the up also fires a click — swallow it
+    if (drag.beat != null) onSeekBeat?.(drag.beat);
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onSeekBeat || loading || !loadedRef.current) return;
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !host) return;
+    const beat = beatAtPoint(osmd, host, e.clientX, e.clientY);
+    if (beat != null) onSeekBeat(beat);
+  };
 
   const changeZoom = useCallback(
     (next: number) => {
@@ -98,7 +247,9 @@ export function ScoreView({ musicXmlUrl, flaggedMeasures }: ScoreViewProps) {
 
     (async () => {
       try {
-        const xml = await loadMusicXml(musicXmlUrl);
+        // Raw MusicXML (a generated scale) renders directly; otherwise fetch the URL.
+        const xml = musicXml ?? (musicXmlUrl ? await loadMusicXml(musicXmlUrl) : "");
+        if (!xml) throw new Error("no MusicXML source provided");
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;
@@ -117,8 +268,9 @@ export function ScoreView({ musicXmlUrl, flaggedMeasures }: ScoreViewProps) {
       cancelled = true;
     };
     // zoom intentionally excluded — zoom changes go through applyZoom (no reload).
+    // flaggedKey (content) instead of the array identity avoids reload-per-frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicXmlUrl, flaggedMeasures]);
+  }, [musicXmlUrl, musicXml, flaggedKey]);
 
   return (
     <div className="score-viewer">
@@ -149,7 +301,16 @@ export function ScoreView({ musicXmlUrl, flaggedMeasures }: ScoreViewProps) {
         </button>
       </div>
 
-      <div className="score-wrap">
+      <div
+        className="score-wrap"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => (seekDragRef.current = null)}
+        onClick={handleClick}
+        style={onSeekBeat ? { cursor: "pointer" } : undefined}
+        title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
+      >
         {loading && (
           <div className="omr-status">
             <span className="spinner" /> Rendering notation…

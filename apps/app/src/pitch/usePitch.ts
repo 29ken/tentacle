@@ -26,6 +26,11 @@ export interface UsePitchOptions {
    * latest callback is always used without re-subscribing the worklet.
    */
   onReading?: (reading: NoteReading | null) => void;
+  /**
+   * Also record the mic to a Blob (via MediaRecorder) so the take can be played
+   * back afterwards. Exposed as `recordingUrl` once the run stops. Off by default.
+   */
+  record?: boolean;
 }
 
 export interface UsePitch {
@@ -37,6 +42,8 @@ export interface UsePitch {
   error: string | null;
   start: () => Promise<void>;
   stop: () => void;
+  /** Object URL of the recorded take (when `record` is on); null until a run ends. */
+  recordingUrl: string | null;
 }
 
 /**
@@ -50,7 +57,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const [status, setStatus] = useState<PitchStatus>("idle");
   const [reading, setReading] = useState<NoteReading | null>(null);
   const [clarity, setClarity] = useState(0);
-  const [a4, setA4State] = useState(440);
+  const [a4, setA4State] = useState(442);
   const [error, setError] = useState<string | null>(null);
 
   const ctxRef = useRef<AudioContext | null>(null);
@@ -66,6 +73,19 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const a4Ref = useRef(a4);
   const onReadingRef = useRef(options.onReading);
   onReadingRef.current = options.onReading;
+  const recordRef = useRef(options.record);
+  recordRef.current = options.record;
+
+  // Optional take recording (MediaRecorder) for hear-yourself-back playback.
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
+  const recordingUrlRef = useRef<string | null>(null);
+  const setRecording = useCallback((url: string | null) => {
+    if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
+    recordingUrlRef.current = url;
+    setRecordingUrl(url);
+  }, []);
 
   const setA4 = useCallback((hz: number) => {
     a4Ref.current = hz;
@@ -79,6 +99,15 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   }, []);
 
   const stop = useCallback(() => {
+    // Finalise any take recording BEFORE releasing the mic; onstop builds the Blob.
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    recorderRef.current = null;
     nodeRef.current?.disconnect();
     nodeRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -102,6 +131,27 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       streamRef.current = stream;
+
+      // Start recording the take if requested (and supported).
+      setRecording(null);
+      if (recordRef.current && typeof MediaRecorder !== "undefined") {
+        try {
+          const rec = new MediaRecorder(stream);
+          chunksRef.current = [];
+          rec.ondataavailable = (e) => {
+            if (e.data && e.data.size) chunksRef.current.push(e.data);
+          };
+          rec.onstop = () => {
+            if (!chunksRef.current.length) return;
+            const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+            setRecording(URL.createObjectURL(blob));
+          };
+          rec.start();
+          recorderRef.current = rec;
+        } catch {
+          /* recording unsupported on this device — scoring still works */
+        }
+      }
 
       const ctx = new AudioContext();
       ctxRef.current = ctx;
@@ -143,6 +193,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   }, [emit, stop]);
 
   useEffect(() => stop, [stop]);
+  // Revoke the recording URL on unmount.
+  useEffect(() => () => setRecording(null), [setRecording]);
 
-  return { status, reading, clarity, a4, setA4, error, start, stop };
+  return { status, reading, clarity, a4, setA4, error, start, stop, recordingUrl };
 }

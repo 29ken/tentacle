@@ -9,21 +9,57 @@ Stages:
   scoring         -> PerformanceReport (onset-anchored alignment + cents grading)
 """
 
-from .audio_pipeline import analyze_audio, detect_onsets
-from .contract import ExpectedNote, NoteResult, PerformanceReport, PitchPoint
-from .score_pipeline import get_tempo_bpm, parse_score
-from .scoring import build_report, cents_between, effective_abs_cents
+from .analysis import attach_note_metrics, build_analysis
+from .audio_pipeline import (
+    ChordAnalyzer,
+    analyze_audio,
+    audio_duration,
+    audio_quality,
+    detect_onsets,
+)
+from .contract import (
+    ExpectedNote,
+    NoteMetrics,
+    NoteResult,
+    PerformanceReport,
+    PitchPoint,
+    PitchResult,
+    ReportAnalysis,
+)
+from .pitch_detectors import active_engine, selected_engine
+from .score_pipeline import get_meter, get_tempo_bpm, get_title, parse_score
+from .scoring import (
+    build_report,
+    cents_between,
+    effective_abs_cents,
+    fit_tempo_from_onsets,
+    infer_tempo_bpm,
+)
 
 __all__ = [
     "analyze_audio",
+    "audio_duration",
+    "audio_quality",
+    "ChordAnalyzer",
     "detect_onsets",
+    "fit_tempo_from_onsets",
+    "infer_tempo_bpm",
     "ExpectedNote",
+    "NoteMetrics",
     "NoteResult",
     "PerformanceReport",
     "PitchPoint",
+    "PitchResult",
+    "ReportAnalysis",
+    "get_meter",
     "get_tempo_bpm",
+    "get_title",
     "parse_score",
     "build_report",
+    "build_analysis",
+    "attach_note_metrics",
+    "active_engine",
+    "selected_engine",
     "cents_between",
     "effective_abs_cents",
 ]

@@ -223,6 +223,30 @@ button.primary:disabled::after {
   opacity: 0;
 }
 
+/* Secondary (tonal) button — e.g. the play-along "Listen" preview. */
+button.tonal {
+  padding: 10px 18px;
+  border: none;
+  background: var(--md-secondary-container, color-mix(in srgb, var(--md-primary) 16%, transparent));
+  color: var(--md-on-secondary-container, var(--md-primary));
+  border-radius: var(--md-corner-full);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: box-shadow 120ms, background 120ms;
+}
+button.tonal:hover {
+  box-shadow: var(--md-elev-1);
+}
+button.tonal:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  box-shadow: none;
+  cursor: default;
+}
+
 /* ---- Bottom navigation bar (M3) ---- */
 .m3-nav-bar {
   position: fixed;
@@ -570,6 +594,63 @@ select,
   font-weight: 600;
 }
 
+/* ---- Scales practice controls ---- */
+.scale-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.scale-controls .scale-type {
+  grid-column: 1 / -1; /* the scale/mode picker spans the full width */
+}
+.scale-controls select {
+  width: 100%;
+  min-width: 0;
+}
+.scale-tempo,
+.tempo-control {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+.scale-tempo input[type="range"],
+.tempo-control input[type="range"] {
+  width: 100%;
+  margin-top: 6px;
+  accent-color: var(--md-primary);
+}
+.scale-bpm-step,
+.tempo-step {
+  display: flex;
+  gap: 6px;
+}
+
+/* Per-pitch breakdown of a double stop / chord in the results list. */
+.chord-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.chord-pitch {
+  white-space: nowrap;
+}
+.chord-pitch.grade-green {
+  color: var(--tune-green);
+}
+.chord-pitch.grade-yellow {
+  color: var(--tune-yellow);
+}
+.chord-pitch.grade-red {
+  color: var(--tune-red);
+}
+.chord-pitch.grade-missing {
+  color: var(--md-on-surface-variant);
+}
+
 /* ---- OMR status ---- */
 .omr-status {
   display: flex;
@@ -904,4 +985,126 @@ a.download-link {
 .library-solo-toggle input {
   width: auto;
   margin: 0;
+}
+
+/* ---- Live play-along settings (accompaniment + latency) ---- */
+.live-settings {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--md-corner-medium, 12px);
+  background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.check input {
+  width: auto;
+  margin: 0;
+  cursor: pointer;
+}
+.check input:disabled {
+  cursor: default;
+}
+
+/* ---- Expressive (leading-tone) tag in the per-note report ---- */
+.expressive-tag {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: var(--md-corner-full, 999px);
+  background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  color: var(--md-primary, #6750a4);
+  white-space: nowrap;
+}
+
+/* ---- Hear-yourself-back recording player ---- */
+.recording-player {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+}
+.recording-player audio {
+  width: 100%;
+  height: 36px;
+}
+
+/* ---- Performance analysis (richer report) ---- */
+.report-analysis {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border-radius: var(--md-corner-medium, 12px);
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+}
+.report-analysis h4 {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+}
+.report-analysis .metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px 16px;
+  margin-bottom: 10px;
+}
+.report-analysis .metric .label {
+  display: block;
+  font-size: 0.72rem;
+  opacity: 0.7;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.report-analysis .metric .value {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.report-analysis ul.recs {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.report-analysis ul.recs li {
+  margin-bottom: 4px;
+  font-size: 0.875rem;
+}
+.report-analysis .weak-notes {
+  margin-top: 8px;
+  font-size: 0.82rem;
+  opacity: 0.85;
+}
+
+/* ---- Pro-comparison (Phase 5) ---- */
+.compare-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+.compare-seg {
+  display: grid;
+  grid-template-columns: 90px 1fr 70px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+.compare-seg .bar {
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+  overflow: hidden;
+}
+.compare-seg .bar > span {
+  display: block;
+  height: 100%;
+}
+.compare-seg .bar > span.green {
+  background: var(--grade-green, #2e9e5b);
+}
+.compare-seg .bar > span.yellow {
+  background: var(--grade-yellow, #d6a700);
+}
+.compare-seg .bar > span.red {
+  background: var(--grade-red, #d2402f);
 }

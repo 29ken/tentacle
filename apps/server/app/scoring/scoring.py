@@ -11,14 +11,23 @@ Adapted from https://github.com/29ken/main-tentacles (engine/scoring.py).
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .contract import ExpectedNote, NoteResult, PerformanceReport, PitchPoint
+from .contract import ExpectedNote, NoteResult, PerformanceReport, PitchPoint, PitchResult
 
-# Intonation tolerance (cents). 100 cents = 1 semitone. App "difficulty" later.
-GREEN_CENTS = 10    # within 10 cents = excellent
-YELLOW_CENTS = 25   # within 25 cents = acceptable; beyond = red
+if TYPE_CHECKING:
+    from .audio_pipeline import ChordAnalyzer
+
+# Intonation tolerance (cents). 100 cents = 1 semitone. Deliberately a little
+# looser than studio-strict: on a violin (no frets, expressive slides/vibrato)
+# 10 cents is punishingly tight, so green is generous and yellow is forgiving.
+# Tighten these for an "advanced/strict" difficulty later. App "difficulty" later.
+GREEN_CENTS = 15    # within 15 cents = excellent
+YELLOW_CENTS = 35   # within 35 cents = acceptable; beyond = red
+ZERO_CREDIT_CENTS = 60.0   # cents error at which a note earns 0 pitch credit
+                           # (was 50; widened so the partial-credit ramp is gentler)
 
 EDGE_TRIM = 0.15    # ignore the first/last 15% of each note (attack / bow change)
 TIMING_GOOD_MS = 50    # within this of the beat = perfect rhythm
@@ -35,22 +44,49 @@ EXPRESSIVE_LOW_HZ = 392.0           # G4
 EXPRESSIVE_HIGH_HZ = 880.0          # A5
 
 
-def effective_abs_cents(cents: float, target_hz: float, expressive: bool) -> float:
+def register_sharp_bonus(target_hz: float) -> float:
+    """Baseline expressive sharp allowance by register: a little for every note
+    (string players lean the majority of notes sharp for brilliance), scaling up
+    with pitch height — leading tones and high notes are pulled sharper."""
+    frac = (target_hz - EXPRESSIVE_LOW_HZ) / (EXPRESSIVE_HIGH_HZ - EXPRESSIVE_LOW_HZ)
+    frac = max(0.0, min(1.0, frac))
+    return EXPRESSIVE_SHARP_BONUS_LOW + frac * (
+        EXPRESSIVE_SHARP_BONUS_HIGH - EXPRESSIVE_SHARP_BONUS_LOW
+    )
+
+
+def sharp_allowance(note_bonus: float, target_hz: float) -> float:
+    """Total expressive sharp allowance for a note: the larger of its leading-tone
+    allowance (from the score) and its register (high-note + baseline) allowance."""
+    return max(note_bonus, register_sharp_bonus(target_hz))
+
+
+def effective_abs_cents(
+    cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0
+) -> float:
     """How far off a note COUNTS as, after expressive sharp-leniency.
 
     The REPORTED cents stays the true value; this only affects grade/score. Flat
-    notes and strict mode are unchanged. A sharp note gets a register-scaled
-    allowance subtracted — more the higher it is — reflecting how violinists
-    actually intonate leading tones and high notes.
+    notes and strict mode are unchanged. A sharp note gets an allowance subtracted —
+    the larger of its register allowance (more the higher it is) and its leading-tone
+    allowance (``note_bonus``, set by the score pipeline for leading/tendency tones).
     """
     if expressive and cents > 0:
-        frac = (target_hz - EXPRESSIVE_LOW_HZ) / (EXPRESSIVE_HIGH_HZ - EXPRESSIVE_LOW_HZ)
-        frac = max(0.0, min(1.0, frac))
-        bonus = EXPRESSIVE_SHARP_BONUS_LOW + frac * (
-            EXPRESSIVE_SHARP_BONUS_HIGH - EXPRESSIVE_SHARP_BONUS_LOW
-        )
-        return max(0.0, cents - bonus)
+        return max(0.0, cents - sharp_allowance(note_bonus, target_hz))
     return abs(cents)
+
+
+_GRADE_RANK = {"green": 0, "yellow": 1, "red": 2, "missing": 3}
+
+
+def grade_cents(cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0) -> str:
+    """Green/yellow/red for a signed cents error (expressive-aware)."""
+    eff = effective_abs_cents(cents, target_hz, expressive, note_bonus)
+    if eff <= GREEN_CENTS:
+        return "green"
+    if eff <= YELLOW_CENTS:
+        return "yellow"
+    return "red"
 
 
 def cents_between(detected_hz: float, target_hz: float) -> float:
@@ -66,6 +102,66 @@ def cents_between(detected_hz: float, target_hz: float) -> float:
 
 def beats_to_ms(beat: float, bpm: float) -> float:
     return beat * (60.0 / bpm) * 1000.0
+
+
+def infer_tempo_bpm(expected: list[ExpectedNote], duration_s: float, fallback_bpm: float) -> float:
+    """Rough average tempo from the take's length vs the piece's total beats.
+
+    A coarse estimate only — assumes uniform tempo and that the recording is exactly
+    the piece. NOT used for alignment (it's too fragile: a 1-2% error drifts a long
+    piece's grid onto the wrong notes); ``fit_tempo_from_onsets`` is the robust one.
+    Kept as a utility. Falls back to the score tempo if the result is implausible.
+    """
+    total_beats = max((n.beat_start + n.duration_beats for n in expected), default=0.0)
+    if duration_s > 0 and total_beats > 0:
+        bpm = total_beats * 60.0 / duration_s
+        if 20.0 <= bpm <= 400.0:
+            return round(bpm, 1)
+    return fallback_bpm
+
+
+def fit_tempo_from_onsets(
+    expected: list[ExpectedNote],
+    onsets: list[float],
+    score_bpm: float,
+    lo: float = 0.5,
+    hi: float = 2.0,
+) -> float:
+    """Estimate the tempo the player ACTUALLY used by fitting the score's note
+    onsets to the detected audio onsets.
+
+    Why not duration-based: a global average tempo applied as a rigid grid drifts
+    over a long piece (a 1-2% error pushes later notes a whole note off, so every
+    window grades the wrong pitch — the "all notes right yet a 37" bug). Instead we
+    search tempos around the score marking and pick the one whose note grid best
+    lands on the real onsets (robust mean of capped nearest-onset distances). This
+    is robust to a handful of spurious onsets and recovers the right tempo even from
+    a wrong/absent score marking (e.g. a 2x-off default). Falls back to the score
+    tempo when nothing aligns well (bad take / wrong piece).
+    """
+    starts = np.array([n.beat_start for n in expected if not n.is_rest], dtype=float)
+    ons = np.array(sorted(float(o) for o in onsets), dtype=float)
+    if len(ons) < 3 or len(starts) < 3:
+        return score_bpm
+    # Cap the work on very long pieces (evenly sample the note grid).
+    if len(starts) > 600:
+        starts = starts[np.linspace(0, len(starts) - 1, 600).astype(int)]
+
+    best_cost, best_bpm = float("inf"), score_bpm
+    for bpm in np.linspace(score_bpm * lo, score_bpm * hi, 240):
+        spb = 60000.0 / bpm
+        exp = starts * spb
+        cap = 0.5 * spb
+        # Try a few offsets (align the first note to each of the earliest onsets).
+        for off in ons[:6] - exp[0]:
+            d = np.abs((exp + off)[:, None] - ons[None, :]).min(axis=1)
+            cost = float(np.mean(np.minimum(d, cap))) / spb
+            if cost < best_cost:
+                best_cost, best_bpm = cost, bpm
+    # Only trust the fit if the onsets genuinely align to a tempo.
+    if best_cost > 0.25:
+        return score_bpm
+    return round(best_bpm, 1)
 
 
 def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
@@ -132,6 +228,7 @@ def score_note(
     points: list[PitchPoint],
     tuning_a: float = 440.0,
     expressive: bool = False,
+    analyzer: "ChordAnalyzer | None" = None,
 ) -> NoteResult:
     """Grade one note given its actual time window (start_ms, end_ms, timing_off).
 
@@ -139,6 +236,10 @@ def score_note(
     so a correctly-A442 player isn't penalised for being ~8 cents 'sharp' of 440.
     expressive=True forgives sharpness more than flatness (and more up high) — see
     effective_abs_cents. The reported cents stays the true value either way.
+
+    If a ChordAnalyzer is supplied, the (coarse, fast-YIN) median pitch is refined
+    to sub-cent precision by a tight FFT around it — the fast detector stays the
+    robust anchor while ``refine`` removes its grid rounding.
     """
     start_ms, end_ms, timing_off = window
     if note.is_rest:
@@ -151,24 +252,69 @@ def score_note(
 
     detected_hz = float(np.median([p.detected_hz for p in matched]))
     detected_hz = snap_to_octave(detected_hz, target_hz)
+    if analyzer is not None:
+        detected_hz = analyzer.refine(start_ms, end_ms, detected_hz)
     cents = cents_between(detected_hz, target_hz)
     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
-    eff = effective_abs_cents(cents, target_hz, expressive)
-    if eff <= GREEN_CENTS:
-        grade = "green"
-    elif eff <= YELLOW_CENTS:
-        grade = "yellow"
-    else:
-        grade = "red"
-
+    # Carry the note's raw leading-tone allowance so the pitch-score uses the same
+    # leniency as the grade; label it only when it actually excused real sharpness.
+    note_bonus = note.expressive_bonus
+    role = note.expressive_role if (expressive and cents > GREEN_CENTS and note_bonus > 0) else ""
     return NoteResult(
         index=note.index,
         pitch_name=note.pitch_name,
         target_hz=round(target_hz, 2),
         detected_hz=round(detected_hz, 2),
         cents_off=round(cents, 1),
-        grade=grade,
+        grade=grade_cents(cents, target_hz, expressive, note_bonus),
         timing_ms_off=timing_off,
+        expressive_bonus=note_bonus,
+        expressive_role=role,
+    )
+
+
+def score_chord(
+    note: ExpectedNote,
+    window,
+    analyzer: "ChordAnalyzer | None",
+    tuning_a: float = 440.0,
+    expressive: bool = False,
+) -> NoteResult:
+    """Grade a double stop / chord — every expected pitch measured from the spectrum.
+
+    Uses the ChordAnalyzer (score-informed multi-pitch) to read each pitch directly
+    from the chord window's FFT. Each component is graded like a single note; the
+    parent row summarises them (grade = weakest pitch, detected/cents = the lowest
+    sounding one) and carries the full per-pitch breakdown in ``chord_notes``.
+    """
+    start_ms, end_ms, timing_off = window
+    targets = [hz * (tuning_a / 440.0) for hz in note.chord_hzs]
+    measured = analyzer.measure(start_ms, end_ms, targets) if analyzer is not None else [None] * len(targets)
+
+    pitches: list[PitchResult] = []
+    for name, target_hz, det in zip(note.chord_names, targets, measured):
+        if det is None:
+            pitches.append(PitchResult(name, round(target_hz, 2), None, None, "missing"))
+            continue
+        det = snap_to_octave(det, target_hz)
+        cents = cents_between(det, target_hz)
+        pitches.append(
+            PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1),
+                        grade_cents(cents, target_hz, expressive))
+        )
+
+    overall_grade = max((p.grade for p in pitches), key=lambda g: _GRADE_RANK[g]) if pitches else "missing"
+    det_parent = next((p.detected_hz for p in pitches if p.detected_hz is not None), None)
+    cents_parent = next((p.cents_off for p in pitches if p.cents_off is not None), None)
+    return NoteResult(
+        index=note.index,
+        pitch_name=" + ".join(note.chord_names),
+        target_hz=round(targets[0], 2),
+        detected_hz=det_parent,
+        cents_off=cents_parent,
+        grade=overall_grade,
+        timing_ms_off=timing_off,
+        chord_notes=pitches,
     )
 
 
@@ -179,19 +325,33 @@ def build_report(
     onsets: list[float] | None = None,
     tuning_a: float = 440.0,
     expressive: bool = False,
+    chord_analyzer: "ChordAnalyzer | None" = None,
 ) -> PerformanceReport:
     windows = align_notes(expected, bpm, onsets or [])
-    results = [score_note(n, w, points, tuning_a, expressive) for n, w in zip(expected, windows)]
+    results = [
+        score_chord(n, w, chord_analyzer, tuning_a, expressive)
+        if n.is_chord
+        else score_note(n, w, points, tuning_a, expressive, chord_analyzer)
+        for n, w in zip(expected, windows)
+    ]
 
-    # Pitch score: closeness, averaged over notes we could grade. Uses the same
-    # effective (expressive-aware) cents as the grade, so score and colour agree.
-    graded = [r for r in results if r.cents_off is not None]
-    if graded:
-        per_note = [
-            max(0.0, 100.0 * (1 - effective_abs_cents(r.cents_off, r.target_hz, expressive) / 50.0))
-            for r in graded
+    # Pitch score: closeness averaged over every graded pitch UNIT — each single
+    # note counts once, each chord contributes one unit per detected pitch — so a
+    # double stop is graded on both stops. Uses the same effective (expressive-
+    # aware) cents as the grade, so score and colour agree.
+    units: list[tuple[float, float, float]] = []  # (cents, target_hz, note_bonus)
+    for r in results:
+        if r.chord_notes:
+            # Chords get the register allowance only (no melodic leading-tone bonus).
+            units += [(p.cents_off, p.target_hz, 0.0) for p in r.chord_notes if p.cents_off is not None]
+        elif r.cents_off is not None:
+            units.append((r.cents_off, r.target_hz, r.expressive_bonus))
+    if units:
+        per_unit = [
+            max(0.0, 100.0 * (1 - effective_abs_cents(c, hz, expressive, b) / ZERO_CREDIT_CENTS))
+            for c, hz, b in units
         ]
-        pitch_score = round(sum(per_note) / len(per_note), 1)
+        pitch_score = round(sum(per_unit) / len(per_unit), 1)
     else:
         pitch_score = 0.0
 

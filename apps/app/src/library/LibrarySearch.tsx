@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type LibraryFilters, type LibraryScore, type LibrarySort } from "../api/client.ts";
+import {
+  api,
+  type LibraryFilters,
+  type LibraryFormat,
+  type LibraryScore,
+  type LibrarySort,
+} from "../api/client.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
 
@@ -27,6 +33,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [instrument, setInstrument] = useState("");
   const [genre, setGenre] = useState("");
   const [solo, setSolo] = useState(false);
+  const [format, setFormat] = useState<LibraryFormat>("musicxml");
   const [sources, setSources] = useState<string[]>([]);
   const [results, setResults] = useState<LibraryScore[]>([]);
   const [total, setTotal] = useState(0);
@@ -62,16 +69,17 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
     [],
   );
 
-  // Browse the catalog on first open.
+  // Browse the catalog on first open (playable MusicXML only, the default).
   useEffect(() => {
-    void runSearch("", 1, "", "relevance", {});
+    void runSearch("", 1, "", "relevance", { format: "musicxml" });
   }, [runSearch]);
 
   // Build the filter payload, allowing per-control overrides (state updates are async).
-  const filtersOf = (i = instrument, g = genre, s = solo): LibraryFilters => ({
+  const filtersOf = (i = instrument, g = genre, s = solo, f = format): LibraryFilters => ({
     instrument: i || undefined,
     genre: g || undefined,
     solo: s || undefined,
+    format: f,
   });
 
   const liveSource = source === "imslp"; // live source has no sort/category metadata
@@ -167,6 +175,27 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                 {g}
               </option>
             ))}
+          </select>
+        </label>
+        <label className="a-ref">
+          Format
+          <select
+            value={format}
+            disabled={liveSource}
+            title={
+              liveSource
+                ? "IMSLP is PDF-only — picking it as the source already picks the format"
+                : "MusicXML scores render and can be played along; PDF results link out (IMSLP)"
+            }
+            onChange={(e) => {
+              const next = e.target.value as LibraryFormat;
+              setFormat(next);
+              void runSearch(q, 1, source, sort, filtersOf(instrument, genre, solo, next));
+            }}
+          >
+            <option value="musicxml">MusicXML (playable)</option>
+            <option value="pdf">PDF (links out)</option>
+            <option value="all">All formats</option>
           </select>
         </label>
         <label className="a-ref">

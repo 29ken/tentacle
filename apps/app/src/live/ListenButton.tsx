@@ -1,0 +1,154 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { api, type AnalyzeTarget } from "../api/client.ts";
+import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
+import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+
+/** Imperative control — lets a host seek ("drag the line, start where it landed"). */
+export interface ListenHandle {
+  /** (Re)start the preview from a beat position; starts playback if stopped. */
+  playFrom(beat: number): void;
+  stop(): void;
+}
+
+interface ListenButtonProps {
+  /** Ready-made timeline (e.g. a generated scale, or one already fetched). */
+  timeline?: PlayTimeline | null;
+  /** …or a built-in/library piece to fetch on first press (cached after). */
+  target?: AnalyzeTarget | null;
+  /** Title for a fetched timeline (display only). */
+  title?: string;
+  /** Tempo override; defaults to the timeline's own bpm. */
+  bpm?: number;
+  a4?: number;
+  disabled?: boolean;
+  /** Fires with the sounding note's timeline index (-1 when stopped) — for a moving highlight. */
+  onIndex?: (index: number) => void;
+  /** Fires with the sounding note's beat position (null when stopped) — drives a score cursor. */
+  onBeat?: (beat: number | null) => void;
+  /** Fires when playback starts/stops — lets the parent gate other controls. */
+  onPlayingChange?: (playing: boolean) => void;
+  /** Fires once when a `target` piece's timeline is fetched — e.g. to seed a tempo slider. */
+  onTimeline?: (tl: PlayTimeline) => void;
+}
+
+/**
+ * "Listen" — synthesized preview of a score's melody (see melodyPlayer.ts).
+ * Listen-only by design: no mic, no scoring. Reused anywhere a MusicXML piece
+ * shows (Library detail, Score tab, Scales, play-along). The optional ref exposes
+ * `playFrom(beat)` so a notation cursor can seek playback.
+ */
+export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
+  { timeline, target, title = "", bpm, a4 = 440, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
+  ref,
+) {
+  const handleRef = useRef<MelodyHandle | null>(null);
+  const cacheRef = useRef<PlayTimeline | null>(null); // fetched-timeline cache
+  const [playing, setPlayingState] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Latest callbacks via refs so effects don't churn on parent re-renders.
+  const onIndexRef = useRef(onIndex);
+  onIndexRef.current = onIndex;
+  const onBeatRef = useRef(onBeat);
+  onBeatRef.current = onBeat;
+  const onPlayingRef = useRef(onPlayingChange);
+  onPlayingRef.current = onPlayingChange;
+  const onTimelineRef = useRef(onTimeline);
+  onTimelineRef.current = onTimeline;
+
+  const setPlaying = (p: boolean) => {
+    setPlayingState(p);
+    onPlayingRef.current?.(p);
+    if (!p) {
+      onIndexRef.current?.(-1);
+      onBeatRef.current?.(null);
+    }
+  };
+
+  const stop = () => {
+    handleRef.current?.stop();
+    handleRef.current = null;
+    setPlaying(false);
+  };
+
+  const pieceKey = target
+    ? typeof target === "string"
+      ? target
+      : `${target.source}:${target.id}`
+    : "";
+
+  // Stop playback and drop the cache when the piece changes or we unmount.
+  useEffect(() => {
+    cacheRef.current = null;
+    return () => {
+      handleRef.current?.stop();
+      handleRef.current = null;
+      setPlayingState(false);
+      onPlayingRef.current?.(false);
+      onIndexRef.current?.(-1);
+      onBeatRef.current?.(null);
+    };
+  }, [pieceKey, timeline]);
+
+  const play = async (fromBeat = 0) => {
+    setError(null);
+    let tl = timeline ?? cacheRef.current;
+    if (!tl && target) {
+      setLoading(true);
+      try {
+        const data = await api.getTimeline(target);
+        tl = timelineFromNotes(
+          title, data.tempo_bpm, data.notes, data.beats_per_measure, data.pickup_beats,
+        );
+        cacheRef.current = tl;
+        onTimelineRef.current?.(tl);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      } finally {
+        setLoading(false);
+      }
+    }
+    if (!tl) return;
+    if (!tl.notes.some((n) => !n.isRest)) {
+      setError("No playable notes in this score.");
+      return;
+    }
+    handleRef.current?.stop(); // seek while already playing = clean restart
+    const fixed = tl;
+    setPlaying(true);
+    handleRef.current = playMelody(fixed, {
+      a4,
+      bpm,
+      startBeat: fromBeat,
+      onIndex: (i) => {
+        onIndexRef.current?.(i);
+        onBeatRef.current?.(fixed.notes[i].beatStart);
+      },
+      onEnd: () => {
+        handleRef.current = null;
+        setPlaying(false);
+      },
+    });
+  };
+
+  useImperativeHandle(ref, () => ({
+    playFrom: (beat: number) => void play(Math.max(0, beat)),
+    stop,
+  }));
+
+  return (
+    <>
+      <button
+        className="tonal"
+        disabled={disabled || loading || (!timeline && !target)}
+        onClick={playing ? stop : () => void play()}
+        title="Hear the melody (no mic, no scoring)"
+      >
+        {playing ? "Stop" : loading ? "Loading…" : "Listen"}
+      </button>
+      {error && <span className="status-bad">{error}</span>}
+    </>
+  );
+});

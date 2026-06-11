@@ -1,0 +1,84 @@
+import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
+
+function tendencyLabel(cents: number | null): string {
+  if (cents == null) return "—";
+  if (Math.abs(cents) < 3) return "centered";
+  return `${cents > 0 ? "+" : ""}${cents.toFixed(0)}¢ ${cents > 0 ? "sharp" : "flat"}`;
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="metric">
+      <span className="label">{label}</span>
+      <span className="value">{value}</span>
+    </div>
+  );
+}
+
+/**
+ * The qualitative analysis above the per-note list: overall + component scores,
+ * intonation tendency, tone/vibrato/dynamics metrics, weakest notes, and the
+ * plain-language practice recommendations. Renders nothing if not enriched.
+ */
+export function ReportSummary({ report }: { report: PerformanceReport }) {
+  const a: ReportAnalysis | null | undefined = report.analysis;
+
+  return (
+    <>
+      {report.warnings && report.warnings.length > 0 && (
+        <div className="report-warnings">
+          {report.warnings.map((w, i) => (
+            <p key={i} className="status-bad" style={{ margin: "4px 0" }}>
+              ⚠ {w}
+            </p>
+          ))}
+        </div>
+      )}
+      <div className="report-analysis">
+        <h4>Performance</h4>
+        <div className="metrics-grid">
+          <Metric label="Overall" value={`${report.overall_score}`} />
+          <Metric label="Intonation" value={`${report.pitch_score}`} />
+          <Metric label="Rhythm" value={report.rhythm_score == null ? "—" : `${report.rhythm_score}`} />
+          {a && <Metric label="Tendency" value={tendencyLabel(a.pitch_tendency_cents)} />}
+          {a && a.steadiness_cents != null && (
+            <Metric label="Steadiness" value={`±${a.steadiness_cents.toFixed(0)}¢`} />
+          )}
+          {a && a.vibrato_rate_hz != null && (
+            <Metric
+              label="Vibrato"
+              value={`${a.vibrato_rate_hz.toFixed(1)} Hz${a.vibrato_extent_cents != null ? ` · ±${(a.vibrato_extent_cents / 2).toFixed(0)}¢` : ""}`}
+            />
+          )}
+          {a && a.dynamic_range_db != null && (
+            <Metric label="Dynamics" value={`${a.dynamic_range_db.toFixed(0)} dB range`} />
+          )}
+          {a && <Metric label="Engine" value={a.detector_engine.toUpperCase()} />}
+        </div>
+
+        {a && a.recommendations.length > 0 && (
+          <>
+            <strong style={{ fontSize: "0.85rem" }}>What to practise</strong>
+            <ul className="recs">
+              {a.recommendations.map((r, i) => (
+                <li key={i}>{r}</li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        {a && a.weakest_notes.length > 0 && (
+          <div className="weak-notes">
+            Weakest notes:{" "}
+            {a.weakest_notes
+              .map(
+                (w) =>
+                  `${w.pitch_name}${w.cents_off != null ? ` (${w.cents_off > 0 ? "+" : ""}${w.cents_off}¢)` : ""}`,
+              )
+              .join(", ")}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

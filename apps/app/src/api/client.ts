@@ -123,6 +123,41 @@ export const api = {
       : api.getLibraryNotes(target.source, target.id);
   },
 
+  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
+  scoreNotesFromXml(musicXml: string | File): Promise<ScoreTimeline> {
+    const form = new FormData();
+    if (musicXml instanceof File) {
+      form.append("score", musicXml, musicXml.name);
+    } else {
+      form.append("score", new Blob([musicXml], { type: "application/xml" }), "score.musicxml");
+    }
+    return request<ScoreTimeline>("/score/notes", { method: "POST", body: form });
+  },
+
+  /**
+   * Score a recording against raw MusicXML (e.g. a generated scale) — uploads the
+   * XML as the `score` so it needn't exist in the library.
+   */
+  analyzeWithScore(
+    audio: File,
+    musicXml: string | File,
+    tuningA = 440,
+    expressive = false,
+    autoTempo = false,
+  ): Promise<PerformanceReport> {
+    const form = new FormData();
+    form.append("audio", audio);
+    if (musicXml instanceof File) {
+      form.append("score", musicXml, musicXml.name);
+    } else {
+      form.append("score", new Blob([musicXml], { type: "application/xml" }), "scale.musicxml");
+    }
+    form.append("tuning_a", String(tuningA));
+    if (expressive) form.append("expressive", "true");
+    if (autoTempo) form.append("auto_tempo", "true");
+    return request<PerformanceReport>("/analyze", { method: "POST", body: form });
+  },
+
   /** Search the sheet-music library across all providers (or one, via `source`). */
   searchLibrary(
     q: string,
@@ -137,12 +172,31 @@ export const api = {
     if (filters?.instrument) params.set("instrument", filters.instrument);
     if (filters?.genre) params.set("genre", filters.genre);
     if (filters?.solo) params.set("solo", "true");
+    if (filters?.format) params.set("format", filters.format);
     return request<LibrarySearchResponse>(`/library/search?${params.toString()}`);
   },
 
   /** Absolute URL to a library score's MusicXML (for OSMD / download). */
   libraryMusicXmlUrl(score: LibraryScore): string {
     return `${BASE_URL}${score.musicxml_url}`;
+  },
+
+  /** Absolute URL to a built-in piece's MusicXML (for OSMD notation). */
+  scoreMusicXmlUrl(id: string): string {
+    return `${BASE_URL}/scores/${encodeURIComponent(id)}/musicxml`;
+  },
+
+  /**
+   * "Play against a pro" (Phase 5): compare your take to a reference recording via
+   * chroma + DTW. Returns an overall similarity, a per-segment breakdown, and where
+   * you ran ahead of / behind the reference. No score needed — pure audio-to-audio.
+   */
+  compare(audio: File, reference: File, segments = 12): Promise<ComparisonReport> {
+    const form = new FormData();
+    form.append("audio", audio);
+    form.append("reference", reference);
+    form.append("segments", String(segments));
+    return request<ComparisonReport>("/compare", { method: "POST", body: form });
   },
 };
 
@@ -170,11 +224,15 @@ export interface LibraryScore {
 
 export type LibrarySort = "relevance" | "composer" | "title";
 
+/** Result format: playable MusicXML (default), external PDF links (IMSLP), or both. */
+export type LibraryFormat = "musicxml" | "pdf" | "all";
+
 /** Category filters for the library search (all optional, ANDed). */
 export interface LibraryFilters {
   instrument?: string;
   genre?: string;
   solo?: boolean;
+  format?: LibraryFormat;
 }
 
 export interface LibrarySearchResponse {
@@ -203,15 +261,48 @@ export interface ExpectedNote {
   beat_start: number;
   duration_beats: number;
   is_rest: boolean;
+  /** All pitches of a double stop / chord, low→high (absent/empty for single notes);
+   *  `pitch_name`/`target_hz` mirror the lowest one. */
+  chord_names?: string[];
+  /** Their ideal frequencies at A4=440, low→high. */
+  chord_hzs?: number[];
+  /** Expressive sharp allowance (cents) — >0 for leading/tendency tones. */
+  expressive_bonus?: number;
+  /** Label for the allowance, e.g. "leading tone" (when annotated). */
+  expressive_role?: string;
 }
 
 /** A piece's full note timeline + tempo (from `/scores/{id}/notes` or library `/notes`). */
 export interface ScoreTimeline {
   tempo_bpm: number;
+  /** Bar length in quarter-note beats (4 for 4/4, 3 for 3/4…); for metronome accents. */
+  beats_per_measure?: number;
+  /** Anacrusis length in beats — the offset of the first downbeat (0 = no pickup). */
+  pickup_beats?: number;
+  /** Embedded work title, when present (uploaded-MusicXML path). */
+  title?: string | null;
   notes: ExpectedNote[];
 }
 
 export type NoteGrade = "green" | "yellow" | "red" | "missing";
+
+/** One graded pitch within a double stop / chord. */
+export interface PitchResult {
+  pitch_name: string;
+  target_hz: number;
+  detected_hz: number | null;
+  cents_off: number | null;
+  grade: NoteGrade;
+}
+
+/** Expressive/tone metrics for one note (vibrato, steadiness, dynamics). */
+export interface NoteMetrics {
+  vibrato_rate_hz: number | null;
+  vibrato_extent_cents: number | null;
+  steadiness_cents: number | null;
+  drift_cents: number | null;
+  loudness_db: number | null;
+}
 
 export interface NoteResult {
   index: number;
@@ -221,6 +312,28 @@ export interface NoteResult {
   cents_off: number | null;
   grade: NoteGrade;
   timing_ms_off: number | null;
+  /** Per-pitch breakdown for a double stop / chord (empty for single notes). */
+  chord_notes?: PitchResult[];
+  /** Richer expressive metrics (present when the report was enriched). */
+  metrics?: NoteMetrics | null;
+  /** Sharp allowance applied + label ("leading tone") when expressive grading excused sharpness. */
+  expressive_bonus?: number;
+  expressive_role?: string;
+}
+
+/** Take-level qualitative analysis: tendencies, tone, and what to practise. */
+export interface ReportAnalysis {
+  detector_engine: string;
+  pitch_tendency_cents: number | null;
+  sharp_note_count: number;
+  flat_note_count: number;
+  steadiness_cents: number | null;
+  vibrato_rate_hz: number | null;
+  vibrato_extent_cents: number | null;
+  vibrato_coverage: number | null;
+  dynamic_range_db: number | null;
+  weakest_notes: { index: number; pitch_name: string; grade: NoteGrade; cents_off: number | null }[];
+  recommendations: string[];
 }
 
 export interface PerformanceReport {
@@ -228,4 +341,29 @@ export interface PerformanceReport {
   pitch_score: number;
   rhythm_score: number | null;
   notes: NoteResult[];
+  /** Qualitative analysis + coaching (present when enriched). */
+  analysis?: ReportAnalysis | null;
+  /** Bad-take / low-coverage warnings (clipping, too quiet, wrong piece…). */
+  warnings?: string[];
+}
+
+/** One slice of the reference timeline, scored against the user's take (Phase 5). */
+export interface SegmentScore {
+  index: number;
+  start_ref_s: number;
+  end_ref_s: number;
+  similarity: number;
+  timing_offset_s: number;
+  grade: "green" | "yellow" | "red";
+}
+
+/** Result of "play against a pro" — audio-to-audio DTW comparison. */
+export interface ComparisonReport {
+  overall_score: number;
+  duration_user_s: number;
+  duration_ref_s: number;
+  tempo_ratio: number;
+  mean_timing_offset_s: number;
+  segments: SegmentScore[];
+  recommendations: string[];
 }

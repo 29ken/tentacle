@@ -1,0 +1,173 @@
+/**
+ * Live play-along settings: what to sound while you're scored (the accompaniment),
+ * a headphone gate for the melody/drone (so they don't bleed into the mic), and a
+ * one-tap mic/output latency calibration.
+ *
+ * `useLiveSettings` holds the state; `LiveSettingsBar` renders it. The host passes
+ * `settings.accompaniment` into `live.start(timeline, { accompaniment })`.
+ */
+import { useCallback, useEffect, useState } from "react";
+import {
+  DEFAULT_ACCOMPANIMENT,
+  needsHeadphones,
+  type AccompanimentOptions,
+} from "./accompaniment.ts";
+import { detectHeadphones, type HeadphoneStatus } from "./headphones.ts";
+import { measureRoundTripLatency } from "./latency.ts";
+import { useLatency } from "./useLatency.ts";
+
+export interface LiveSettings {
+  accompaniment: AccompanimentOptions;
+  setMetronome: (on: boolean) => void;
+  setMelody: (on: boolean) => void;
+  setDrone: (on: boolean) => void;
+  headphones: HeadphoneStatus | null;
+  recheck: () => void;
+  confirmed: boolean;
+  setConfirmed: (on: boolean) => void;
+  /** Whether guide audio (melody/drone) is allowed (detected or confirmed). */
+  canGuide: boolean;
+}
+
+export function useLiveSettings(): LiveSettings {
+  const [accompaniment, setAccompaniment] = useState<AccompanimentOptions>(DEFAULT_ACCOMPANIMENT);
+  const [headphones, setHeadphones] = useState<HeadphoneStatus | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+
+  const recheck = useCallback(() => {
+    void detectHeadphones().then(setHeadphones);
+  }, []);
+
+  useEffect(() => {
+    recheck();
+  }, [recheck]);
+
+  const canGuide = (headphones?.likely ?? false) || confirmed;
+
+  // If headphones become unavailable, silence the guide audio to protect grading.
+  useEffect(() => {
+    if (!canGuide && needsHeadphones(accompaniment)) {
+      setAccompaniment((a) => ({ ...a, melody: false, drone: false }));
+    }
+  }, [canGuide, accompaniment]);
+
+  return {
+    accompaniment,
+    setMetronome: (on) => setAccompaniment((a) => ({ ...a, metronome: on })),
+    setMelody: (on) => setAccompaniment((a) => ({ ...a, melody: on && canGuide })),
+    setDrone: (on) => setAccompaniment((a) => ({ ...a, drone: on && canGuide })),
+    headphones,
+    recheck,
+    confirmed,
+    setConfirmed,
+    canGuide,
+  };
+}
+
+export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings; disabled?: boolean }) {
+  const { accompaniment: a, canGuide } = settings;
+  return (
+    <div className="live-settings">
+      <div className="row" style={{ gap: 14, flexWrap: "wrap", alignItems: "center" }}>
+        <span className="hint" style={{ minWidth: 86 }}>
+          Play along:
+        </span>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={a.metronome}
+            disabled={disabled}
+            onChange={(e) => settings.setMetronome(e.target.checked)}
+          />
+          Metronome
+        </label>
+        <label className="check" title={canGuide ? undefined : "Headphones required"}>
+          <input
+            type="checkbox"
+            checked={a.melody}
+            disabled={disabled || !canGuide}
+            onChange={(e) => settings.setMelody(e.target.checked)}
+          />
+          Melody guide
+        </label>
+        <label className="check" title={canGuide ? undefined : "Headphones required"}>
+          <input
+            type="checkbox"
+            checked={a.drone}
+            disabled={disabled || !canGuide}
+            onChange={(e) => settings.setDrone(e.target.checked)}
+          />
+          Drone
+        </label>
+      </div>
+      <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={settings.confirmed}
+            disabled={disabled}
+            onChange={(e) => settings.setConfirmed(e.target.checked)}
+          />
+          I'm using headphones
+        </label>
+        <span className="hint" style={{ fontSize: 12 }}>
+          {settings.headphones?.likely
+            ? `headphones detected (${settings.headphones.reason})`
+            : canGuide
+              ? "guide audio enabled"
+              : "guide audio needs headphones (would bleed into the mic)"}
+        </span>
+        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={settings.recheck}>
+          Re-check
+        </button>
+        <CalibrateLatencyButton disabled={disabled} />
+      </div>
+    </div>
+  );
+}
+
+/** Standalone latency calibration button — speaker-only (mic must hear the clicks). */
+export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
+  const inputMs = useLatency((s) => s.inputMs);
+  const setInputMs = useLatency((s) => s.setInputMs);
+  const clear = useLatency((s) => s.clear);
+  const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const run = useCallback(async () => {
+    setStatus("running");
+    setMsg("Listening… keep quiet, speakers on");
+    try {
+      const res = await measureRoundTripLatency();
+      if (res.clicksDetected < 2) {
+        setStatus("error");
+        setMsg("Couldn't hear the clicks — turn speakers up, remove headphones, retry");
+        return;
+      }
+      setInputMs(res.inputMs);
+      setStatus("idle");
+      setMsg(`round-trip ${res.roundTripMs} ms → input ${res.inputMs} ms (${res.clicksDetected}/${res.clicksTotal})`);
+    } catch (e) {
+      setStatus("error");
+      setMsg(e instanceof Error ? e.message : "calibration failed");
+    }
+  }, [setInputMs]);
+
+  return (
+    <span className="row" style={{ gap: 8, alignItems: "center" }}>
+      <button className="tonal" style={{ fontSize: 12 }} disabled={disabled || status === "running"} onClick={run}>
+        {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
+      </button>
+      {inputMs > 0 && status !== "running" && (
+        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={clear} title="Clear calibration">
+          ✕
+        </button>
+      )}
+      {msg && (
+        <span className="hint" style={{ fontSize: 12, color: status === "error" ? "var(--md-sys-color-error, #b00)" : undefined }}>
+          {msg}
+        </span>
+      )}
+    </span>
+  );
+}

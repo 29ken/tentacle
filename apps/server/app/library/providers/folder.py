@@ -23,10 +23,13 @@ from pathlib import Path
 
 from .. import catalog
 from ..convert import to_musicxml
+from ..sources import FOLDER_PRESETS
 from .base import register
 
 # Presets that show up as selectable sources. Empty until you ingest into them.
-FOLDER_SOURCES = ("musetrainer", "openscore", "kernscores", "mutopia", "custom")
+# The first group is the long-standing set; FOLDER_PRESETS adds the public-domain
+# git sources from musicxml.com (josquin, asap, symbtr, seils, …) — see sources.py.
+FOLDER_SOURCES = ("musetrainer", "openscore", "kernscores", "mutopia", "custom", *FOLDER_PRESETS)
 
 
 class FolderProvider:

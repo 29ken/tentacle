@@ -6,6 +6,7 @@ encoded) so the frontend uses it directly, exactly like the OMR ``result_musicxm
 
 from __future__ import annotations
 
+import os
 from contextlib import closing
 from dataclasses import asdict
 from urllib.parse import quote
@@ -14,14 +15,20 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ..scoring.score_pipeline import get_tempo_bpm, parse_score
+from ..scoring.score_pipeline import get_meter, get_tempo_bpm, parse_score
 from . import catalog
 from .providers import REGISTRY, get_provider
+from .sources import SOURCES
 from .titles import normalize_title
 
 router = APIRouter(prefix="/library", tags=["library"])
 
 _MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
+
+# Hide unplayably huge scores (full operas/symphonies) from search/browse — they
+# stall OSMD rendering and aren't sensible play-along material. Direct get-by-id
+# still works. Override with TENTACLE_LIBRARY_MAX_NOTES.
+MAX_NOTES = int(os.environ.get("TENTACLE_LIBRARY_MAX_NOTES", "10000"))
 
 
 class LibraryScore(BaseModel):
@@ -87,6 +94,33 @@ def _provider_or_404(source: str):
     return provider
 
 
+@router.get("/sources")
+def list_sources() -> dict:
+    """The full musicxml.com source catalog with honest per-source status.
+
+    Lets the UI/user see every known source, which are live providers (``registered``),
+    which can be added with one ``download_source`` command (``ingestable``), and why
+    the rest aren't auto-added (paid / API-only / PDF / scrape / Finale). See sources.py.
+    """
+    return {
+        "sources": [
+            {
+                "name": s.name,
+                "title": s.title,
+                "url": s.url,
+                "status": s.status,
+                "license": s.license,
+                "formats": list(s.formats),
+                "ingestable": s.ingestable,
+                "registered": s.name in REGISTRY,
+                "repo": s.repo,
+                "note": s.note,
+            }
+            for s in SOURCES
+        ]
+    }
+
+
 @router.get("/search", response_model=LibrarySearchResponse)
 def search(
     q: str = Query("", description="search text (title/composer/genre); empty = browse"),
@@ -97,6 +131,14 @@ def search(
     instrument: str | None = Query(None, description="filter: instrument substring (e.g. violin)"),
     solo: bool | None = Query(None, description="filter: solo (single-part) pieces only"),
     genre: str | None = Query(None, description="filter: genre substring (e.g. classical)"),
+    fmt: str = Query(
+        "musicxml",
+        alias="format",
+        pattern="^(musicxml|pdf|all)$",
+        description="musicxml (default: playable scores only) | pdf (external links, "
+        "e.g. IMSLP) | all. Ignored when a single source is selected — the source "
+        "already determines the format.",
+    ),
 ) -> LibrarySearchResponse:
     if source is not None and source not in REGISTRY:
         raise HTTPException(404, f"unknown library source '{source}'. Have: {list(REGISTRY)}")
@@ -104,28 +146,32 @@ def search(
     # Category filters only exist in the local catalog, so live providers (IMSLP)
     # can't honor them — skip the live merge whenever any filter is active.
     has_filter = bool(instrument or genre) or solo is not None
-    cat = dict(instrument=instrument, solo=solo, genre=genre)
+    cat = dict(instrument=instrument, solo=solo, genre=genre, max_notes=MAX_NOTES)
 
     provider = get_provider(source) if source else None
     if provider is not None and getattr(provider, "live", False):
-        # A single live source (e.g. IMSLP), ordered by its own relevance.
+        # A single live source (e.g. IMSLP), ordered by its own relevance. Picking
+        # the source IS picking its format, so `fmt` doesn't apply here.
         try:
             rows, total = ([], 0) if has_filter else provider.search(q, page, per_page)
         except Exception as exc:  # noqa: BLE001 - a flaky external API shouldn't 500 us
             raise HTTPException(502, f"{source} search failed: {exc}")
     elif source is not None:
-        # A single catalog-backed source.
+        # A single catalog-backed source (always MusicXML files).
         with closing(catalog.connect()) as conn:
             rows, total = catalog.search(conn, q, page, per_page, source=source, sort=sort, **cat)
     else:
-        # ALL sources: local catalog + every live provider (e.g. IMSLP), merged —
-        # so a plain search for "Bach" surfaces IMSLP results even though the local
-        # catalog has no classical content. Live providers only run for a real
-        # query (no network on empty-query browse), are best-effort, and are skipped
-        # when a category filter is active (they have no instrument/solo metadata).
-        with closing(catalog.connect()) as conn:
-            rows, total = catalog.search(conn, q, page, per_page, sort=sort, **cat)
-        if q.strip() and not has_filter:
+        # ALL sources. The format filter decides what merges: "musicxml" (default)
+        # = local catalog only — every row is renderable/scoreable; "pdf" = live
+        # external providers (IMSLP links) only; "all" = both. Live providers only
+        # run for a real query (no network on empty-query browse), are best-effort,
+        # and are skipped when a category filter is active (no instrument/solo
+        # metadata on their side).
+        rows, total = [], 0
+        if fmt != "pdf":
+            with closing(catalog.connect()) as conn:
+                rows, total = catalog.search(conn, q, page, per_page, sort=sort, **cat)
+        if fmt != "musicxml" and q.strip() and not has_filter:
             for prov in REGISTRY.values():
                 if not getattr(prov, "live", False):
                     continue
@@ -171,7 +217,11 @@ def get_notes(source: str, ext_id: str) -> dict:
     path = provider.musicxml_path(f"{source}:{ext_id}")
     if path is None:
         raise HTTPException(404, "score file not found")
+    beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
-        "notes": [asdict(n) for n in parse_score(str(path))],
+        "beats_per_measure": beats_per_measure,
+        "pickup_beats": pickup_beats,
+        # Annotate leading tones so live play-along can grade in expressive mode.
+        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
     }

@@ -9,6 +9,8 @@
  */
 import type { ExpectedNote } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
+import type { ScaleNote } from "../scales/scales.ts";
+import { hzFromMidi, hzFromName } from "../pitch/notes.ts";
 
 export interface TimelineNote {
   /** Scientific note name for hz derivation, or "rest". */
@@ -25,6 +27,17 @@ export interface TimelineNote {
    * ("B-4"). The scorer scales it by the player's chosen A4.
    */
   targetHz440?: number;
+  /**
+   * Every pitch of a double stop / chord at A4=440, low→high (absent for single
+   * notes). The melody player sounds them all; the live scorer keeps tracking the
+   * lowest via `targetHz440` (the mic detector reports a single pitch).
+   */
+  chordHzs440?: number[];
+  /**
+   * Expressive sharp allowance (cents) for this note — >0 for leading / tendency
+   * tones (from the score pipeline). Used only when live scoring in expressive mode.
+   */
+  expressiveBonus?: number;
 }
 
 export interface PlayTimeline {
@@ -33,11 +46,44 @@ export interface PlayTimeline {
   notes: TimelineNote[];
   /** Beats from the top to the end of the last note (drives the metronome length). */
   totalBeats: number;
+  /** Bar length in beats (4 for 4/4, 3 for 3/4…) — the metronome accents beat one. */
+  beatsPerMeasure: number;
+  /** Anacrusis length: the beat offset of the first downbeat (0 = no pickup). */
+  pickupBeats: number;
 }
 
-function withTotal(title: string, bpm: number, notes: TimelineNote[]): PlayTimeline {
+function withTotal(
+  title: string,
+  bpm: number,
+  notes: TimelineNote[],
+  beatsPerMeasure = 4,
+  pickupBeats = 0,
+): PlayTimeline {
   const totalBeats = notes.reduce((m, n) => Math.max(m, n.beatStart + n.durationBeats), 0);
-  return { title, bpm, notes, totalBeats };
+  return { title, bpm, notes, totalBeats, beatsPerMeasure, pickupBeats };
+}
+
+/** Ideal frequency for a timeline note at the player's chosen A4 (0 for a rest).
+ *
+ * Library/built-in pieces carry a 440-referenced `targetHz440` (robust to flats
+ * like "B-4" and microtones); scale it to the chosen A4. Drills fall back to
+ * parsing the scientific note name. Shared by the live scorer and the melody player.
+ */
+export function targetHzFor(n: TimelineNote, a4: number): number {
+  if (n.isRest) return 0;
+  return n.targetHz440 != null ? n.targetHz440 * (a4 / 440) : hzFromName(n.name, a4);
+}
+
+/** Every sounding pitch of a timeline note at the player's chosen A4, low→high
+ * (empty for a rest). Single notes yield one element; double stops / chords yield
+ * them all — the melody player plays the full set, while the live scorer stays on
+ * `targetHzFor`'s single (lowest) pitch. */
+export function soundingHzsFor(n: TimelineNote, a4: number): number[] {
+  if (n.chordHzs440 && n.chordHzs440.length >= 2) {
+    return n.chordHzs440.map((hz) => hz * (a4 / 440));
+  }
+  const hz = targetHzFor(n, a4);
+  return hz > 0 ? [hz] : [];
 }
 
 /** A practice drill → one note per beat (drills carry no rhythm of their own). */
@@ -57,19 +103,62 @@ function prettyName(name: string): string {
   return name.replace(/-/g, "♭").replace(/#/g, "♯");
 }
 
-/** A real piece's `ExpectedNote[]` (from the backend) → a play timeline. */
+// Cents allowed sharp on a scale's leading tone in expressive mode (mirrors the
+// server's LEADING_TONE_BONUS).
+const SCALE_LEADING_TONE_BONUS = 12;
+
+/** A generated scale (`ScaleNote[]`) → one note per beat at `bpm`. */
+export function scaleToTimeline(title: string, bpm: number, notes: ScaleNote[]): PlayTimeline {
+  const tl: TimelineNote[] = notes.map((n, i) => {
+    // A note that resolves UP by a semitone is a leading tone (e.g. the raised 7th
+    // before the tonic) — give it the expressive sharp allowance, like the server.
+    const next = notes[i + 1];
+    const isLeadingTone = next != null && next.midi - n.midi === 1;
+    return {
+      name: n.display,
+      display: n.display,
+      beatStart: i,
+      durationBeats: 1,
+      isRest: false,
+      // Target from MIDI (at A4=440) — robust to spelling; the scorer scales by A4.
+      targetHz440: hzFromMidi(n.midi, 440),
+      expressiveBonus: isLeadingTone ? SCALE_LEADING_TONE_BONUS : 0,
+    };
+  });
+  return withTotal(title, bpm, tl);
+}
+
+/** A real piece's `ExpectedNote[]` (from the backend) → a play timeline.
+ *
+ * ``beatsPerMeasure``/``pickupBeats`` come from the score's time signature (the
+ * backend's `/notes` endpoints supply them) so the metronome can accent each
+ * bar's downbeat; both default to a pickup-free 4/4 when unknown.
+ */
 export function timelineFromNotes(
   title: string,
   bpm: number,
   notes: ExpectedNote[],
+  beatsPerMeasure = 4,
+  pickupBeats = 0,
 ): PlayTimeline {
-  const mapped: TimelineNote[] = notes.map((n) => ({
-    name: n.is_rest ? "rest" : n.pitch_name,
-    display: n.is_rest ? "—" : prettyName(n.pitch_name),
-    beatStart: n.beat_start,
-    durationBeats: n.duration_beats,
-    isRest: n.is_rest,
-    targetHz440: n.is_rest ? undefined : n.target_hz,
-  }));
-  return withTotal(title, bpm, mapped);
+  const mapped: TimelineNote[] = notes.map((n) => {
+    // A double stop / chord: the backend sends every simultaneous pitch low→high
+    // (pitch_name/target_hz mirror the lowest).
+    const chordHzs = !n.is_rest && (n.chord_hzs?.length ?? 0) >= 2 ? n.chord_hzs : undefined;
+    return {
+      name: n.is_rest ? "rest" : n.pitch_name,
+      display: n.is_rest
+        ? "—"
+        : chordHzs && n.chord_names?.length
+          ? n.chord_names.map(prettyName).join("+")
+          : prettyName(n.pitch_name),
+      beatStart: n.beat_start,
+      durationBeats: n.duration_beats,
+      isRest: n.is_rest,
+      targetHz440: n.is_rest ? undefined : n.target_hz,
+      chordHzs440: chordHzs,
+      expressiveBonus: n.expressive_bonus,
+    };
+  });
+  return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats);
 }

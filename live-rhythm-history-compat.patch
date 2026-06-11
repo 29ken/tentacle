@@ -1,0 +1,29 @@
+diff -ruN a/apps/app/src/state/history.test.ts b/apps/app/src/state/history.test.ts
+--- a/apps/app/src/state/history.test.ts	2026-06-11 10:48:08
++++ b/apps/app/src/state/history.test.ts	2026-06-11 10:48:08
+@@ -87,11 +87,11 @@
+ describe("runFromLive (completed live play-along)", () => {
+   it("maps live note states, treating unplayed (null/rest-adjacent) as missing", () => {
+     const liveNotes: LiveNoteState[] = [
+-      { note: "A4", isRest: false, grade: "green", cents: -4.2 },
+-      { note: "—", isRest: true, grade: "rest", cents: null },
+-      { note: "B4", isRest: false, grade: "missing", cents: null },
+-      { note: "C♯5", isRest: false, grade: null, cents: null },
+-      { note: "D5", isRest: false, grade: "red", cents: 48 },
++      { note: "A4", isRest: false, grade: "green", cents: -4.2, timingMs: 12, measure: 1 },
++      { note: "—", isRest: true, grade: "rest", cents: null, timingMs: null, measure: 1 },
++      { note: "B4", isRest: false, grade: "missing", cents: null, timingMs: null, measure: 1 },
++      { note: "C♯5", isRest: false, grade: null, cents: null, timingMs: null, measure: 2 },
++      { note: "D5", isRest: false, grade: "red", cents: 48, timingMs: -80, measure: 2 },
+     ];
+     const run = runFromLive(liveNotes, 61.3, META);
+     expect(run.kind).toBe("live");
+@@ -112,6 +112,8 @@
+       isRest: false,
+       grade: "green" as const,
+       cents: 0,
++      timingMs: 0,
++      measure: 1,
+     }));
+     const run = runFromLive(liveNotes, 100, META);
+     expect(run.notes).toHaveLength(MAX_RUN_NOTES);

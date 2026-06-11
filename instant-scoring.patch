@@ -1,0 +1,684 @@
+diff -ruN a/apps/app/src/api/client.ts b/apps/app/src/api/client.ts
+--- a/apps/app/src/api/client.ts	2026-06-11 15:14:02
++++ b/apps/app/src/api/client.ts	2026-06-11 15:14:02
+@@ -336,6 +336,8 @@
+   notes: NoteResult[];
+   /** Qualitative analysis + coaching (present when enriched). */
+   analysis?: ReportAnalysis | null;
++  /** Bad-take / low-coverage warnings (clipping, too quiet, wrong piece…). */
++  warnings?: string[];
+ }
+ 
+ /** One slice of the reference timeline, scored against the user's take (Phase 5). */
+diff -ruN a/apps/app/src/scoring/ReportSummary.tsx b/apps/app/src/scoring/ReportSummary.tsx
+--- a/apps/app/src/scoring/ReportSummary.tsx	2026-06-11 15:14:02
++++ b/apps/app/src/scoring/ReportSummary.tsx	2026-06-11 15:14:02
+@@ -25,6 +25,15 @@
+ 
+   return (
+     <>
++      {report.warnings && report.warnings.length > 0 && (
++        <div className="report-warnings">
++          {report.warnings.map((w, i) => (
++            <p key={i} className="status-bad" style={{ margin: "4px 0" }}>
++              ⚠ {w}
++            </p>
++          ))}
++        </div>
++      )}
+       <div className="report-analysis">
+         <h4>Performance</h4>
+         <div className="metrics-grid">
+diff -ruN a/apps/server/app/main.py b/apps/server/app/main.py
+--- a/apps/server/app/main.py	2026-06-11 15:14:02
++++ b/apps/server/app/main.py	2026-06-11 15:14:02
+@@ -39,6 +39,7 @@
+     analyze_audio,
+     attach_note_metrics,
+     audio_duration,
++    audio_quality,
+     build_analysis,
+     build_report,
+     detect_onsets,
+@@ -353,6 +354,19 @@
+         report = build_report(
+             expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
+         )
++        # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
++        # the app can suggest a re-record instead of trusting a meaningless score.
++        try:
++            report.warnings = audio_quality(audio_path)
++            real = [r for r in report.notes if r.pitch_name != "rest"]
++            detected = [r for r in real if r.detected_hz is not None]
++            if real and len(detected) / len(real) < 0.6:
++                report.warnings.append(
++                    f"Only {len(detected)} of {len(real)} notes were detected — wrong piece, "
++                    f"wrong tuning reference, or a recording problem?"
++                )
++        except Exception:  # noqa: BLE001 - warnings are advisory, never fatal
++            pass
+         # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
+         # a failure here must not lose the user their grade, so we keep the report.
+         try:
+diff -ruN a/apps/server/app/scoring/__init__.py b/apps/server/app/scoring/__init__.py
+--- a/apps/server/app/scoring/__init__.py	2026-06-11 15:14:02
++++ b/apps/server/app/scoring/__init__.py	2026-06-11 15:14:02
+@@ -10,7 +10,13 @@
+ """
+ 
+ from .analysis import attach_note_metrics, build_analysis
+-from .audio_pipeline import ChordAnalyzer, analyze_audio, audio_duration, detect_onsets
++from .audio_pipeline import (
++    ChordAnalyzer,
++    analyze_audio,
++    audio_duration,
++    audio_quality,
++    detect_onsets,
++)
+ from .contract import (
+     ExpectedNote,
+     NoteMetrics,
+@@ -27,6 +33,7 @@
+ __all__ = [
+     "analyze_audio",
+     "audio_duration",
++    "audio_quality",
+     "ChordAnalyzer",
+     "detect_onsets",
+     "infer_tempo_bpm",
+diff -ruN a/apps/server/app/scoring/audio_pipeline.py b/apps/server/app/scoring/audio_pipeline.py
+--- a/apps/server/app/scoring/audio_pipeline.py	2026-06-11 15:14:02
++++ b/apps/server/app/scoring/audio_pipeline.py	2026-06-11 15:14:02
+@@ -12,13 +12,16 @@
+ 
+ from __future__ import annotations
+ 
++import functools
+ import math
++import os
++import warnings
+ 
+ import librosa
+ import numpy as np
+ 
+ from .contract import PitchPoint
+-from .pitch_detectors import detect_f0
++from .pitch_detectors import active_floor, detect_f0
+ 
+ # How often we measure pitch. 10 ms steps = 100 measurements per second.
+ HOP_MS = 10
+@@ -45,9 +48,23 @@
+ GUARD_LOBE_BINS = 2.5        # FFT main-lobe width to exclude around a shared peak
+ OCTAVE_MIN_REL = 0.1         # an upper octave must be >=10% of the shared peak
+ CHORD_EDGE_TRIM = 0.15       # ignore attack/release edges of the chord window
++CHORD_EDGE_MAX_S = 0.05      # ...but trim at most this much (rolled chords speak low strings early)
+ CHORD_PRESENCE_RATIO = 4.0   # a real partial must stand this far above the noise
+ 
++# --- TIME-AWARE chord analysis (3-4 note string chords) -------------------------
++# A violin can't sound 3-4 strings at once: the bow rolls G->D->A->E, so notes
++# start at different times and low strings often speak only briefly. Measuring one
++# averaged spectrum over the whole chord would dilute or miss those brief low notes.
++# Instead we locate WHEN each expected pitch sounds (a coarse spectrogram), then
++# measure its pitch precisely over just that span. Simultaneous double stops still
++# work — every note is active the whole window, so the span is the whole window.
++ACT_NFFT = 4096            # spectrogram window (samples) for locating notes in time
++ACT_HARMONICS = 4          # harmonics summed to gauge a note's presence over time
++ACT_BAND_CENTS = 50        # half-width of the band summed around each harmonic
++ACT_ON_FRAC = 0.35         # a note is "sounding" in frames above this x its own peak
++ACT_PRESENCE_RATIO = 3.0   # peak activation must beat this x the spectrogram noise floor
+ 
++
+ def _read_audio(path: str):
+     """Decode an audio file to (mono float32, sample_rate), robust to format.
+ 
+@@ -72,16 +89,23 @@
+         return np.asarray(y, dtype=np.float32), int(sr)
+ 
+ 
++@functools.lru_cache(maxsize=4)
++def _load_trimmed_cached(wav_path: str, _mtime: float):
++    y, sr = _read_audio(wav_path)
++    y, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
++    return y, sr
++
++
+ def load_trimmed(wav_path: str):
+     """Load a recording as mono and trim leading/trailing silence.
+ 
+     Every stage that reads the audio (pitch detection, onsets, chord analysis)
+     goes through here so they share the SAME zero point — the first real note sits
+-    at t=0 for all of them.
++    at t=0 for all of them. Decoding is the slow part and each analysis loads the
++    same file 2-3x, so the result is memoised (keyed by path + mtime, so an edited
++    file re-decodes). Callers must not mutate the returned array; none do.
+     """
+-    y, sr = _read_audio(wav_path)
+-    y, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
+-    return y, sr
++    return _load_trimmed_cached(wav_path, os.path.getmtime(wav_path))
+ 
+ 
+ def audio_duration(wav_path: str) -> float:
+@@ -104,24 +128,32 @@
+     return freqs, confs, hop_seconds
+ 
+ 
++def _rolling_nonzero_median(freqs: np.ndarray, window: int) -> np.ndarray:
++    """Rolling median of each frame's window, ignoring zero (unvoiced) frames.
++
++    Returns NaN where a window held no voiced frame. Vectorised (no Python loop).
++    """
++    half = window // 2
++    f = np.where(freqs > 0, freqs.astype(float), np.nan)
++    padded = np.pad(f, (half, half), constant_values=np.nan)
++    win = np.lib.stride_tricks.sliding_window_view(padded, window)
++    with warnings.catch_warnings():  # all-NaN window -> NaN, quietly
++        warnings.simplefilter("ignore", category=RuntimeWarning)
++        return np.nanmedian(win, axis=1)
++
++
+ def smooth_vibrato(freqs: np.ndarray, window: int = 15) -> np.ndarray:
+     """Rolling median of the pitch contour: keeps the center, removes the wobble.
+ 
+     Median (not mean) so vibrato peaks don't drag the center, and it never
+-    invents fake in-between pitches at note boundaries.
++    invents fake in-between pitches at note boundaries. Vectorised.
+     """
+     if window % 2 == 0:
+         window += 1
+-    half = window // 2
+-    out = np.copy(freqs)
+-    for i in range(len(freqs)):
+-        lo = max(0, i - half)
+-        hi = min(len(freqs), i + half + 1)
+-        segment = freqs[lo:hi]
+-        nonzero = segment[segment > 0]
+-        if len(nonzero) > 0:
+-            out[i] = np.median(nonzero)
+-    return out
++    if len(freqs) == 0:
++        return freqs
++    med = _rolling_nonzero_median(freqs, window)
++    return np.where(np.isnan(med), freqs, med)  # keep 0 where no voiced neighbour
+ 
+ 
+ def fix_octave_jumps(freqs: np.ndarray, window: int = 15) -> np.ndarray:
+@@ -131,29 +163,25 @@
+     register") and halved/doubled until within a tritone of it. Fixes short
+     octave glitches at onsets/bow noise. It cannot fix a note detected entirely
+     in the wrong octave (no correct neighbours to anchor to) — the score-based
+-    fix in scoring.snap_to_octave handles that case.
++    fix in scoring.snap_to_octave handles that case. Vectorised (closed-form
++    log2 shift instead of the per-frame halve/double loop).
+     """
+     if window % 2 == 0:
+         window += 1
+-    half = window // 2
+-    out = np.copy(freqs)
+-    n = len(freqs)
+-    for i in range(n):
+-        f = freqs[i]
+-        if f <= 0:
+-            continue
+-        lo = max(0, i - half)
+-        hi = min(n, i + half + 1)
+-        pool = freqs[lo:hi]
+-        pool = pool[pool > 0]
+-        if len(pool) == 0:
+-            continue
+-        ref = float(np.median(pool))
+-        while f > ref * OCTAVE_FOLD_RATIO:
+-            f /= 2.0
+-        while f < ref / OCTAVE_FOLD_RATIO:
+-            f *= 2.0
+-        out[i] = f
++    if len(freqs) == 0:
++        return freqs
++    f = freqs.astype(float)
++    ref = _rolling_nonzero_median(freqs, window)  # local register per frame
++    out = f.copy()
++    valid = (f > 0) & ~np.isnan(ref) & (ref > 0)
++    ratio = np.ones_like(f)
++    ratio[valid] = f[valid] / ref[valid]
++    shift = np.zeros(len(f))
++    hi = valid & (ratio > OCTAVE_FOLD_RATIO)
++    lo = valid & (ratio < 1.0 / OCTAVE_FOLD_RATIO)
++    shift[hi] = -np.ceil(np.log2(ratio[hi] / OCTAVE_FOLD_RATIO))
++    shift[lo] = np.ceil(np.log2(1.0 / (ratio[lo] * OCTAVE_FOLD_RATIO)))
++    out[valid] = f[valid] * (2.0 ** shift[valid])
+     return out
+ 
+ 
+@@ -165,9 +193,10 @@
+     freqs = fix_octave_jumps(freqs)
+     freqs = smooth_vibrato(freqs)
+ 
++    floor = active_floor()  # engine-appropriate voicing gate (YIN=energy, pYIN=prob)
+     points: list[PitchPoint] = []
+     for i, (hz, conf) in enumerate(zip(freqs, confs)):
+-        if hz > 0 and conf >= CONFIDENCE_FLOOR:
++        if hz > 0 and conf >= floor:
+             points.append(
+                 PitchPoint(
+                     timestamp_ms=int(i * hop_seconds * 1000),
+@@ -178,6 +207,31 @@
+     return points
+ 
+ 
++# --- recording quality (bad-take detection) ---------------------------------
++CLIP_PEAK = 0.99        # samples reaching this = clipping / distortion
++QUIET_PEAK = 0.03       # peak below this (~ -30 dBFS) = far too quiet to trust
++MIN_SOUND_S = 0.4       # less playing than this after trimming = nothing captured
++
++
++def audio_quality(wav_path: str) -> list[str]:
++    """Flag recordings that can't be graded reliably, so the app can ask for a
++    re-record instead of trusting the result. Returns human-readable warnings.
++    (Adapted from 29ken/main-tentacles.)"""
++    y, sr = _read_audio(wav_path)
++    if y.size == 0:
++        return ["The recording is empty."]
++    msgs: list[str] = []
++    peak = float(np.max(np.abs(y)))
++    if peak >= CLIP_PEAK:
++        msgs.append("Recording is clipping (too loud / distorted) — move the mic back or play softer.")
++    elif peak < QUIET_PEAK:
++        msgs.append("Recording is very quiet — move the mic closer or play louder.")
++    trimmed, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
++    if len(trimmed) / sr < MIN_SOUND_S:
++        msgs.append("Almost no sound captured — did the recording pick up your playing?")
++    return msgs
++
++
+ def detect_onsets(wav_path: str) -> list[float]:
+     """Times (ms) where notes actually begin, sharing analyze_audio's zero point."""
+     y, sr = load_trimmed(wav_path)
+@@ -207,8 +261,9 @@
+         if self._y is None:
+             self._y, self._sr = load_trimmed(self._wav_path)
+ 
+-    def _spectrum(self, a: int, b: int) -> np.ndarray:
+-        seg = self._y[a:b]
++    def _spectrum_of(self, seg: np.ndarray) -> np.ndarray:
++        """One windowed FFT over a segment, sized to use as much of it as possible
++        (capped) for the finest cents resolution that length allows."""
+         n = len(seg)
+         cap = int(self._sr * CHORD_MAX_SECONDS)
+         if n > cap:
+@@ -219,11 +274,52 @@
+         self._freqs = np.fft.rfftfreq(n, d=1.0 / self._sr)
+         return spectrum
+ 
++    def _spectrum(self, a: int, b: int) -> np.ndarray:
++        return self._spectrum_of(self._y[a:b])
++
++    def _spectrogram(self, seg: np.ndarray):
++        """Coarse magnitude spectrogram for locating notes in time. Returns
++        (S [freq x frame], bin frequencies, hop length in samples)."""
++        nf = min(ACT_NFFT, len(seg))
++        hop = max(1, nf // 4)
++        S = np.abs(librosa.stft(seg, n_fft=nf, hop_length=hop))
++        freqs = librosa.fft_frequencies(sr=self._sr, n_fft=nf)
++        return S, freqs, hop
++
++    def _activation(self, S, freqs, f0):
++        """Energy of pitch f0 over time: summed peak magnitude in a band around
++        each harmonic, per frame. High where the note is sounding."""
++        act = np.zeros(S.shape[1])
++        for h in range(1, ACT_HARMONICS + 1):
++            fh = f0 * h
++            if fh >= freqs[-1]:
++                break
++            band = ((freqs >= fh * 2 ** (-ACT_BAND_CENTS / 1200.0)) &
++                    (freqs <= fh * 2 ** (ACT_BAND_CENTS / 1200.0)))
++            if band.any():
++                act += S[band, :].max(axis=0)
++        return act
++
++    def _active_frames(self, act, sg_noise):
++        """The contiguous run of frames where a note is sounding, around its peak.
++        Returns (lo, hi) frame indices, or None if it never clears the noise."""
++        if len(act) == 0 or act.max() < sg_noise * ACT_PRESENCE_RATIO:
++            return None
++        thr = ACT_ON_FRAC * float(act.max())
++        k = int(np.argmax(act))
++        lo = k
++        while lo > 0 and act[lo - 1] >= thr:
++            lo -= 1
++        hi = k
++        while hi < len(act) - 1 and act[hi + 1] >= thr:
++            hi += 1
++        return lo, hi
++
+     def _window_bounds(self, start_ms, end_ms):
+         self._ensure_audio()
+         sr = self._sr
+         t0, t1 = start_ms / 1000.0, end_ms / 1000.0
+-        pad = (t1 - t0) * CHORD_EDGE_TRIM
++        pad = min((t1 - t0) * CHORD_EDGE_TRIM, CHORD_EDGE_MAX_S)
+         a = max(0, int(round((t0 + pad) * sr)))
+         b = min(len(self._y), int(round((t1 - pad) * sr)))
+         if b - a < CHORD_MIN_SAMPLES:
+@@ -231,17 +327,56 @@
+             b = min(len(self._y), int(round(t1 * sr)))
+         return (a, b) if b - a >= CHORD_MIN_SAMPLES else None
+ 
++    def refine(self, start_ms, end_ms, rough_hz, search_cents=6.0):
++        """Sharpen a rough pitch (e.g. fast-YIN's coarse median) to sub-cent
++        precision: one FFT over the note window, parabola-interpolate the peak near
++        ``rough_hz``. The search is deliberately TIGHT (~one quantisation step) — it
++        trusts the rough pitch for the note's identity and only removes the grid
++        rounding, so it can't drift to a neighbour or sideband. Falls back to
++        rough_hz if nothing fits. (Adapted from 29ken/main-tentacles.)"""
++        if rough_hz <= 0:
++            return rough_hz
++        bounds = self._window_bounds(start_ms, end_ms)
++        if bounds is None:
++            return rough_hz
++        spectrum = self._spectrum_of(self._y[bounds[0]:bounds[1]])
++        df = self._freqs[1] - self._freqs[0]
++        peak_hz, _ = self._refine_peak(spectrum, rough_hz, df, search_cents)
++        return peak_hz if peak_hz is not None else rough_hz
++
+     def measure(self, start_ms: float, end_ms: float, target_hzs: list[float]) -> list[float | None]:
+-        """Detected Hz (or None) for each expected pitch in this chord window."""
++        """Detected Hz (or None) for each expected pitch in this chord window.
++
++        Time-aware: a coarse spectrogram locates WHEN each expected pitch sounds
++        (rolled string chords stagger onsets; low strings may speak only briefly),
++        then each pitch is measured precisely over just its active span. A
++        simultaneous double stop has every note active the whole window, so each
++        span is the whole window — same as the simpler behaviour.
++        """
+         bounds = self._window_bounds(start_ms, end_ms)
+         if bounds is None:
+             return [None] * len(target_hzs)
+-        spectrum = self._spectrum(*bounds)
+-        noise = float(np.median(spectrum)) + 1e-12
++        a, b = bounds
++        seg = self._y[a:b]
++        S, sfreqs, hop = self._spectrogram(seg)
++        sg_noise = float(np.median(S)) + 1e-12
++        nf = min(ACT_NFFT, len(seg))
+ 
++        # Measure low note first so its fundamental is known when a higher note
++        # hides in its harmonics (the octave/unison case). target_hzs are low-first.
+         measured: list[float | None] = []
+         lower_funds: list[float] = []
+         for i, f0 in enumerate(target_hzs):
++            frames = self._active_frames(self._activation(S, sfreqs, f0), sg_noise)
++            if frames is None:
++                measured.append(None)
++                continue
++            f_lo, f_hi = frames
++            sub = seg[f_lo * hop: min(len(seg), f_hi * hop + nf)]
++            if len(sub) < CHORD_MIN_SAMPLES:     # span too brief -> use whole window
++                sub = seg
++            spectrum = self._spectrum_of(sub)
++            noise = float(np.median(spectrum)) + 1e-12
+             others = target_hzs[:i] + target_hzs[i + 1:]
+             val = self._measure_one(spectrum, noise, f0, others, lower_funds)
+             measured.append(val)
+diff -ruN a/apps/server/app/scoring/contract.py b/apps/server/app/scoring/contract.py
+--- a/apps/server/app/scoring/contract.py	2026-06-11 15:14:02
++++ b/apps/server/app/scoring/contract.py	2026-06-11 15:14:02
+@@ -133,6 +133,8 @@
+     notes: list[NoteResult] = field(default_factory=list)
+     # Qualitative analysis (tendencies, tone, recommendations). None if not enriched.
+     analysis: ReportAnalysis | None = None
++    # Bad-take / low-coverage warnings ("clipping", "wrong piece?") — empty if fine.
++    warnings: list[str] = field(default_factory=list)
+ 
+     def to_json(self) -> str:
+         return json.dumps(asdict(self), indent=2)
+diff -ruN a/apps/server/app/scoring/pitch_detectors.py b/apps/server/app/scoring/pitch_detectors.py
+--- a/apps/server/app/scoring/pitch_detectors.py	2026-06-11 15:14:02
++++ b/apps/server/app/scoring/pitch_detectors.py	2026-06-11 15:14:02
+@@ -39,16 +39,28 @@
+ FMIN_HZ = 65.41   # C2
+ FMAX_HZ = 2093.0  # C7
+ 
++# Fast path (default): plain YIN is ~100x faster than pYIN. It only needs to find
++# the ROUGH note — sub-cent precision is recovered downstream by ChordAnalyzer.refine()
++# — so we can resample down and search a violin-sized range to go even faster.
++# (Adapted from 29ken/main-tentacles' "instant" scoring update.)
++PITCH_SR = 16000       # resample to this for pitch tracking (from e.g. 44.1/48 kHz)
++YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
+ 
++# Per-engine voicing floor. YIN has no voicing probability, so we gate on frame
++# energy (RMS relative to the loudest frame); pYIN/CREPE give a real 0..1 confidence.
++_FLOORS = {"yin": 0.12, "pyin": 0.5, "crepe": 0.5}
++_VALID = {"yin", "pyin", "crepe", "auto"}
++
++
+ def _crepe_available() -> bool:
+     """Whether CREPE can run here (package present). Cheap, import-free probe."""
+     return importlib.util.find_spec("crepe") is not None
+ 
+ 
+ def selected_engine() -> str:
+-    """The configured engine name, normalised. Unknown values fall back to pyin."""
+-    name = (os.environ.get("TENTACLE_PITCH_ENGINE") or "pyin").strip().lower()
+-    return name if name in {"pyin", "crepe", "auto"} else "pyin"
++    """The configured engine name, normalised. Default = fast YIN (instant scoring)."""
++    name = (os.environ.get("TENTACLE_PITCH_ENGINE") or "yin").strip().lower()
++    return name if name in _VALID else "yin"
+ 
+ 
+ def active_engine() -> str:
+@@ -60,9 +72,40 @@
+     choice = selected_engine()
+     if choice in {"crepe", "auto"} and _crepe_available():
+         return "crepe"
+-    return "pyin"
++    if choice == "auto":
++        return "yin"
++    return choice if choice in {"yin", "pyin"} else "yin"
+ 
+ 
++def active_floor() -> float:
++    """The confidence/voicing floor appropriate to the active engine."""
++    return _FLOORS.get(active_engine(), 0.12)
++
++
++def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
++    """Fast monophonic f0 via librosa.yin + an RMS voicing proxy.
++
++    Resamples to PITCH_SR first (pitch tracking needs no more than ~16 kHz), which
++    is most of the speed win. YIN always returns a pitch (even in silence), so we
++    gate "is a note sounding" on per-frame energy normalised to the loudest frame.
++    """
++    import librosa
++
++    if sr > PITCH_SR:
++        y = librosa.resample(y, orig_sr=sr, target_sr=PITCH_SR)
++        sr = PITCH_SR
++    hop = int(sr * 10 / 1000)  # 10 ms frames (matches HOP_MS)
++    f0 = librosa.yin(
++        y, sr=sr, fmin=YIN_FMIN_HZ, fmax=FMAX_HZ, hop_length=hop,
++    )
++    rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
++    n = min(len(f0), len(rms))
++    f0, rms = f0[:n], rms[:n]
++    confs = rms / (float(rms.max()) + 1e-9)
++    freqs = np.nan_to_num(f0, nan=0.0)
++    return freqs, confs
++
++
+ def _detect_pyin(y: np.ndarray, sr: int, hop_length: int):
+     import librosa
+ 
+@@ -114,19 +157,23 @@
+ def detect_f0(y: np.ndarray, sr: int, hop_length: int):
+     """Return ``(frequencies_hz, confidences)`` for the chosen engine.
+ 
+-    Never raises for a missing optional engine: an unavailable or failing CREPE
+-    degrades to pYIN so scoring always produces a result.
++    Default is fast YIN (instant). Never raises for a missing optional engine: an
++    unavailable or failing CREPE degrades to fast YIN so scoring always produces a
++    result. The confidence scale differs per engine — use ``active_floor()`` to gate.
+     """
+     choice = selected_engine()
+-    want_crepe = choice in {"crepe", "auto"}
+-    if want_crepe and _crepe_available():
++    if choice in {"crepe", "auto"} and _crepe_available():
+         try:
+             return _detect_crepe(y, sr, hop_length)
+         except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
+-            log.warning("CREPE pitch detection failed (%s); falling back to pYIN", e)
+-    elif choice == "crepe" and not _crepe_available():
++            log.warning("CREPE pitch detection failed (%s); falling back to fast YIN", e)
++            return _detect_yin(y, sr, hop_length)
++    if choice == "crepe" and not _crepe_available():
+         log.warning(
+             "TENTACLE_PITCH_ENGINE=crepe but the 'crepe' package is not installed; "
+-            "falling back to pYIN. Install with: pip install crepe"
++            "falling back to fast YIN. Install with: pip install crepe"
+         )
+-    return _detect_pyin(y, sr, hop_length)
++        return _detect_yin(y, sr, hop_length)
++    if choice == "pyin":
++        return _detect_pyin(y, sr, hop_length)
++    return _detect_yin(y, sr, hop_length)
+diff -ruN a/apps/server/app/scoring/scoring.py b/apps/server/app/scoring/scoring.py
+--- a/apps/server/app/scoring/scoring.py	2026-06-11 15:14:02
++++ b/apps/server/app/scoring/scoring.py	2026-06-11 15:14:02
+@@ -171,6 +171,7 @@
+     points: list[PitchPoint],
+     tuning_a: float = 440.0,
+     expressive: bool = False,
++    analyzer: "ChordAnalyzer | None" = None,
+ ) -> NoteResult:
+     """Grade one note given its actual time window (start_ms, end_ms, timing_off).
+ 
+@@ -178,6 +179,10 @@
+     so a correctly-A442 player isn't penalised for being ~8 cents 'sharp' of 440.
+     expressive=True forgives sharpness more than flatness (and more up high) — see
+     effective_abs_cents. The reported cents stays the true value either way.
++
++    If a ChordAnalyzer is supplied, the (coarse, fast-YIN) median pitch is refined
++    to sub-cent precision by a tight FFT around it — the fast detector stays the
++    robust anchor while ``refine`` removes its grid rounding.
+     """
+     start_ms, end_ms, timing_off = window
+     if note.is_rest:
+@@ -190,6 +195,8 @@
+ 
+     detected_hz = float(np.median([p.detected_hz for p in matched]))
+     detected_hz = snap_to_octave(detected_hz, target_hz)
++    if analyzer is not None:
++        detected_hz = analyzer.refine(start_ms, end_ms, detected_hz)
+     cents = cents_between(detected_hz, target_hz)
+     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
+     return NoteResult(
+@@ -261,7 +268,7 @@
+     results = [
+         score_chord(n, w, chord_analyzer, tuning_a, expressive)
+         if n.is_chord
+-        else score_note(n, w, points, tuning_a, expressive)
++        else score_note(n, w, points, tuning_a, expressive, chord_analyzer)
+         for n, w in zip(expected, windows)
+     ]
+ 
+diff -ruN a/apps/server/tests/test_analysis_compare.py b/apps/server/tests/test_analysis_compare.py
+--- a/apps/server/tests/test_analysis_compare.py	2026-06-11 15:14:02
++++ b/apps/server/tests/test_analysis_compare.py	2026-06-11 15:14:02
+@@ -76,23 +76,29 @@
+ 
+ # --- pitch engine selection ---------------------------------------------------
+ 
+-def test_default_engine_is_pyin(monkeypatch):
++def test_default_engine_is_fast_yin(monkeypatch):
+     monkeypatch.delenv("TENTACLE_PITCH_ENGINE", raising=False)
++    assert selected_engine() == "yin"
++    assert active_engine() == "yin"  # the fast, instant-scoring default
++
++
++def test_can_select_pyin(monkeypatch):
++    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "pyin")
+     assert selected_engine() == "pyin"
+-    assert active_engine() == "pyin"  # crepe isn't installed in CI
++    assert active_engine() == "pyin"
+ 
+ 
+-def test_unknown_engine_falls_back_to_pyin(monkeypatch):
++def test_unknown_engine_falls_back_to_yin(monkeypatch):
+     monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "banana")
+-    assert selected_engine() == "pyin"
++    assert selected_engine() == "yin"
+ 
+ 
+ def test_crepe_self_disables_when_unavailable(monkeypatch):
+-    """Requesting crepe without the package present resolves to pyin, never errors."""
++    """Requesting crepe without the package present resolves to fast YIN, never errors."""
+     monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "crepe")
+     assert selected_engine() == "crepe"
+     if not _crepe_available():
+-        assert active_engine() == "pyin"
++        assert active_engine() == "yin"
+ 
+ 
+ def test_pitch_detection_still_works_through_delegation(minuet):
+@@ -226,7 +232,7 @@
+         body = resp.json()
+         assert body.get("analysis") is not None
+         assert "recommendations" in body["analysis"]
+-        assert body["analysis"]["detector_engine"] in {"pyin", "crepe"}
++        assert body["analysis"]["detector_engine"] in {"yin", "pyin", "crepe"}
+         # A detected note should carry metrics.
+         assert any(n.get("metrics") for n in body["notes"])
+     finally:
+@@ -261,6 +267,53 @@
+             "/score/notes", files={"score": ("bad.musicxml", b"<not-music/>", "application/xml")}
+         )
+     assert resp.status_code == 400
++
++
++def test_audio_quality_flags_bad_takes(tmp_path, minuet):
++    """Bad-take detection: empty, too-quiet, and clipping recordings are flagged."""
++    from app.scoring import audio_quality
++
++    _, expected, bpm = minuet
++    # Empty
++    empty = str(tmp_path / "empty.wav")
++    sf.write(empty, np.zeros(10, np.float32), SR)
++    assert audio_quality(empty)  # some warning
++    # Too quiet
++    quiet = str(tmp_path / "quiet.wav")
++    sf.write(quiet, (_synth_notes(expected, bpm, count=8) * 0.005).astype(np.float32), SR)
++    assert any("quiet" in w.lower() for w in audio_quality(quiet))
++    # Clipping
++    clip = str(tmp_path / "clip.wav")
++    sf.write(clip, np.ones(SR, np.float32), SR)
++    assert any("clip" in w.lower() for w in audio_quality(clip))
++    # A clean take => no warnings.
++    good = str(tmp_path / "good.wav")
++    sf.write(good, _synth_notes(expected, bpm, count=12), SR)
++    assert audio_quality(good) == []
++
++
++def test_analyze_report_has_warnings_field(minuet):
++    """A clean take's /analyze report carries an (empty) warnings list."""
++    import tempfile
++
++    from fastapi.testclient import TestClient
++
++    from app.main import app
++
++    _, expected, bpm = minuet
++    wav = tempfile.mktemp(suffix=".wav")
++    sf.write(wav, _synth_notes(expected, bpm, count=12), SR)
++    try:
++        with TestClient(app) as client, open(wav, "rb") as fa:
++            resp = client.post(
++                "/analyze",
++                files={"audio": ("take.wav", fa, "audio/wav")},
++                data={"score_id": "minuet_g"},
++            )
++        assert resp.status_code == 200
++        assert isinstance(resp.json().get("warnings"), list)
++    finally:
++        os.remove(wav)
+ 
+ 
+ def test_infer_tempo_from_duration(minuet):

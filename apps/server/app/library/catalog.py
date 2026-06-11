@@ -97,7 +97,11 @@ def _order_by(sort: str, has_match: bool) -> str:
 
 
 def _filters(
-    source: str | None, instrument: str | None, solo: bool | None, genre: str | None
+    source: str | None,
+    instrument: str | None,
+    solo: bool | None,
+    genre: str | None,
+    max_notes: int | None = None,
 ) -> tuple[list[str], list]:
     """Build plain-column WHERE conditions (ANDed) + their params for the category filters."""
     clauses: list[str] = []
@@ -114,6 +118,10 @@ def _filters(
     if genre:
         clauses.append("lower(genre) LIKE ?")
         params.append(f"%{genre.lower()}%")
+    if max_notes is not None:
+        # Unknown note counts (NULL) are kept; CAST guards against text-typed rows.
+        clauses.append("(n_notes IS NULL OR CAST(n_notes AS INTEGER) <= ?)")
+        params.append(max_notes)
     return clauses, params
 
 
@@ -147,6 +155,7 @@ def search(
     instrument: str | None = None,
     solo: bool | None = None,
     genre: str | None = None,
+    max_notes: int | None = None,
 ) -> tuple[list[dict], int]:
     """Forgiving full-text search across all sources (or browse when ``q`` is empty).
 
@@ -159,13 +168,14 @@ def search(
     ``source`` optionally restricts to one provider. ``sort`` is one of SORTS
     ("relevance" | "composer" | "title"). The category filters ``instrument``
     (substring), ``solo`` (bool), and ``genre`` (substring) further narrow results.
+    ``max_notes`` hides scores with more notes than that (NULL counts are kept).
     Returns (rows, total).
     """
     per_page = max(1, min(per_page, 100))
     offset = max(0, (max(1, page) - 1)) * per_page
     sort = sort if sort in SORTS else "relevance"
     terms = _terms(q)
-    clauses, fparams = _filters(source, instrument, solo, genre)
+    clauses, fparams = _filters(source, instrument, solo, genre, max_notes)
 
     if not terms:  # browse
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""

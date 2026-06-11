@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
-import { Practice } from "./practice/Practice.tsx";
-import { LiveScore } from "./live/LiveScore.tsx";
+import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
+import { ProCompare } from "./compare/ProCompare.tsx";
 import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
@@ -16,7 +16,7 @@ import {
   TuneIcon,
 } from "./ui/icons.tsx";
 
-type Tab = "tuner" | "practice" | "play" | "score" | "library" | "omr";
+type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
 
 export function App() {
   const [tab, setTab] = useState<Tab>("tuner");
@@ -31,9 +31,9 @@ export function App() {
 
   const TABS: { id: Tab; label: string; icon: ReactNode; node: ReactNode }[] = [
     { id: "tuner", label: "Tuner", icon: <TuneIcon />, node: <Tuner /> },
-    { id: "practice", label: "Practice", icon: <TargetIcon />, node: <Practice /> },
-    { id: "play", label: "Play", icon: <PlayIcon />, node: <LiveScore /> },
+    { id: "scales", label: "Scales", icon: <TargetIcon />, node: <ScalePractice /> },
     { id: "score", label: "Score", icon: <ScoreIcon />, node: <ScorePractice /> },
+    { id: "pro", label: "Pro", icon: <PlayIcon />, node: <ProCompare /> },
     { id: "library", label: "Library", icon: <SearchIcon />, node: <LibrarySearch onPractice={handlePractice} /> },
     { id: "omr", label: "OMR", icon: <ScanIcon />, node: <OmrWizard /> },
   ];

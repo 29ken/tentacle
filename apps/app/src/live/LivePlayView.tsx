@@ -96,6 +96,13 @@ export function LivePlayView({
           <span className="big-score">{live.overall}</span>
           <span className="hint">
             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
+            {live.tone && (
+              <>
+                {" "}
+                &nbsp;·&nbsp; vibrato ±{(live.tone.vibratoCents / 2).toFixed(0)}¢ &nbsp;·&nbsp;
+                steadiness ±{live.tone.steadinessCents.toFixed(0)}¢
+              </>
+            )}
           </span>
         </div>
       )}
