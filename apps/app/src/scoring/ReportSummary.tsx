@@ -29,7 +29,7 @@ export function ReportSummary({ report }: { report: PerformanceReport }) {
         <div className="report-warnings">
           {report.warnings.map((w, i) => (
             <p key={i} className="status-bad" style={{ margin: "4px 0" }}>
-              ⚠ {w}
+              {w}
             </p>
           ))}
         </div>

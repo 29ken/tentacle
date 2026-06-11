@@ -152,7 +152,9 @@ export function OmrWizard() {
             key={s.id}
             className={`stepper-item ${step === s.id ? "active" : ""} ${step > s.id ? "done" : ""}`}
           >
-            <span className="stepper-dot">{step > s.id ? "✓" : s.id}</span>
+            <span className="stepper-dot">
+              <span>{step > s.id ? "✓" : s.id}</span>
+            </span>
             <span className="stepper-label">{s.label}</span>
           </li>
         ))}

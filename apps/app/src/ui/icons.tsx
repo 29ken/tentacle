@@ -60,6 +60,23 @@ export function SearchIcon(_: IconProps) {
   );
 }
 
+export function ChevronRightIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
+export function ArrowLeftIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <path d="M11 6l-6 6 6 6" />
+    </svg>
+  );
+}
+
 export function ScanIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

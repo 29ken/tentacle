@@ -1,62 +1,103 @@
-/* =========================================================================
-   Material 3 design system for Tentacle.
-   Color roles are the M3 baseline tokens (light + dark via prefers-color-scheme).
-   Single codebase: this WebView UI renders identically on iOS (Capacitor) and
-   Android. Safe-area insets keep it clear of notches / home indicators.
-   ========================================================================= */
+/* ============================================================================
+   TENTACLE — Material 3 Expressive
+   ----------------------------------------------------------------------------
+   M3 Expressive: vibrant multi-hue tonal containers, big friendly shapes
+   (pill buttons, 24–28px cards), springy emphasized motion, bold type.
+   Home is a stack of tonal section cards that spring open into their pages.
 
-@import "@fontsource/roboto/latin-400.css";
-@import "@fontsource/roboto/latin-500.css";
-@import "@fontsource/roboto/latin-700.css";
+   Sections:  1 tokens · 2 base · 3 home · 4 app bar + page motion · 5 panels
+   & shared · 6 buttons · 7 forms · 8 tuner · 9 live play · 10 reports ·
+   11 compare · 12 player & score viewer · 13 OMR · 14 library · 15 a11y
+   ========================================================================== */
 
+@import "@fontsource/roboto/400.css";
+@import "@fontsource/roboto/500.css";
+@import "@fontsource/roboto/700.css";
+
+/* ----------------------------------------------------------------------------
+   1. DESIGN TOKENS
+   -------------------------------------------------------------------------- */
 :root {
-  /* ---- M3 light color scheme (baseline) ---- */
-  --md-primary: #6750a4;
-  --md-on-primary: #ffffff;
-  --md-primary-container: #eaddff;
-  --md-on-primary-container: #21005d;
-  --md-secondary: #625b71;
-  --md-on-secondary: #ffffff;
-  --md-secondary-container: #e8def8;
-  --md-on-secondary-container: #1d192b;
-  --md-tertiary: #7d5260;
-  --md-on-tertiary: #ffffff;
-  --md-tertiary-container: #ffd8e4;
-  --md-on-tertiary-container: #31111d;
-  --md-error: #b3261e;
-  --md-on-error: #ffffff;
-  --md-error-container: #f9dedc;
-  --md-on-error-container: #410e0b;
-  --md-surface: #fef7ff;
-  --md-on-surface: #1d1b20;
-  --md-on-surface-variant: #49454f;
-  --md-outline: #79747e;
-  --md-outline-variant: #cac4d0;
-  --md-surface-container-lowest: #ffffff;
-  --md-surface-container-low: #f7f2fa;
-  --md-surface-container: #f3edf7;
-  --md-surface-container-high: #ece6f0;
-  --md-surface-container-highest: #e6e0e9;
-
-  /* ---- Functional tuning colors (semantic, kept across themes) ---- */
-  --tune-green: #2e7d32;
-  --tune-yellow: #b8860b;
-  --tune-red: #c62828;
-
-  /* ---- Shape (M3 corner sizes) ---- */
-  --md-corner-xs: 4px;
-  --md-corner-s: 8px;
-  --md-corner-m: 12px;
-  --md-corner-l: 16px;
-  --md-corner-xl: 28px;
-  --md-corner-full: 999px;
-
-  /* ---- Elevation ---- */
-  --md-elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
-  --md-elev-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
-
   color-scheme: light;
-  font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Color — gallery scheme: white walls, ink, one mint accent (M3 roles) */
+  --accent: #78d6a9; /* the mint — brand accent, used sparingly */
+  --on-accent: #0c2b1c;
+  --mint-container: #dcf4e7;
+  --on-mint-container: #114b30;
+  --md-primary: #0c0c0c; /* ink — filled actions are black */
+  --md-on-primary: #ffffff;
+  --md-primary-container: var(--mint-container);
+  --md-on-primary-container: var(--on-mint-container);
+  --md-secondary-container: #ececea;
+  --md-on-secondary-container: #1d1d1b;
+  --md-surface: #ffffff;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f6f6f4;
+  --md-surface-container: #f1f1ef;
+  --md-surface-container-high: #ebebe8;
+  --md-surface-container-highest: #e4e4e1;
+  --md-on-surface: #0c0c0c;
+  --md-on-surface-variant: #5b5b57;
+  --md-outline: #8a8a85;
+  --md-outline-variant: #c9cac5;
+  --md-error: #c2362b;
+  --md-error-container: #fadcd7;
+  --md-on-error-container: #5c130d;
+
+  /* Grade colors (tonal pairs) */
+  --grade-green: #1e7c40;
+  --grade-green-on: #0b3a1c;
+  --grade-green-container: #cfe9d6;
+  --grade-yellow: #9b6f00;
+  --grade-yellow-on: #4a3500;
+  --grade-yellow-container: #f6e7bd;
+  --grade-red: #c2362b;
+  --grade-red-on: #5c130d;
+  --grade-red-container: #fadcd7;
+  --grade-missing: #8a8a85;
+  --grade-missing-on: #5b5b57;
+  --grade-missing-container: #ebebe8;
+  --status-ok: var(--grade-green);
+  --status-bad: var(--grade-red);
+
+  /* The sheet-music plate: always white, OSMD draws black ink */
+  --plate: #ffffff;
+
+  /* Shape scale */
+  --shape-s: 12px;
+  --shape-m: 16px;
+  --shape-l: 24px;
+  --shape-xl: 28px;
+  --shape-full: 999px;
+
+  /* Elevation */
+  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.12);
+  --elev-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.12);
+
+  /* Motion — M3 Expressive springs */
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1); /* spatial, with overshoot */
+  --emph: cubic-bezier(0.2, 0, 0, 1);
+  --emph-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --emph-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* Type */
+  --font-body: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace;
+
+  /* Legacy aliases */
+  --md-corner-xs: 8px;
+  --md-corner-s: 12px;
+  --md-corner-m: 16px;
+  --md-corner-medium: 16px;
+  --md-corner-l: 24px;
+  --md-corner-full: 999px;
+  --md-elev-1: var(--elev-1);
+  --md-elev-2: var(--elev-2);
+  --md-sys-color-error: var(--md-error);
+  --tune-green: var(--grade-green);
+  --tune-yellow: var(--grade-yellow);
+  --tune-red: var(--grade-red);
   --bg: var(--md-surface);
   --text: var(--md-on-surface);
   --muted: var(--md-on-surface-variant);
@@ -64,936 +105,947 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --md-primary: #d0bcff;
-    --md-on-primary: #381e72;
-    --md-primary-container: #4f378b;
-    --md-on-primary-container: #eaddff;
-    --md-secondary: #ccc2dc;
-    --md-on-secondary: #332d41;
-    --md-secondary-container: #4a4458;
-    --md-on-secondary-container: #e8def8;
-    --md-tertiary: #efb8c8;
-    --md-on-tertiary: #492532;
-    --md-tertiary-container: #633b48;
-    --md-on-tertiary-container: #ffd8e4;
-    --md-error: #f2b8b5;
-    --md-on-error: #601410;
-    --md-error-container: #8c1d18;
-    --md-on-error-container: #f9dedc;
-    --md-surface: #141218;
-    --md-on-surface: #e6e0e9;
-    --md-on-surface-variant: #cac4d0;
-    --md-outline: #938f99;
-    --md-outline-variant: #49454f;
-    --md-surface-container-lowest: #0f0d13;
-    --md-surface-container-low: #1d1b20;
-    --md-surface-container: #211f26;
-    --md-surface-container-high: #2b2930;
-    --md-surface-container-highest: #36343b;
-
-    --tune-green: #6ee7b7;
-    --tune-yellow: #fbbf24;
-    --tune-red: #f87171;
-
     color-scheme: dark;
+
+    --accent: #78d6a9;
+    --on-accent: #0c2b1c;
+    --mint-container: #15402d;
+    --on-mint-container: #a9ecc9;
+    --md-primary: #ffffff; /* inverted ink */
+    --md-on-primary: #0c0c0c;
+    --md-secondary-container: #242424;
+    --md-on-secondary-container: #e8e8e5;
+    --md-surface: #0c0c0c;
+    --md-surface-container-lowest: #080808;
+    --md-surface-container-low: #141414;
+    --md-surface-container: #191919;
+    --md-surface-container-high: #222222;
+    --md-surface-container-highest: #2c2c2c;
+    --md-on-surface: #ffffff;
+    --md-on-surface-variant: #b9b9b4;
+    --md-outline: #6e6e69;
+    --md-outline-variant: #3a3a37;
+    --md-error: #f2a094;
+    --md-error-container: #571f17;
+    --md-on-error-container: #fadcd7;
+
+    --grade-green: #8fd6a4;
+    --grade-green-on: #cfe9d6;
+    --grade-green-container: #14402a;
+    --grade-yellow: #ecc566;
+    --grade-yellow-on: #f6e7bd;
+    --grade-yellow-container: #4a3a10;
+    --grade-red: #f2a094;
+    --grade-red-on: #fadcd7;
+    --grade-red-container: #571f17;
+    --grade-missing: #8a8a85;
+    --grade-missing-on: #b9b9b4;
+    --grade-missing-container: #2c2c2c;
+
+    --elev-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
+    --elev-2: 0 1px 2px rgba(0, 0, 0, 0.5), 0 2px 6px 2px rgba(0, 0, 0, 0.25);
   }
 }
 
+/* Hue helper: monochrome gallery — every section shares the mint identity */
+.hue-violet,
+.hue-blue,
+.hue-pink,
+.hue-amber,
+.hue-green,
+.hue-cyan {
+  --hc: var(--mint-container);
+  --on-hc: var(--on-mint-container);
+}
+
+/* ----------------------------------------------------------------------------
+   2. BASE
+   -------------------------------------------------------------------------- */
 * {
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
-  background: var(--md-surface);
+  padding: 0;
+  /* Page transitions translate full-width layers; never grow a scrollbar */
+  overflow-x: clip;
+}
+
+body {
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  line-height: 1.5;
   color: var(--md-on-surface);
-  -webkit-font-smoothing: antialiased;
-  /* Native-app feel inside the WKWebView: no long-press callout menu, no blue
-     tap-flash, and no accidental text selection on UI chrome. This also trims
-     the WebKit text-interaction / synthetic-tap gesture chatter in the iOS log. */
-  -webkit-touch-callout: none;
+  background: var(--md-surface);
+  overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  -webkit-user-select: none;
-  user-select: none;
-  overscroll-behavior: none; /* no rubber-band bounce past the app edges */
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
 }
 
-/* Re-enable selection/callout where text entry actually needs it. */
-input,
-textarea,
-[contenteditable] {
-  -webkit-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
-}
-
-/* App shell: top app bar, scrolling content, fixed bottom nav. */
 #root {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
 
-/* ---- Top app bar (M3 small) ---- */
+::selection {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--md-surface-container-high);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  font-size: 0.875rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.5;
+  margin-top: 12px;
+}
+
+.status-ok {
+  color: var(--status-ok);
+}
+
+.status-bad {
+  color: var(--status-bad);
+}
+
+h1 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin: 0 0 12px;
+}
+
+/* ----------------------------------------------------------------------------
+   3. HOME — TONAL SECTION CARDS
+   -------------------------------------------------------------------------- */
+.home-screen {
+  flex: 1;
+  width: 100%;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(32px + env(safe-area-inset-bottom, 0px));
+}
+
+.home-hero {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 5vh 4px 22px;
+}
+
+.brand {
+  margin: 0;
+  font-size: clamp(2.4rem, 8vw, 3.2rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  color: var(--md-on-surface);
+}
+
+.brand-dot {
+  color: var(--accent);
+}
+
+.brand-sub {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+.hero-logo {
+  display: block;
+  margin-bottom: 12px;
+  color: var(--md-on-surface);
+}
+
+/* The mark's eye is always the mint */
+.hero-logo .logo-eye,
+.boot-logo .logo-eye {
+  fill: var(--accent);
+}
+
+/* --- Boot sequence: the mark inks itself in, then the veil lifts ----------- */
+.boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  /* The site's veil: 1s, cubic-bezier(.6,.14,0,1) */
+  transition: opacity 1s cubic-bezier(0.6, 0.14, 0, 1);
+}
+
+.boot-hide {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-logo .logo-curl {
+  stroke-dasharray: 230;
+  stroke-dashoffset: 230;
+  animation: logo-draw 1.1s cubic-bezier(0.6, 0.14, 0, 1) 120ms forwards;
+}
+
+.boot-logo .logo-eye {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: eye-pop 280ms var(--spring) 1.1s forwards;
+}
+
+.boot-word {
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  opacity: 0;
+  animation: fade-up 450ms var(--emph-decel) 1.15s forwards;
+}
+
+@keyframes logo-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes eye-pop {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.home-cards {
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.home-card {
+  display: grid;
+  grid-template-columns: 56px 1fr 24px;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 18px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 280ms var(--spring),
+    border-radius 280ms var(--spring),
+    border-color 200ms,
+    box-shadow 280ms var(--emph),
+    opacity 200ms var(--emph-accel);
+}
+
+@media (hover: hover) {
+  .home-card:hover {
+    transform: translateY(-3px) scale(1.01);
+    box-shadow: var(--elev-2);
+    border-color: var(--md-on-surface);
+  }
+
+  .home-card:hover .card-chevron {
+    transform: translateX(4px);
+    opacity: 1;
+  }
+}
+
+.home-card:active {
+  transform: scale(0.97);
+  border-radius: var(--shape-l); /* shape morph on press */
+}
+
+/* The icon's own tonal shape — the mint identity on every card */
+.card-icon {
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  transition: border-radius 280ms var(--spring);
+}
+
+.home-card:active .card-icon {
+  border-radius: var(--shape-full); /* morphs rounder as the card squares */
+}
+
+.card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.card-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.card-sub {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+.card-chevron {
+  display: grid;
+  place-items: center;
+  opacity: 0.55;
+  transition: transform 280ms var(--spring), opacity 200ms;
+}
+
+/* Branch choreography: chosen card springs forward, siblings recede */
+.card-lift {
+  transform: scale(1.04);
+  box-shadow: var(--elev-2);
+}
+
+.card-sink {
+  opacity: 0.3;
+  transform: scale(0.95);
+  transition-delay: calc(var(--d, 0) * 15ms);
+}
+
+/* First-mount entrance: cards spring up in sequence */
+.home-in .home-hero {
+  animation: fade-down 380ms var(--emph-decel) backwards;
+}
+
+.home-in .home-card {
+  animation: card-in 460ms var(--spring) backwards;
+  animation-delay: calc(var(--i, 0) * 55ms + 120ms);
+}
+
+/* Not yet tappable while springing in; App detaches .home-in at ~900ms */
+.home-in .home-cards {
+  pointer-events: none;
+}
+
+.home-back {
+  animation: page-in-back 280ms var(--emph-decel);
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (min-width: 880px) {
+  .home-hero,
+  .home-cards {
+    max-width: 880px;
+  }
+
+  .home-cards {
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .home-card {
+    padding: 22px 20px;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   4. APP BAR + PAGE MOTION
+   -------------------------------------------------------------------------- */
+.section-page {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
 .m3-top-app-bar {
   position: sticky;
   top: 0;
   z-index: 10;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: calc(env(safe-area-inset-top) + 14px) 16px 12px;
-  background: var(--md-surface-container);
-  color: var(--md-on-surface);
-}
-.m3-top-app-bar .title {
-  font-size: 1.375rem; /* M3 title-large */
-  font-weight: 500;
-  letter-spacing: 0;
-}
-.m3-top-app-bar .subtitle {
-  font-size: 0.8rem;
-  color: var(--md-on-surface-variant);
+  align-items: center;
+  gap: 12px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+  background: var(--md-surface);
 }
 
-/* ---- Content area ---- */
+.back-btn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: none;
+  border-radius: var(--shape-full);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  transition: background 140ms;
+}
+
+@media (hover: hover) {
+  .back-btn:hover {
+    background: var(--md-surface-container-high);
+  }
+}
+
+.back-btn:active {
+  background: var(--md-surface-container-highest);
+}
+
+.head-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--hc);
+  color: var(--on-hc);
+}
+
+.head-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.m3-top-app-bar .title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--md-on-surface);
+  white-space: nowrap;
+}
+
+.m3-top-app-bar .subtitle {
+  margin-left: auto;
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+}
+
+@media (max-width: 419px) {
+  .m3-top-app-bar .subtitle {
+    display: none;
+  }
+}
+
 main {
+  position: relative;
+  z-index: 1;
   flex: 1;
   width: 100%;
-  max-width: 640px;
+  max-width: 680px;
   margin: 0 auto;
-  padding: 16px 16px calc(96px + env(safe-area-inset-bottom));
+  padding: 14px 16px calc(28px + env(safe-area-inset-bottom, 0px));
 }
 
-/* ---- Card (M3 filled card) ---- */
+main.wide {
+  max-width: 780px;
+}
+
+/* Page transitions — container-transform flavoured */
+.page-enter {
+  animation: page-in 380ms var(--spring);
+}
+
+.page-enter .panel {
+  animation: fade-up 320ms var(--emph-decel) backwards;
+}
+
+.page-enter .panel:nth-of-type(2) {
+  animation-delay: 50ms;
+}
+
+.page-enter .panel:nth-of-type(n + 3) {
+  animation-delay: 100ms;
+}
+
+.page-leave {
+  animation: page-out 220ms var(--emph-accel) forwards;
+  pointer-events: none;
+}
+
+.page-leave-back {
+  animation: page-out-down 220ms var(--emph-accel) forwards;
+  pointer-events: none;
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes page-in-back {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.99);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes page-out {
+  to {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+}
+
+@keyframes page-out-down {
+  to {
+    opacity: 0;
+    transform: translateY(16px) scale(0.985);
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-down {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   5. PANELS & SHARED
+   -------------------------------------------------------------------------- */
 .panel {
   background: var(--md-surface-container-low);
-  border-radius: var(--md-corner-l);
+  border-radius: var(--shape-l);
   padding: 20px 18px;
+  margin-bottom: 16px;
 }
 
-h1 {
-  font-size: 1.4rem;
-  margin: 0;
-}
-.subtitle {
-  color: var(--md-on-surface-variant);
+.panel > .row:first-child > strong {
+  font-size: 1.2rem;
+  font-weight: 700;
 }
 
-/* ---- Buttons (M3 filled button with state layer) ---- */
-button.primary {
-  position: relative;
-  overflow: hidden;
-  padding: 10px 24px;
-  border: none;
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  border-radius: var(--md-corner-full);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  transition: box-shadow 120ms;
-}
-button.primary::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--md-on-primary);
-  opacity: 0;
-  transition: opacity 120ms;
-}
-button.primary:hover::after {
-  opacity: 0.08;
-}
-button.primary:active::after {
-  opacity: 0.12;
-}
-button.primary:hover {
-  box-shadow: var(--md-elev-1);
-}
-button.primary:disabled {
-  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
-  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
-  box-shadow: none;
-  cursor: default;
-}
-button.primary:disabled::after {
-  opacity: 0;
-}
-
-/* Secondary (tonal) button — e.g. the play-along "Listen" preview. */
-button.tonal {
-  padding: 10px 18px;
-  border: none;
-  background: var(--md-secondary-container, color-mix(in srgb, var(--md-primary) 16%, transparent));
-  color: var(--md-on-secondary-container, var(--md-primary));
-  border-radius: var(--md-corner-full);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  transition: box-shadow 120ms, background 120ms;
-}
-button.tonal:hover {
-  box-shadow: var(--md-elev-1);
-}
-button.tonal:disabled {
-  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
-  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
-  box-shadow: none;
-  cursor: default;
-}
-
-/* ---- Bottom navigation bar (M3) ---- */
-.m3-nav-bar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 10;
-  display: flex;
-  justify-content: space-around;
-  gap: 4px;
-  padding: 10px 8px calc(10px + env(safe-area-inset-bottom));
-  background: var(--md-surface-container);
-  border-top: 1px solid var(--md-outline-variant);
-}
-.m3-nav-item {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: none;
-  color: var(--md-on-surface-variant);
-  cursor: pointer;
-  font: inherit;
-  padding: 0;
-}
-.m3-nav-item .indicator {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 60px;
-  height: 32px;
-  border-radius: var(--md-corner-full);
-  transition: background 120ms;
-}
-.m3-nav-item .label {
-  font-size: 0.72rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-}
-.m3-nav-item[aria-selected="true"] {
-  color: var(--md-on-surface);
-}
-.m3-nav-item[aria-selected="true"] .indicator {
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-}
-.m3-nav-item:active .indicator {
-  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
-}
-
-/* ---- Rows / text helpers ---- */
 .row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
 }
-.hint {
-  color: var(--md-on-surface-variant);
-  font-size: 0.8rem;
-  line-height: 1.55;
-  margin-top: 12px;
-}
-.mono {
-  font-variant-numeric: tabular-nums;
-  font-family: "Roboto Mono", ui-monospace, monospace;
-}
-.status-ok {
-  color: var(--md-primary);
-}
-.status-bad {
-  color: var(--md-error);
-}
 
-/* ---- Selects (M3 outlined) ---- */
-select,
-.a-ref select,
-.drill-select {
-  background: var(--md-surface-container-low);
-  color: var(--md-on-surface);
-  border: 1px solid var(--md-outline);
-  border-radius: var(--md-corner-xs);
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 0.875rem;
-}
-.a-ref {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--md-on-surface-variant);
-  font-size: 0.85rem;
-}
-
-/* ---- Meter / progress ---- */
 .meter {
-  height: 8px;
-  border-radius: var(--md-corner-full);
+  height: 6px;
   background: var(--md-surface-container-highest);
+  border-radius: var(--shape-full);
   overflow: hidden;
-  border: none;
-  margin: 14px 0 6px;
+  flex: 1;
 }
+
 .meter > span {
   display: block;
   height: 100%;
-  background: var(--md-primary);
-  transition: width 80ms linear;
+  background: var(--accent);
+  border-radius: var(--shape-full);
+  transition: width 220ms var(--emph);
 }
 
-/* ---- Tuner ---- */
-.tuner-note {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  margin: 24px 0 10px;
-  --tune-color: var(--md-on-surface-variant);
-}
-.tuner-note.in-tune {
-  --tune-color: var(--tune-green);
-}
-.tuner-note.near-tune {
-  --tune-color: var(--tune-yellow);
-}
-.tuner-note.off-tune {
-  --tune-color: var(--tune-red);
-}
-.tuner-name {
-  font-size: 4rem;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--tune-color);
-}
-.tuner-name sub {
-  font-size: 1.4rem;
-  color: var(--md-on-surface-variant);
-  font-weight: 400;
-}
-.muted-note {
-  color: var(--md-outline-variant);
-}
-.tuner-cents {
-  font-size: 1.1rem;
-  color: var(--tune-color);
-}
-
-.needle {
-  position: relative;
-  height: 26px;
-  margin-top: 10px;
-  background: var(--md-surface-container-highest);
-  border-radius: var(--md-corner-s);
-  overflow: hidden;
-}
-.needle-center {
-  position: absolute;
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--md-outline);
-  transform: translateX(-1px);
-}
-.needle-mark {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  width: 4px;
-  border-radius: var(--md-corner-full);
-  transform: translateX(-2px);
-  background: var(--tune-color, var(--md-primary));
-  transition: left 140ms ease-out;
-}
-.needle-mark.in-tune {
-  background: var(--tune-green);
-}
-.needle-mark.near-tune {
-  background: var(--tune-yellow);
-}
-.needle-mark.off-tune {
-  background: var(--tune-red);
-}
-.needle-scale {
-  display: flex;
-  justify-content: space-between;
-  color: var(--md-on-surface-variant);
-  font-size: 0.72rem;
-  margin-top: 4px;
-}
-
-/* ---- Score-based scoring ---- */
-.score-summary {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 18px 0 10px;
-}
-.big-score {
-  font-size: 2.6rem;
-  font-weight: 500;
-  color: var(--md-primary);
-}
-.note-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.note-row {
-  display: grid;
-  grid-template-columns: 56px 1fr auto;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  background: var(--md-surface-container);
-  border-radius: var(--md-corner-m);
-  margin-bottom: 6px;
-  font-size: 0.88rem;
-}
-.note-row .note-name {
-  font-weight: 500;
-}
-.grade-tag {
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  padding: 3px 10px;
-  border-radius: var(--md-corner-full);
-  letter-spacing: 0.04em;
-}
-.grade-green .grade-tag,
-.grade-tag.grade-green {
-  background: color-mix(in srgb, var(--tune-green) 22%, transparent);
-  color: var(--tune-green);
-}
-.grade-yellow .grade-tag,
-.grade-tag.grade-yellow {
-  background: color-mix(in srgb, var(--tune-yellow) 22%, transparent);
-  color: var(--tune-yellow);
-}
-.grade-red .grade-tag,
-.grade-tag.grade-red {
-  background: color-mix(in srgb, var(--tune-red) 22%, transparent);
-  color: var(--tune-red);
-}
-.grade-missing .grade-tag,
-.grade-tag.grade-missing {
-  background: var(--md-surface-container-highest);
-  color: var(--md-on-surface-variant);
-}
-.note-row.grade-green {
-  border-left: 3px solid var(--tune-green);
-}
-.note-row.grade-yellow {
-  border-left: 3px solid var(--tune-yellow);
-}
-.note-row.grade-red {
-  border-left: 3px solid var(--tune-red);
-}
-.note-row.grade-missing {
-  border-left: 3px solid var(--md-outline-variant);
-}
-
-/* ---- Practice / live play chips ---- */
-.chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 14px;
-}
-.chip {
-  padding: 6px 12px;
-  border-radius: var(--md-corner-s);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container);
-  font-variant-numeric: tabular-nums;
-  font-size: 0.85rem;
-  color: var(--md-on-surface-variant);
-  transition: background 80ms, color 80ms, border-color 80ms, transform 80ms;
-}
-.chip.grade-green {
-  background: color-mix(in srgb, var(--tune-green) 18%, transparent);
-  color: var(--tune-green);
-  border-color: var(--tune-green);
-}
-.chip.grade-yellow {
-  background: color-mix(in srgb, var(--tune-yellow) 18%, transparent);
-  color: var(--tune-yellow);
-  border-color: var(--tune-yellow);
-}
-.chip.grade-red {
-  background: color-mix(in srgb, var(--tune-red) 18%, transparent);
-  color: var(--tune-red);
-  border-color: var(--tune-red);
-}
-.chip.grade-missing {
-  background: var(--md-surface-container-highest);
-  color: var(--md-on-surface-variant);
-}
-.chip.chip-active {
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  border-color: var(--md-primary);
-  transform: scale(1.06);
-}
-
-/* Horizontally-scrolling note strip for live play-along (follows the cursor). */
-.play-strip {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
-  margin-top: 14px;
-  overflow-x: auto;
-  padding-bottom: 6px;
-  scroll-behavior: smooth;
-}
-.play-strip .chip {
-  flex: 0 0 auto;
-}
-
-/* ---- Segmented control (Score tab: Play live / Score a recording) ---- */
-.segmented {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--md-corner-l);
-  background: var(--md-surface-container);
-  border: 1px solid var(--md-outline-variant);
-}
-.segment {
-  flex: 1;
-  padding: 8px 12px;
-  border: none;
-  border-radius: var(--md-corner-m);
-  background: transparent;
-  color: var(--md-on-surface-variant);
-  font-size: 0.9rem;
-  cursor: pointer;
-  transition: background 100ms, color 100ms;
-}
-.segment-active {
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  font-weight: 600;
-}
-
-/* ---- Scales practice controls ---- */
-.scale-controls {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-}
-.scale-controls .scale-type {
-  grid-column: 1 / -1; /* the scale/mode picker spans the full width */
-}
-.scale-controls select {
-  width: 100%;
-  min-width: 0;
-}
-.scale-tempo,
-.tempo-control {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  margin-top: 12px;
-}
-.scale-tempo input[type="range"],
-.tempo-control input[type="range"] {
-  width: 100%;
-  margin-top: 6px;
-  accent-color: var(--md-primary);
-}
-.scale-bpm-step,
-.tempo-step {
-  display: flex;
-  gap: 6px;
-}
-
-/* Per-pitch breakdown of a double stop / chord in the results list. */
-.chord-breakdown {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  font-size: 0.8rem;
-  font-variant-numeric: tabular-nums;
-}
-.chord-pitch {
-  white-space: nowrap;
-}
-.chord-pitch.grade-green {
-  color: var(--tune-green);
-}
-.chord-pitch.grade-yellow {
-  color: var(--tune-yellow);
-}
-.chord-pitch.grade-red {
-  color: var(--tune-red);
-}
-.chord-pitch.grade-missing {
-  color: var(--md-on-surface-variant);
-}
-
-/* ---- OMR status ---- */
-.omr-status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: var(--md-corner-m);
-  background: var(--md-surface-container);
-  font-size: 0.9rem;
-}
-.omr-status.omr-done {
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-}
-.omr-status.omr-error {
-  background: var(--md-error-container);
-  color: var(--md-on-error-container);
-}
+/* M3 Expressive loading indicator: a spinning, morphing blob */
 .spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--md-outline-variant);
-  border-top-color: var(--md-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  width: 18px;
+  height: 18px;
   flex: none;
+  display: inline-block;
+  background: var(--accent);
+  animation: m3e-load 1s linear infinite;
 }
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+
+@keyframes m3e-load {
+  0% {
+    transform: rotate(0deg);
+    border-radius: 34%;
+  }
+
+  50% {
+    border-radius: 50%;
+  }
+
+  100% {
+    transform: rotate(180deg);
+    border-radius: 34%;
   }
 }
 
-/* =========================================================================
-   OMR wizard (PDF/image -> MusicXML), modeled on the ACE Studio step flow.
-   ========================================================================= */
-.omr-wizard .text-btn {
-  border: none;
-  background: none;
-  color: var(--md-primary);
-  font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-  padding: 6px 8px;
-  border-radius: var(--md-corner-full);
-}
-.omr-wizard .text-btn:hover {
-  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
-}
-
-/* ---- Stepper ---- */
-.stepper {
-  display: flex;
-  gap: 6px;
-  list-style: none;
-  padding: 0;
-  margin: 14px 0 18px;
-}
-.stepper-item {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+/* ----------------------------------------------------------------------------
+   6. BUTTONS
+   -------------------------------------------------------------------------- */
+button.primary,
+a.download-link {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  color: var(--md-on-surface-variant);
-  position: relative;
-}
-.stepper-item:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 13px;
-  left: 60%;
-  width: 80%;
-  height: 2px;
-  background: var(--md-outline-variant);
-}
-.stepper-dot {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--md-surface-container-highest);
-  color: var(--md-on-surface-variant);
-  font-weight: 600;
-  font-size: 0.85rem;
-  z-index: 1;
-}
-.stepper-item.active .stepper-dot {
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 24px;
   background: var(--md-primary);
   color: var(--md-on-primary);
-}
-.stepper-item.done .stepper-dot {
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-}
-.stepper-item.active .stepper-label {
-  color: var(--md-on-surface);
-  font-weight: 600;
-}
-
-/* ---- Dropzone (step 1) ---- */
-.dropzone {
-  border: 2px dashed var(--md-outline-variant);
-  border-radius: var(--md-corner-l);
-  padding: 40px 20px;
-  text-align: center;
+  border: none;
+  border-radius: var(--shape-full);
   cursor: pointer;
-  transition: border-color 120ms, background 120ms;
-  background: var(--md-surface-container-lowest);
-}
-.dropzone:hover,
-.dropzone.dragging {
-  border-color: var(--md-primary);
-  background: color-mix(in srgb, var(--md-primary) 6%, transparent);
-}
-.dropzone-title {
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-/* ---- Convert / review / download steps ---- */
-.convert-step,
-.review-step,
-.download-step {
-  margin-top: 4px;
-}
-a.download-link {
-  display: inline-block;
-  margin: 14px 0 4px;
-  text-decoration: none;
-}
-
-/* ---- Rendered score + flagged-measure highlights ---- */
-.score-wrap {
-  position: relative;
-  margin-top: 12px;
-  overflow-x: auto;
-  border-radius: var(--md-corner-m);
-  background: #ffffff;
-  padding: 8px;
-}
-.score-host {
-  position: relative;
-}
-.score-flag {
-  position: absolute;
-  pointer-events: none;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--md-error) 18%, transparent);
-  outline: 2px solid color-mix(in srgb, var(--md-error) 55%, transparent);
-}
-
-/* ---- OMR engine selector ---- */
-.engine-select {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-}
-.engine-select select {
-  flex: 1;
-  padding: 8px 10px;
-  border-radius: var(--md-corner-m);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-lowest);
-  color: var(--md-on-surface);
-  font: inherit;
-  font-size: 0.85rem;
-}
-
-/* =========================================================================
-   Library (searchable PDMX MusicXML corpus)
-   ========================================================================= */
-.library-search {
-  display: flex;
-  gap: 8px;
-  margin: 14px 0;
-}
-.library-search input[type="search"] {
-  flex: 1;
-  padding: 10px 12px;
-  border-radius: var(--md-corner-m);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-lowest);
-  color: var(--md-on-surface);
-  font: inherit;
   font-size: 0.9rem;
-}
-.library-list {
-  list-style: none;
-  margin: 0 0 10px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.library-card {
-  width: 100%;
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--md-corner-m);
-  background: var(--md-surface-container-lowest);
-  color: var(--md-on-surface);
-  font: inherit;
-  cursor: pointer;
-  transition: background 120ms;
-}
-.library-card:hover {
-  background: color-mix(in srgb, var(--md-primary) 6%, transparent);
-}
-.library-card-title {
-  font-weight: 500;
-}
-.library-title {
-  margin: 12px 0 2px;
-  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring),
+    box-shadow 200ms var(--emph),
+    background 140ms,
+    opacity 140ms;
 }
 
-/* =========================================================================
-   Sheet-music viewer (OSMD) — zoom toolbar + polished canvas
-   ========================================================================= */
-.score-viewer {
-  margin-top: 12px;
+@media (hover: hover) {
+  button.primary:hover:not(:disabled),
+  a.download-link:hover {
+    box-shadow: var(--elev-1);
+    transform: translateY(-1px);
+  }
 }
-.score-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+
+button.primary:active:not(:disabled),
+a.download-link:active {
+  transform: scale(0.97);
+  border-radius: var(--shape-m); /* M3E shape morph on press */
 }
-.zoom-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--md-corner-full);
-  border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container-lowest);
-  color: var(--md-on-surface);
-  font-size: 1.1rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.zoom-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
-}
-.zoom-btn:disabled {
-  opacity: 0.4;
+
+button.primary:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
   cursor: default;
 }
-.zoom-level {
-  min-width: 44px;
-  text-align: center;
-  color: var(--md-on-surface-variant);
-  font-size: 0.85rem;
-}
-/* Stronger canvas: bounded height with scroll, soft elevation, always-white paper. */
-.score-wrap {
-  max-height: 60vh;
-  overflow: auto;
-  box-shadow: var(--md-elev-1, 0 1px 3px rgba(0, 0, 0, 0.18));
-  padding: 14px;
-}
 
-/* PDF / external badge on result cards */
-.badge-pdf {
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: var(--md-corner-full);
-  background: var(--md-tertiary-container);
-  color: var(--md-on-tertiary-container);
-  font-size: 0.68rem;
-  font-weight: 600;
-  vertical-align: middle;
-}
-.badge-solo {
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: var(--md-corner-full);
+button.tonal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 18px;
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
-  font-size: 0.68rem;
-  font-weight: 600;
-  vertical-align: middle;
-}
-.library-card-title {
-  display: flex;
-  align-items: center;
-}
-
-/* External (PDF) score detail */
-.external-score {
-  margin-top: 12px;
-}
-.external-score .download-link {
-  display: inline-block;
-  margin: 12px 0 4px;
-  text-decoration: none;
-}
-
-/* Library source/sort controls row */
-.library-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-.library-controls .a-ref {
-  flex: 1;
-  min-width: 130px;
-  /* Stack label over select so neither overflows into the neighbouring control's box. */
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-}
-.library-controls .a-ref select {
-  width: 100%;
-  min-width: 0;
-}
-.library-solo-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  border: none;
+  border-radius: var(--shape-full);
+  cursor: pointer;
   font-size: 0.85rem;
+  font-weight: 600;
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring),
+    box-shadow 200ms var(--emph),
+    background 140ms;
+}
+
+@media (hover: hover) {
+  button.tonal:hover:not(:disabled) {
+    box-shadow: var(--elev-1);
+  }
+}
+
+button.tonal:active:not(:disabled) {
+  transform: scale(0.97);
+  border-radius: var(--shape-m);
+}
+
+button.tonal:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  cursor: default;
+}
+
+.text-btn {
+  background: none;
+  border: none;
+  min-height: 36px;
+  padding: 6px 12px;
+  cursor: pointer;
+  color: var(--md-primary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  border-radius: var(--shape-full);
+  transition: background 140ms;
+}
+
+@media (hover: hover) {
+  .text-btn:hover {
+    background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  }
+}
+
+.zoom-btn,
+.tempo-step button,
+.scale-bpm-step button {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  cursor: pointer;
+  font-size: 1.05rem;
+  line-height: 1;
+  transition: background 140ms, border-radius 240ms var(--spring), transform 240ms var(--spring);
+}
+
+@media (hover: hover) {
+  .zoom-btn:hover:not(:disabled),
+  .tempo-step button:hover:not(:disabled),
+  .scale-bpm-step button:hover:not(:disabled) {
+    background: var(--md-surface-container-highest);
+  }
+}
+
+.zoom-btn:active:not(:disabled),
+.tempo-step button:active:not(:disabled),
+.scale-bpm-step button:active:not(:disabled) {
+  transform: scale(0.94);
+  border-radius: var(--shape-full);
+}
+
+.zoom-btn:disabled {
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  cursor: default;
+}
+
+/* ----------------------------------------------------------------------------
+   7. FORMS
+   -------------------------------------------------------------------------- */
+/* Native controls: strip the UA look (iOS 26 renders selects & co. as
+   translucent "liquid glass", which fights the tonal theme) and rebuild them
+   as M3 components. */
+select,
+input[type="search"],
+input[type="text"],
+input[type="number"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  padding: 9px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
+}
+
+/* The select keeps its affordance via a theme-tinted chevron */
+select {
+  padding-right: 34px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%235b5b57' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 18px 18px;
+  cursor: pointer;
+}
+
+@media (prefers-color-scheme: dark) {
+  select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23b9b9b4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  }
+}
+
+select:active {
+  border-radius: var(--shape-m); /* shape morph on press, like the buttons */
+}
+
+select:focus,
+input[type="search"]:focus,
+input[type="text"]:focus,
+input[type="number"]:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
+
+select:disabled,
+input:disabled {
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  cursor: default;
+}
+
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--md-primary);
+}
+
+/* M3 Expressive slider: rounded track, vertical-pill handle */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--md-primary);
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 8px;
+  height: 26px;
+  margin-top: -9px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--md-surface);
+  cursor: pointer;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 8px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 8px;
+  height: 26px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--md-surface);
+  cursor: pointer;
+}
+
+input[type="range"]:disabled::-webkit-slider-thumb {
+  background: var(--md-outline);
+}
+
+/* The file picker's native button becomes a tonal pill */
+input[type="file"] {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+}
+
+input[type="file"]::file-selector-button {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 36px;
+  padding: 7px 16px;
+  margin-right: 10px;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  border: none;
+  border-radius: var(--shape-full);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.a-ref {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
   white-space: nowrap;
 }
-.library-solo-toggle input {
-  width: auto;
-  margin: 0;
-}
 
-/* ---- Live play-along settings (accompaniment + latency) ---- */
-.live-settings {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: var(--md-corner-medium, 12px);
-  background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
-}
 .check {
   display: inline-flex;
   align-items: center;
@@ -1001,110 +1053,963 @@ a.download-link {
   font-size: 0.85rem;
   white-space: nowrap;
   cursor: pointer;
+  color: var(--md-on-surface-variant);
 }
+
 .check input {
   width: auto;
   margin: 0;
   cursor: pointer;
 }
+
 .check input:disabled {
   cursor: default;
 }
 
-/* ---- Expressive (leading-tone) tag in the per-note report ---- */
-.expressive-tag {
-  font-size: 0.68rem;
-  padding: 1px 6px;
-  border-radius: var(--md-corner-full, 999px);
-  background: color-mix(in srgb, var(--md-primary) 14%, transparent);
-  color: var(--md-primary, #6750a4);
-  white-space: nowrap;
+/* Segmented buttons */
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--md-surface-container);
+  border-radius: var(--shape-full);
 }
 
-/* ---- Hear-yourself-back recording player ---- */
-.recording-player {
+.segment {
+  flex: 1;
+  min-height: 38px;
+  padding: 8px 12px;
+  background: none;
+  border: none;
+  border-radius: var(--shape-full);
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  transition: background 180ms var(--emph), color 180ms;
+}
+
+.segment-active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+
+.live-settings {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+.tempo-control {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* The slider stacks beneath its "Tempo · N bpm" label */
+.tempo-control .a-ref {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  white-space: normal;
+}
+
+.tempo-control input[type="range"] {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.tempo-step,
+.scale-bpm-step {
+  display: flex;
+  gap: 6px;
+}
+
+.scale-tempo {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: 12px;
 }
+
+.scale-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+.scale-controls select {
+  width: 100%;
+  min-width: 0;
+}
+
+.engine-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.engine-select select {
+  flex: 1;
+}
+
+/* ----------------------------------------------------------------------------
+   8. TUNER
+   -------------------------------------------------------------------------- */
+.tuner-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 16px;
+  padding: 18px 0 10px;
+  text-align: center;
+}
+
+.tuner-name {
+  font-size: clamp(4rem, 18vw, 5.6rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--md-on-surface);
+  transition: color 160ms;
+}
+
+.tuner-note.in-tune .tuner-name {
+  color: var(--grade-green);
+}
+
+.tuner-note.near-tune .tuner-name {
+  color: var(--grade-yellow);
+}
+
+.tuner-note.off-tune .tuner-name {
+  color: var(--grade-red);
+}
+
+.muted-note {
+  color: var(--grade-missing);
+}
+
+.tuner-cents {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+  color: var(--md-on-surface-variant);
+}
+
+.needle {
+  position: relative;
+  height: 30px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+}
+
+.needle-center {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--md-outline);
+}
+
+.needle-mark {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 6px;
+  margin-left: -3px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  transition: left 140ms ease-out, background 140ms;
+}
+
+.needle-mark.in-tune {
+  background: var(--grade-green);
+}
+
+.needle-mark.near-tune {
+  background: var(--grade-yellow);
+}
+
+.needle-mark.off-tune {
+  background: var(--grade-red);
+}
+
+.needle-scale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+}
+
+/* ----------------------------------------------------------------------------
+   9. LIVE PLAY
+   -------------------------------------------------------------------------- */
+.play-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 14px;
+  padding: 6px 24px 10px;
+  overflow-x: auto;
+  scroll-behavior: smooth;
+  /* Notes dissolve at the strip's edges */
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.play-strip .chip {
+  flex: 0 0 auto;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+}
+
+.chip.grade-green {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
+}
+
+.chip.grade-yellow {
+  background: var(--grade-yellow-container);
+  color: var(--grade-yellow-on);
+}
+
+.chip.grade-red {
+  background: var(--grade-red-container);
+  color: var(--grade-red-on);
+}
+
+.chip.grade-missing {
+  background: var(--grade-missing-container);
+  color: var(--grade-missing-on);
+  outline: 1px dashed var(--grade-missing);
+  outline-offset: -1px;
+}
+
+.chip-active {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  animation: chip-pop 220ms var(--spring);
+  transform: scale(1.08);
+  box-shadow: var(--elev-1);
+}
+
+@keyframes chip-pop {
+  from {
+    transform: scale(1);
+  }
+
+  to {
+    transform: scale(1.08);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   10. REPORTS
+   -------------------------------------------------------------------------- */
+.score-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 16px 18px;
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-highest);
+}
+
+.big-score {
+  position: relative;
+  font-size: clamp(2.6rem, 9vw, 3.4rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--md-on-surface);
+  animation: ovation 460ms var(--spring);
+}
+
+.big-score::after {
+  content: "";
+  position: absolute;
+  inset: -16px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--md-primary-container), transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: ovation-halo 600ms ease-out;
+}
+
+@keyframes ovation {
+  from {
+    transform: scale(0.9);
+  }
+
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes ovation-halo {
+  0% {
+    opacity: 0;
+  }
+
+  35% {
+    opacity: 0.85;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+.report-analysis {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container);
+}
+
+.report-analysis h4 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.report-analysis .metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.report-analysis .metric {
+  background: var(--md-surface-container-low);
+  border-radius: var(--shape-s);
+  padding: 8px 10px;
+}
+
+.report-analysis .metric .label {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+.report-analysis .metric .value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--md-on-surface);
+}
+
+.report-analysis ul.recs {
+  margin: 8px 0 0;
+  padding-left: 22px;
+}
+
+.report-analysis ul.recs li {
+  margin-bottom: 6px;
+  font-size: 0.875rem;
+}
+
+.report-analysis ul.recs li::marker {
+  color: var(--md-primary);
+}
+
+.report-analysis .weak-notes {
+  margin-top: 10px;
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+}
+
+.report-warnings {
+  margin-top: 14px;
+  padding: 10px 14px;
+  background: var(--grade-yellow-container);
+  border-radius: var(--shape-s);
+  font-size: 0.875rem;
+}
+
+.report-warnings .status-bad {
+  color: var(--grade-yellow-on);
+}
+
+.note-list {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+}
+
+.note-row {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  background: var(--md-surface-container-low);
+  border-left: 4px solid transparent;
+  border-radius: var(--shape-s);
+  font-size: 0.85rem;
+}
+
+.note-row.grade-green {
+  border-left-color: var(--grade-green);
+}
+
+.note-row.grade-yellow {
+  border-left-color: var(--grade-yellow);
+}
+
+.note-row.grade-red {
+  border-left-color: var(--grade-red);
+}
+
+.note-row.grade-missing {
+  border-left-color: var(--grade-missing);
+}
+
+.note-name {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+
+.grade-tag {
+  justify-self: end;
+  padding: 3px 10px;
+  border-radius: var(--shape-full);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.grade-tag.grade-green {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
+}
+
+.grade-tag.grade-yellow {
+  background: var(--grade-yellow-container);
+  color: var(--grade-yellow-on);
+}
+
+.grade-tag.grade-red {
+  background: var(--grade-red-container);
+  color: var(--grade-red-on);
+}
+
+.grade-tag.grade-missing {
+  background: var(--grade-missing-container);
+  color: var(--grade-missing-on);
+}
+
+.chord-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.chord-pitch {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  padding: 2px 9px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+}
+
+.chord-pitch.grade-green {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
+}
+
+.chord-pitch.grade-yellow {
+  background: var(--grade-yellow-container);
+  color: var(--grade-yellow-on);
+}
+
+.chord-pitch.grade-red {
+  background: var(--grade-red-container);
+  color: var(--grade-red-on);
+}
+
+.chord-pitch.grade-missing {
+  background: var(--grade-missing-container);
+  color: var(--grade-missing-on);
+}
+
+.expressive-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  white-space: nowrap;
+}
+
+/* ----------------------------------------------------------------------------
+   11. PRO COMPARE
+   -------------------------------------------------------------------------- */
+.compare-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.compare-seg {
+  display: grid;
+  grid-template-columns: 84px 1fr 72px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+}
+
+.compare-seg .mono {
+  color: var(--md-on-surface-variant);
+}
+
+.compare-seg .bar {
+  position: relative;
+  height: 14px;
+  border-radius: var(--shape-full);
+  overflow: hidden;
+  background: var(--md-surface-container-high);
+}
+
+.compare-seg .bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--shape-full);
+  transform-origin: left center;
+  animation: draw-x 500ms var(--emph-decel) backwards;
+}
+
+.compare-seg:nth-child(2) .bar > span {
+  animation-delay: 60ms;
+}
+
+.compare-seg:nth-child(3) .bar > span {
+  animation-delay: 120ms;
+}
+
+.compare-seg:nth-child(4) .bar > span {
+  animation-delay: 180ms;
+}
+
+.compare-seg:nth-child(5) .bar > span {
+  animation-delay: 240ms;
+}
+
+.compare-seg:nth-child(6) .bar > span {
+  animation-delay: 300ms;
+}
+
+.compare-seg:nth-child(n + 7) .bar > span {
+  animation-delay: 360ms;
+}
+
+.compare-seg .bar > span.green {
+  background: var(--grade-green);
+}
+
+.compare-seg .bar > span.yellow {
+  background: var(--grade-yellow);
+}
+
+.compare-seg .bar > span.red {
+  background: var(--grade-red);
+}
+
+@keyframes draw-x {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   12. RECORDING PLAYER & SCORE VIEWER
+   -------------------------------------------------------------------------- */
+.recording-player {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+.recording-player .hint {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .recording-player audio {
   width: 100%;
   height: 36px;
 }
 
-/* ---- Performance analysis (richer report) ---- */
-.report-analysis {
-  margin: 14px 0;
-  padding: 14px 16px;
-  border-radius: var(--md-corner-medium, 12px);
-  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
-}
-.report-analysis h4 {
-  margin: 0 0 8px;
-  font-size: 0.95rem;
-}
-.report-analysis .metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px 16px;
-  margin-bottom: 10px;
-}
-.report-analysis .metric .label {
-  display: block;
-  font-size: 0.72rem;
-  opacity: 0.7;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-.report-analysis .metric .value {
-  font-size: 1.05rem;
-  font-weight: 600;
-}
-.report-analysis ul.recs {
-  margin: 6px 0 0;
-  padding-left: 18px;
-}
-.report-analysis ul.recs li {
-  margin-bottom: 4px;
-  font-size: 0.875rem;
-}
-.report-analysis .weak-notes {
-  margin-top: 8px;
-  font-size: 0.82rem;
-  opacity: 0.85;
+.score-viewer {
+  margin-top: 12px;
 }
 
-/* ---- Pro-comparison (Phase 5) ---- */
-.compare-segments {
+.score-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.zoom-level {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+  min-width: 44px;
+  text-align: center;
+}
+
+.score-wrap {
+  position: relative;
+  margin-top: 8px;
+  padding: 12px;
+  overflow: auto;
+  max-height: 60vh;
+  /* Sheet music always sits on white paper — OSMD draws black ink */
+  background: var(--plate);
+  border-radius: var(--shape-m);
+}
+
+@media (prefers-color-scheme: dark) {
+  .score-wrap {
+    box-shadow: 0 0 0 1px rgba(230, 224, 233, 0.08), var(--elev-1);
+  }
+}
+
+.score-host {
+  position: relative;
+}
+
+.score-flag {
+  position: absolute;
+  /* Pinned to light-red: the plate stays white in both schemes */
+  background: rgba(193, 45, 35, 0.1);
+  border: 1px solid #c12d23;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+/* ----------------------------------------------------------------------------
+   13. OMR WIZARD
+   -------------------------------------------------------------------------- */
+.stepper {
+  display: flex;
+  gap: 6px;
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+}
+
+.stepper-item {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 10px;
+  align-items: center;
+  gap: 6px;
+  position: relative;
 }
-.compare-seg {
+
+.stepper-item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 60%;
+  width: 80%;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--md-surface-container-highest);
+}
+
+.stepper-dot {
+  width: 28px;
+  height: 28px;
   display: grid;
-  grid-template-columns: 90px 1fr 70px;
+  place-items: center;
+  z-index: 1;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: background 180ms, color 180ms, border-radius 240ms var(--spring);
+}
+
+.stepper-item.active .stepper-dot {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-radius: 10px; /* the active step squares up (shape morph) */
+}
+
+.stepper-item.done .stepper-dot {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
+}
+
+.stepper-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.stepper-item.active .stepper-label {
+  color: var(--md-on-surface);
+}
+
+.dropzone {
+  margin-top: 16px;
+  border: 2px dashed var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  padding: 40px 20px;
+  text-align: center;
+  cursor: pointer;
+  background: var(--md-surface-container-low);
+  transition: border-color 140ms, background 140ms;
+}
+
+.dropzone.dragging {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
+}
+
+.dropzone-title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--md-on-surface);
+  margin-bottom: 6px;
+}
+
+.convert-step,
+.review-step,
+.download-step {
+  margin-top: 14px;
+}
+
+.omr-status {
+  display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 0.82rem;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
 }
-.compare-seg .bar {
-  height: 12px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
-  overflow: hidden;
+
+.omr-status.omr-queued {
+  background: var(--md-surface-container-high);
 }
-.compare-seg .bar > span {
-  display: block;
-  height: 100%;
+
+.omr-status.omr-processing {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
 }
-.compare-seg .bar > span.green {
-  background: var(--grade-green, #2e9e5b);
+
+.omr-status.omr-done {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
 }
-.compare-seg .bar > span.yellow {
-  background: var(--grade-yellow, #d6a700);
+
+.omr-status.omr-error {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
 }
-.compare-seg .bar > span.red {
-  background: var(--grade-red, #d2402f);
+
+/* ----------------------------------------------------------------------------
+   14. LIBRARY
+   -------------------------------------------------------------------------- */
+.library-search {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.library-search input[type="search"] {
+  flex: 1;
+}
+
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+
+/* Source/Sort/etc stack label-over-select and may shrink — a long <option>
+   must never widen the page on a phone. */
+.library-controls .a-ref {
+  flex: 1 1 130px;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  white-space: normal;
+  gap: 4px;
+}
+
+.library-controls .a-ref select {
+  width: 100%;
+  min-width: 0;
+}
+
+.library-solo-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.library-solo-toggle input {
+  width: auto;
+  margin: 0;
+}
+
+.library-list {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 14px 16px;
+  background: var(--md-surface-container-low);
+  border: none;
+  border-radius: var(--shape-m);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring),
+    box-shadow 200ms var(--emph),
+    background 140ms;
+}
+
+@media (hover: hover) {
+  .library-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--elev-1);
+    background: var(--md-surface-container);
+  }
+}
+
+.library-card:active {
+  transform: scale(0.985);
+  border-radius: var(--shape-l);
+}
+
+.library-card .hint {
+  margin-top: 2px;
+}
+
+.library-card-title {
+  font-size: 1.02rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.badge-solo,
+.badge-pdf {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: var(--shape-full);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.badge-solo {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.badge-pdf {
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+}
+
+.library-title {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.external-score {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+/* ----------------------------------------------------------------------------
+   15. ACCESSIBILITY
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }

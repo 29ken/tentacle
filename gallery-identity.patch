@@ -1,0 +1,584 @@
+diff -ruN a/apps/app/index.html b/apps/app/index.html
+--- a/apps/app/index.html	2026-06-12 08:24:35
++++ b/apps/app/index.html	2026-06-12 08:24:35
+@@ -3,8 +3,8 @@
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+-    <meta name="theme-color" content="#fef7ff" media="(prefers-color-scheme: light)" />
+-    <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)" />
++    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
++    <meta name="theme-color" content="#0c0c0c" media="(prefers-color-scheme: dark)" />
+     <title>Tentacle — strings karaoke</title>
+   </head>
+   <body>
+diff -ruN a/apps/app/src/App.tsx b/apps/app/src/App.tsx
+--- a/apps/app/src/App.tsx	2026-06-12 08:24:35
++++ b/apps/app/src/App.tsx	2026-06-12 08:24:35
+@@ -17,6 +17,7 @@
+   TargetIcon,
+   TuneIcon,
+ } from "./ui/icons.tsx";
++import { Logo } from "./ui/Logo.tsx";
+ 
+ type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
+ type View = "home" | Tab;
+@@ -38,6 +39,10 @@
+ const BRANCH_HOLD_MS = 170; // phase A: card pops, siblings recede
+ const TURN_MS = 220; // phase B: old page exits
+ 
++/** Boot sequence: the mark inks itself in, then the veil lifts off the home. */
++const BOOT_DRAW_MS = 1600; // logo draw + wordmark fade
++const BOOT_REVEAL_MS = 1000; // veil fade (matches .boot-hide's 1s transition)
++
+ /**
+  * App shell — Material 3 Expressive. The home screen is a stack of vibrant
+  * tonal cards that spring open into their sections; each section gets a top
+@@ -55,6 +60,25 @@
+   const busy = useRef(false);
+   const setActiveScore = useActiveScore((s) => s.setScore);
+ 
++  const reduceMotion =
++    typeof window !== "undefined" &&
++    typeof window.matchMedia === "function" &&
++    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
++
++  // Boot: a veil with the mark inking itself in, lifted off the mounting home
++  // so the card entrance plays through the 1s reveal fade.
++  const [bootPhase, setBootPhase] = useState<"draw" | "reveal" | "done">(
++    reduceMotion ? "done" : "draw",
++  );
++  useEffect(() => {
++    if (bootPhase === "done") return;
++    const t = window.setTimeout(
++      () => setBootPhase(bootPhase === "draw" ? "reveal" : "done"),
++      bootPhase === "draw" ? BOOT_DRAW_MS : BOOT_REVEAL_MS,
++    );
++    return () => window.clearTimeout(t);
++  }, [bootPhase]);
++
+   // Detach the entrance class once its animation has finished, so later taps
+   // aren't fighting a completed-but-attached animation (CSS animations beat
+   // transitions on the same property).
+@@ -64,11 +88,6 @@
+     return () => window.clearTimeout(t);
+   }, [view, homeAnim]);
+ 
+-  const reduceMotion =
+-    typeof window !== "undefined" &&
+-    typeof window.matchMedia === "function" &&
+-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+-
+   const go = (to: View, tapIndex?: number) => {
+     if (busy.current || to === view) return;
+     busy.current = true;
+@@ -108,10 +127,29 @@
+   const turning = dest !== null;
+   const goingHome = dest === "home";
+ 
++  // The boot veil sits above everything; home mounts when the reveal starts so
++  // its card entrance plays through the lifting veil.
++  const veil =
++    bootPhase !== "done" ? (
++      <div className={["boot", bootPhase === "reveal" ? "boot-hide" : ""].join(" ")} aria-hidden="true">
++        <Logo size={120} className="boot-logo" />
++        <span className="boot-word">
++          Tentacle<span className="brand-dot">.</span>
++        </span>
++      </div>
++    ) : null;
++
++  if (bootPhase === "draw") {
++    return veil;
++  }
++
+   if (view === "home") {
+     return (
+-      <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
++      <>
++        {veil}
++        <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
+         <header className="home-hero">
++          <Logo size={44} className="hero-logo" />
+           <h1 className="brand">
+             Tentacle<span className="brand-dot">.</span>
+           </h1>
+@@ -144,7 +182,8 @@
+             </button>
+           ))}
+         </nav>
+-      </div>
++        </div>
++      </>
+     );
+   }
+ 
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-12 08:24:35
++++ b/apps/app/src/styles.css	2026-06-12 08:24:35
+@@ -20,57 +20,47 @@
+ :root {
+   color-scheme: light;
+ 
+-  /* Color — M3 light scheme */
+-  --md-primary: #6750a4;
++  /* Color — gallery scheme: white walls, ink, one mint accent (M3 roles) */
++  --accent: #78d6a9; /* the mint — brand accent, used sparingly */
++  --on-accent: #0c2b1c;
++  --mint-container: #dcf4e7;
++  --on-mint-container: #114b30;
++  --md-primary: #0c0c0c; /* ink — filled actions are black */
+   --md-on-primary: #ffffff;
+-  --md-primary-container: #eaddff;
+-  --md-on-primary-container: #4f378b;
+-  --md-secondary-container: #e8def8;
+-  --md-on-secondary-container: #4a4458;
+-  --md-surface: #fef7ff;
++  --md-primary-container: var(--mint-container);
++  --md-on-primary-container: var(--on-mint-container);
++  --md-secondary-container: #ececea;
++  --md-on-secondary-container: #1d1d1b;
++  --md-surface: #ffffff;
+   --md-surface-container-lowest: #ffffff;
+-  --md-surface-container-low: #f7f2fa;
+-  --md-surface-container: #f3edf7;
+-  --md-surface-container-high: #ece6f0;
+-  --md-surface-container-highest: #e6e0e9;
+-  --md-on-surface: #1d1b20;
+-  --md-on-surface-variant: #49454f;
+-  --md-outline: #79747e;
+-  --md-outline-variant: #cac4d0;
+-  --md-error: #b3261e;
+-  --md-error-container: #f9dedc;
+-  --md-on-error-container: #410e0b;
++  --md-surface-container-low: #f6f6f4;
++  --md-surface-container: #f1f1ef;
++  --md-surface-container-high: #ebebe8;
++  --md-surface-container-highest: #e4e4e1;
++  --md-on-surface: #0c0c0c;
++  --md-on-surface-variant: #5b5b57;
++  --md-outline: #8a8a85;
++  --md-outline-variant: #c9cac5;
++  --md-error: #c2362b;
++  --md-error-container: #fadcd7;
++  --md-on-error-container: #5c130d;
+ 
+   /* Grade colors (tonal pairs) */
+-  --grade-green: #2e7d32;
+-  --grade-green-on: #0b3a11;
+-  --grade-green-container: #d5efd6;
+-  --grade-yellow: #9c6f00;
++  --grade-green: #1e7c40;
++  --grade-green-on: #0b3a1c;
++  --grade-green-container: #cfe9d6;
++  --grade-yellow: #9b6f00;
+   --grade-yellow-on: #4a3500;
+-  --grade-yellow-container: #ffe9b8;
+-  --grade-red: #c12d23;
++  --grade-yellow-container: #f6e7bd;
++  --grade-red: #c2362b;
+   --grade-red-on: #5c130d;
+-  --grade-red-container: #ffdad4;
+-  --grade-missing: #79747e;
+-  --grade-missing-on: #49454f;
+-  --grade-missing-container: #ece6f0;
++  --grade-red-container: #fadcd7;
++  --grade-missing: #8a8a85;
++  --grade-missing-on: #5b5b57;
++  --grade-missing-container: #ebebe8;
+   --status-ok: var(--grade-green);
+   --status-bad: var(--grade-red);
+ 
+-  /* Section hues (M3E multi-hue containers) */
+-  --hue-violet-c: #eaddff;
+-  --hue-violet-on: #4f378b;
+-  --hue-blue-c: #d6e3ff;
+-  --hue-blue-on: #284777;
+-  --hue-pink-c: #ffd8e8;
+-  --hue-pink-on: #6d3b50;
+-  --hue-amber-c: #ffdf9e;
+-  --hue-amber-on: #5c4300;
+-  --hue-green-c: #c6efc9;
+-  --hue-green-on: #1d513f;
+-  --hue-cyan-c: #a8eff0;
+-  --hue-cyan-on: #004f54;
+-
+   /* The sheet-music plate: always white, OSMD draws black ink */
+   --plate: #ffffff;
+ 
+@@ -117,86 +107,55 @@
+   :root {
+     color-scheme: dark;
+ 
+-    --md-primary: #d0bcff;
+-    --md-on-primary: #381e72;
+-    --md-primary-container: #4f378b;
+-    --md-on-primary-container: #eaddff;
+-    --md-secondary-container: #4a4458;
+-    --md-on-secondary-container: #e8def8;
+-    --md-surface: #141218;
+-    --md-surface-container-lowest: #0f0d13;
+-    --md-surface-container-low: #1d1b20;
+-    --md-surface-container: #211f26;
+-    --md-surface-container-high: #2b2930;
+-    --md-surface-container-highest: #36343b;
+-    --md-on-surface: #e6e0e9;
+-    --md-on-surface-variant: #cac4d0;
+-    --md-outline: #938f99;
+-    --md-outline-variant: #49454f;
+-    --md-error: #f2b8b5;
+-    --md-error-container: #8c1d18;
+-    --md-on-error-container: #f9dedc;
++    --accent: #78d6a9;
++    --on-accent: #0c2b1c;
++    --mint-container: #15402d;
++    --on-mint-container: #a9ecc9;
++    --md-primary: #ffffff; /* inverted ink */
++    --md-on-primary: #0c0c0c;
++    --md-secondary-container: #242424;
++    --md-on-secondary-container: #e8e8e5;
++    --md-surface: #0c0c0c;
++    --md-surface-container-lowest: #080808;
++    --md-surface-container-low: #141414;
++    --md-surface-container: #191919;
++    --md-surface-container-high: #222222;
++    --md-surface-container-highest: #2c2c2c;
++    --md-on-surface: #ffffff;
++    --md-on-surface-variant: #b9b9b4;
++    --md-outline: #6e6e69;
++    --md-outline-variant: #3a3a37;
++    --md-error: #f2a094;
++    --md-error-container: #571f17;
++    --md-on-error-container: #fadcd7;
+ 
+-    --grade-green: #87d990;
+-    --grade-green-on: #c6efc9;
+-    --grade-green-container: #1d4b24;
+-    --grade-yellow: #f0c14b;
+-    --grade-yellow-on: #ffe9b8;
+-    --grade-yellow-container: #5c4300;
+-    --grade-red: #ffb4a8;
+-    --grade-red-on: #ffdad4;
+-    --grade-red-container: #7a2a20;
+-    --grade-missing: #938f99;
+-    --grade-missing-on: #cac4d0;
+-    --grade-missing-container: #36343b;
++    --grade-green: #8fd6a4;
++    --grade-green-on: #cfe9d6;
++    --grade-green-container: #14402a;
++    --grade-yellow: #ecc566;
++    --grade-yellow-on: #f6e7bd;
++    --grade-yellow-container: #4a3a10;
++    --grade-red: #f2a094;
++    --grade-red-on: #fadcd7;
++    --grade-red-container: #571f17;
++    --grade-missing: #8a8a85;
++    --grade-missing-on: #b9b9b4;
++    --grade-missing-container: #2c2c2c;
+ 
+-    --hue-violet-c: #4f378b;
+-    --hue-violet-on: #eaddff;
+-    --hue-blue-c: #284777;
+-    --hue-blue-on: #d6e3ff;
+-    --hue-pink-c: #6d3b50;
+-    --hue-pink-on: #ffd8e8;
+-    --hue-amber-c: #5c4300;
+-    --hue-amber-on: #ffdf9e;
+-    --hue-green-c: #1d513f;
+-    --hue-green-on: #c6efc9;
+-    --hue-cyan-c: #004f54;
+-    --hue-cyan-on: #a8eff0;
+-
+     --elev-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
+     --elev-2: 0 1px 2px rgba(0, 0, 0, 0.5), 0 2px 6px 2px rgba(0, 0, 0, 0.25);
+   }
+ }
+ 
+-/* Hue helper: a class sets the pair, components read it */
+-.hue-violet {
+-  --hc: var(--hue-violet-c);
+-  --on-hc: var(--hue-violet-on);
+-}
+-
+-.hue-blue {
+-  --hc: var(--hue-blue-c);
+-  --on-hc: var(--hue-blue-on);
+-}
+-
+-.hue-pink {
+-  --hc: var(--hue-pink-c);
+-  --on-hc: var(--hue-pink-on);
+-}
+-
+-.hue-amber {
+-  --hc: var(--hue-amber-c);
+-  --on-hc: var(--hue-amber-on);
+-}
+-
+-.hue-green {
+-  --hc: var(--hue-green-c);
+-  --on-hc: var(--hue-green-on);
+-}
+-
++/* Hue helper: monochrome gallery — every section shares the mint identity */
++.hue-violet,
++.hue-blue,
++.hue-pink,
++.hue-amber,
++.hue-green,
+ .hue-cyan {
+-  --hc: var(--hue-cyan-c);
+-  --on-hc: var(--hue-cyan-on);
++  --hc: var(--mint-container);
++  --on-hc: var(--on-mint-container);
+ }
+ 
+ /* ----------------------------------------------------------------------------
+@@ -319,15 +278,91 @@
+ }
+ 
+ .brand-dot {
+-  color: var(--md-primary);
++  color: var(--accent);
+ }
+ 
+ .brand-sub {
+-  margin: 8px 0 0;
+-  font-size: 1rem;
++  margin: 10px 0 0;
++  font-size: 0.78rem;
++  font-weight: 600;
++  letter-spacing: 0.14em;
++  text-transform: uppercase;
+   color: var(--md-on-surface-variant);
+ }
+ 
++.hero-logo {
++  display: block;
++  margin-bottom: 12px;
++  color: var(--md-on-surface);
++}
++
++/* The mark's eye is always the mint */
++.hero-logo .logo-eye,
++.boot-logo .logo-eye {
++  fill: var(--accent);
++}
++
++/* --- Boot sequence: the mark inks itself in, then the veil lifts ----------- */
++.boot {
++  position: fixed;
++  inset: 0;
++  z-index: 9999;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 20px;
++  background: var(--md-surface);
++  color: var(--md-on-surface);
++  /* The site's veil: 1s, cubic-bezier(.6,.14,0,1) */
++  transition: opacity 1s cubic-bezier(0.6, 0.14, 0, 1);
++}
++
++.boot-hide {
++  opacity: 0;
++  pointer-events: none;
++}
++
++.boot-logo .logo-curl {
++  stroke-dasharray: 230;
++  stroke-dashoffset: 230;
++  animation: logo-draw 1.1s cubic-bezier(0.6, 0.14, 0, 1) 120ms forwards;
++}
++
++.boot-logo .logo-eye {
++  opacity: 0;
++  transform-box: fill-box;
++  transform-origin: center;
++  animation: eye-pop 280ms var(--spring) 1.1s forwards;
++}
++
++.boot-word {
++  font-size: 0.95rem;
++  font-weight: 700;
++  letter-spacing: 0.22em;
++  text-transform: uppercase;
++  opacity: 0;
++  animation: fade-up 450ms var(--emph-decel) 1.15s forwards;
++}
++
++@keyframes logo-draw {
++  to {
++    stroke-dashoffset: 0;
++  }
++}
++
++@keyframes eye-pop {
++  from {
++    opacity: 0;
++    transform: scale(0);
++  }
++
++  to {
++    opacity: 1;
++    transform: scale(1);
++  }
++}
++
+ .home-cards {
+   display: grid;
+   gap: 12px;
+@@ -342,15 +377,16 @@
+   gap: 16px;
+   width: 100%;
+   padding: 18px;
+-  border: none;
++  border: 1px solid var(--md-outline-variant);
+   border-radius: var(--shape-xl);
+-  background: var(--hc);
+-  color: var(--on-hc);
++  background: var(--md-surface-container-low);
++  color: var(--md-on-surface);
+   text-align: left;
+   cursor: pointer;
+   transition:
+     transform 280ms var(--spring),
+     border-radius 280ms var(--spring),
++    border-color 200ms,
+     box-shadow 280ms var(--emph),
+     opacity 200ms var(--emph-accel);
+ }
+@@ -359,6 +395,7 @@
+   .home-card:hover {
+     transform: translateY(-3px) scale(1.01);
+     box-shadow: var(--elev-2);
++    border-color: var(--md-on-surface);
+   }
+ 
+   .home-card:hover .card-chevron {
+@@ -372,14 +409,15 @@
+   border-radius: var(--shape-l); /* shape morph on press */
+ }
+ 
+-/* The icon's own tonal shape */
++/* The icon's own tonal shape — the mint identity on every card */
+ .card-icon {
+   width: 56px;
+   height: 56px;
+   display: grid;
+   place-items: center;
+   border-radius: 18px;
+-  background: color-mix(in srgb, currentColor 14%, transparent);
++  background: var(--mint-container);
++  color: var(--on-mint-container);
+   transition: border-radius 280ms var(--spring);
+ }
+ 
+@@ -687,7 +725,7 @@
+ .meter > span {
+   display: block;
+   height: 100%;
+-  background: var(--md-primary);
++  background: var(--accent);
+   border-radius: var(--shape-full);
+   transition: width 220ms var(--emph);
+ }
+@@ -698,7 +736,7 @@
+   height: 18px;
+   flex: none;
+   display: inline-block;
+-  background: var(--md-primary);
++  background: var(--accent);
+   animation: m3e-load 1s linear infinite;
+ }
+ 
+@@ -889,7 +927,7 @@
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%2349454f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
++  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%235b5b57' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+   background-repeat: no-repeat;
+   background-position: right 10px center;
+   background-size: 18px 18px;
+@@ -898,7 +936,7 @@
+ 
+ @media (prefers-color-scheme: dark) {
+   select {
+-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23cac4d0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
++    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23b9b9b4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+   }
+ }
+ 
+@@ -951,7 +989,7 @@
+   height: 26px;
+   margin-top: -9px;
+   border-radius: var(--shape-full);
+-  background: var(--md-primary);
++  background: var(--accent);
+   box-shadow: 0 0 0 3px var(--md-surface);
+   cursor: pointer;
+ }
+@@ -967,7 +1005,7 @@
+   height: 26px;
+   border: none;
+   border-radius: var(--shape-full);
+-  background: var(--md-primary);
++  background: var(--accent);
+   box-shadow: 0 0 0 3px var(--md-surface);
+   cursor: pointer;
+ }
+@@ -1052,8 +1090,8 @@
+ }
+ 
+ .segment-active {
+-  background: var(--md-secondary-container);
+-  color: var(--md-on-secondary-container);
++  background: var(--md-primary);
++  color: var(--md-on-primary);
+ }
+ 
+ .live-settings {
+@@ -1274,8 +1312,8 @@
+ }
+ 
+ .chip-active {
+-  background: var(--md-primary);
+-  color: var(--md-on-primary);
++  background: var(--accent);
++  color: var(--on-accent);
+   font-weight: 700;
+   animation: chip-pop 220ms var(--spring);
+   transform: scale(1.08);
+diff -ruN a/apps/app/src/ui/Logo.tsx b/apps/app/src/ui/Logo.tsx
+--- a/apps/app/src/ui/Logo.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/ui/Logo.tsx	2026-06-12 08:24:35
+@@ -0,0 +1,27 @@
++/**
++ * The Tentacle mark: a single-stroke spiral that curls inward to a dot —
++ * a tentacle's curl, a fermata's arc, a clef's eye. Drawn stroke-first so the
++ * boot sequence can animate it inking itself in (stroke-dashoffset).
++ */
++export function Logo({ size = 64, className }: { size?: number; className?: string }) {
++  return (
++    <svg
++      width={size}
++      height={size}
++      viewBox="0 0 64 64"
++      fill="none"
++      xmlns="http://www.w3.org/2000/svg"
++      className={className}
++      aria-hidden="true"
++    >
++      <path
++        className="logo-curl"
++        d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A5 5 0 0 1 26 32"
++        stroke="currentColor"
++        strokeWidth="5"
++        strokeLinecap="round"
++      />
++      <circle className="logo-eye" cx="29.5" cy="32" r="3.6" fill="currentColor" />
++    </svg>
++  );
++}

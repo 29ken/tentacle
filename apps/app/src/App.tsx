@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
@@ -8,6 +8,8 @@ import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import type { LibraryScore } from "./api/client.ts";
 import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
   PlayIcon,
   ScanIcon,
   ScoreIcon,
@@ -15,53 +17,197 @@ import {
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
+import { Logo } from "./ui/Logo.tsx";
 
 type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
+type View = "home" | Tab;
 
+interface Section {
+  id: Tab;
+  label: string;
+  /** Supporting line on the home card + the section header descriptor. */
+  blurb: string;
+  /** Tonal hue of the home card (M3 Expressive multi-hue containers). */
+  hue: "violet" | "blue" | "pink" | "amber" | "green" | "cyan";
+  icon: ReactNode;
+  /** Wider main column (notation-heavy sections). */
+  wide?: boolean;
+  node: ReactNode;
+}
+
+/** Timing must track the CSS page-turn animations (see styles.css "Motion"). */
+const BRANCH_HOLD_MS = 170; // phase A: card pops, siblings recede
+const TURN_MS = 220; // phase B: old page exits
+
+/** Boot sequence: the mark inks itself in, then the veil lifts off the home. */
+const BOOT_DRAW_MS = 1600; // logo draw + wordmark fade
+const BOOT_REVEAL_MS = 1000; // veil fade (matches .boot-hide's 1s transition)
+
+/**
+ * App shell — Material 3 Expressive. The home screen is a stack of vibrant
+ * tonal cards that spring open into their sections; each section gets a top
+ * app bar with a back control. No bottom nav.
+ */
 export function App() {
-  const [tab, setTab] = useState<Tab>("tuner");
+  const [view, setView] = useState<View>("home");
+  const [dest, setDest] = useState<View | null>(null); // set while transitioning
+  const [tapped, setTapped] = useState<number | null>(null);
+  // The home page's entrance animation class. Held in STATE (not derived per
+  // render) so mid-visit re-renders (e.g. the tap choreography's setTapped)
+  // can never swap it — swapping an animation class mid-flight restarts the
+  // animation and flashes the whole page. "home-in" on first mount only.
+  const [homeAnim, setHomeAnim] = useState<"home-in" | "home-back" | "">("home-in");
+  const busy = useRef(false);
   const setActiveScore = useActiveScore((s) => s.setScore);
 
-  // From the Library tab, "Play along" / "Score your playing" stashes the chosen
-  // score (+ mode) and jumps to the Score tab, which reads it from the store.
-  const handlePractice = (score: LibraryScore, mode: ScoreMode = "upload") => {
-    setActiveScore(score, mode);
-    setTab("score");
+  const reduceMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Boot: a veil with the mark inking itself in, lifted off the mounting home
+  // so the card entrance plays through the 1s reveal fade.
+  const [bootPhase, setBootPhase] = useState<"draw" | "reveal" | "done">(
+    reduceMotion ? "done" : "draw",
+  );
+  useEffect(() => {
+    if (bootPhase === "done") return;
+    const t = window.setTimeout(
+      () => setBootPhase(bootPhase === "draw" ? "reveal" : "done"),
+      bootPhase === "draw" ? BOOT_DRAW_MS : BOOT_REVEAL_MS,
+    );
+    return () => window.clearTimeout(t);
+  }, [bootPhase]);
+
+  // Detach the entrance class once its animation has finished, so later taps
+  // aren't fighting a completed-but-attached animation (CSS animations beat
+  // transitions on the same property).
+  useEffect(() => {
+    if (view !== "home" || homeAnim === "") return;
+    const t = window.setTimeout(() => setHomeAnim(""), homeAnim === "home-in" ? 900 : 350);
+    return () => window.clearTimeout(t);
+  }, [view, homeAnim]);
+
+  const go = (to: View, tapIndex?: number) => {
+    if (busy.current || to === view) return;
+    busy.current = true;
+    const fromHome = view === "home" && tapIndex != null;
+    if (fromHome) setTapped(tapIndex);
+    const hold = reduceMotion ? 0 : fromHome ? BRANCH_HOLD_MS : 0;
+    const turn = reduceMotion ? 40 : TURN_MS;
+    window.setTimeout(() => {
+      setDest(to);
+      window.setTimeout(() => {
+        if (to === "home") setHomeAnim("home-back");
+        setView(to);
+        setDest(null);
+        setTapped(null);
+        busy.current = false;
+        window.scrollTo(0, 0);
+      }, turn);
+    }, hold);
   };
 
-  const TABS: { id: Tab; label: string; icon: ReactNode; node: ReactNode }[] = [
-    { id: "tuner", label: "Tuner", icon: <TuneIcon />, node: <Tuner /> },
-    { id: "scales", label: "Scales", icon: <TargetIcon />, node: <ScalePractice /> },
-    { id: "score", label: "Score", icon: <ScoreIcon />, node: <ScorePractice /> },
-    { id: "pro", label: "Pro", icon: <PlayIcon />, node: <ProCompare /> },
-    { id: "library", label: "Library", icon: <SearchIcon />, node: <LibrarySearch onPractice={handlePractice} /> },
-    { id: "omr", label: "OMR", icon: <ScanIcon />, node: <OmrWizard /> },
-  ];
-  const current = TABS.find((t) => t.id === tab)!;
+  // From the Library, "Play along" / "Score your playing" stashes the chosen
+  // score (+ mode) and opens the Score section, which reads it.
+  const handlePractice = (score: LibraryScore, mode: ScoreMode = "upload") => {
+    setActiveScore(score, mode);
+    go("score");
+  };
 
+  const SECTIONS: Section[] = [
+    { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, node: <Tuner /> },
+    { id: "scales", label: "Scales", blurb: "The daily ritual", hue: "pink", icon: <TargetIcon />, node: <ScalePractice /> },
+    { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
+    { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
+    { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
+    { id: "omr", label: "OMR", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard /> },
+  ];
+
+  const turning = dest !== null;
+  const goingHome = dest === "home";
+
+  // The boot veil sits above everything; home mounts when the reveal starts so
+  // its card entrance plays through the lifting veil.
+  const veil =
+    bootPhase !== "done" ? (
+      <div className={["boot", bootPhase === "reveal" ? "boot-hide" : ""].join(" ")} aria-hidden="true">
+        <Logo size={120} className="boot-logo" />
+        <span className="boot-word">
+          Tentacle<span className="brand-dot">.</span>
+        </span>
+      </div>
+    ) : null;
+
+  if (bootPhase === "draw") {
+    return veil;
+  }
+
+  if (view === "home") {
+    return (
+      <>
+        {veil}
+        <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
+        <header className="home-hero">
+          <Logo size={44} className="hero-logo" />
+          <h1 className="brand">
+            Tentacle<span className="brand-dot">.</span>
+          </h1>
+          <p className="brand-sub">Strings karaoke · your practice companion</p>
+        </header>
+
+        <nav className="home-cards" aria-label="Sections">
+          {SECTIONS.map((s, i) => (
+            <button
+              key={s.id}
+              className={[
+                "home-card",
+                `hue-${s.hue}`,
+                tapped === i ? "card-lift" : "",
+                tapped != null && tapped !== i ? "card-sink" : "",
+              ].join(" ")}
+              style={{ "--i": i, "--d": tapped != null ? Math.abs(i - tapped) : 0 } as CSSProperties}
+              onClick={() => go(s.id, i)}
+            >
+              <span className="card-icon" aria-hidden="true">
+                {s.icon}
+              </span>
+              <span className="card-titles">
+                <span className="card-title">{s.label}</span>
+                <span className="card-sub">{s.blurb}</span>
+              </span>
+              <span className="card-chevron" aria-hidden="true">
+                <ChevronRightIcon />
+              </span>
+            </button>
+          ))}
+        </nav>
+        </div>
+      </>
+    );
+  }
+
+  const section = SECTIONS.find((s) => s.id === view)!;
   return (
-    <>
+    <div
+      key={section.id}
+      className={[
+        "section-page",
+        turning ? (goingHome ? "page-leave-back" : "page-leave") : "page-enter",
+      ].join(" ")}
+    >
       <header className="m3-top-app-bar">
-        <span className="title">Tentacle</span>
-        <span className="subtitle">strings karaoke</span>
+        <button className="back-btn" onClick={() => go("home")} aria-label="Back to home">
+          <ArrowLeftIcon />
+        </button>
+        <span className={`head-icon hue-${section.hue}`} aria-hidden="true">
+          {section.icon}
+        </span>
+        <span className="title">{section.label}</span>
+        <span className="subtitle">{section.blurb}</span>
       </header>
 
-      <main>{current.node}</main>
-
-      <nav className="m3-nav-bar" role="tablist" aria-label="Sections">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            className="m3-nav-item"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => setTab(t.id)}
-          >
-            <span className="indicator">{t.icon}</span>
-            <span className="label">{t.label}</span>
-          </button>
-        ))}
-      </nav>
-    </>
+      <main className={section.wide ? "wide" : ""}>{section.node}</main>
+    </div>
   );
 }

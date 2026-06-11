@@ -164,7 +164,7 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
         </button>
       )}
       {msg && (
-        <span className="hint" style={{ fontSize: 12, color: status === "error" ? "var(--md-sys-color-error, #b00)" : undefined }}>
+        <span className="hint" style={{ fontSize: 12, color: status === "error" ? "var(--status-bad)" : undefined }}>
           {msg}
         </span>
       )}
