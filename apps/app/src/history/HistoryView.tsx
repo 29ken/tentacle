@@ -72,7 +72,9 @@ export function HistoryView() {
                 <li key={r.id} className="history-run">
                   <span className="mono">{dateLabel(r.date)}</span>
                   <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
-                    {r.kind}
+                    {/* Live runs grade intonation only (no rhythm yet) — scored
+                        on a different scale than uploads, so say so. */}
+                    {r.kind === "live" ? "live · intonation" : r.kind}
                   </span>
                   <span className="hint" style={{ margin: 0 }}>
                     {r.bpm ? `${r.bpm} bpm · ` : ""}

@@ -1,0 +1,248 @@
+--- a/apps/app/src/live/accompaniment.ts
++++ b/apps/app/src/live/accompaniment.ts
+@@ -3,12 +3,12 @@
+  *
+  * Until now live scoring only clicked a metronome — there was nothing to play
+  * *along to*. This module schedules, on ONE shared AudioContext (the master
+- * "transport"): the count-in + per-beat metronome, an optional melody guide (the
+- * tune, in the violin voice), and an optional tonic drone for intonation. The
+- * scorer anchors its beat-0 to the same clock and the OSMD cursor follows the
+- * scorer, so accompaniment + cursor + scorer all run off one timeline.
++ * "transport"): the count-in + per-beat metronome and an optional melody guide
++ * (the tune, in the violin voice). The scorer anchors its beat-0 to the same
++ * clock and the OSMD cursor follows the scorer, so accompaniment + cursor +
++ * scorer all run off one timeline.
+  *
+- * Mic bleed: a melody/drone through the speakers would leak into the mic and
++ * Mic bleed: a melody through the speakers would leak into the mic and
+  * corrupt grading, so anything but the (short, transient) metronome click is gated
+  * behind headphone confirmation by the caller (see `headphones.ts`). This module
+  * just plays what it's told.
+@@ -24,18 +24,16 @@
+ export interface AccompanimentOptions {
+   metronome: boolean; // count-in + per-beat click (speaker-safe)
+   melody: boolean; // play the tune as a guide (needs headphones)
+-  drone: boolean; // sustained tonic + fifth reference (needs headphones)
+ }
+ 
+ export const DEFAULT_ACCOMPANIMENT: AccompanimentOptions = {
+   metronome: true,
+   melody: false,
+-  drone: false,
+ };
+ 
+-/** True if the chosen options would sound the melody/drone (and so need headphones). */
++/** True if the chosen options would sound the melody (and so need headphones). */
+ export function needsHeadphones(o: AccompanimentOptions): boolean {
+-  return o.melody || o.drone;
++  return o.melody;
+ }
+ 
+ export interface AccompanimentHandle {
+@@ -69,52 +67,8 @@
+ }
+ 
+ /**
+- * A soft, sustained drone at the piece's tonic (its first sounding pitch), plus a
+- * perfect fifth — an open-string-like reference to tune against. The root is folded
+- * into a low register so it sits under the melody.
+- */
+-function scheduleDrone(
+-  ctx: AudioContext,
+-  out: AudioNode,
+-  rootHz: number,
+-  start: number,
+-  dur: number,
+-): void {
+-  let root = rootHz;
+-  while (root > 330) root /= 2; // fold down near the G/D/A string range
+-  const fifth = root * 1.5;
+-  const make = (hz: number, level: number) => {
+-    const osc = ctx.createOscillator();
+-    osc.type = "sawtooth";
+-    osc.frequency.value = hz;
+-    const filter = ctx.createBiquadFilter();
+-    filter.type = "lowpass";
+-    filter.frequency.value = Math.min(Math.max(hz * 5, 800), 4000);
+-    const gain = ctx.createGain();
+-    gain.gain.setValueAtTime(0.0001, start);
+-    gain.gain.exponentialRampToValueAtTime(level, start + 0.4);
+-    gain.gain.setValueAtTime(level, start + dur - 0.4);
+-    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+-    osc.connect(filter).connect(gain).connect(out);
+-    osc.start(start);
+-    osc.stop(start + dur + 0.05);
+-  };
+-  make(root, 0.06);
+-  make(fifth, 0.04);
+-}
+-
+-function firstSoundingHz(timeline: PlayTimeline, a4: number): number | null {
+-  for (const n of timeline.notes) {
+-    if (n.isRest) continue;
+-    const hzs = soundingHzsFor(n, a4);
+-    if (hzs.length) return hzs[0];
+-  }
+-  return null;
+-}
+-
+-/**
+  * Schedule the accompaniment and return the master-clock anchor. The caller feeds
+- * `beatZeroPerf` into the scorer so grading, the metronome, and any melody/drone all
++ * `beatZeroPerf` into the scorer so grading, the metronome, and any melody guide all
+  * share this single AudioContext timeline.
+  */
+ export function startAccompaniment(
+@@ -139,26 +93,18 @@
+     }
+   }
+ 
+-  if (args.options.melody || args.options.drone) {
++  if (args.options.melody) {
+     const bus = buildBody(ctx);
+-    if (args.options.melody) {
+-      for (const n of timeline.notes) {
+-        if (n.isRest) continue;
+-        const hzs = soundingHzsFor(n, args.a4);
+-        if (!hzs.length) continue;
+-        const startAt = pieceAudio0 + n.beatStart * beatSec;
+-        const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
+-        // Quieter than the standalone preview so it sits under the player.
+-        const level = 0.11 / Math.sqrt(hzs.length);
+-        for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
+-      }
++    for (const n of timeline.notes) {
++      if (n.isRest) continue;
++      const hzs = soundingHzsFor(n, args.a4);
++      if (!hzs.length) continue;
++      const startAt = pieceAudio0 + n.beatStart * beatSec;
++      const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
++      // Quieter than the standalone preview so it sits under the player.
++      const level = 0.11 / Math.sqrt(hzs.length);
++      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
+     }
+-    if (args.options.drone) {
+-      const root = firstSoundingHz(timeline, args.a4);
+-      if (root != null) {
+-        scheduleDrone(ctx, bus, root, pieceAudio0, pieceBeats * beatSec);
+-      }
+-    }
+   }
+ 
+   return {
+--- a/apps/app/src/live/accompaniment.test.ts
++++ b/apps/app/src/live/accompaniment.test.ts
+@@ -3,15 +3,15 @@
+ 
+ describe("accompaniment options", () => {
+   it("defaults to metronome only (speaker-safe)", () => {
+-    expect(DEFAULT_ACCOMPANIMENT).toEqual({ metronome: true, melody: false, drone: false });
++    expect(DEFAULT_ACCOMPANIMENT).toEqual({ metronome: true, melody: false });
+   });
+ 
+   it("metronome alone does not need headphones", () => {
+-    expect(needsHeadphones({ metronome: true, melody: false, drone: false })).toBe(false);
++    expect(needsHeadphones({ metronome: true, melody: false })).toBe(false);
+   });
+ 
+-  it("melody or drone needs headphones (mic-bleed guard)", () => {
+-    expect(needsHeadphones({ metronome: true, melody: true, drone: false })).toBe(true);
+-    expect(needsHeadphones({ metronome: false, melody: false, drone: true })).toBe(true);
++  it("melody needs headphones (mic-bleed guard)", () => {
++    expect(needsHeadphones({ metronome: true, melody: true })).toBe(true);
++    expect(needsHeadphones({ metronome: false, melody: true })).toBe(true);
+   });
+ });
+--- a/apps/app/src/live/LiveSettings.tsx
++++ b/apps/app/src/live/LiveSettings.tsx
+@@ -1,6 +1,6 @@
+ /**
+  * Live play-along settings: what to sound while you're scored (the accompaniment),
+- * a headphone gate for the melody/drone (so they don't bleed into the mic), and a
++ * a headphone gate for the melody guide (so it doesn't bleed into the mic), and a
+  * one-tap mic/output latency calibration.
+  *
+  * `useLiveSettings` holds the state; `LiveSettingsBar` renders it. The host passes
+@@ -20,12 +20,11 @@
+   accompaniment: AccompanimentOptions;
+   setMetronome: (on: boolean) => void;
+   setMelody: (on: boolean) => void;
+-  setDrone: (on: boolean) => void;
+   headphones: HeadphoneStatus | null;
+   recheck: () => void;
+   confirmed: boolean;
+   setConfirmed: (on: boolean) => void;
+-  /** Whether guide audio (melody/drone) is allowed (detected or confirmed). */
++  /** Whether guide audio (the melody) is allowed (detected or confirmed). */
+   canGuide: boolean;
+ }
+ 
+@@ -47,7 +46,7 @@
+   // If headphones become unavailable, silence the guide audio to protect grading.
+   useEffect(() => {
+     if (!canGuide && needsHeadphones(accompaniment)) {
+-      setAccompaniment((a) => ({ ...a, melody: false, drone: false }));
++      setAccompaniment((a) => ({ ...a, melody: false }));
+     }
+   }, [canGuide, accompaniment]);
+ 
+@@ -55,7 +54,6 @@
+     accompaniment,
+     setMetronome: (on) => setAccompaniment((a) => ({ ...a, metronome: on })),
+     setMelody: (on) => setAccompaniment((a) => ({ ...a, melody: on && canGuide })),
+-    setDrone: (on) => setAccompaniment((a) => ({ ...a, drone: on && canGuide })),
+     headphones,
+     recheck,
+     confirmed,
+@@ -90,15 +88,6 @@
+           />
+           Melody guide
+         </label>
+-        <label className="check" title={canGuide ? undefined : "Headphones required"}>
+-          <input
+-            type="checkbox"
+-            checked={a.drone}
+-            disabled={disabled || !canGuide}
+-            onChange={(e) => settings.setDrone(e.target.checked)}
+-          />
+-          Drone
+-        </label>
+       </div>
+       <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+         <label className="check">
+--- a/apps/app/src/live/headphones.ts
++++ b/apps/app/src/live/headphones.ts
+@@ -1,9 +1,9 @@
+ /**
+  * Best-effort headphone detection for the accompaniment gate.
+  *
+- * Playing the melody/drone through *speakers* while we score the mic would bleed
++ * Playing the melody guide through *speakers* while we score the mic would bleed
+  * the guide into the recording and wreck grading. Headphones remove that, so the
+- * melody/drone options are only offered when we believe headphones are connected.
++ * melody option is only offered when we believe headphones are connected.
+  *
+  * The web platform gives no reliable "are headphones plugged in" API, so this is a
+  * heuristic over `enumerateDevices()` output labels (available once mic permission
+--- a/apps/app/src/live/PlayAlong.tsx
++++ b/apps/app/src/live/PlayAlong.tsx
+@@ -220,7 +220,7 @@
+         loadError ? (
+           <span className="status-bad">{loadError}</span>
+         ) : (
+-          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live and the final score is your average intonation. Your take is recorded so you can hear yourself back. With headphones on you can play along to a melody guide or a tonic drone (off by default so they don't bleed into the mic). Calibrate latency once per device for tighter timing. On-device; needs the backend for the note timeline."
++          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live and the final score is your average intonation. Your take is recorded so you can hear yourself back. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic). Calibrate latency once per device for tighter timing. On-device; needs the backend for the note timeline."
+         )
+       }
+     />
+--- a/apps/app/src/live/useLiveScore.ts
++++ b/apps/app/src/live/useLiveScore.ts
+@@ -251,7 +251,7 @@
+       await pitch.start();
+ 
+       // The accompaniment owns the master clock: it schedules the count-in +
+-      // metronome (and any melody/drone guide) on one AudioContext and hands back
++      // metronome (and any melody guide) on one AudioContext and hands back
+       // the performance.now() time of beat 0, which the scorer anchors to.
+       const acc = startAccompaniment(timeline, {
+         bpm: timeline.bpm,

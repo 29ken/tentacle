@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scheduleFrom } from "./melodyPlayer.ts";
+import { scheduleFrom, voiceEnvelope } from "./melodyPlayer.ts";
 import type { TimelineNote } from "./timeline.ts";
 
 function note(beatStart: number, durationBeats: number, isRest = false): TimelineNote {
@@ -40,5 +40,25 @@ describe("scheduleFrom (seek scheduling)", () => {
 
   it("seeking past the end schedules nothing", () => {
     expect(scheduleFrom(NOTES, 5)).toEqual([]);
+  });
+});
+
+describe("voiceEnvelope (on-the-beat attack)", () => {
+  it("reaches speaking level within 15 ms at any duration", () => {
+    for (const dur of [0.06, 0.2, 0.5, 1, 4]) {
+      expect(voiceEnvelope(dur).speak).toBeLessThanOrEqual(0.015);
+    }
+  });
+
+  it("long notes: fast speak, then a slower bloom and release", () => {
+    const env = voiceEnvelope(2);
+    expect(env).toEqual({ speak: 0.015, bloom: 0.08, release: 0.15 });
+  });
+
+  it("stages stay ordered and inside even the shortest note", () => {
+    const dur = 0.06; // the scheduler's minimum sounding length
+    const env = voiceEnvelope(dur);
+    expect(env.speak).toBeLessThanOrEqual(env.bloom);
+    expect(env.bloom + env.release).toBeLessThanOrEqual(dur);
   });
 });

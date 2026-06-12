@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
+import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { initTheme } from "./state/useTheme.ts";
 import "./styles.css";
 
@@ -26,7 +27,9 @@ if (!rootEl) throw new Error("Root element #root not found");
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );
 

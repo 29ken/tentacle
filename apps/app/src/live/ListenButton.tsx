@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { api, type AnalyzeTarget } from "../api/client.ts";
+import { useA4 } from "../state/useA4.ts";
 import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
 import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
 
@@ -19,6 +20,8 @@ interface ListenButtonProps {
   title?: string;
   /** Tempo override; defaults to the timeline's own bpm. */
   bpm?: number;
+  /** Tuning override; defaults to the shared persisted A4 (state/useA4), so
+   *  previews sound at the same reference the player is graded against. */
   a4?: number;
   disabled?: boolean;
   /** Fires with the sounding note's timeline index (-1 when stopped) — for a moving highlight. */
@@ -38,9 +41,11 @@ interface ListenButtonProps {
  * `playFrom(beat)` so a notation cursor can seek playback.
  */
 export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
-  { timeline, target, title = "", bpm, a4 = 440, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
+  { timeline, target, title = "", bpm, a4, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
   ref,
 ) {
+  const sharedA4 = useA4((s) => s.a4);
+  const effectiveA4 = a4 ?? sharedA4;
   const handleRef = useRef<MelodyHandle | null>(null);
   const cacheRef = useRef<PlayTimeline | null>(null); // fetched-timeline cache
   const [playing, setPlayingState] = useState(false);
@@ -119,7 +124,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     const fixed = tl;
     setPlaying(true);
     handleRef.current = playMelody(fixed, {
-      a4,
+      a4: effectiveA4,
       bpm,
       startBeat: fromBeat,
       onIndex: (i) => {

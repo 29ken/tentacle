@@ -1,0 +1,68 @@
+diff -ruN a/apps/app/src/live/useLiveScore.ts b/apps/app/src/live/useLiveScore.ts
+--- a/apps/app/src/live/useLiveScore.ts	2026-06-12 19:54:42
++++ b/apps/app/src/live/useLiveScore.ts	2026-06-12 19:54:42
+@@ -114,7 +114,9 @@
+   const timelineRef = useRef<PlayTimeline | null>(null);
+   const beatMsRef = useRef(750);
+   const pieceStartPerfRef = useRef(0); // performance.now() of beat 0 (top of piece)
+-  const indexRef = useRef(-1);
++  const indexRef = useRef(-1); // GRADING pointer (response clock — runs behind the ear)
++  const displayIndexRef = useRef(-1); // note shown as active (heard clock — see tick)
++  const playingSyncedRef = useRef(false); // "playing" phase pushed to the UI yet?
+   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
+   const bufRef = useRef<number[]>([]); // cents readings for the current note
+   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
+@@ -230,10 +232,23 @@
+       return;
+     }
+ 
++    // The player plays what they HEAR — advance the displayed note (big name,
++    // chip highlight, notation cursor) on the heard clock. The grading pointer
++    // below runs behind it by the mic+pipeline lag; driving the display off
++    // that (as before) made every note switch visibly trail the beat.
++    const heardBeats = heardMs / beatMs;
++    const shown = displayIndexRef.current;
++    let d = shown;
++    while (d + 1 < tl.notes.length && tl.notes[d + 1].beatStart <= heardBeats) d++;
++    if (d !== shown || !playingSyncedRef.current) {
++      playingSyncedRef.current = true;
++      displayIndexRef.current = d;
++      sync({ phase: "playing", index: d, countdown: 0 });
++    }
++
+     if (elapsedMs < 0) {
+       // Audibly past the downbeat, but the player's first response can't have
+-      // reached us yet — the piece is underway, nothing gradable.
+-      sync({ phase: "playing", countdown: 0 });
++      // reached us yet — nothing gradable.
+       rafRef.current = requestAnimationFrame(tick);
+       return;
+     }
+@@ -245,7 +260,8 @@
+       return;
+     }
+ 
+-    // Advance to the latest note that has already started.
++    // Advance the grading pointer to the latest note that has already started
++    // (in response time).
+     const prev = indexRef.current;
+     let i = prev;
+     while (i + 1 < tl.notes.length && tl.notes[i + 1].beatStart <= elapsedBeats) i++;
+@@ -258,7 +274,7 @@
+       if (i >= 0 && !tl.notes[i].isRest) {
+         notesRef.current[i] = { ...notesRef.current[i], grade: null };
+       }
+-      sync({ phase: "playing", index: i, countdown: 0, notes: [...notesRef.current], liveCents: null });
++      sync({ notes: [...notesRef.current], liveCents: null });
+     }
+ 
+     // Only grade while we're *inside* the current note's window (not a trailing gap).
+@@ -278,6 +294,8 @@
+       expressiveRef.current = opts?.expressive ?? false;
+       beatMsRef.current = 60000 / timeline.bpm;
+       indexRef.current = -1;
++      displayIndexRef.current = -1;
++      playingSyncedRef.current = false;
+       targetHzRef.current = 0;
+       bufRef.current = [];
+       steadyRef.current = [];

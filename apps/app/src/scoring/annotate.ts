@@ -127,12 +127,45 @@ function noteheadClientRect(gnote: any, indexInEntry: number): DOMRect | null {
   }
 }
 
+/** The wrap geometry `clientPointToWrapSpace` needs (HTMLElement satisfies it). */
+export interface WrapLayout {
+  offsetWidth: number;
+  offsetHeight: number;
+  scrollLeft: number;
+  scrollTop: number;
+}
+
+/**
+ * Convert a client-space point (from getBoundingClientRect) into ``wrap``'s
+ * layout space — the space its absolutely-positioned overlays are laid out in.
+ * The two differ whenever an ancestor transform is active: the page-entry
+ * animation holds the whole page at scale(0.985) for ~380 ms, and the first
+ * OSMD render usually lands inside that window, so raw client-rect deltas would
+ * bake the shrunken positions into the arrows (off until something recomputed
+ * them). The wrap's own measured rect shrinks by the same factor, so dividing
+ * the deltas by its visual scale recovers exact layout px at any animation
+ * instant. Pure, so the correction is unit-testable.
+ */
+export function clientPointToWrapSpace(
+  x: number,
+  y: number,
+  wrapRect: { left: number; top: number; width: number; height: number },
+  wrap: WrapLayout,
+): { left: number; top: number } {
+  const scaleX = wrap.offsetWidth ? wrapRect.width / wrap.offsetWidth : 1;
+  const scaleY = wrap.offsetHeight ? wrapRect.height / wrap.offsetHeight : 1;
+  return {
+    left: (x - wrapRect.left) / scaleX + wrap.scrollLeft,
+    top: (y - wrapRect.top) / scaleY + wrap.scrollTop,
+  };
+}
+
 /**
  * Build a ↑/↓ overlay for every OFF note (yellow/red). Must run AFTER `osmd.render()`.
  * Anchored to the drawn notehead's own SVG geometry (exact at any zoom/layout),
  * converted into the scroll wrap's content space so arrows ride the sheet when it
- * scrolls; falls back to OSMD layout units (UnitInPixels × zoom) only when a note
- * has no SVG element to measure.
+ * scrolls (transform-aware — see `clientPointToWrapSpace`); falls back to OSMD
+ * layout units (UnitInPixels × zoom) only when a note has no SVG element to measure.
  */
 export function computeArrows(
   osmd: OpenSheetMusicDisplay,
@@ -144,8 +177,6 @@ export function computeArrows(
   // offset parent), so convert client rects into its content space.
   const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement ?? host;
   const wrapRect = wrap.getBoundingClientRect();
-  const scrollX = wrap.scrollLeft;
-  const scrollY = wrap.scrollTop;
   // Fallback unit math (only when a note has no SVG element to measure).
   const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
   const baseLeft = host.offsetLeft;
@@ -172,8 +203,9 @@ export function computeArrows(
             const rect = noteheadClientRect(gnote, ni);
             if (rect) {
               // Anchor: top-centre of the drawn notehead itself.
-              left = rect.left + rect.width / 2 - wrapRect.left + scrollX;
-              top = rect.top - wrapRect.top + scrollY;
+              const pt = clientPointToWrapSpace(rect.left + rect.width / 2, rect.top, wrapRect, wrap);
+              left = pt.left;
+              top = pt.top;
             } else {
               const pos =
                 gnote?.PositionAndShape?.AbsolutePosition ?? se?.PositionAndShape?.AbsolutePosition;

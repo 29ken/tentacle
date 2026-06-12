@@ -1,0 +1,558 @@
+"""Community endpoints: accounts, profiles, follows, posts, likes, comments.
+
+Auth is a bearer token from ``/community/register`` or ``/community/login``
+(``Authorization: Bearer <token>``). Reads of public things (profiles, a user's
+posts, comments) work without a token; anything that writes — and the personal
+feed — requires one. The viewer's token, when present on public reads, fills in
+viewer-relative fields (``is_following``, ``liked_by_me``).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Iterator
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from . import db as cdb
+
+router = APIRouter(prefix="/community", tags=["community"])
+
+USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
+
+MAX_CAPTION = 500
+MAX_COMMENT = 300
+MAX_BIO = 240
+MAX_NAME = 40
+MAX_PER_PAGE = 50
+
+
+def get_db() -> Iterator[sqlite3.Connection]:
+    conn = cdb.connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _token_from_header(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def _user_for_token(conn: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
+    if not token:
+        return None
+    return conn.execute(
+        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+        (cdb.token_digest(token),),
+    ).fetchone()
+
+
+def viewer(
+    authorization: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> sqlite3.Row | None:
+    """The signed-in user, or None — for public reads with viewer-relative fields."""
+    return _user_for_token(conn, _token_from_header(authorization))
+
+
+def current_user(
+    authorization: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> sqlite3.Row:
+    user = _user_for_token(conn, _token_from_header(authorization))
+    if user is None:
+        raise HTTPException(status_code=401, detail="sign in to do that")
+    return user
+
+
+# --- Schemas -----------------------------------------------------------------
+
+class Credentials(BaseModel):
+    username: str = Field(max_length=80)
+    password: str = Field(min_length=6, max_length=128)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+
+
+class ProfileEdit(BaseModel):
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    bio: str | None = Field(default=None, max_length=MAX_BIO)
+    instrument: str | None = Field(default=None, max_length=MAX_NAME)
+
+
+class NewPost(BaseModel):
+    caption: str = Field(default="", max_length=MAX_CAPTION)
+    # Optional practice-run attachment: what was played and how it graded.
+    piece_title: str | None = Field(default=None, max_length=120)
+    score: float | None = Field(default=None, ge=0, le=100)
+    kind: str | None = Field(default=None, pattern="^(live|upload)$")
+    greens: int | None = Field(default=None, ge=0)
+    yellows: int | None = Field(default=None, ge=0)
+    reds: int | None = Field(default=None, ge=0)
+
+
+class NewComment(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
+# --- Row -> payload helpers ---------------------------------------------------
+
+def _mini_user(row: sqlite3.Row | dict) -> dict:
+    return {
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "instrument": row["instrument"],
+    }
+
+
+def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Row | None) -> dict:
+    uid = user["id"]
+    followers = conn.execute(
+        "SELECT COUNT(*) FROM follows WHERE followee_id = ?", (uid,)
+    ).fetchone()[0]
+    following = conn.execute(
+        "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
+    ).fetchone()[0]
+    posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
+    is_following = None
+    if viewer_row is not None and viewer_row["id"] != uid:
+        is_following = bool(
+            conn.execute(
+                "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
+                (viewer_row["id"], uid),
+            ).fetchone()
+        )
+    return {
+        **_mini_user(user),
+        "bio": user["bio"],
+        "created_at": user["created_at"],
+        "followers": followers,
+        "following": following,
+        "posts": posts,
+        "is_following": is_following,
+        "is_me": viewer_row is not None and viewer_row["id"] == uid,
+    }
+
+
+def _post_payload(conn: sqlite3.Connection, row: sqlite3.Row, viewer_id: int | None) -> dict:
+    likes = conn.execute(
+        "SELECT COUNT(*) FROM likes WHERE post_id = ?", (row["id"],)
+    ).fetchone()[0]
+    comments = conn.execute(
+        "SELECT COUNT(*) FROM comments WHERE post_id = ?", (row["id"],)
+    ).fetchone()[0]
+    liked = False
+    if viewer_id is not None:
+        liked = bool(
+            conn.execute(
+                "SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?", (row["id"], viewer_id)
+            ).fetchone()
+        )
+    grades = None
+    if row["greens"] is not None or row["yellows"] is not None or row["reds"] is not None:
+        grades = {
+            "green": row["greens"] or 0,
+            "yellow": row["yellows"] or 0,
+            "red": row["reds"] or 0,
+        }
+    return {
+        "id": row["id"],
+        "author": _mini_user(row),
+        "caption": row["caption"],
+        "piece_title": row["piece_title"],
+        "score": row["score"],
+        "kind": row["kind"],
+        "grades": grades,
+        "created_at": row["created_at"],
+        "like_count": likes,
+        "comment_count": comments,
+        "liked_by_me": liked,
+        "is_mine": viewer_id == row["user_id"],
+    }
+
+
+_POST_SELECT = (
+    "SELECT p.*, u.username, u.display_name, u.instrument "
+    "FROM posts p JOIN users u ON u.id = p.user_id"
+)
+
+
+def _user_or_404(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    return row
+
+
+def _page(page: int, per_page: int) -> tuple[int, int]:
+    per = max(1, min(MAX_PER_PAGE, per_page))
+    return per, (max(1, page) - 1) * per
+
+
+# --- Accounts ------------------------------------------------------------------
+
+@router.post("/register")
+def register(creds: Credentials, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    username = creds.username.lower().strip()
+    if not USERNAME_RE.match(username):
+        raise HTTPException(
+            status_code=400,
+            detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
+        )
+    salt = cdb.new_salt()
+    try:
+        cur = conn.execute(
+            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                username,
+                (creds.display_name or "").strip() or username,
+                salt,
+                cdb.hash_password(creds.password, salt),
+                cdb.utcnow_iso(),
+            ),
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="that username is taken")
+    user = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/login")
+def login(creds: Credentials, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    user = conn.execute(
+        "SELECT * FROM users WHERE username = ?", (creds.username.lower().strip(),)
+    ).fetchone()
+    if user is None or not cdb.verify_password(creds.password, user["pass_salt"], user["pass_hash"]):
+        # One message for both cases — don't confirm which usernames exist.
+        raise HTTPException(status_code=401, detail="wrong username or password")
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/logout")
+def logout(
+    authorization: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    token = _token_from_header(authorization)
+    if token:
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (cdb.token_digest(token),))
+    return {"ok": True}
+
+
+@router.get("/me")
+def me(
+    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    return _profile(conn, user, user)
+
+
+@router.patch("/me")
+def edit_me(
+    edit: ProfileEdit,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    fields = {k: v for k, v in edit.model_dump().items() if v is not None}
+    if "display_name" in fields and not fields["display_name"].strip():
+        fields.pop("display_name")  # a blank name would render as nothing — keep the old one
+    if fields:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        conn.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user["id"]))
+    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+    return _profile(conn, fresh, fresh)
+
+
+# --- Users & follows -----------------------------------------------------------
+
+@router.get("/users")
+def search_users(
+    q: str = Query(default="", max_length=80),
+    limit: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    term = q.strip().lstrip("@").lower()
+    if term:
+        like = f"%{term}%"
+        rows = conn.execute(
+            "SELECT * FROM users WHERE username LIKE ? OR lower(display_name) LIKE ? "
+            "ORDER BY username LIMIT ?",
+            (like, like, limit),
+        ).fetchall()
+    else:
+        # No query -> newest members, a simple "discover people" default.
+        rows = conn.execute("SELECT * FROM users ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+
+
+@router.get("/users/{username}")
+def get_profile(
+    username: str,
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    return _profile(conn, _user_or_404(conn, username), viewer_row)
+
+
+@router.put("/users/{username}/follow")
+def follow(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    if target["id"] == user["id"]:
+        raise HTTPException(status_code=400, detail="you can't follow yourself")
+    conn.execute(
+        "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
+        (user["id"], target["id"], cdb.utcnow_iso()),
+    )
+    return _profile(conn, target, user)
+
+
+@router.delete("/users/{username}/follow")
+def unfollow(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    conn.execute(
+        "DELETE FROM follows WHERE follower_id = ? AND followee_id = ?",
+        (user["id"], target["id"]),
+    )
+    return _profile(conn, target, user)
+
+
+@router.get("/users/{username}/followers")
+def followers(
+    username: str,
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    rows = conn.execute(
+        "SELECT u.* FROM follows f JOIN users u ON u.id = f.follower_id "
+        "WHERE f.followee_id = ? ORDER BY f.created_at DESC",
+        (target["id"],),
+    ).fetchall()
+    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+
+
+@router.get("/users/{username}/following")
+def following(
+    username: str,
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    rows = conn.execute(
+        "SELECT u.* FROM follows f JOIN users u ON u.id = f.followee_id "
+        "WHERE f.follower_id = ? ORDER BY f.created_at DESC",
+        (target["id"],),
+    ).fetchall()
+    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+
+
+# --- Posts, feed, likes, comments ------------------------------------------------
+
+@router.post("/posts")
+def create_post(
+    post: NewPost,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    if not post.caption.strip() and not post.piece_title:
+        raise HTTPException(status_code=400, detail="say something, or attach a practice run")
+    cur = conn.execute(
+        "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            user["id"],
+            post.caption.strip(),
+            post.piece_title,
+            post.score,
+            post.kind,
+            post.greens,
+            post.yellows,
+            post.reds,
+            cdb.utcnow_iso(),
+        ),
+    )
+    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (cur.lastrowid,)).fetchone()
+    return _post_payload(conn, row, user["id"])
+
+
+@router.get("/feed")
+def feed(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Your timeline: your own posts + everyone you follow, newest first."""
+    per, offset = _page(page, per_page)
+    rows = conn.execute(
+        f"{_POST_SELECT} WHERE p.user_id = ? OR p.user_id IN "
+        "(SELECT followee_id FROM follows WHERE follower_id = ?) "
+        "ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (user["id"], user["id"], per, offset),
+    ).fetchall()
+    return {"posts": [_post_payload(conn, r, user["id"]) for r in rows], "page": page}
+
+
+@router.get("/posts/recent")
+def recent_posts(
+    limit: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Everyone's newest posts — the signed-out / discover view."""
+    rows = conn.execute(f"{_POST_SELECT} ORDER BY p.id DESC LIMIT ?", (limit,)).fetchall()
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    return {"posts": [_post_payload(conn, r, viewer_id) for r in rows]}
+
+
+@router.get("/users/{username}/posts")
+def user_posts(
+    username: str,
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    per, offset = _page(page, per_page)
+    rows = conn.execute(
+        f"{_POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (target["id"], per, offset),
+    ).fetchall()
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    return {"posts": [_post_payload(conn, r, viewer_id) for r in rows], "page": page}
+
+
+def _post_or_404(conn: sqlite3.Connection, post_id: int) -> sqlite3.Row:
+    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (post_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="post not found")
+    return row
+
+
+@router.delete("/posts/{post_id}")
+def delete_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = _post_or_404(conn, post_id)
+    if row["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="you can only delete your own posts")
+    conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+    return {"ok": True}
+
+
+@router.put("/posts/{post_id}/like")
+def like_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = _post_or_404(conn, post_id)
+    conn.execute(
+        "INSERT OR IGNORE INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?)",
+        (post_id, user["id"], cdb.utcnow_iso()),
+    )
+    return _post_payload(conn, row, user["id"])
+
+
+@router.delete("/posts/{post_id}/like")
+def unlike_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = _post_or_404(conn, post_id)
+    conn.execute("DELETE FROM likes WHERE post_id = ? AND user_id = ?", (post_id, user["id"]))
+    return _post_payload(conn, row, user["id"])
+
+
+@router.get("/posts/{post_id}/comments")
+def list_comments(post_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    _post_or_404(conn, post_id)
+    rows = conn.execute(
+        "SELECT c.*, u.username, u.display_name, u.instrument FROM comments c "
+        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id",
+        (post_id,),
+    ).fetchall()
+    return {
+        "comments": [
+            {
+                "id": r["id"],
+                "author": _mini_user(r),
+                "text": r["text"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/posts/{post_id}/comments")
+def add_comment(
+    post_id: int,
+    comment: NewComment,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _post_or_404(conn, post_id)
+    cur = conn.execute(
+        "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
+        (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),
+    )
+    return {
+        "id": cur.lastrowid,
+        "author": _mini_user(user),
+        "text": comment.text.strip(),
+        "created_at": cdb.utcnow_iso(),
+    }
+
+
+@router.delete("/comments/{comment_id}")
+def delete_comment(
+    comment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute(
+        "SELECT c.user_id AS commenter, p.user_id AS poster FROM comments c "
+        "JOIN posts p ON p.id = c.post_id WHERE c.id = ?",
+        (comment_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="comment not found")
+    # The commenter can delete their words; the post's owner can moderate their post.
+    if user["id"] not in (row["commenter"], row["poster"]):
+        raise HTTPException(status_code=403, detail="you can only delete your own comments")
+    conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+    return {"ok": True}

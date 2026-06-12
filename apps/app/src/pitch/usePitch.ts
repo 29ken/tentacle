@@ -2,16 +2,29 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PitchEngine } from "./detector.ts";
 import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes.ts";
+import { useA4 } from "../state/useA4.ts";
 
 export type PitchStatus = "idle" | "requesting" | "running" | "error";
 
-/** Must match WINDOW in /public/worklets/pitch-processor.js. */
+/** Must match WINDOW/HOP in /public/worklets/pitch-processor.js. */
 const WINDOW = 4096;
+const HOP = 1024;
 /** Gates: reject silence/bow-noise so readings don't dance on nothing. */
 const CLARITY_MIN = 0.9;
 const RMS_MIN = 0.004;
 /** Frames without a confident pitch before we blank the readout. */
 const SILENCE_FRAMES = 4;
+
+/**
+ * Deterministic lag between a sound and its pitch reading, from the pipeline's
+ * own constants: the detector reflects the MIDDLE of its sliding window
+ * (WINDOW/2 samples) and the median-of-5 smoother trails by ~2 hops. Device
+ * mic-capture latency is separate (measured by calibration); this part needs no
+ * measuring. ~85 ms at 48 kHz. The live scorer shifts its grading clock by it.
+ */
+export function pitchPipelineDelayMs(sampleRate: number): number {
+  return ((WINDOW / 2 + 2 * HOP) / sampleRate) * 1000;
+}
 
 interface WorkletMessage {
   samples: Float32Array;
@@ -37,6 +50,7 @@ export interface UsePitch {
   status: PitchStatus;
   reading: NoteReading | null;
   clarity: number;
+  /** The shared, persisted A4 reference (state/useA4) — same value app-wide. */
   a4: number;
   setA4: (hz: number) => void;
   error: string | null;
@@ -44,6 +58,8 @@ export interface UsePitch {
   stop: () => void;
   /** Object URL of the recorded take (when `record` is on); null until a run ends. */
   recordingUrl: string | null;
+  /** The pipeline's analysis lag at this device's sample rate (see pitchPipelineDelayMs). */
+  pipelineDelayMs: number;
 }
 
 /**
@@ -57,8 +73,12 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const [status, setStatus] = useState<PitchStatus>("idle");
   const [reading, setReading] = useState<NoteReading | null>(null);
   const [clarity, setClarity] = useState(0);
-  const [a4, setA4State] = useState(442);
+  // One A4 app-wide: read/write the shared persisted store so the tuner, scales,
+  // live play-along, and previews can never disagree about the reference.
+  const a4 = useA4((s) => s.a4);
+  const setA4 = useA4((s) => s.setA4);
   const [error, setError] = useState<string | null>(null);
+  const [pipelineDelayMs, setPipelineDelayMs] = useState(() => pitchPipelineDelayMs(48000));
 
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -71,6 +91,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const euroRef = useRef(new OneEuroFilter(0.45, 0.7));
   const silenceRef = useRef(0);
   const a4Ref = useRef(a4);
+  a4Ref.current = a4;
   const onReadingRef = useRef(options.onReading);
   onReadingRef.current = options.onReading;
   const recordRef = useRef(options.record);
@@ -85,11 +106,6 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     if (recordingUrlRef.current) URL.revokeObjectURL(recordingUrlRef.current);
     recordingUrlRef.current = url;
     setRecordingUrl(url);
-  }, []);
-
-  const setA4 = useCallback((hz: number) => {
-    a4Ref.current = hz;
-    setA4State(hz);
   }, []);
 
   const emit = useCallback((r: NoteReading | null, c: number) => {
@@ -159,6 +175,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
 
       await ctx.audioWorklet.addModule("/worklets/pitch-processor.js");
       engineRef.current = new PitchEngine(WINDOW, ctx.sampleRate);
+      setPipelineDelayMs(pitchPipelineDelayMs(ctx.sampleRate));
 
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, "pitch-processor");
@@ -196,5 +213,5 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // Revoke the recording URL on unmount.
   useEffect(() => () => setRecording(null), [setRecording]);
 
-  return { status, reading, clarity, a4, setA4, error, start, stop, recordingUrl };
+  return { status, reading, clarity, a4, setA4, error, start, stop, recordingUrl, pipelineDelayMs };
 }

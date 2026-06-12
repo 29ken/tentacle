@@ -12,6 +12,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
   GearIcon,
+  PeopleIcon,
   PlayIcon,
   ScanIcon,
   ScoreIcon,
@@ -20,11 +21,14 @@ import {
   TuneIcon,
 } from "./ui/icons.tsx";
 import { HistoryView } from "./history/HistoryView.tsx";
+import { CommunityView } from "./community/CommunityView.tsx";
 import { Logo } from "./ui/Logo.tsx";
+import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
+import { useSwipeBack } from "./ui/useSwipeBack.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 
-type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "history" | "omr";
+type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "history" | "community" | "omr";
 type View = "home" | "settings" | "soundcheck" | Tab;
 
 /** Sections where a bad mic setup would corrupt grading — they get the nudge. */
@@ -140,6 +144,20 @@ export function App() {
     go("soundcheck");
   };
 
+  // Phone back gesture: a left-edge swipe right exits the current section /
+  // Settings / Sound Check — same destination as the page's back button.
+  // Disabled on home (nowhere to go back to). go() already ignores calls
+  // mid-transition, so a swipe during a page turn is safely dropped.
+  const backTo: View | null =
+    view === "home"
+      ? null
+      : view === "settings"
+        ? settingsFrom.current
+        : view === "soundcheck"
+          ? soundcheckFrom.current
+          : "home";
+  useSwipeBack(backTo === null ? null : () => go(backTo));
+
   const SECTIONS: Section[] = [
     { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, node: <Tuner /> },
     { id: "scales", label: "Scales", blurb: "The daily ritual", hue: "pink", icon: <TargetIcon />, node: <ScalePractice /> },
@@ -147,6 +165,7 @@ export function App() {
     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
     { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
     { id: "history", label: "History", blurb: "Trends and streaks", hue: "violet", icon: <ClockIcon />, node: <HistoryView /> },
+    { id: "community", label: "Community", blurb: "Friends, feeds, follows", hue: "amber", icon: <PeopleIcon />, node: <CommunityView /> },
     { id: "omr", label: "Import", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard onGoToScore={() => go("score")} /> },
   ];
 
@@ -302,7 +321,10 @@ export function App() {
         {showSoundNudge && PRACTICE_TABS.includes(section.id) && (
           <SoundCheckBanner onOpen={openSoundCheck} onDismiss={() => setShowSoundNudge(false)} />
         )}
-        {section.node}
+        {/* Keyed per section: a crash inside one section shows a recoverable
+            fallback (the app bar's back button stays live), and navigating
+            elsewhere remounts a clean boundary. */}
+        <ErrorBoundary key={section.id}>{section.node}</ErrorBoundary>
       </main>
     </div>
   );

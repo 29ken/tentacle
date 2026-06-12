@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type OmrEngineChoice, type OmrJob } from "../api/client.ts";
+import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy (~1 MB); load it only when the user reaches the Review step so it
 // stays out of the initial bundle (important for the mobile WebView).
@@ -223,11 +224,11 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
           </div>
           <label className="engine-select" onClick={(e) => e.stopPropagation()}>
             <span className="hint">Engine</span>
-            <select value={engine} onChange={(e) => setEngine(e.target.value as OmrEngineChoice)}>
-              {ENGINE_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
+            <Select
+              value={engine}
+              onChange={(v) => setEngine(v as OmrEngineChoice)}
+              options={ENGINE_OPTIONS}
+            />
           </label>
           {error && <p className="status-bad mono">{error}</p>}
         </>

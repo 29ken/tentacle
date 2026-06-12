@@ -1,0 +1,236 @@
+"""Community API: accounts, profiles, follows, posts, feed, likes, comments."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, username, password="hunter22", display_name=None):
+    r = client.post(
+        "/community/register",
+        json={"username": username, "password": password, "display_name": display_name},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    return {"Authorization": f"Bearer {body['token']}"}, body["user"]
+
+
+# --- Accounts ----------------------------------------------------------------
+
+def test_register_login_me_logout(client):
+    auth, user = register(client, "anna", display_name="Anna K")
+    assert user["username"] == "anna"
+    assert user["display_name"] == "Anna K"
+    assert user["is_me"] is True
+
+    me = client.get("/community/me", headers=auth)
+    assert me.status_code == 200
+    assert me.json()["username"] == "anna"
+
+    login = client.post("/community/login", json={"username": "Anna", "password": "hunter22"})
+    assert login.status_code == 200  # case-insensitive username
+
+    assert client.post("/community/logout", headers=auth).status_code == 200
+    assert client.get("/community/me", headers=auth).status_code == 401
+
+
+def test_register_rejects_bad_usernames_and_duplicates(client):
+    for bad in ("ab", "Has Space", "UPPER!", "x" * 21):
+        r = client.post("/community/register", json={"username": bad, "password": "hunter22"})
+        assert r.status_code == 400, bad
+    register(client, "taken")
+    r = client.post("/community/register", json={"username": "taken", "password": "hunter22"})
+    assert r.status_code == 409
+
+
+def test_login_wrong_password(client):
+    register(client, "anna")
+    r = client.post("/community/login", json={"username": "anna", "password": "wrong-pass"})
+    assert r.status_code == 401
+
+
+def test_short_password_rejected(client):
+    r = client.post("/community/register", json={"username": "anna", "password": "abc"})
+    assert r.status_code == 422
+
+
+def test_edit_profile(client):
+    auth, _ = register(client, "anna")
+    r = client.patch(
+        "/community/me",
+        json={"bio": "Violinist. Bach forever.", "instrument": "violin", "display_name": ""},
+        headers=auth,
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["bio"] == "Violinist. Bach forever."
+    assert body["instrument"] == "violin"
+    assert body["display_name"] == "anna"  # blank display name keeps the old one
+
+
+def test_writes_require_auth(client):
+    assert client.get("/community/me").status_code == 401
+    assert client.get("/community/feed").status_code == 401
+    assert client.post("/community/posts", json={"caption": "hi"}).status_code == 401
+    assert client.put("/community/users/anyone/follow").status_code == 401
+
+
+# --- Follows -------------------------------------------------------------------
+
+def test_follow_unfollow_counts(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+
+    r = client.put("/community/users/ben/follow", headers=auth_a)
+    assert r.status_code == 200
+    assert r.json()["followers"] == 1
+    assert r.json()["is_following"] is True
+
+    # Idempotent: following twice doesn't double-count.
+    assert client.put("/community/users/ben/follow", headers=auth_a).json()["followers"] == 1
+
+    profile = client.get("/community/users/anna", headers=auth_b).json()
+    assert profile["following"] == 1
+    assert profile["is_following"] is False  # ben doesn't follow anna back
+
+    lists = client.get("/community/users/ben/followers").json()
+    assert [u["username"] for u in lists["users"]] == ["anna"]
+    assert [
+        u["username"] for u in client.get("/community/users/anna/following").json()["users"]
+    ] == ["ben"]
+
+    r = client.delete("/community/users/ben/follow", headers=auth_a)
+    assert r.json()["followers"] == 0
+
+
+def test_cannot_follow_self_or_missing(client):
+    auth, _ = register(client, "anna")
+    assert client.put("/community/users/anna/follow", headers=auth).status_code == 400
+    assert client.put("/community/users/nobody/follow", headers=auth).status_code == 404
+
+
+# --- Posts & feed ----------------------------------------------------------------
+
+def test_post_feed_visibility(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    auth_c, _ = register(client, "cleo")
+
+    client.post(
+        "/community/posts",
+        json={"caption": "Nailed it", "piece_title": "Minuet in G", "score": 88.0,
+              "kind": "live", "greens": 30, "yellows": 4, "reds": 1},
+        headers=auth_b,
+    )
+    client.post("/community/posts", json={"caption": "scales day"}, headers=auth_c)
+
+    client.put("/community/users/ben/follow", headers=auth_a)
+    feed = client.get("/community/feed", headers=auth_a).json()["posts"]
+    # anna follows ben, not cleo: ben's post is in the feed, cleo's isn't.
+    assert [p["author"]["username"] for p in feed] == ["ben"]
+    post = feed[0]
+    assert post["piece_title"] == "Minuet in G"
+    assert post["score"] == 88.0
+    assert post["grades"] == {"green": 30, "yellow": 4, "red": 1}
+    assert post["is_mine"] is False
+
+    # Own posts appear in one's own feed, newest first.
+    client.post("/community/posts", json={"caption": "me too"}, headers=auth_a)
+    feed = client.get("/community/feed", headers=auth_a).json()["posts"]
+    assert [p["author"]["username"] for p in feed] == ["anna", "ben"]
+
+    # The public recent stream sees everyone.
+    recent = client.get("/community/posts/recent").json()["posts"]
+    assert {p["author"]["username"] for p in recent} == {"anna", "ben", "cleo"}
+
+    # A profile's posts list.
+    bens = client.get("/community/users/ben/posts").json()["posts"]
+    assert len(bens) == 1 and bens[0]["caption"] == "Nailed it"
+
+
+def test_empty_post_rejected(client):
+    auth, _ = register(client, "anna")
+    r = client.post("/community/posts", json={"caption": "   "}, headers=auth)
+    assert r.status_code == 400
+
+
+def test_delete_post_own_only(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    post = client.post("/community/posts", json={"caption": "mine"}, headers=auth_a).json()
+    assert client.delete(f"/community/posts/{post['id']}", headers=auth_b).status_code == 403
+    assert client.delete(f"/community/posts/{post['id']}", headers=auth_a).status_code == 200
+    assert client.delete(f"/community/posts/{post['id']}", headers=auth_a).status_code == 404
+
+
+# --- Likes & comments --------------------------------------------------------------
+
+def test_likes(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    post = client.post("/community/posts", json={"caption": "listen"}, headers=auth_a).json()
+
+    r = client.put(f"/community/posts/{post['id']}/like", headers=auth_b)
+    assert r.json()["like_count"] == 1
+    assert r.json()["liked_by_me"] is True
+    # Idempotent.
+    assert client.put(f"/community/posts/{post['id']}/like", headers=auth_b).json()["like_count"] == 1
+
+    # The author sees the count but isn't the liker.
+    feed = client.get("/community/feed", headers=auth_a).json()["posts"][0]
+    assert feed["like_count"] == 1 and feed["liked_by_me"] is False
+
+    r = client.delete(f"/community/posts/{post['id']}/like", headers=auth_b)
+    assert r.json()["like_count"] == 0
+
+
+def test_comments(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    auth_c, _ = register(client, "cleo")
+    post = client.post("/community/posts", json={"caption": "thoughts?"}, headers=auth_a).json()
+
+    c1 = client.post(
+        f"/community/posts/{post['id']}/comments", json={"text": "lovely tone"}, headers=auth_b
+    ).json()
+    client.post(
+        f"/community/posts/{post['id']}/comments", json={"text": "bravo"}, headers=auth_c
+    ).json()
+
+    listed = client.get(f"/community/posts/{post['id']}/comments").json()["comments"]
+    assert [c["text"] for c in listed] == ["lovely tone", "bravo"]
+    assert listed[0]["author"]["username"] == "ben"
+
+    # A stranger can't delete ben's comment; ben can; anna (post owner) can moderate cleo's.
+    assert client.delete(f"/community/comments/{c1['id']}", headers=auth_c).status_code == 403
+    assert client.delete(f"/community/comments/{c1['id']}", headers=auth_b).status_code == 200
+    c2_id = listed[1]["id"]
+    assert client.delete(f"/community/comments/{c2_id}", headers=auth_a).status_code == 200
+    assert client.get(f"/community/posts/{post['id']}/comments").json()["comments"] == []
+
+    # Comment counts roll up on the post payload.
+    client.post(f"/community/posts/{post['id']}/comments", json={"text": "again"}, headers=auth_b)
+    assert client.get("/community/feed", headers=auth_a).json()["posts"][0]["comment_count"] == 1
+
+
+# --- Search ------------------------------------------------------------------------
+
+def test_user_search(client):
+    register(client, "anna.violin", display_name="Anna K")
+    register(client, "ben")
+    found = client.get("/community/users", params={"q": "@Anna"}).json()["users"]
+    assert [u["username"] for u in found] == ["anna.violin"]
+    # display-name matches too
+    found = client.get("/community/users", params={"q": "k"}).json()["users"]
+    assert "anna.violin" in [u["username"] for u in found]
+    # empty query = newest members
+    found = client.get("/community/users").json()["users"]
+    assert [u["username"] for u in found] == ["ben", "anna.violin"]

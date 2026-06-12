@@ -106,3 +106,30 @@ export function ScanIcon(_: IconProps) {
     </svg>
   );
 }
+
+export function PeopleIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="9" cy="8" r="3.2" />
+      <path d="M3.5 19c.7-3 2.9-4.6 5.5-4.6s4.8 1.6 5.5 4.6" />
+      <circle cx="16.8" cy="9.5" r="2.4" />
+      <path d="M15.7 14.6c2.3.2 4.1 1.6 4.8 4.4" />
+    </svg>
+  );
+}
+
+export function HeartIcon({ filled }: IconProps) {
+  return (
+    <svg {...base} fill={filled ? "currentColor" : "none"} aria-hidden="true">
+      <path d="M12 20.5 4.7 13a4.6 4.6 0 0 1 0-6.5 4.4 4.4 0 0 1 6.3 0l1 1 1-1a4.4 4.4 0 0 1 6.3 0 4.6 4.6 0 0 1 0 6.5Z" />
+    </svg>
+  );
+}
+
+export function CommentIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5c-1.2 0-2.4-.3-3.4-.8L4 19.5l1.3-4.6A7.5 7.5 0 1 1 20 11.5Z" />
+    </svg>
+  );
+}

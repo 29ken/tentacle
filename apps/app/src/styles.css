@@ -799,6 +799,35 @@ main.wide {
   }
 }
 
+/* Recording-in-progress dot (RecordTakeButton) */
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  display: inline-block;
+  margin-right: 7px;
+  border-radius: var(--shape-full);
+  background: var(--status-bad);
+  animation: rec-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+}
+
 /* ----------------------------------------------------------------------------
    6. BUTTONS
    -------------------------------------------------------------------------- */
@@ -949,6 +978,7 @@ button.tonal:disabled {
    translucent "liquid glass", which fights the tonal theme) and rebuild them
    as M3 components. */
 select,
+.select-trigger,
 input[type="search"],
 input[type="text"],
 input[type="number"] {
@@ -965,7 +995,8 @@ input[type="number"] {
 }
 
 /* The select keeps its affordance via a theme-tinted chevron */
-select {
+select,
+.select-trigger {
   padding-right: 34px;
   white-space: nowrap;
   overflow: hidden;
@@ -977,15 +1008,18 @@ select {
   cursor: pointer;
 }
 
-html.dark select {
+html.dark select,
+html.dark .select-trigger {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23b9b9b4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
-select:active {
+select:active,
+.select-trigger:active:not(:disabled) {
   border-radius: var(--shape-m); /* shape morph on press, like the buttons */
 }
 
 select:focus,
+.select-trigger:focus-visible,
 input[type="search"]:focus,
 input[type="text"]:focus,
 input[type="number"]:focus {
@@ -994,9 +1028,115 @@ input[type="number"]:focus {
 }
 
 select:disabled,
+.select-trigger:disabled,
 input:disabled {
   color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
   cursor: default;
+}
+
+/* --- The themed dropdown (ui/Select.tsx) ------------------------------------
+   Native <select> popups are iOS liquid glass and unstylable, so the menu is
+   ours: an M3 menu on app tokens, springy open, mint-tinted selection. */
+.select {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  text-align: left;
+}
+
+.select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-menu {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--md-surface-container-high);
+  border-radius: var(--shape-m);
+  box-shadow: var(--elev-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  transform-origin: top center;
+  animation: select-menu-in 200ms var(--spring);
+  outline: none;
+}
+
+.select-menu.up {
+  transform-origin: bottom center;
+}
+
+@keyframes select-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  color: var(--md-on-surface);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.select-option.active {
+  background: var(--md-surface-container-highest);
+}
+
+.select-option[aria-selected="true"] {
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  font-weight: 600;
+}
+
+/* Leading-free M3 check, drawn in the option's own ink via mask */
+.select-option[aria-selected="true"]::after {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.select-group-label {
+  padding: 10px 12px 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .select-menu {
+    animation: none;
+  }
 }
 
 input[type="search"]::-webkit-search-cancel-button {
@@ -1208,7 +1348,9 @@ input[type="file"]::file-selector-button {
 }
 
 .scale-controls select,
-.advanced-grid select {
+.scale-controls .select,
+.advanced-grid select,
+.advanced-grid .select {
   width: 100%;
   min-width: 0;
 }
@@ -1301,7 +1443,8 @@ input[type="file"]::file-selector-button {
   margin-top: 14px;
 }
 
-.engine-select select {
+.engine-select select,
+.engine-select .select {
   flex: 1;
 }
 
@@ -2118,7 +2261,8 @@ html.dark .score-wrap {
   gap: 4px;
 }
 
-.library-controls .a-ref select {
+.library-controls .a-ref select,
+.library-controls .a-ref .select {
   width: 100%;
   min-width: 0;
 }
@@ -2502,4 +2646,319 @@ html.dark .score-wrap {
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ----------------------------------------------------------------------------
+   Community (feed, profiles, follows)
+   -------------------------------------------------------------------------- */
+.community-tabs {
+  margin-bottom: 16px;
+}
+
+/* Password fields (community sign-in) get the same tonal recipe as text inputs. */
+input[type="password"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  padding: 9px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+}
+
+input[type="password"]:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  font-weight: 700;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.auth-form textarea {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 9px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  resize: vertical;
+}
+
+.auth-form textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
+
+.hint-inline {
+  font-weight: 400;
+  color: var(--md-on-surface-variant);
+}
+
+.form-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--shape-s);
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  font-size: 0.85rem;
+}
+
+/* Composer */
+.composer-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  padding: 10px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.95rem;
+  resize: vertical;
+}
+
+.composer-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
+
+.composer-run {
+  width: 100%;
+  margin-top: 10px;
+}
+
+/* Posts */
+.post {
+  padding: 14px 0;
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+.post:first-of-type {
+  border-top: none;
+  padding-top: 4px;
+}
+
+.post-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.post-author {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  min-width: 0;
+}
+
+.post-author:disabled {
+  cursor: default;
+}
+
+.post-names {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.post-display {
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.post-handle {
+  font-size: 0.75rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.post-caption {
+  margin: 10px 0 0;
+  font-size: 0.95rem;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+/* The shared practice run: piece + score, reads like a mini report card */
+.post-run {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+.post-piece {
+  font-weight: 650;
+  font-size: 0.9rem;
+}
+
+.post-score {
+  margin-left: auto;
+  font-weight: 700;
+}
+
+.post-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.icon-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--shape-full);
+  cursor: pointer;
+  color: var(--md-on-surface-variant);
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background 140ms, color 140ms;
+}
+
+.icon-action svg {
+  width: 19px;
+  height: 19px;
+}
+
+@media (hover: hover) {
+  .icon-action:hover {
+    background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  }
+}
+
+.icon-action.liked {
+  color: var(--md-error);
+}
+
+/* Comments */
+.post-comments {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container-low);
+}
+
+.post-comment {
+  margin: 0 0 8px;
+  font-size: 0.88rem;
+  overflow-wrap: break-word;
+}
+
+.comment-author {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--md-on-surface-variant);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.comment-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.comment-box input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* People */
+.people-search {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.person-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+.person-row:first-of-type {
+  border-top: none;
+}
+
+/* Profile */
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.profile-head > .post-names {
+  flex: 1;
+}
+
+.profile-name {
+  font-weight: 750;
+  font-size: 1.15rem;
+}
+
+.profile-instrument {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.profile-stats {
+  display: flex;
+  gap: 18px;
+  margin-top: 12px;
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+}
+
+.profile-stats strong {
+  color: var(--md-on-surface);
 }

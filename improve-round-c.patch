@@ -1,0 +1,674 @@
+--- a/apps/app/src/live/PlayAlong.tsx
++++ b/apps/app/src/live/PlayAlong.tsx
+@@ -1,12 +1,15 @@
+-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+-import { api, type AnalyzeTarget } from "../api/client.ts";
++import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
++import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+ import { TempoSlider } from "../components/TempoSlider.tsx";
+ import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
+ import { useLiveScore } from "./useLiveScore.ts";
+ import { useWakeLock } from "./useWakeLock.ts";
+-import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
++import { sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+ import { LivePlayView } from "./LivePlayView.tsx";
+ import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
++import { PracticePlan } from "../scoring/PracticePlan.tsx";
++import { ReportNotes } from "../scoring/ReportNotes.tsx";
++import { ReportSummary } from "../scoring/ReportSummary.tsx";
+ import { countGrades, runId } from "../state/history.ts";
+ import { useHistory } from "../state/useHistory.ts";
+ import { A4_OPTIONS } from "../state/useA4.ts";
+@@ -15,6 +18,9 @@
+ const ScoreView = lazy(() =>
+   import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
+ );
++const AnnotatedScore = lazy(() =>
++  import("../scoring/AnnotatedScore.tsx").then((m) => ({ default: m.AnnotatedScore })),
++);
+ 
+ interface PlayAlongProps {
+   /** Built-in piece id (string) or a library reference. Omit when supplying a timeline. */
+@@ -31,6 +37,11 @@
+   expressive?: boolean;
+   /** Outer wrapper class — "" when embedded inside another panel. */
+   wrapperClass?: string;
++  /** The piece's MusicXML file, for grading an uploaded/own piece's live take
++   *  server-side ("Get full report"). Library/built-in pieces use `target`. */
++  analyzeScoreFile?: File;
++  /** Fires once per completed run with its overall score (drives drill ladders). */
++  onRunDone?: (overall: number) => void;
+ }
+ 
+ /**
+@@ -49,6 +60,8 @@
+   musicXml,
+   expressive,
+   wrapperClass,
++  analyzeScoreFile,
++  onRunDone,
+ }: PlayAlongProps) {
+   const live = useLiveScore();
+   const settings = useLiveSettings();
+@@ -58,6 +71,16 @@
+   const [bpm, setBpm] = useState<number | null>(null);
+   const [loadError, setLoadError] = useState<string | null>(null);
+   const [loading, setLoading] = useState(false);
++  // Section practice: play just bars [from..to], and loop the selection.
++  const [loop, setLoop] = useState(false);
++  const [fromBar, setFromBar] = useState<number | null>(null);
++  const [toBar, setToBar] = useState<number | null>(null);
++  // Server-side deep report on the finished live take ("Get full report").
++  const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
++  const [reportBusy, setReportBusy] = useState(false);
++  const [reportError, setReportError] = useState<string | null>(null);
++  const onRunDoneRef = useRef(onRunDone);
++  onRunDoneRef.current = onRunDone;
+ 
+   const active = live.phase === "countin" || live.phase === "playing";
+   const busy = active;
+@@ -70,23 +93,53 @@
+       : `${target.source}:${target.id}`
+     : "supplied";
+ 
++  // How many printed bars the piece spans (bar 1 includes any anacrusis).
++  const barCount = useMemo(() => {
++    if (!timeline) return 1;
++    return Math.max(
++      1,
++      Math.ceil((timeline.totalBeats - timeline.pickupBeats) / timeline.beatsPerMeasure),
++    );
++  }, [timeline]);
++
++  // The timeline actually played: the full piece, or the chosen bar range cut
++  // out of it. The slice is rebased to beat 0; `lo` maps positions back onto
++  // the full notation for the cursor.
++  const play = useMemo(() => {
++    if (!timeline) return null;
++    const from = Math.max(1, Math.min(fromBar ?? 1, barCount));
++    const to = Math.max(from, Math.min(toBar ?? barCount, barCount));
++    if (from <= 1 && to >= barCount) {
++      return { tl: timeline, lo: 0, sliceTag: null as string | null };
++    }
++    const bar = timeline.beatsPerMeasure;
++    const lo = from === 1 ? 0 : timeline.pickupBeats + (from - 1) * bar;
++    const hi = Math.min(timeline.totalBeats, timeline.pickupBeats + to * bar);
++    const sliceTag = `bars ${from}–${to}`;
++    return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, sliceTag };
++  }, [timeline, fromBar, toBar, barCount, title]);
++
+   // Record every COMPLETED live run into practice history (once per completion).
++  // Bar-range runs record under their own key so a 2-bar loop can never pose as
++  // a full-piece score in the trends.
+   const recordRun = useHistory((s) => s.record);
+   const recordedRef = useRef<string | null>(null);
+   useEffect(() => {
+     if (live.phase !== "done" || live.overall == null) return;
+     const date = new Date().toISOString();
+-    const id = runId(date, `live:${targetKey}`, live.overall);
++    const sliceTag = play?.sliceTag ?? null;
++    const id = runId(date, `live:${targetKey}:${sliceTag ?? "full"}`, live.overall);
+     if (recordedRef.current === id) return;
+     recordedRef.current = id;
++    const baseKey = target
++      ? typeof target === "string"
++        ? `builtin:${target}`
++        : `${target.source}:${target.id}`
++      : `own:${title}`;
+     recordRun({
+       id,
+-      key: target
+-        ? typeof target === "string"
+-          ? `builtin:${target}`
+-          : `${target.source}:${target.id}`
+-        : `own:${title}`,
+-      title,
++      key: sliceTag ? `${baseKey}:${sliceTag}` : baseKey,
++      title: sliceTag ? `${title} (${sliceTag})` : title,
+       date,
+       kind: "live",
+       bpm: bpm ?? undefined,
+@@ -94,10 +147,55 @@
+       overall: live.overall,
+       grades: countGrades(live.notes.map((n) => n.grade)),
+     });
++    onRunDoneRef.current?.(live.overall);
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [live.phase, live.overall]);
+ 
++  // A fresh run invalidates the previous take's deep report.
+   useEffect(() => {
++    if (live.phase === "countin") {
++      setFullReport(null);
++      setReportError(null);
++    }
++  }, [live.phase]);
++
++  // Loop: when a run completes with Loop on, play the selection again after a
++  // breath. Stop exits via phase "idle", so it can never re-trigger.
++  useEffect(() => {
++    if (!loop || live.phase !== "done" || !play) return;
++    const t = window.setTimeout(() => {
++      void live.start(
++        { ...play.tl, bpm: bpm ?? play.tl.bpm },
++        { accompaniment: settings.accompaniment, expressive },
++      );
++    }, 1500);
++    return () => window.clearTimeout(t);
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [loop, live.phase]);
++
++  // Send the finished take to the server engine for the deep coaching report
++  // (tendency, vibrato, weakest bars, annotated sheet) — one take, two engines.
++  const getFullReport = useCallback(async () => {
++    if (!live.recordingUrl || (!target && !analyzeScoreFile)) return;
++    setReportBusy(true);
++    setReportError(null);
++    try {
++      const blob = await fetch(live.recordingUrl).then((r) => r.blob());
++      const type = blob.type || "audio/webm";
++      const ext = type.includes("mp4") ? ".m4a" : type.includes("ogg") ? ".ogg" : ".webm";
++      const file = new File([blob], `live-take${ext}`, { type });
++      const r = target
++        ? await api.analyze(file, target, live.a4, expressive, true)
++        : await api.analyzeWithScore(file, analyzeScoreFile!, live.a4, expressive, true);
++      setFullReport(r);
++    } catch (e) {
++      setReportError(e instanceof Error ? e.message : String(e));
++    } finally {
++      setReportBusy(false);
++    }
++  }, [live.recordingUrl, live.a4, target, analyzeScoreFile, expressive]);
++
++  useEffect(() => {
+     // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
+     if (suppliedTimeline) {
+       live.stop();
+@@ -141,8 +239,8 @@
+   }, [targetKey, title, suppliedTimeline]);
+ 
+   const noteCount = useMemo(
+-    () => timeline?.notes.filter((n) => !n.isRest).length ?? 0,
+-    [timeline],
++    () => play?.tl.notes.filter((n) => !n.isRest).length ?? 0,
++    [play],
+   );
+   // The score's own tempo (timeline.bpm is never mutated — we override at start),
+   // so the reset button can snap back to it.
+@@ -179,12 +277,58 @@
+                 </div>
+               }
+             >
+-              <ScoreView musicXmlUrl={musicXml ? undefined : musicXmlUrl} musicXml={musicXml} />
++              <ScoreView
++                musicXmlUrl={musicXml ? undefined : musicXmlUrl}
++                musicXml={musicXml}
++                // Follow the player on the notation. The current note's beat is
++                // mapped from the (possibly sliced) play timeline back onto the
++                // full score via the slice offset.
++                cursorBeat={
++                  active && play && live.index >= 0
++                    ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
++                    : null
++                }
++              />
+             </Suspense>
+           )}
+           {timeline && bpm !== null && (
+             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
+           )}
++          {timeline && barCount > 1 && (
++            <div className="row" style={{ gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
++              <span className="hint">Practice bars</span>
++              <input
++                type="number"
++                min={1}
++                max={barCount}
++                value={fromBar ?? 1}
++                disabled={busy}
++                onChange={(e) => setFromBar(Math.max(1, Math.min(barCount, Number(e.target.value) || 1)))}
++                style={{ width: 64 }}
++                aria-label="From bar"
++              />
++              <span className="hint">to</span>
++              <input
++                type="number"
++                min={1}
++                max={barCount}
++                value={toBar ?? barCount}
++                disabled={busy}
++                onChange={(e) => setToBar(Math.max(1, Math.min(barCount, Number(e.target.value) || barCount)))}
++                style={{ width: 64 }}
++                aria-label="To bar"
++              />
++              <label className="check" title="Play the selection again automatically when it ends">
++                <input
++                  type="checkbox"
++                  checked={loop}
++                  onChange={(e) => setLoop(e.target.checked)}
++                  disabled={busy}
++                />
++                Loop
++              </label>
++            </div>
++          )}
+           {timeline && <LiveSettingsBar settings={settings} disabled={busy} />}
+           <div className="row" style={{ marginTop: 12, justifyContent: "space-between", gap: 8 }}>
+             <span className="hint" style={{ flex: 1 }}>
+@@ -203,9 +347,9 @@
+                 active
+                   ? live.stop
+                   : () =>
+-                      timeline &&
++                      play &&
+                       void live.start(
+-                        { ...timeline, bpm: bpm ?? timeline.bpm },
++                        { ...play.tl, bpm: bpm ?? play.tl.bpm },
+                         { accompaniment: settings.accompaniment, expressive },
+                       )
+               }
+@@ -216,13 +360,60 @@
+           {live.phase === "done" && live.recordingUrl && (
+             <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
+           )}
++          {live.phase === "done" &&
++            live.recordingUrl &&
++            (target || analyzeScoreFile) &&
++            !fullReport && (
++              <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
++                <button className="tonal" onClick={() => void getFullReport()} disabled={reportBusy}>
++                  {reportBusy ? "Analyzing…" : "Get full report"}
++                </button>
++                <span className="hint" style={{ flex: 1 }}>
++                  Send this take to the server engine for the deep report — tendency, vibrato,
++                  weakest bars.
++                </span>
++              </div>
++            )}
++          {reportError && <p className="status-bad">{reportError}</p>}
++          {fullReport && (
++            <>
++              <div className="score-summary">
++                <span className="big-score">{fullReport.overall_score}</span>
++                <span className="hint">
++                  / 100 &nbsp;·&nbsp; pitch {fullReport.pitch_score} &nbsp;·&nbsp; rhythm{" "}
++                  {fullReport.rhythm_score ?? "n/a"}
++                </span>
++              </div>
++              <ReportSummary report={fullReport} />
++              {fullReport.analysis && <PracticePlan analysis={fullReport.analysis} />}
++              {(musicXml || musicXmlUrl) && (
++                <Suspense
++                  fallback={
++                    <div className="omr-status">
++                      <span className="spinner" /> Loading annotated sheet…
++                    </div>
++                  }
++                >
++                  <AnnotatedScore
++                    musicXml={musicXml}
++                    musicXmlUrl={musicXml ? undefined : musicXmlUrl}
++                    notes={fullReport.notes}
++                  />
++                </Suspense>
++              )}
++              <details className="note-list-details">
++                <summary>Show every note</summary>
++                <ReportNotes notes={fullReport.notes} />
++              </details>
++            </>
++          )}
+         </>
+       }
+       hint={
+         loadError ? (
+           <span className="status-bad">{loadError}</span>
+         ) : (
+-          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live and the final score is your average intonation. Your take is recorded so you can hear yourself back. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic). Calibrate latency once per device for tighter timing. On-device; needs the backend for the note timeline."
++          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic)."
+         )
+       }
+     />
+--- a/apps/app/src/components/ScorePractice.tsx
++++ b/apps/app/src/components/ScorePractice.tsx
+@@ -9,6 +9,7 @@
+   type PlayTimeline,
+ } from "../live/timeline.ts";
+ import { RecordingPlayer } from "./RecordingPlayer.tsx";
++import { RecordTakeButton } from "./RecordTakeButton.tsx";
+ import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
+ import { ReportSummary } from "../scoring/ReportSummary.tsx";
+@@ -54,8 +55,15 @@
+   // Object URL of the uploaded recording, so you can hear your take back.
+   const [recUrl, setRecUrl] = useState<string | null>(null);
+   // A measure drill cut from the piece (practice plan's "Practice now").
+-  const [drill, setDrill] = useState<{ timeline: PlayTimeline; label: string } | null>(null);
++  const [drill, setDrill] = useState<{
++    timeline: PlayTimeline;
++    label: string;
++    /** The piece's full tempo — the ladder climbs from 75% back up to this. */
++    fullBpm: number;
++  } | null>(null);
+   const [drillBusy, setDrillBusy] = useState(false);
++  // Last completed drill run's score — ≥90 earns the "step the tempo up" offer.
++  const [drillDone, setDrillDone] = useState<number | null>(null);
+   const fileRef = useRef<HTMLInputElement>(null);
+   const xmlRef = useRef<HTMLInputElement>(null);
+   const libraryScore = useActiveScore((s) => s.score);
+@@ -163,7 +171,9 @@
+         setDrill({
+           timeline: { ...sliced, bpm: Math.max(30, Math.round(base.bpm * 0.75)) },
+           label,
++          fullBpm: Math.round(base.bpm),
+         });
++        setDrillDone(null);
+         setMode("live");
+       } catch (e) {
+         setError(e instanceof Error ? e.message : String(e));
+@@ -174,6 +184,23 @@
+     [usingOwn, own, target, pieceTitle],
+   );
+ 
++  // The ladder: a clean (≥90) drill run earns a ~7% tempo bump, capped at the
++  // piece's own tempo — the app does the "then step it back up" instead of
++  // leaving it as homework.
++  const stepUpDrill = useCallback(() => {
++    setDrill(
++      (d) =>
++        d && {
++          ...d,
++          timeline: {
++            ...d.timeline,
++            bpm: Math.min(d.fullBpm, Math.round(d.timeline.bpm * 1.07)),
++          },
++        },
++    );
++    setDrillDone(null);
++  }, []);
++
+   const analyze = useCallback(
+     async (file: File) => {
+       if (!havePiece) return;
+@@ -309,9 +336,17 @@
+             <div className="drill-banner">
+               <span>
+                 <strong>{drill.label}</strong>
+-                {pieceTitle ? ` · ${pieceTitle}` : ""} at 75% tempo — loop it until it goes
+-                green.
++                {pieceTitle ? ` · ${pieceTitle}` : ""} at {drill.timeline.bpm} bpm
++                {drill.timeline.bpm < drill.fullBpm
++                  ? ` (full tempo ${drill.fullBpm}) — loop it until it goes green.`
++                  : " — full tempo. Nail it here and it's yours."}
+               </span>
++              {drillDone != null && drillDone >= 90 && drill.timeline.bpm < drill.fullBpm && (
++                <button className="primary" onClick={stepUpDrill}>
++                  {Math.round(drillDone)} — step up to{" "}
++                  {Math.min(drill.fullBpm, Math.round(drill.timeline.bpm * 1.07))} bpm
++                </button>
++              )}
+               <button className="text-btn" onClick={() => setDrill(null)}>
+                 Back to full piece
+               </button>
+@@ -323,6 +358,7 @@
+               subtitle={pieceTitle}
+               expressive={expressive}
+               wrapperClass=""
++              onRunDone={setDrillDone}
+             />
+           </>
+         ) : havePiece ? (
+@@ -334,8 +370,10 @@
+             title={pieceTitle}
+             subtitle={pieceSubtitle}
+             musicXmlUrl={pieceXmlUrl}
++            musicXml={usingOwn ? own?.xml : undefined}
+             expressive={expressive}
+             wrapperClass=""
++            analyzeScoreFile={usingOwn ? own!.file : undefined}
+           />
+         ) : (
+           <p className="hint" style={{ marginTop: 12 }}>
+@@ -356,8 +394,13 @@
+                 e.target.value = "";
+               }}
+             />
++            <RecordTakeButton
++              onTake={(f) => void analyze(f)}
++              disabled={busy || !havePiece}
++              label="Record a take"
++            />
+             <button
+-              className="primary"
++              className="tonal"
+               onClick={() => fileRef.current?.click()}
+               disabled={busy || !havePiece}
+             >
+--- a/apps/app/src/compare/ProCompare.tsx
++++ b/apps/app/src/compare/ProCompare.tsx
+@@ -1,5 +1,6 @@
+ import { useState } from "react";
+ import { api, type ComparisonReport } from "../api/client.ts";
++import { RecordTakeButton } from "../components/RecordTakeButton.tsx";
+ 
+ /**
+  * "Play against a pro" (Phase 5): upload your take and a reference recording and
+@@ -36,8 +37,15 @@
+ 
+       <div className="row" style={{ gap: 16, flexWrap: "wrap", marginTop: 12 }}>
+         <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+-          <span className="hint">Your take</span>
+-          <input type="file" accept="audio/*" onChange={(e) => setTake(e.target.files?.[0] ?? null)} />
++          <span className="hint">Your take{take ? ` — ${take.name}` : ""}</span>
++          <span className="row" style={{ gap: 8, alignItems: "center" }}>
++            <RecordTakeButton label="Record" onTake={setTake} disabled={busy} />
++            <input
++              type="file"
++              accept="audio/*"
++              onChange={(e) => setTake(e.target.files?.[0] ?? null)}
++            />
++          </span>
+         </label>
+         <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+           <span className="hint">Reference recording</span>
+--- a/apps/app/src/styles.css
++++ b/apps/app/src/styles.css
+@@ -797,8 +797,37 @@
+     transform: rotate(180deg);
+     border-radius: 34%;
+   }
++}
++
++/* Recording-in-progress dot (RecordTakeButton) */
++.rec-dot {
++  width: 9px;
++  height: 9px;
++  flex: none;
++  display: inline-block;
++  margin-right: 7px;
++  border-radius: var(--shape-full);
++  background: var(--status-bad);
++  animation: rec-pulse 1.2s ease-in-out infinite;
+ }
+ 
++@keyframes rec-pulse {
++  0%,
++  100% {
++    opacity: 1;
++  }
++
++  50% {
++    opacity: 0.35;
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .rec-dot {
++    animation: none;
++  }
++}
++
+ /* ----------------------------------------------------------------------------
+    6. BUTTONS
+    -------------------------------------------------------------------------- */
+--- /dev/null
++++ b/apps/app/src/components/RecordTakeButton.tsx
+@@ -0,0 +1,128 @@
++import { useCallback, useEffect, useRef, useState } from "react";
++
++/** Map the recorder's mime to a sensible file extension for the upload. */
++function extFor(mime: string): string {
++  if (mime.includes("mp4")) return ".m4a";
++  if (mime.includes("ogg")) return ".ogg";
++  return ".webm";
++}
++
++function fmt(seconds: number): string {
++  const m = Math.floor(seconds / 60);
++  const s = seconds % 60;
++  return `${m}:${String(s).padStart(2, "0")}`;
++}
++
++/**
++ * One-tap record-and-grade. Records the mic with music-friendly constraints
++ * (no AGC / echo-cancel / noise-suppress — those wreck dynamics and eat
++ * sustained tones) and hands the finished take to the caller as a File ready
++ * to upload. On a phone this turns "record in another app, find the file,
++ * upload it" into a single tap — the difference between a demo and a habit.
++ */
++export function RecordTakeButton({
++  onTake,
++  disabled,
++  label = "Record a take",
++}: {
++  onTake: (file: File) => void;
++  disabled?: boolean;
++  label?: string;
++}) {
++  const [recording, setRecording] = useState(false);
++  const [seconds, setSeconds] = useState(0);
++  const [error, setError] = useState<string | null>(null);
++  const recRef = useRef<MediaRecorder | null>(null);
++  const streamRef = useRef<MediaStream | null>(null);
++  const onTakeRef = useRef(onTake);
++  onTakeRef.current = onTake;
++
++  const stopStream = useCallback(() => {
++    streamRef.current?.getTracks().forEach((t) => t.stop());
++    streamRef.current = null;
++  }, []);
++
++  const start = useCallback(async () => {
++    setError(null);
++    if (typeof MediaRecorder === "undefined") {
++      setError("Recording isn't supported here — upload a file instead.");
++      return;
++    }
++    try {
++      const stream = await navigator.mediaDevices.getUserMedia({
++        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
++      });
++      streamRef.current = stream;
++      const rec = new MediaRecorder(stream);
++      const chunks: Blob[] = [];
++      rec.ondataavailable = (e) => {
++        if (e.data && e.data.size) chunks.push(e.data);
++      };
++      rec.onstop = () => {
++        stopStream();
++        setRecording(false);
++        if (!chunks.length) return;
++        const mime = rec.mimeType || "audio/webm";
++        const blob = new Blob(chunks, { type: mime });
++        onTakeRef.current(new File([blob], `take${extFor(mime)}`, { type: mime }));
++      };
++      rec.start();
++      recRef.current = rec;
++      setSeconds(0);
++      setRecording(true);
++    } catch (e) {
++      stopStream();
++      setError(e instanceof Error ? e.message : String(e));
++    }
++  }, [stopStream]);
++
++  const stop = useCallback(() => {
++    const rec = recRef.current;
++    recRef.current = null;
++    if (rec && rec.state !== "inactive") rec.stop(); // onstop delivers the take
++    else stopStream();
++  }, [stopStream]);
++
++  useEffect(() => {
++    if (!recording) return;
++    const t = window.setInterval(() => setSeconds((s) => s + 1), 1000);
++    return () => window.clearInterval(t);
++  }, [recording]);
++
++  // Unmount mid-recording: discard silently (never deliver into a gone tree).
++  useEffect(
++    () => () => {
++      const rec = recRef.current;
++      recRef.current = null;
++      if (rec && rec.state !== "inactive") {
++        rec.onstop = null;
++        try {
++          rec.stop();
++        } catch {
++          /* already stopped */
++        }
++      }
++      streamRef.current?.getTracks().forEach((t) => t.stop());
++      streamRef.current = null;
++    },
++    [],
++  );
++
++  return (
++    <span className="row" style={{ gap: 8, alignItems: "center" }}>
++      <button
++        className={recording ? "primary" : "tonal"}
++        disabled={disabled && !recording}
++        onClick={recording ? stop : () => void start()}
++      >
++        {recording && <span className="rec-dot" aria-hidden="true" />}
++        {recording ? `Stop & grade (${fmt(seconds)})` : label}
++      </button>
++      {error && (
++        <span className="status-bad" style={{ fontSize: 12 }}>
++          {error}
++        </span>
++      )}
++    </span>
++  );
++}
+--- a/apps/app/src/settings/SettingsView.tsx
++++ b/apps/app/src/settings/SettingsView.tsx
+@@ -30,7 +30,8 @@
+   };
+ 
+   return (
+-    <div className="settings-row">
++    // Stacked, not side-by-side: a URL input needs the full row width on a phone.
++    <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+       <div className="settings-row-text">
+         <span className="settings-row-title">Practice server</span>
+         <span className="settings-row-sub">
+@@ -43,7 +44,7 @@
+           </span>
+         )}
+       </div>
+-      <div className="row" style={{ gap: 8, flex: "none", alignItems: "center" }}>
++      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+         <input
+           type="url"
+           value={value}
+@@ -52,7 +53,7 @@
+             setValue(e.target.value);
+             setMsg(null);
+           }}
+-          style={{ width: 200 }}
++          style={{ flex: 1, minWidth: 0 }}
+           aria-label="Practice server URL"
+         />
+         <button className="tonal" onClick={save}>

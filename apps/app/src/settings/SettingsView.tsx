@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 
@@ -8,9 +10,65 @@ const MODES: { id: ThemeMode; label: string }[] = [
 ];
 
 /**
- * App settings. Today: appearance (System/Light/Dark), Sound Check, and the
- * per-device latency calibration. The Notifications and Account rows are the
- * planned surface for push notifications and login — "soon" until they exist.
+ * Where the app finds its backend. On a phone the build default (localhost) is
+ * the device itself, so pointing at the computer running the server — e.g.
+ * http://192.168.1.20:8000 — is what makes Library/Score/Import work at all.
+ */
+function ServerRow() {
+  const [value, setValue] = useState(apiBaseUrl());
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const save = () => {
+    const v = value.trim();
+    if (v && !/^https?:\/\//i.test(v)) {
+      setMsg("Must start with http:// or https://");
+      return;
+    }
+    setApiBaseUrl(v || null);
+    setValue(apiBaseUrl());
+    setMsg("Saved.");
+  };
+
+  return (
+    // Stacked, not side-by-side: a URL input needs the full row width on a phone.
+    <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+      <div className="settings-row-text">
+        <span className="settings-row-title">Practice server</span>
+        <span className="settings-row-sub">
+          Where scores and grading live. On a phone, use your computer's address (e.g.
+          http://192.168.1.20:8000).
+        </span>
+        {msg && (
+          <span className={msg === "Saved." ? "status-ok" : "status-bad"} style={{ fontSize: 12 }}>
+            {msg}
+          </span>
+        )}
+      </div>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <input
+          type="url"
+          value={value}
+          placeholder={defaultApiBaseUrl()}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setMsg(null);
+          }}
+          style={{ flex: 1, minWidth: 0 }}
+          aria-label="Practice server URL"
+        />
+        <button className="tonal" onClick={save}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * App settings. Today: appearance (System/Light/Dark), Sound Check, the
+ * per-device latency calibration, and the practice-server address. The
+ * Notifications and Account rows are the planned surface for push notifications
+ * and login — "soon" until they exist.
  */
 export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void }) {
   const mode = useTheme((s) => s.mode);
@@ -66,6 +124,7 @@ export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void
           </div>
           <CalibrateLatencyButton />
         </div>
+        <ServerRow />
       </div>
 
       <div className="panel">

@@ -4,9 +4,13 @@
  * The app otherwise never sounds the score — you play it on your instrument and
  * only the metronome clicks. This synthesizes the timeline's notes so you can
  * preview a piece and confirm it's the one you wanted. The voice is a small
- * violin-style string synth (detuned saws → lowpass, bow-speed attack, delayed
- * vibrato, fixed body resonances) rather than a bare oscillator, and double
- * stops / chords sound every pitch at once.
+ * violin-style string synth (detuned saws → lowpass, bow-noise onset, swell,
+ * pitch settle, delayed vibrato, fixed body resonances) rather than a bare
+ * oscillator, and double stops / chords sound every pitch at once.
+ * Timing: each note must *speak on its beat*. A slow swell from silence reads as
+ * the whole melody dragging behind the metronome, so the envelope reaches
+ * speaking level within ~15 ms (see `voiceEnvelope`) and a bow-grip noise
+ * transient marks the onset — the ear times a note by its attack.
  * It is intentionally separate from `useLiveScore` (no mic, no grading): a melody
  * sounding through the speakers would bleed into the mic and corrupt live scoring,
  * so this is a listen-only preview, not a backing track played while you're graded.
@@ -62,10 +66,49 @@ export function scheduleFrom(notes: TimelineNote[], startBeat: number): Schedule
   return out;
 }
 
+export interface VoiceEnvelope {
+  /** Seconds to reach speaking level — this bounds the perceived onset delay. */
+  speak: number;
+  /** Seconds to swell from speaking level to full level (the bow "blooming"). */
+  bloom: number;
+  /** Seconds of fade-out at the end of the note. */
+  release: number;
+}
+
+/**
+ * Amplitude-envelope stage lengths for a note of ``dur`` seconds. Pure so the
+ * on-the-beat guarantee is unit-testable: the old envelope swelled exponentially
+ * from near-silence over up to 90 ms, which the ear heard as every note landing
+ * ~50–70 ms late against the metronome. Now the voice reaches speaking level
+ * within 15 ms of its scheduled start and only the bloom is slow.
+ */
+export function voiceEnvelope(dur: number): VoiceEnvelope {
+  const speak = Math.min(0.015, dur * 0.2);
+  const bloom = Math.max(speak, Math.min(0.08, dur * 0.5));
+  const release = Math.min(0.15, dur * 0.4);
+  return { speak, bloom, release };
+}
+
+// One shared noise buffer per context for the bow-grip transients.
+const noiseBuffers = new WeakMap<AudioContext, AudioBuffer>();
+
+function bowNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  let buf = noiseBuffers.get(ctx);
+  if (!buf) {
+    const len = Math.ceil(ctx.sampleRate * 0.1);
+    buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    noiseBuffers.set(ctx, buf);
+  }
+  return buf;
+}
+
 /**
  * One bowed-string voice: two saws a few cents apart (the gentle beating of a
- * real string) through a pitch-tracking lowpass, with a bow-speed attack (no
- * pluck), a release, and vibrato that fades in once a held note settles.
+ * real string) through a pitch-tracking lowpass, a bow-grip noise transient and
+ * fast-then-blooming attack so the note speaks on its beat, a brief flat-to-pitch
+ * settle, a release, and vibrato that fades in once a held note settles.
  */
 export function scheduleVoice(
   ctx: AudioContext,
@@ -75,37 +118,60 @@ export function scheduleVoice(
   dur: number,
   level: number,
 ): void {
+  const { speak, bloom, release } = voiceEnvelope(dur);
+
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
   // Track the fundamental so high notes keep their shimmer and low ones don't buzz.
-  filter.frequency.value = Math.min(Math.max(hz * 6, 1500), 9000);
+  const cutoff = Math.min(Math.max(hz * 6, 1500), 9000);
+  // The bow bites brighter than the sustain: open the filter at the attack, settle.
+  filter.frequency.setValueAtTime(Math.min(cutoff * 1.5, 10000), start);
+  filter.frequency.exponentialRampToValueAtTime(cutoff, start + Math.max(bloom, 0.03));
   filter.Q.value = 0.7;
 
   const gain = ctx.createGain();
-  const attack = Math.min(0.09, dur * 0.3);
-  const release = Math.min(0.15, dur * 0.4);
-  gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(level, start + attack);
-  gain.gain.setValueAtTime(level, start + Math.max(attack, dur - release));
+  gain.gain.setValueAtTime(0, start);
+  gain.gain.linearRampToValueAtTime(level * 0.8, start + speak);
+  gain.gain.linearRampToValueAtTime(level, start + bloom);
+  gain.gain.setValueAtTime(level, start + Math.max(bloom, dur - release));
   gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
   filter.connect(gain).connect(out);
 
   const stopAt = start + dur + 0.05;
+  // A string speaks a touch under pitch and centers as it settles.
+  const settle = Math.min(0.05, dur * 0.3);
   const oscs = [-4, 4].map((cents) => {
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
     osc.frequency.value = hz;
-    osc.detune.value = cents;
+    osc.detune.setValueAtTime(cents - 12, start);
+    osc.detune.linearRampToValueAtTime(cents, start + settle);
     osc.connect(filter);
     osc.start(start);
     osc.stop(stopAt);
     return osc;
   });
 
-  // Vibrato (cents on `detune`), held notes only.
+  // Bow-grip transient: a short band of noise right on the beat marks the onset
+  // the way a real attack does.
+  const noise = ctx.createBufferSource();
+  noise.buffer = bowNoiseBuffer(ctx);
+  const scratch = ctx.createBiquadFilter();
+  scratch.type = "bandpass";
+  scratch.frequency.value = Math.min(Math.max(hz * 2, 800), 3500);
+  scratch.Q.value = 1.2;
+  const scratchGain = ctx.createGain();
+  scratchGain.gain.setValueAtTime(level * 0.5, start);
+  scratchGain.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(speak * 3, 0.04));
+  noise.connect(scratch).connect(scratchGain).connect(out);
+  noise.start(start);
+  noise.stop(start + 0.08);
+
+  // Vibrato (cents on `detune`), held notes only. The rate varies a little from
+  // note to note (deterministically, by pitch) so a line doesn't pulse in lockstep.
   if (dur > 0.45) {
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = 5.5;
+    lfo.frequency.value = 5.1 + (hz % 13) / 13;
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(0, start);
     depth.gain.linearRampToValueAtTime(9, start + Math.min(0.4, dur * 0.6));

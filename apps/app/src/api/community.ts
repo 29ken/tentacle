@@ -1,0 +1,217 @@
+/**
+ * Client for the community API (`/community/*` on the practice server):
+ * accounts, profiles, follows, the practice feed, likes, comments.
+ *
+ * Mirrors client.ts's error shaping, plus the bearer token of the signed-in
+ * session (kept by state/useCommunityAuth).
+ */
+
+import { apiBaseUrl } from "./client.ts";
+
+export interface CommunityUser {
+  username: string;
+  display_name: string;
+  instrument: string;
+}
+
+export interface Profile extends CommunityUser {
+  bio: string;
+  created_at: string;
+  followers: number;
+  following: number;
+  posts: number;
+  /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
+  is_following: boolean | null;
+  is_me: boolean;
+}
+
+export interface PostGrades {
+  green: number;
+  yellow: number;
+  red: number;
+}
+
+export interface Post {
+  id: number;
+  author: CommunityUser;
+  caption: string;
+  /** Practice-run attachment (all null for a plain text post). */
+  piece_title: string | null;
+  score: number | null;
+  kind: "live" | "upload" | null;
+  grades: PostGrades | null;
+  created_at: string;
+  like_count: number;
+  comment_count: number;
+  liked_by_me: boolean;
+  is_mine: boolean;
+}
+
+export interface PostComment {
+  id: number;
+  author: CommunityUser;
+  text: string;
+  created_at: string;
+}
+
+/** The optional practice-run fields of a new post (see community/share.ts). */
+export interface PostAttachment {
+  piece_title: string;
+  score: number;
+  kind: "live" | "upload";
+  greens: number;
+  yellows: number;
+  reds: number;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: Profile;
+}
+
+async function request<T>(
+  path: string,
+  token: string | null,
+  init?: { method?: string; body?: unknown },
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${apiBaseUrl()}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+  } catch {
+    throw new Error(
+      "Can't reach the practice server. Check that it's running, and the server address in Settings.",
+    );
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    let detail = body;
+    try {
+      detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
+    } catch {
+      /* not JSON */
+    }
+    if (typeof detail !== "string") detail = "request failed";
+    if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
+    throw new Error(detail || `API ${res.status} ${res.statusText}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const community = {
+  register(username: string, password: string, displayName?: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/community/register", null, {
+      method: "POST",
+      body: { username, password, display_name: displayName || null },
+    });
+  },
+
+  login(username: string, password: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/community/login", null, {
+      method: "POST",
+      body: { username, password },
+    });
+  },
+
+  logout(token: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
+  },
+
+  me(token: string): Promise<Profile> {
+    return request<Profile>("/community/me", token);
+  },
+
+  editProfile(
+    token: string,
+    edits: { display_name?: string; bio?: string; instrument?: string },
+  ): Promise<Profile> {
+    return request<Profile>("/community/me", token, { method: "PATCH", body: edits });
+  },
+
+  /** Search players by name/handle; empty query = newest members. */
+  searchUsers(q: string, token: string | null): Promise<{ users: Profile[] }> {
+    return request<{ users: Profile[] }>(
+      `/community/users?q=${encodeURIComponent(q)}`,
+      token,
+    );
+  },
+
+  getProfile(username: string, token: string | null): Promise<Profile> {
+    return request<Profile>(`/community/users/${encodeURIComponent(username)}`, token);
+  },
+
+  follow(token: string, username: string): Promise<Profile> {
+    return request<Profile>(`/community/users/${encodeURIComponent(username)}/follow`, token, {
+      method: "PUT",
+    });
+  },
+
+  unfollow(token: string, username: string): Promise<Profile> {
+    return request<Profile>(`/community/users/${encodeURIComponent(username)}/follow`, token, {
+      method: "DELETE",
+    });
+  },
+
+  /** Your timeline: you + everyone you follow, newest first. */
+  feed(token: string, page = 1): Promise<{ posts: Post[] }> {
+    return request<{ posts: Post[] }>(`/community/feed?page=${page}`, token);
+  },
+
+  /** Everyone's newest posts — the discover stream. */
+  recentPosts(token: string | null): Promise<{ posts: Post[] }> {
+    return request<{ posts: Post[] }>("/community/posts/recent", token);
+  },
+
+  userPosts(username: string, token: string | null): Promise<{ posts: Post[] }> {
+    return request<{ posts: Post[] }>(
+      `/community/users/${encodeURIComponent(username)}/posts`,
+      token,
+    );
+  },
+
+  createPost(
+    token: string,
+    caption: string,
+    attachment?: PostAttachment | null,
+  ): Promise<Post> {
+    return request<Post>("/community/posts", token, {
+      method: "POST",
+      body: { caption, ...(attachment ?? {}) },
+    });
+  },
+
+  deletePost(token: string, id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/community/posts/${id}`, token, { method: "DELETE" });
+  },
+
+  like(token: string, id: number): Promise<Post> {
+    return request<Post>(`/community/posts/${id}/like`, token, { method: "PUT" });
+  },
+
+  unlike(token: string, id: number): Promise<Post> {
+    return request<Post>(`/community/posts/${id}/like`, token, { method: "DELETE" });
+  },
+
+  comments(postId: number): Promise<{ comments: PostComment[] }> {
+    return request<{ comments: PostComment[] }>(`/community/posts/${postId}/comments`, null);
+  },
+
+  addComment(token: string, postId: number, text: string): Promise<PostComment> {
+    return request<PostComment>(`/community/posts/${postId}/comments`, token, {
+      method: "POST",
+      body: { text },
+    });
+  },
+
+  deleteComment(token: string, commentId: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/community/comments/${commentId}`, token, {
+      method: "DELETE",
+    });
+  },
+};

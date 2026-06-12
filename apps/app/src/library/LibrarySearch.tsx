@@ -8,6 +8,7 @@ import {
 } from "../api/client.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
+import { Select } from "../ui/Select.tsx";
 
 const PER_PAGE = 20;
 
@@ -125,61 +126,52 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         {sources.length > 1 && (
           <label className="a-ref">
             Source
-            <select
+            <Select
               value={source}
-              onChange={(e) => {
-                setSource(e.target.value);
-                void runSearch(q, 1, e.target.value, sort, filtersOf());
+              onChange={(v) => {
+                setSource(v);
+                void runSearch(q, 1, v, sort, filtersOf());
               }}
-            >
-              <option value="">All sources</option>
-              {sources.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "All sources" },
+                ...sources.map((s) => ({ value: s, label: s })),
+              ]}
+            />
           </label>
         )}
         <label className="a-ref">
           Instrument
-          <select
+          <Select
             value={instrument}
             disabled={liveSource}
-            onChange={(e) => {
-              setInstrument(e.target.value);
-              void runSearch(q, 1, source, sort, filtersOf(e.target.value));
+            onChange={(v) => {
+              setInstrument(v);
+              void runSearch(q, 1, source, sort, filtersOf(v));
             }}
-          >
-            <option value="">Any</option>
-            {INSTRUMENTS.map((i) => (
-              <option key={i} value={i}>
-                {i}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "Any" },
+              ...INSTRUMENTS.map((i) => ({ value: i, label: i })),
+            ]}
+          />
         </label>
         <label className="a-ref">
           Genre
-          <select
+          <Select
             value={genre}
             disabled={liveSource}
-            onChange={(e) => {
-              setGenre(e.target.value);
-              void runSearch(q, 1, source, sort, filtersOf(instrument, e.target.value));
+            onChange={(v) => {
+              setGenre(v);
+              void runSearch(q, 1, source, sort, filtersOf(instrument, v));
             }}
-          >
-            <option value="">Any</option>
-            {GENRES.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "Any" },
+              ...GENRES.map((g) => ({ value: g, label: g })),
+            ]}
+          />
         </label>
         <label className="a-ref">
           Format
-          <select
+          <Select
             value={format}
             disabled={liveSource}
             title={
@@ -187,33 +179,35 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                 ? "IMSLP is PDF-only — picking it as the source already picks the format"
                 : "MusicXML scores render and can be played along; PDF results link out (IMSLP)"
             }
-            onChange={(e) => {
-              const next = e.target.value as LibraryFormat;
+            onChange={(v) => {
+              const next = v as LibraryFormat;
               setFormat(next);
               void runSearch(q, 1, source, sort, filtersOf(instrument, genre, solo, next));
             }}
-          >
-            <option value="musicxml">MusicXML (playable)</option>
-            <option value="pdf">PDF (links out)</option>
-            <option value="all">All formats</option>
-          </select>
+            options={[
+              { value: "musicxml", label: "MusicXML (playable)" },
+              { value: "pdf", label: "PDF (links out)" },
+              { value: "all", label: "All formats" },
+            ]}
+          />
         </label>
         <label className="a-ref">
           Sort by
-          <select
+          <Select
             value={sort}
             disabled={liveSource}
             title={liveSource ? "IMSLP results are ordered by its own relevance" : undefined}
-            onChange={(e) => {
-              const next = e.target.value as LibrarySort;
+            onChange={(v) => {
+              const next = v as LibrarySort;
               setSort(next);
               void runSearch(q, 1, source, next, filtersOf());
             }}
-          >
-            <option value="relevance">Relevance</option>
-            <option value="composer">Composer</option>
-            <option value="title">Title</option>
-          </select>
+            options={[
+              { value: "relevance", label: "Relevance" },
+              { value: "composer", label: "Composer" },
+              { value: "title", label: "Title" },
+            ]}
+          />
         </label>
         <label className="library-solo-toggle" title="Show only single-part (solo) pieces">
           <input

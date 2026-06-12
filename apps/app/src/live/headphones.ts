@@ -1,9 +1,9 @@
 /**
  * Best-effort headphone detection for the accompaniment gate.
  *
- * Playing the melody/drone through *speakers* while we score the mic would bleed
+ * Playing the melody guide through *speakers* while we score the mic would bleed
  * the guide into the recording and wreck grading. Headphones remove that, so the
- * melody/drone options are only offered when we believe headphones are connected.
+ * melody option is only offered when we believe headphones are connected.
  *
  * The web platform gives no reliable "are headphones plugged in" API, so this is a
  * heuristic over `enumerateDevices()` output labels (available once mic permission

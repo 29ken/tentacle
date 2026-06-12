@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeTone, type LiveNoteState } from "./useLiveScore.ts";
+import { computeTone, liveOverall, type LiveNoteState } from "./useLiveScore.ts";
+import type { PlayTimeline, TimelineNote } from "./timeline.ts";
 
 function note(extentCents: number | null): LiveNoteState {
   return { note: "A4", isRest: false, grade: "green", cents: 2, extentCents };
@@ -17,5 +18,56 @@ describe("computeTone", () => {
     const tone = computeTone(notes, steadiness)!;
     expect(tone.vibratoCents).toBe(30);
     expect(tone.steadinessCents).toBe(7);
+  });
+});
+
+function tlNote(beatStart: number, isRest = false): TimelineNote {
+  return {
+    name: isRest ? "rest" : "A4",
+    display: isRest ? "—" : "A4",
+    beatStart,
+    durationBeats: 1,
+    isRest,
+    targetHz440: isRest ? undefined : 440,
+  };
+}
+
+function played(cents: number | null): LiveNoteState {
+  return {
+    note: "A4",
+    isRest: false,
+    grade: cents == null ? "missing" : "green",
+    cents,
+    extentCents: null,
+  };
+}
+
+const REST: LiveNoteState = { note: "—", isRest: true, grade: "rest", cents: null, extentCents: null };
+
+const TL: PlayTimeline = {
+  title: "t",
+  bpm: 60,
+  notes: [tlNote(0), tlNote(1), tlNote(2, true), tlNote(3)],
+  totalBeats: 4,
+  beatsPerMeasure: 4,
+  pickupBeats: 0,
+};
+
+describe("liveOverall", () => {
+  it("counts a missed note as zero credit instead of ignoring it", () => {
+    // Two perfect notes + one missed across three playable notes = 66.7 — NOT
+    // the 100 the old sounded-notes-only average would have given.
+    const notes = [played(0), played(null), REST, played(0)];
+    expect(liveOverall(notes, TL, 440, false)).toBe(66.7);
+  });
+
+  it("rests never dilute the average", () => {
+    const notes = [played(0), played(0), REST, played(0)];
+    expect(liveOverall(notes, TL, 440, false)).toBe(100);
+  });
+
+  it("scores 0 when nothing playable was played", () => {
+    const notes = [played(null), played(null), REST, played(null)];
+    expect(liveOverall(notes, TL, 440, false)).toBe(0);
   });
 });

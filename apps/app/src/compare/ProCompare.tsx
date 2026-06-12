@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type ComparisonReport } from "../api/client.ts";
+import { RecordTakeButton } from "../components/RecordTakeButton.tsx";
 
 /**
  * "Play against a pro" (Phase 5): upload your take and a reference recording and
@@ -36,8 +37,15 @@ export function ProCompare() {
 
       <div className="row" style={{ gap: 16, flexWrap: "wrap", marginTop: 12 }}>
         <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-          <span className="hint">Your take</span>
-          <input type="file" accept="audio/*" onChange={(e) => setTake(e.target.files?.[0] ?? null)} />
+          <span className="hint">Your take{take ? ` — ${take.name}` : ""}</span>
+          <span className="row" style={{ gap: 8, alignItems: "center" }}>
+            <RecordTakeButton label="Record" onTake={setTake} disabled={busy} />
+            <input
+              type="file"
+              accept="audio/*"
+              onChange={(e) => setTake(e.target.files?.[0] ?? null)}
+            />
+          </span>
         </label>
         <label className="check" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
           <span className="hint">Reference recording</span>

@@ -1,6 +1,6 @@
 /**
  * Live play-along settings: what to sound while you're scored (the accompaniment),
- * a headphone gate for the melody/drone (so they don't bleed into the mic), and a
+ * a headphone gate for the melody guide (so it doesn't bleed into the mic), and a
  * one-tap mic/output latency calibration.
  *
  * `useLiveSettings` holds the state; `LiveSettingsBar` renders it. The host passes
@@ -20,12 +20,11 @@ export interface LiveSettings {
   accompaniment: AccompanimentOptions;
   setMetronome: (on: boolean) => void;
   setMelody: (on: boolean) => void;
-  setDrone: (on: boolean) => void;
   headphones: HeadphoneStatus | null;
   recheck: () => void;
   confirmed: boolean;
   setConfirmed: (on: boolean) => void;
-  /** Whether guide audio (melody/drone) is allowed (detected or confirmed). */
+  /** Whether guide audio (the melody) is allowed (detected or confirmed). */
   canGuide: boolean;
 }
 
@@ -47,7 +46,7 @@ export function useLiveSettings(): LiveSettings {
   // If headphones become unavailable, silence the guide audio to protect grading.
   useEffect(() => {
     if (!canGuide && needsHeadphones(accompaniment)) {
-      setAccompaniment((a) => ({ ...a, melody: false, drone: false }));
+      setAccompaniment((a) => ({ ...a, melody: false }));
     }
   }, [canGuide, accompaniment]);
 
@@ -55,7 +54,6 @@ export function useLiveSettings(): LiveSettings {
     accompaniment,
     setMetronome: (on) => setAccompaniment((a) => ({ ...a, metronome: on })),
     setMelody: (on) => setAccompaniment((a) => ({ ...a, melody: on && canGuide })),
-    setDrone: (on) => setAccompaniment((a) => ({ ...a, drone: on && canGuide })),
     headphones,
     recheck,
     confirmed,
@@ -89,15 +87,6 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
             onChange={(e) => settings.setMelody(e.target.checked)}
           />
           Melody guide
-        </label>
-        <label className="check" title={canGuide ? undefined : "Headphones required"}>
-          <input
-            type="checkbox"
-            checked={a.drone}
-            disabled={disabled || !canGuide}
-            onChange={(e) => settings.setDrone(e.target.checked)}
-          />
-          Drone
         </label>
       </div>
       <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>

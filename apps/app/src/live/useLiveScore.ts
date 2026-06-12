@@ -79,11 +79,44 @@ export function computeTone(notes: LiveNoteState[], steadiness: number[]): LiveT
   };
 }
 
+/**
+ * Final take score: mean cents-credit across every PLAYABLE note. A missed note
+ * (nothing confidently heard in its window) counts as 0 credit — a take that
+ * skips half the piece must not score like one that nailed what little it played.
+ */
+export function liveOverall(
+  notes: readonly LiveNoteState[],
+  tl: PlayTimeline,
+  a4: number,
+  expressive: boolean,
+): number {
+  const playable = notes.map((n, i) => ({ n, i })).filter(({ n }) => !n.isRest);
+  if (playable.length === 0) return 0;
+  const sum = playable.reduce((s, { n, i }) => {
+    if (n.cents == null) return s; // missed → 0 credit
+    const note = tl.notes[i];
+    return s + centsCredit(n.cents, targetHzFor(note, a4), expressive, note.expressiveBonus ?? 0);
+  }, 0);
+  return Math.round((sum / playable.length) * 10) / 10;
+}
+
+/** The output route's latency in ms (Bluetooth can be 150-250 ms) — the piece
+ *  reaches the player's ear this long after it's scheduled, so the grading clock
+ *  must shift with it. Read per-tick: outputLatency settles after playback starts. */
+function outputDelayMs(acc: AccompanimentHandle | null): number {
+  const ctx = acc?.ctx as (AudioContext & { outputLatency?: number }) | undefined;
+  if (!ctx) return 0;
+  const sec = ctx.outputLatency || ctx.baseLatency || 0;
+  return Number.isFinite(sec) ? sec * 1000 : 0;
+}
+
 export function useLiveScore(): UseLiveScore {
   const timelineRef = useRef<PlayTimeline | null>(null);
   const beatMsRef = useRef(750);
   const pieceStartPerfRef = useRef(0); // performance.now() of beat 0 (top of piece)
-  const indexRef = useRef(-1);
+  const indexRef = useRef(-1); // GRADING pointer (response clock — runs behind the ear)
+  const displayIndexRef = useRef(-1); // note shown as active (heard clock — see tick)
+  const playingSyncedRef = useRef(false); // "playing" phase pushed to the UI yet?
   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
   const bufRef = useRef<number[]>([]); // cents readings for the current note
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
@@ -94,8 +127,9 @@ export function useLiveScore(): UseLiveScore {
 
   // Per-device mic-capture latency (from calibration). Readings arrive this many ms
   // after the sound was made, so we shift the grading clock back by it — a reading
-  // received now is graded against the note that was sounding `latency` ago. 0 (un-
-  // calibrated) leaves behaviour identical to before.
+  // received now is graded against the note that was sounding `latency` ago. On top
+  // of that sits the pitch pipeline's own deterministic lag (window + smoothing,
+  // ~85 ms — known from constants, so even uncalibrated players get it compensated).
   const latencyMs = useLatency((s) => s.inputMs);
   const latencyMsRef = useRef(0);
   latencyMsRef.current = latencyMs;
@@ -125,6 +159,8 @@ export function useLiveScore(): UseLiveScore {
 
   const pitch = usePitch({ onReading, record: true });
   a4Ref.current = pitch.a4;
+  const pipeMsRef = useRef(0);
+  pipeMsRef.current = pitch.pipelineDelayMs;
   const stopPitch = pitch.stop;
 
   const finalizeNote = useCallback((i: number) => {
@@ -157,18 +193,12 @@ export function useLiveScore(): UseLiveScore {
     rafRef.current = null;
     targetHzRef.current = 0;
     const tl = timelineRef.current;
-    const graded = notesRef.current.map((n, i) => ({ n, i })).filter((x) => x.n.cents !== null);
-    const overall = graded.length
-      ? Math.round(
-          (graded.reduce((s, { n, i }) => {
-            const note = tl?.notes[i];
-            const targetHz = note ? targetHzFor(note, a4Ref.current) : undefined;
-            return s + centsCredit(n.cents!, targetHz, expressiveRef.current, note?.expressiveBonus ?? 0);
-          }, 0) /
-            graded.length) *
-            10,
-        ) / 10
-      : 0;
+    // Anything still ungraded at the end (the clock can jump clean past notes
+    // during a main-thread stall) was missed — it must show and score as such.
+    notesRef.current = notesRef.current.map((n) =>
+      n.isRest || n.grade !== null ? n : { ...n, grade: "missing" as const },
+    );
+    const overall = tl ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current) : 0;
     const tone = computeTone(notesRef.current, steadyRef.current);
     timelineRef.current = null;
     stopPitch();
@@ -181,12 +211,44 @@ export function useLiveScore(): UseLiveScore {
     const tl = timelineRef.current;
     if (!tl) return;
     const beatMs = beatMsRef.current;
-    // Shift the grading clock back by the measured mic-capture latency.
-    const elapsedMs = performance.now() - pieceStartPerfRef.current - latencyMsRef.current;
+    // Two clocks off one anchor. HEARD: the accompaniment reaches the ear an
+    // output-latency after it's scheduled (150-250 ms on Bluetooth) — this one
+    // drives the count-in display, so the digit flips WITH the audible click.
+    // GRADING: the player's response then takes the measured mic-capture delay
+    // + the pitch pipeline's window/smoothing lag to reach us — readings are
+    // graded against the note that was sounding back then. Driving the digits
+    // off the grading clock (as before) made every flip trail its click by the
+    // whole mic+pipeline lag.
+    const heardMs =
+      performance.now() - pieceStartPerfRef.current - outputDelayMs(accRef.current);
+    const elapsedMs = heardMs - latencyMsRef.current - pipeMsRef.current;
+
+    if (heardMs < 0) {
+      // The 0.15 s scheduling lead pushes this past the count-in length for an
+      // instant — clamp so a 4-beat count never flashes "5".
+      const beatsLeft = Math.min(COUNT_IN_BEATS, Math.ceil(-heardMs / beatMs));
+      sync({ phase: "countin", countdown: beatsLeft });
+      rafRef.current = requestAnimationFrame(tick);
+      return;
+    }
+
+    // The player plays what they HEAR — advance the displayed note (big name,
+    // chip highlight, notation cursor) on the heard clock. The grading pointer
+    // below runs behind it by the mic+pipeline lag; driving the display off
+    // that (as before) made every note switch visibly trail the beat.
+    const heardBeats = heardMs / beatMs;
+    const shown = displayIndexRef.current;
+    let d = shown;
+    while (d + 1 < tl.notes.length && tl.notes[d + 1].beatStart <= heardBeats) d++;
+    if (d !== shown || !playingSyncedRef.current) {
+      playingSyncedRef.current = true;
+      displayIndexRef.current = d;
+      sync({ phase: "playing", index: d, countdown: 0 });
+    }
 
     if (elapsedMs < 0) {
-      const beatsLeft = Math.ceil(-elapsedMs / beatMs);
-      sync({ phase: "countin", countdown: beatsLeft });
+      // Audibly past the downbeat, but the player's first response can't have
+      // reached us yet — nothing gradable.
       rafRef.current = requestAnimationFrame(tick);
       return;
     }
@@ -198,16 +260,21 @@ export function useLiveScore(): UseLiveScore {
       return;
     }
 
-    // Advance to the latest note that has already started.
-    let i = indexRef.current;
+    // Advance the grading pointer to the latest note that has already started
+    // (in response time).
+    const prev = indexRef.current;
+    let i = prev;
     while (i + 1 < tl.notes.length && tl.notes[i + 1].beatStart <= elapsedBeats) i++;
-    if (i !== indexRef.current) {
-      finalizeNote(indexRef.current);
+    if (i !== prev) {
+      // Finalize the note we were on (with its readings), then any notes the
+      // clock jumped clean over (their buffer is empty by then, so they grade
+      // missing/rest) — a stalled frame must not leave notes ungraded forever.
+      for (let j = prev; j < i; j++) finalizeNote(j);
       indexRef.current = i;
       if (i >= 0 && !tl.notes[i].isRest) {
         notesRef.current[i] = { ...notesRef.current[i], grade: null };
       }
-      sync({ phase: "playing", index: i, countdown: 0, notes: [...notesRef.current], liveCents: null });
+      sync({ notes: [...notesRef.current], liveCents: null });
     }
 
     // Only grade while we're *inside* the current note's window (not a trailing gap).
@@ -227,6 +294,8 @@ export function useLiveScore(): UseLiveScore {
       expressiveRef.current = opts?.expressive ?? false;
       beatMsRef.current = 60000 / timeline.bpm;
       indexRef.current = -1;
+      displayIndexRef.current = -1;
+      playingSyncedRef.current = false;
       targetHzRef.current = 0;
       bufRef.current = [];
       steadyRef.current = [];
@@ -248,17 +317,32 @@ export function useLiveScore(): UseLiveScore {
         a4: pitch.a4,
       });
 
+      // Create the accompaniment's context NOW, synchronously inside the user's
+      // tap: mobile browsers only let a context make sound when it was
+      // created/resumed during a gesture, and the mic-permission await below
+      // consumes the gesture — created any later it stays suspended and the
+      // whole metronome plays late (badly so on phones).
+      const ctx = new AudioContext();
+      void ctx.resume();
+
       await pitch.start();
 
       // The accompaniment owns the master clock: it schedules the count-in +
-      // metronome (and any melody/drone guide) on one AudioContext and hands back
+      // metronome (and any melody guide) on one AudioContext and hands back
       // the performance.now() time of beat 0, which the scorer anchors to.
-      const acc = startAccompaniment(timeline, {
+      const acc = await startAccompaniment(timeline, {
         bpm: timeline.bpm,
         a4: pitch.a4,
         countInBeats: COUNT_IN_BEATS,
         options: opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT,
+        ctx,
       });
+      // Stopped while we awaited (mic prompt, context resume)? Don't start a
+      // zombie metronome for a run that no longer exists.
+      if (timelineRef.current !== timeline) {
+        acc.dispose();
+        return;
+      }
       accRef.current = acc;
       pieceStartPerfRef.current = acc.beatZeroPerf;
 

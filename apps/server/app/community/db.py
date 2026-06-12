@@ -1,0 +1,124 @@
+"""SQLite storage for the community (users, follows, posts, likes, comments).
+
+Stdlib ``sqlite3`` only, mirroring the library catalog's posture: the schema is
+created on connect so a fresh database works without a setup step, and the path
+is env-overridable (``TENTACLE_COMMUNITY_DB``) so tests run against a temp file.
+
+Connections are opened per request (cheap for SQLite) — FastAPI runs sync
+endpoints in a threadpool, and sqlite3 connections must not cross threads.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+_FALLBACK_DB_PATH = Path(__file__).resolve().parent.parent.parent / "_community" / "community.db"
+
+_PBKDF2_ITERATIONS = 200_000
+
+
+def _resolve_db_path(db_path: str | Path | None) -> Path:
+    # Read the env var at call time (not import) so tests/config can override it.
+    if db_path:
+        return Path(db_path)
+    env = os.environ.get("TENTACLE_COMMUNITY_DB")
+    return Path(env) if env else _FALLBACK_DB_PATH
+
+
+def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
+    path = _resolve_db_path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    init_db(conn)
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id           INTEGER PRIMARY KEY,
+            username     TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            bio          TEXT NOT NULL DEFAULT '',
+            instrument   TEXT NOT NULL DEFAULT '',
+            pass_salt    BLOB NOT NULL,
+            pass_hash    BLOB NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS follows (
+            follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at  TEXT NOT NULL,
+            PRIMARY KEY (follower_id, followee_id)
+        );
+        CREATE TABLE IF NOT EXISTS posts (
+            id          INTEGER PRIMARY KEY,
+            user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            caption     TEXT NOT NULL,
+            piece_title TEXT,
+            score       REAL,
+            kind        TEXT,
+            greens      INTEGER,
+            yellows     INTEGER,
+            reds        INTEGER,
+            created_at  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id, id DESC);
+        CREATE TABLE IF NOT EXISTS likes (
+            post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (post_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS comments (
+            id         INTEGER PRIMARY KEY,
+            post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            text       TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+        """
+    )
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- Passwords & tokens ------------------------------------------------------
+# pbkdf2_hmac (stdlib) with a per-user salt; tokens are random and stored only
+# as a SHA-256 digest, so a leaked database can't be replayed as live sessions.
+
+def hash_password(password: str, salt: bytes) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+
+
+def new_salt() -> bytes:
+    return secrets.token_bytes(16)
+
+
+def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
+    return hmac.compare_digest(hash_password(password, salt), expected)
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()

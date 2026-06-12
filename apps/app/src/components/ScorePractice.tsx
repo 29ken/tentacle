@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
 import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
 import { PlayAlong } from "../live/PlayAlong.tsx";
@@ -9,14 +9,20 @@ import {
   type PlayTimeline,
 } from "../live/timeline.ts";
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
-import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
+import { RecordTakeButton } from "./RecordTakeButton.tsx";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
+import { Select } from "../ui/Select.tsx";
 
-const A4_OPTIONS = [440, 441, 442, 443];
+// OSMD is heavy — AnnotatedScore must load lazily like every other OSMD viewer,
+// or its static import hoists the whole ~1 MB into the main bundle.
+const AnnotatedScore = lazy(() =>
+  import("../scoring/AnnotatedScore.tsx").then((m) => ({ default: m.AnnotatedScore })),
+);
 
 /** A user-uploaded MusicXML piece (parsed into a playable timeline). */
 interface OwnPiece {
@@ -39,7 +45,9 @@ export function ScorePractice() {
   const [own, setOwn] = useState<OwnPiece | null>(null);
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
-  const [tuningA, setTuningA] = useState(442);
+  // Shared persisted A4 (state/useA4) — grading and previews use one reference.
+  const tuningA = useA4((s) => s.a4);
+  const setTuningA = useA4((s) => s.setA4);
   const [report, setReport] = useState<PerformanceReport | null>(null);  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<ScoreMode>("upload");
@@ -48,8 +56,15 @@ export function ScorePractice() {
   // Object URL of the uploaded recording, so you can hear your take back.
   const [recUrl, setRecUrl] = useState<string | null>(null);
   // A measure drill cut from the piece (practice plan's "Practice now").
-  const [drill, setDrill] = useState<{ timeline: PlayTimeline; label: string } | null>(null);
+  const [drill, setDrill] = useState<{
+    timeline: PlayTimeline;
+    label: string;
+    /** The piece's full tempo — the ladder climbs from 75% back up to this. */
+    fullBpm: number;
+  } | null>(null);
   const [drillBusy, setDrillBusy] = useState(false);
+  // Last completed drill run's score — ≥90 earns the "step the tempo up" offer.
+  const [drillDone, setDrillDone] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const xmlRef = useRef<HTMLInputElement>(null);
   const libraryScore = useActiveScore((s) => s.score);
@@ -157,7 +172,9 @@ export function ScorePractice() {
         setDrill({
           timeline: { ...sliced, bpm: Math.max(30, Math.round(base.bpm * 0.75)) },
           label,
+          fullBpm: Math.round(base.bpm),
         });
+        setDrillDone(null);
         setMode("live");
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -168,6 +185,23 @@ export function ScorePractice() {
     [usingOwn, own, target, pieceTitle],
   );
 
+  // The ladder: a clean (≥90) drill run earns a ~7% tempo bump, capped at the
+  // piece's own tempo — the app does the "then step it back up" instead of
+  // leaving it as homework.
+  const stepUpDrill = useCallback(() => {
+    setDrill(
+      (d) =>
+        d && {
+          ...d,
+          timeline: {
+            ...d.timeline,
+            bpm: Math.min(d.fullBpm, Math.round(d.timeline.bpm * 1.07)),
+          },
+        },
+    );
+    setDrillDone(null);
+  }, []);
+
   const analyze = useCallback(
     async (file: File) => {
       if (!havePiece) return;
@@ -177,10 +211,11 @@ export function ScorePractice() {
       // Keep the take so you can hear yourself back.
       setRecording(URL.createObjectURL(file));
       try {
-        // For your own MusicXML, auto-detect the tempo you actually played at.
+        // Auto-detect the tempo actually played — the UI promises "any tempo",
+        // so library/built-in takes must not be aligned to the score's marking.
         const r = usingOwn
           ? await api.analyzeWithScore(file, own!.file, tuningA, expressive, true)
-          : await api.analyze(file, target!, tuningA, expressive);
+          : await api.analyze(file, target!, tuningA, expressive, true);
         setReport(r);
         // Practice history: every graded upload counts as a run.
         const date = new Date().toISOString();
@@ -260,13 +295,11 @@ export function ScorePractice() {
         {mode === "upload" && (
           <label className="a-ref">
             A4
-            <select value={tuningA} onChange={(e) => setTuningA(Number(e.target.value))}>
-              {A4_OPTIONS.map((hz) => (
-                <option key={hz} value={hz}>
-                  {hz} Hz
-                </option>
-              ))}
-            </select>
+            <Select
+              value={tuningA}
+              onChange={(v) => setTuningA(Number(v))}
+              options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+            />
           </label>
         )}
       </div>
@@ -302,9 +335,17 @@ export function ScorePractice() {
             <div className="drill-banner">
               <span>
                 <strong>{drill.label}</strong>
-                {pieceTitle ? ` · ${pieceTitle}` : ""} at 75% tempo — loop it until it goes
-                green.
+                {pieceTitle ? ` · ${pieceTitle}` : ""} at {drill.timeline.bpm} bpm
+                {drill.timeline.bpm < drill.fullBpm
+                  ? ` (full tempo ${drill.fullBpm}) — loop it until it goes green.`
+                  : " — full tempo. Nail it here and it's yours."}
               </span>
+              {drillDone != null && drillDone >= 90 && drill.timeline.bpm < drill.fullBpm && (
+                <button className="primary" onClick={stepUpDrill}>
+                  {Math.round(drillDone)} — step up to{" "}
+                  {Math.min(drill.fullBpm, Math.round(drill.timeline.bpm * 1.07))} bpm
+                </button>
+              )}
               <button className="text-btn" onClick={() => setDrill(null)}>
                 Back to full piece
               </button>
@@ -316,6 +357,7 @@ export function ScorePractice() {
               subtitle={pieceTitle}
               expressive={expressive}
               wrapperClass=""
+              onRunDone={setDrillDone}
             />
           </>
         ) : havePiece ? (
@@ -327,8 +369,10 @@ export function ScorePractice() {
             title={pieceTitle}
             subtitle={pieceSubtitle}
             musicXmlUrl={pieceXmlUrl}
+            musicXml={usingOwn ? own?.xml : undefined}
             expressive={expressive}
             wrapperClass=""
+            analyzeScoreFile={usingOwn ? own!.file : undefined}
           />
         ) : (
           <p className="hint" style={{ marginTop: 12 }}>
@@ -349,8 +393,13 @@ export function ScorePractice() {
                 e.target.value = "";
               }}
             />
+            <RecordTakeButton
+              onTake={(f) => void analyze(f)}
+              disabled={busy || !havePiece}
+              label="Record a take"
+            />
             <button
-              className="primary"
+              className="tonal"
               onClick={() => fileRef.current?.click()}
               disabled={busy || !havePiece}
             >
@@ -374,11 +423,19 @@ export function ScorePractice() {
                 <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
               )}
               {(usingOwn ? own?.xml : pieceXmlUrl) ? (
-                <AnnotatedScore
-                  musicXml={usingOwn ? own?.xml : undefined}
-                  musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
-                  notes={report.notes}
-                />
+                <Suspense
+                  fallback={
+                    <div className="omr-status">
+                      <span className="spinner" /> Loading annotated sheet…
+                    </div>
+                  }
+                >
+                  <AnnotatedScore
+                    musicXml={usingOwn ? own?.xml : undefined}
+                    musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
+                    notes={report.notes}
+                  />
+                </Suspense>
               ) : null}
               <details className="note-list-details">
                 <summary>Show every note</summary>

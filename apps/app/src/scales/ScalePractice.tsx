@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PerformanceReport } from "../api/client.ts";
 import { useLiveScore } from "../live/useLiveScore.ts";
+import { useWakeLock } from "../live/useWakeLock.ts";
 import { scaleToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
@@ -15,23 +16,31 @@ import {
   scaleTypeById,
 } from "./scales.ts";
 import { scaleToMusicXml } from "./scaleMusicXml.ts";
-import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
+import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
+// AnnotatedScore must be lazy too: ONE static import of OSMD anywhere on the
+// eager path hoists the whole ~1 MB into the main bundle, defeating all four
+// lazy boundaries.
 const ScoreView = lazy(() =>
   import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
 );
-
-const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
+const AnnotatedScore = lazy(() =>
+  import("../scoring/AnnotatedScore.tsx").then((m) => ({ default: m.AnnotatedScore })),
+);
 const MIN_BPM = 40;
 const MAX_BPM = 208;
 
-// Scale types grouped for the dropdown's <optgroup>s.
+// Scale types grouped for the dropdown's section headings.
 const GROUPS = [...new Set(SCALE_TYPES.map((t) => t.group))];
+const TYPE_OPTIONS = GROUPS.flatMap((g) =>
+  SCALE_TYPES.filter((t) => t.group === g).map((t) => ({ value: t.id, label: t.name, group: g })),
+);
 
 type Mode = "live" | "audio";
 
@@ -47,7 +56,9 @@ export function ScalePractice() {
   const [startOctave, setStartOctave] = useState(4);
   const [octaves, setOctaves] = useState(1);
   const [bpm, setBpm] = useState(80);
-  const [a4, setA4] = useState(442);
+  // Shared persisted A4 (state/useA4) — the same reference every surface uses.
+  const a4 = useA4((s) => s.a4);
+  const setA4 = useA4((s) => s.setA4);
   const [mode, setMode] = useState<Mode>("live");
   const [expressive, setExpressive] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -64,11 +75,9 @@ export function ScalePractice() {
   const live = useLiveScore();
   const settings = useLiveSettings();
   const active = live.phase === "countin" || live.phase === "playing";
-
-  // Keep the live pitch hook's A4 in sync with the selector (audio path uses `a4`).
-  useEffect(() => {
-    live.setA4(a4);
-  }, [a4, live]);
+  // Hands are on the instrument — don't let the screen lock mid-scale (also
+  // held during the Listen preview, which the player follows on the notation).
+  useWakeLock(active || previewing);
 
   const root = rootByName(rootName);
   const type = scaleTypeById(typeId);
@@ -155,27 +164,16 @@ export function ScalePractice() {
       <div className="scale-controls">
         <label className="a-ref">
           Root
-          <select value={rootName} onChange={(e) => setRootName(e.target.value)} disabled={active}>
-            {ROOTS.map((r) => (
-              <option key={r.name} value={r.name}>
-                {r.name}
-              </option>
-            ))}
-          </select>
+          <Select
+            value={rootName}
+            onChange={setRootName}
+            disabled={active}
+            options={ROOTS.map((r) => ({ value: r.name, label: r.name }))}
+          />
         </label>
         <label className="a-ref scale-type">
           Scale / mode
-          <select value={typeId} onChange={(e) => setTypeId(e.target.value)} disabled={active}>
-            {GROUPS.map((g) => (
-              <optgroup key={g} label={g}>
-                {SCALE_TYPES.filter((t) => t.group === g).map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          <Select value={typeId} onChange={setTypeId} disabled={active} options={TYPE_OPTIONS} />
         </label>
       </div>
 
@@ -184,41 +182,30 @@ export function ScalePractice() {
           <div className="advanced-grid">
             <label className="a-ref">
               A4
-              <select value={a4} onChange={(e) => setA4(Number(e.target.value))} disabled={active}>
-                {A4_OPTIONS.map((hz) => (
-                  <option key={hz} value={hz}>
-                    {hz} Hz
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={a4}
+                onChange={(v) => setA4(Number(v))}
+                disabled={active}
+                options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+              />
             </label>
             <label className="a-ref">
               Start octave
-              <select
+              <Select
                 value={startOctave}
-                onChange={(e) => setStartOctave(Number(e.target.value))}
+                onChange={(v) => setStartOctave(Number(v))}
                 disabled={active}
-              >
-                {[3, 4, 5].map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
+                options={[3, 4, 5].map((o) => ({ value: String(o), label: String(o) }))}
+              />
             </label>
             <label className="a-ref">
               Octaves
-              <select
+              <Select
                 value={octaves}
-                onChange={(e) => setOctaves(Number(e.target.value))}
+                onChange={(v) => setOctaves(Number(v))}
                 disabled={active}
-              >
-                {[1, 2].map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
+                options={[1, 2].map((o) => ({ value: String(o), label: String(o) }))}
+              />
             </label>
           </div>
           <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
@@ -366,7 +353,15 @@ export function ScalePractice() {
                 </span>
               </div>
               <ReportSummary report={report} />
-              <AnnotatedScore musicXml={displayXml} notes={report.notes} />
+              <Suspense
+                fallback={
+                  <div className="omr-status">
+                    <span className="spinner" /> Loading annotated sheet…
+                  </div>
+                }
+              >
+                <AnnotatedScore musicXml={displayXml} notes={report.notes} />
+              </Suspense>
               <details className="note-list-details">
                 <summary>Show every note</summary>
                 <ReportNotes notes={report.notes} />

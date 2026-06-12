@@ -8,6 +8,8 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
+import re
+
 from music21 import chord, converter, meter, note, stream, tempo
 from music21 import pitch as m21pitch
 
@@ -19,6 +21,41 @@ from .contract import ExpectedNote
 LEADING_TONE_BONUS = 12.0       # resolves up by a semitone -> true leading tone
 LEADING_TONE_BONUS_WEAK = 6.0   # 7th degree, but not functioning as a leading tone
 
+# Part names that look like the string soloist in a multi-part score.
+_SOLO_PART_HINT = re.compile(r"violin|viola|violoncello|cello|solo|lead|melody", re.IGNORECASE)
+
+
+def _select_solo_part(score):
+    """The stream to grade: the soloist's part, never a flatten of everything.
+
+    Most solo repertoire ships as violin + piano; flattening the whole score
+    would interleave accompaniment notes into the expected stream and grade the
+    player against music they were never meant to play. Single-part scores pass
+    through unchanged. For multi-part scores prefer a part whose name/instrument
+    looks like the string soloist, then the first part that has notes at all.
+    """
+    parts = list(getattr(score, "parts", []) or [])
+    if len(parts) <= 1:
+        return score
+
+    def label(part) -> str:
+        names = [part.partName or "", part.partAbbreviation or ""]
+        try:
+            inst = part.getInstrument(returnDefault=False)
+            if inst is not None:
+                names.append(inst.instrumentName or "")
+        except Exception:
+            pass
+        return " ".join(n for n in names if n)
+
+    for part in parts:
+        if _SOLO_PART_HINT.search(label(part)):
+            return part
+    for part in parts:
+        if part.recurse().notes.first() is not None:
+            return part
+    return parts[0]
+
 
 def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[ExpectedNote]:
     """Read a MusicXML file and return the ordered list of expected notes.
@@ -28,16 +65,17 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
     analysis isn't free — the expressive grading path turns it on.
     """
     score = converter.parse(musicxml_path)
-    flat = score.flatten()  # notes/rests in time order across all measures
+    solo = _select_solo_part(score)
+    flat = solo.flatten()  # the soloist's notes/rests in time order
 
-    # Measure boundaries: (offset, printed number) per bar, from the first part.
+    # Measure boundaries: (offset, printed number) per bar, from the graded part.
     # flatten() can lose per-element measureNumber, so we map by offset instead.
     bounds: list[tuple[float, int]] = []
     try:
-        for m in score.recurse().getElementsByClass(stream.Measure):
-            off = float(m.getOffsetInHierarchy(score))
+        for m in solo.recurse().getElementsByClass(stream.Measure):
+            off = float(m.getOffsetInHierarchy(solo))
             num = int(m.number) if m.number is not None else 0
-            if not any(abs(off - o) < 1e-6 for o, _ in bounds):  # first part only
+            if not any(abs(off - o) < 1e-6 for o, _ in bounds):  # first voice only
                 bounds.append((off, num))
         bounds.sort()
         # Some files leave every bar unnumbered (all 0): renumber sequentially

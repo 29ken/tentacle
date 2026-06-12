@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { DRILLS, drillById } from "./drills.ts";
 import { usePracticeSession } from "./usePracticeSession.ts";
+import { Select } from "../ui/Select.tsx";
 
 const A4_OPTIONS = [440, 441, 442, 443];
 
@@ -24,34 +25,25 @@ export function Practice() {
         <strong>Practice</strong>
         <label className="a-ref">
           A4
-          <select
+          <Select
             value={session.a4}
-            onChange={(e) => session.setA4(Number(e.target.value))}
+            onChange={(v) => session.setA4(Number(v))}
             disabled={running}
-          >
-            {A4_OPTIONS.map((hz) => (
-              <option key={hz} value={hz}>
-                {hz} Hz
-              </option>
-            ))}
-          </select>
+            options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+          />
         </label>
       </div>
 
       <div className="row" style={{ marginTop: 12 }}>
-        <select
+        <Select
           value={drillId}
-          onChange={(e) => setDrillId(e.target.value)}
+          onChange={setDrillId}
           disabled={running}
           style={{ flex: 1 }}
           className="drill-select"
-        >
-          {DRILLS.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name}
-            </option>
-          ))}
-        </select>
+          aria-label="Drill"
+          options={DRILLS.map((d) => ({ value: d.id, label: d.name }))}
+        />
         <button
           className="primary"
           onClick={running ? session.stop : () => void session.start(drill)}

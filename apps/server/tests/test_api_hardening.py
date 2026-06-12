@@ -1,0 +1,71 @@
+"""Upload-guard + error-shape tests for the API edge.
+
+The hardening contract: bodies are size-capped before being read into memory,
+hostile MusicXML (entity definitions, zip bombs) never reaches an XML parser,
+out-of-range parameters are rejected by validation, and user-input failures
+come back as 400s with a usable message — never a 500 echoing internals.
+"""
+
+import io
+
+from fastapi.testclient import TestClient
+
+from app import main
+
+ENTITY_XML = b"""<?xml version="1.0"?>
+<!DOCTYPE score-partwise [
+  <!ENTITY a "boom">
+]>
+<score-partwise version="3.1"><part-list/></score-partwise>"""
+
+
+def _client() -> TestClient:
+    return TestClient(main.app)
+
+
+def test_oversized_score_upload_is_rejected_413(monkeypatch):
+    monkeypatch.setattr(main, "MAX_SCORE_MB", 1)
+    big = b"<score-partwise>" + b" " * (1024 * 1024 + 32)
+    with _client() as client:
+        resp = client.post("/score/notes", files={"score": ("big.musicxml", io.BytesIO(big))})
+    assert resp.status_code == 413
+    assert "too large" in resp.json()["detail"]
+
+
+def test_xml_entity_definitions_are_rejected_400():
+    with _client() as client:
+        resp = client.post("/score/notes", files={"score": ("evil.musicxml", io.BytesIO(ENTITY_XML))})
+    assert resp.status_code == 400
+    assert "entity" in resp.json()["detail"].lower()
+
+
+def test_analyze_rejects_out_of_range_tuning_a():
+    with _client() as client:
+        resp = client.post(
+            "/analyze",
+            files={"audio": ("take.wav", io.BytesIO(b"RIFFxxxx"))},
+            data={"score_id": "twinkle", "tuning_a": "9999"},
+        )
+    assert resp.status_code == 422  # FastAPI validation, before any work happens
+
+
+def test_analyze_garbage_audio_is_a_400_not_a_500():
+    with _client() as client:
+        resp = client.post(
+            "/analyze",
+            files={"audio": ("take.wav", io.BytesIO(b"this is not audio at all"))},
+            data={"score_id": "twinkle"},
+        )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "recording" in detail
+    # No leaked internals: tracebacks/paths stay in the server log.
+    assert "Traceback" not in detail and "/var/" not in detail and ".py" not in detail
+
+
+def test_corrupt_mxl_zip_is_rejected_400():
+    fake_zip = b"PK\x03\x04 not really a zip"
+    with _client() as client:
+        resp = client.post("/score/notes", files={"score": ("s.mxl", io.BytesIO(fake_zip))})
+    assert resp.status_code == 400
+    assert "corrupt" in resp.json()["detail"]

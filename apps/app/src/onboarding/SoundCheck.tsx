@@ -14,11 +14,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useMicRms } from "../audio/useMicRms.ts";
 import { measureRoundTripLatency } from "../live/latency.ts";
 import { useLatency } from "../live/useLatency.ts";
-
-const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
+import { A4_OPTIONS, loadA4, useA4 } from "../state/useA4.ts";
 
 const DONE_KEY = "tentacle.onboarded";
-const A4_KEY = "tentacle.a4";
 
 function canStore(): boolean {
   try {
@@ -46,16 +44,9 @@ export function markOnboarded(): void {
   }
 }
 
-/** The A4 chosen during Sound Check (442 default — orchestral common ground). */
-export function preferredA4(): number {
-  if (!canStore()) return 442;
-  try {
-    const v = Number(localStorage.getItem(A4_KEY));
-    return A4_OPTIONS.includes(v) ? v : 442;
-  } catch {
-    return 442;
-  }
-}
+/** The A4 chosen during Sound Check (442 default — orchestral common ground).
+ *  Now just the shared store's loader: every surface reads the same reference. */
+export const preferredA4 = loadA4;
 
 type Step = 1 | 2 | 3;
 
@@ -69,7 +60,10 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
     inputMs > 0 ? "done" : "idle",
   );
   const [calMsg, setCalMsg] = useState<string | null>(null);
-  const [a4, setA4] = useState(preferredA4());
+  // Writes through the shared store, so the choice takes effect (and persists)
+  // everywhere the moment it's tapped — the copy promises exactly that.
+  const a4 = useA4((s) => s.a4);
+  const setA4 = useA4((s) => s.setA4);
 
   // A real signal = the mic works. ~0.01 RMS is a quiet hum/note near the mic.
   useEffect(() => {
@@ -102,13 +96,6 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
   }, [setInputMs]);
 
   const finish = () => {
-    if (canStore()) {
-      try {
-        localStorage.setItem(A4_KEY, String(a4));
-      } catch {
-        /* ignore */
-      }
-    }
     markOnboarded();
     mic.stop();
     onDone();

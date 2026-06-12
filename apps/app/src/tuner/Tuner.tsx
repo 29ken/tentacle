@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
-
-const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
+import { A4_OPTIONS } from "../state/useA4.ts";
+import { Select } from "../ui/Select.tsx";
 
 /** In-tune within ±5 cents (green), close within ±15 (amber), else off (red). */
 function centsClass(cents: number): string {
@@ -78,13 +78,11 @@ export function Tuner() {
         </span>
         <label className="a-ref">
           A4
-          <select value={a4} onChange={(e) => setA4(Number(e.target.value))}>
-            {A4_OPTIONS.map((hz) => (
-              <option key={hz} value={hz}>
-                {hz} Hz
-              </option>
-            ))}
-          </select>
+          <Select
+            value={a4}
+            onChange={(v) => setA4(Number(v))}
+            options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+          />
         </label>
       </div>
 

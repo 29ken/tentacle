@@ -1,20 +1,27 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AnalyzeTarget } from "../api/client.ts";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { useLiveScore } from "./useLiveScore.ts";
-import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import { useWakeLock } from "./useWakeLock.ts";
+import { sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
+import { PracticePlan } from "../scoring/PracticePlan.tsx";
+import { ReportNotes } from "../scoring/ReportNotes.tsx";
+import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { A4_OPTIONS } from "../state/useA4.ts";
+import { Select } from "../ui/Select.tsx";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
 const ScoreView = lazy(() =>
   import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
 );
-
-const A4_OPTIONS = [440, 441, 442, 443];
+const AnnotatedScore = lazy(() =>
+  import("../scoring/AnnotatedScore.tsx").then((m) => ({ default: m.AnnotatedScore })),
+);
 
 interface PlayAlongProps {
   /** Built-in piece id (string) or a library reference. Omit when supplying a timeline. */
@@ -31,6 +38,11 @@ interface PlayAlongProps {
   expressive?: boolean;
   /** Outer wrapper class — "" when embedded inside another panel. */
   wrapperClass?: string;
+  /** The piece's MusicXML file, for grading an uploaded/own piece's live take
+   *  server-side ("Get full report"). Library/built-in pieces use `target`. */
+  analyzeScoreFile?: File;
+  /** Fires once per completed run with its overall score (drives drill ladders). */
+  onRunDone?: (overall: number) => void;
 }
 
 /**
@@ -49,6 +61,8 @@ export function PlayAlong({
   musicXml,
   expressive,
   wrapperClass,
+  analyzeScoreFile,
+  onRunDone,
 }: PlayAlongProps) {
   const live = useLiveScore();
   const settings = useLiveSettings();
@@ -58,9 +72,21 @@ export function PlayAlong({
   const [bpm, setBpm] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Section practice: play just bars [from..to], and loop the selection.
+  const [loop, setLoop] = useState(false);
+  const [fromBar, setFromBar] = useState<number | null>(null);
+  const [toBar, setToBar] = useState<number | null>(null);
+  // Server-side deep report on the finished live take ("Get full report").
+  const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const onRunDoneRef = useRef(onRunDone);
+  onRunDoneRef.current = onRunDone;
 
   const active = live.phase === "countin" || live.phase === "playing";
   const busy = active;
+  // Hands are on the instrument — don't let the screen lock mid-piece.
+  useWakeLock(active);
   // Stable key so the effect re-runs only when the actual source changes.
   const targetKey = target
     ? typeof target === "string"
@@ -68,23 +94,53 @@ export function PlayAlong({
       : `${target.source}:${target.id}`
     : "supplied";
 
+  // How many printed bars the piece spans (bar 1 includes any anacrusis).
+  const barCount = useMemo(() => {
+    if (!timeline) return 1;
+    return Math.max(
+      1,
+      Math.ceil((timeline.totalBeats - timeline.pickupBeats) / timeline.beatsPerMeasure),
+    );
+  }, [timeline]);
+
+  // The timeline actually played: the full piece, or the chosen bar range cut
+  // out of it. The slice is rebased to beat 0; `lo` maps positions back onto
+  // the full notation for the cursor.
+  const play = useMemo(() => {
+    if (!timeline) return null;
+    const from = Math.max(1, Math.min(fromBar ?? 1, barCount));
+    const to = Math.max(from, Math.min(toBar ?? barCount, barCount));
+    if (from <= 1 && to >= barCount) {
+      return { tl: timeline, lo: 0, sliceTag: null as string | null };
+    }
+    const bar = timeline.beatsPerMeasure;
+    const lo = from === 1 ? 0 : timeline.pickupBeats + (from - 1) * bar;
+    const hi = Math.min(timeline.totalBeats, timeline.pickupBeats + to * bar);
+    const sliceTag = `bars ${from}–${to}`;
+    return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, sliceTag };
+  }, [timeline, fromBar, toBar, barCount, title]);
+
   // Record every COMPLETED live run into practice history (once per completion).
+  // Bar-range runs record under their own key so a 2-bar loop can never pose as
+  // a full-piece score in the trends.
   const recordRun = useHistory((s) => s.record);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null) return;
     const date = new Date().toISOString();
-    const id = runId(date, `live:${targetKey}`, live.overall);
+    const sliceTag = play?.sliceTag ?? null;
+    const id = runId(date, `live:${targetKey}:${sliceTag ?? "full"}`, live.overall);
     if (recordedRef.current === id) return;
     recordedRef.current = id;
+    const baseKey = target
+      ? typeof target === "string"
+        ? `builtin:${target}`
+        : `${target.source}:${target.id}`
+      : `own:${title}`;
     recordRun({
       id,
-      key: target
-        ? typeof target === "string"
-          ? `builtin:${target}`
-          : `${target.source}:${target.id}`
-        : `own:${title}`,
-      title,
+      key: sliceTag ? `${baseKey}:${sliceTag}` : baseKey,
+      title: sliceTag ? `${title} (${sliceTag})` : title,
       date,
       kind: "live",
       bpm: bpm ?? undefined,
@@ -92,8 +148,53 @@ export function PlayAlong({
       overall: live.overall,
       grades: countGrades(live.notes.map((n) => n.grade)),
     });
+    onRunDoneRef.current?.(live.overall);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.phase, live.overall]);
+
+  // A fresh run invalidates the previous take's deep report.
+  useEffect(() => {
+    if (live.phase === "countin") {
+      setFullReport(null);
+      setReportError(null);
+    }
+  }, [live.phase]);
+
+  // Loop: when a run completes with Loop on, play the selection again after a
+  // breath. Stop exits via phase "idle", so it can never re-trigger.
+  useEffect(() => {
+    if (!loop || live.phase !== "done" || !play) return;
+    const t = window.setTimeout(() => {
+      void live.start(
+        { ...play.tl, bpm: bpm ?? play.tl.bpm },
+        { accompaniment: settings.accompaniment, expressive },
+      );
+    }, 1500);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loop, live.phase]);
+
+  // Send the finished take to the server engine for the deep coaching report
+  // (tendency, vibrato, weakest bars, annotated sheet) — one take, two engines.
+  const getFullReport = useCallback(async () => {
+    if (!live.recordingUrl || (!target && !analyzeScoreFile)) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      const blob = await fetch(live.recordingUrl).then((r) => r.blob());
+      const type = blob.type || "audio/webm";
+      const ext = type.includes("mp4") ? ".m4a" : type.includes("ogg") ? ".ogg" : ".webm";
+      const file = new File([blob], `live-take${ext}`, { type });
+      const r = target
+        ? await api.analyze(file, target, live.a4, expressive, true)
+        : await api.analyzeWithScore(file, analyzeScoreFile!, live.a4, expressive, true);
+      setFullReport(r);
+    } catch (e) {
+      setReportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReportBusy(false);
+    }
+  }, [live.recordingUrl, live.a4, target, analyzeScoreFile, expressive]);
 
   useEffect(() => {
     // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
@@ -139,8 +240,8 @@ export function PlayAlong({
   }, [targetKey, title, suppliedTimeline]);
 
   const noteCount = useMemo(
-    () => timeline?.notes.filter((n) => !n.isRest).length ?? 0,
-    [timeline],
+    () => play?.tl.notes.filter((n) => !n.isRest).length ?? 0,
+    [play],
   );
   // The score's own tempo (timeline.bpm is never mutated — we override at start),
   // so the reset button can snap back to it.
@@ -154,17 +255,12 @@ export function PlayAlong({
       headerRight={
         <label className="a-ref">
           A4
-          <select
+          <Select
             value={live.a4}
-            onChange={(e) => live.setA4(Number(e.target.value))}
+            onChange={(v) => live.setA4(Number(v))}
             disabled={busy}
-          >
-            {A4_OPTIONS.map((hz) => (
-              <option key={hz} value={hz}>
-                {hz} Hz
-              </option>
-            ))}
-          </select>
+            options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+          />
         </label>
       }
       controls={
@@ -177,11 +273,57 @@ export function PlayAlong({
                 </div>
               }
             >
-              <ScoreView musicXmlUrl={musicXml ? undefined : musicXmlUrl} musicXml={musicXml} />
+              <ScoreView
+                musicXmlUrl={musicXml ? undefined : musicXmlUrl}
+                musicXml={musicXml}
+                // Follow the player on the notation. The current note's beat is
+                // mapped from the (possibly sliced) play timeline back onto the
+                // full score via the slice offset.
+                cursorBeat={
+                  active && play && live.index >= 0
+                    ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
+                    : null
+                }
+              />
             </Suspense>
           )}
           {timeline && bpm !== null && (
             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
+          )}
+          {timeline && barCount > 1 && (
+            <div className="row" style={{ gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span className="hint">Practice bars</span>
+              <input
+                type="number"
+                min={1}
+                max={barCount}
+                value={fromBar ?? 1}
+                disabled={busy}
+                onChange={(e) => setFromBar(Math.max(1, Math.min(barCount, Number(e.target.value) || 1)))}
+                style={{ width: 64 }}
+                aria-label="From bar"
+              />
+              <span className="hint">to</span>
+              <input
+                type="number"
+                min={1}
+                max={barCount}
+                value={toBar ?? barCount}
+                disabled={busy}
+                onChange={(e) => setToBar(Math.max(1, Math.min(barCount, Number(e.target.value) || barCount)))}
+                style={{ width: 64 }}
+                aria-label="To bar"
+              />
+              <label className="check" title="Play the selection again automatically when it ends">
+                <input
+                  type="checkbox"
+                  checked={loop}
+                  onChange={(e) => setLoop(e.target.checked)}
+                  disabled={busy}
+                />
+                Loop
+              </label>
+            </div>
           )}
           {timeline && <LiveSettingsBar settings={settings} disabled={busy} />}
           <div className="row" style={{ marginTop: 12, justifyContent: "space-between", gap: 8 }}>
@@ -201,9 +343,9 @@ export function PlayAlong({
                 active
                   ? live.stop
                   : () =>
-                      timeline &&
+                      play &&
                       void live.start(
-                        { ...timeline, bpm: bpm ?? timeline.bpm },
+                        { ...play.tl, bpm: bpm ?? play.tl.bpm },
                         { accompaniment: settings.accompaniment, expressive },
                       )
               }
@@ -214,13 +356,60 @@ export function PlayAlong({
           {live.phase === "done" && live.recordingUrl && (
             <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
           )}
+          {live.phase === "done" &&
+            live.recordingUrl &&
+            (target || analyzeScoreFile) &&
+            !fullReport && (
+              <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
+                <button className="tonal" onClick={() => void getFullReport()} disabled={reportBusy}>
+                  {reportBusy ? "Analyzing…" : "Get full report"}
+                </button>
+                <span className="hint" style={{ flex: 1 }}>
+                  Send this take to the server engine for the deep report — tendency, vibrato,
+                  weakest bars.
+                </span>
+              </div>
+            )}
+          {reportError && <p className="status-bad">{reportError}</p>}
+          {fullReport && (
+            <>
+              <div className="score-summary">
+                <span className="big-score">{fullReport.overall_score}</span>
+                <span className="hint">
+                  / 100 &nbsp;·&nbsp; pitch {fullReport.pitch_score} &nbsp;·&nbsp; rhythm{" "}
+                  {fullReport.rhythm_score ?? "n/a"}
+                </span>
+              </div>
+              <ReportSummary report={fullReport} />
+              {fullReport.analysis && <PracticePlan analysis={fullReport.analysis} />}
+              {(musicXml || musicXmlUrl) && (
+                <Suspense
+                  fallback={
+                    <div className="omr-status">
+                      <span className="spinner" /> Loading annotated sheet…
+                    </div>
+                  }
+                >
+                  <AnnotatedScore
+                    musicXml={musicXml}
+                    musicXmlUrl={musicXml ? undefined : musicXmlUrl}
+                    notes={fullReport.notes}
+                  />
+                </Suspense>
+              )}
+              <details className="note-list-details">
+                <summary>Show every note</summary>
+                <ReportNotes notes={fullReport.notes} />
+              </details>
+            </>
+          )}
         </>
       }
       hint={
         loadError ? (
           <span className="status-bad">{loadError}</span>
         ) : (
-          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live and the final score is your average intonation. Your take is recorded so you can hear yourself back. With headphones on you can play along to a melody guide or a tonic drone (off by default so they don't bleed into the mic). Calibrate latency once per device for tighter timing. On-device; needs the backend for the note timeline."
+          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic)."
         )
       }
     />

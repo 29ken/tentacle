@@ -357,6 +357,53 @@ def test_parse_score_reads_double_stops():
     assert chords[0].is_chord and len(chords[0].chord_hzs) == 2
 
 
+_TWO_PART_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>{first}</part-name></score-part>
+    <score-part id="P2"><part-name>{second}</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_parse_score_grades_the_soloist_not_a_flatten_of_all_parts(tmp_path):
+    # Violin + piano must yield ONLY the violin line — flattening every part
+    # would interleave accompaniment notes into the expected stream and grade
+    # the player against music they were never meant to play. The soloist is
+    # found by name even when the accompaniment part comes first.
+    path = tmp_path / "duo.musicxml"
+    path.write_text(_TWO_PART_XML.format(first="Piano", second="Violin"))
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.pitch_name for n in notes] == ["A4", "B4"]
+    assert [n.beat_start for n in notes] == [0.0, 2.0]
+    assert all(n.measure == 1 for n in notes)
+
+
+def test_parse_score_multi_part_without_solo_hint_takes_the_first_part(tmp_path):
+    # No recognizable soloist name: grade the first part with notes rather than
+    # a flatten of everything.
+    path = tmp_path / "duo_unnamed.musicxml"
+    path.write_text(_TWO_PART_XML.format(first="Upper", second="Lower"))
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.pitch_name for n in notes] == ["C3", "E3", "G3", "C4"]
+
+
 def test_chord_analyzer_measures_both_pitches_in_tune(tmp_path):
     path = tmp_path / "dyad.wav"
     sf.write(str(path), _synth_dyad([(196.0, 293.66)]), 44100)

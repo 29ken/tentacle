@@ -65,6 +65,13 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Tentacle uses the microphone to tune your instrument and score your playing. Audio is analyzed on-device and is not recorded or uploaded.</string>
+	<string>Tentacle listens to your instrument to tune it and grade your playing. Takes stay on your device unless you choose to grade a recording, which sends it to your practice server.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Tentacle connects to your practice server on the local network to fetch scores and grade recordings.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

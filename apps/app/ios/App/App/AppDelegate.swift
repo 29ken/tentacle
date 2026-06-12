@@ -1,11 +1,25 @@
 import UIKit
+import AVFoundation
 import Capacitor
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // A play-and-record audio session, configured up front: without it iOS
+        // routes WKWebView playback to the earpiece once the mic opens, and
+        // Bluetooth falls back to the 16 kHz HFP profile — wrecking both the
+        // accompaniment and grading. defaultToSpeaker keeps playback on the
+        // speaker; allowBluetoothA2DP keeps Bluetooth output hi-fi while the
+        // mic stays on the built-in (the route a violinist actually wants).
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+        } catch {
+            NSLog("AVAudioSession setup failed: \(error)")
+        }
         return true
     }
 

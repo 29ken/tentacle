@@ -7,6 +7,7 @@ Endpoints:
   GET  /results/{job_id}.musicxml    -> download the produced MusicXML
   GET  /scores                       -> built-in library pieces (for scoring)
   POST /analyze                      -> upload a recording (+ score) -> performance report
+  /community/*                       -> accounts, profiles, follows, practice feed
 
 Heavy/off-device work lives here: OMR (Phase 1) and score-based intonation
 scoring (Phase 4, adapted from github.com/29ken/main-tentacles). The live tuner,
@@ -15,10 +16,11 @@ pitch detection, practice, and playback all run on-device.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
-import shutil
 import tempfile
+import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +31,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__
+from .community.api import router as community_router
 from .compare import compare_recordings
 from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
 from .library.api import router as library_router
@@ -54,6 +57,48 @@ queue = JobQueue(num_workers=2)
 # Built-in, public-domain library pieces available for scoring.
 SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 
+# Upload guards. Local-dev friendly defaults, env-tunable; the point is that a
+# hosted deployment can never be handed an unbounded body, a zip bomb, or XML
+# entity tricks (music21 sits on stdlib parsers, which the Python docs say are
+# not hardened against malicious input).
+MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
+MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
+MAX_IMAGE_MB = int(os.environ.get("TENTACLE_MAX_IMAGE_MB", "20"))
+
+
+def _read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
+    """Read an upload into memory, refusing anything over ``max_mb``."""
+    data = up.file.read(max_mb * 1024 * 1024 + 1)
+    if len(data) > max_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"{what} too large (max {max_mb} MB)")
+    return data
+
+
+def _check_score_payload(data: bytes, what: str = "score") -> None:
+    """Reject hostile MusicXML before it reaches any XML parser.
+
+    Entity definitions enable billion-laughs / XXE; no real-world MusicXML
+    defines entities, so their presence is grounds for rejection. For .mxl
+    (zip) containers, also bound the decompressed size (zip bombs) and scan
+    the XML members.
+    """
+    entity_msg = f"{what} contains XML entity definitions, which aren't accepted"
+    if data.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                infos = zf.infolist()
+                if sum(i.file_size for i in infos) > MAX_SCORE_MB * 1024 * 1024 * 8:
+                    raise HTTPException(status_code=413, detail=f"{what} decompresses too large")
+                for info in infos:
+                    if info.filename.lower().endswith((".xml", ".musicxml")):
+                        if b"<!ENTITY" in zf.read(info.filename)[:65536]:
+                            raise HTTPException(status_code=400, detail=entity_msg)
+        except zipfile.BadZipFile:
+            raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl?")
+        return
+    if b"<!ENTITY" in data[:65536]:
+        raise HTTPException(status_code=400, detail=entity_msg)
+
 
 def _setup_logging() -> None:
     """Make our OMR progress logs visible alongside uvicorn's output."""
@@ -77,17 +122,24 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
 
-# Dev CORS: allow the Vite dev server and Capacitor/Tauri WebViews.
-# Tighten to explicit origins before production.
+# CORS: '*' by default for local dev (Vite dev server + Capacitor WebViews).
+# Hosted deployments MUST set an explicit allow-list, e.g.
+#   TENTACLE_CORS_ORIGINS="https://app.example.com,capacitor://localhost"
+_cors_origins = [
+    o.strip() for o in os.environ.get("TENTACLE_CORS_ORIGINS", "*").split(",") if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Searchable sheet-music library (PDMX + future providers).
 app.include_router(library_router)
+
+# Community: profiles, follows, and the shared practice feed.
+app.include_router(community_router)
 
 
 class HealthResponse(BaseModel):
@@ -131,13 +183,14 @@ async def create_job(
         )
     original = Path(file.filename or "upload").name
     suffix = Path(original).suffix or ".png"
+    data = _read_upload(file, MAX_IMAGE_MB, "image/PDF")
     # Write the upload to a unique file BEFORE enqueueing, so a worker can never
     # pick the job up before its input exists.
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(suffix=suffix, dir=str(UPLOAD_DIR))
     dest = Path(tmp_name)
     with open(fd, "wb") as out:
-        shutil.copyfileobj(file.file, out)
+        out.write(data)
     job = queue.create(filename=original, input_path=dest, instrument=instrument, engine=engine)
     return JobResponse(**job.to_dict())
 
@@ -231,10 +284,12 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
     user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
     upload) for the recorded-take path.
     """
+    data = _read_upload(score, MAX_SCORE_MB, "score")
+    _check_score_payload(data)
     suffix = Path(score.filename or "").suffix or ".musicxml"
     fd, tmp = tempfile.mkstemp(suffix=suffix)
     with os.fdopen(fd, "wb") as f:
-        f.write(score.file.read())
+        f.write(data)
     try:
         beats_per_measure, pickup_beats = get_meter(tmp)
         notes = parse_score(tmp, annotate_expressive=True)
@@ -273,16 +328,22 @@ def compare(
     """
     paths: list[str] = []
     try:
-        for up in (audio, reference):
+        for up, what in ((audio, "your take"), (reference, "the reference recording")):
             suffix = Path(up.filename or "").suffix or ".wav"
             fd, p = tempfile.mkstemp(suffix=suffix)
             with os.fdopen(fd, "wb") as f:
-                f.write(up.file.read())
+                f.write(_read_upload(up, MAX_AUDIO_MB, what))
             paths.append(p)
         report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
         return asdict(report)
-    except Exception as e:  # noqa: BLE001 - surface comparison failures to the client
-        raise HTTPException(status_code=500, detail=f"comparison failed: {e}")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - log internals, return a generic error
+        logging.getLogger("tentacle").exception("comparison failed")
+        raise HTTPException(
+            status_code=400,
+            detail="comparison failed — check both files are readable audio recordings",
+        )
     finally:
         for p in paths:
             if p and os.path.exists(p):
@@ -296,7 +357,9 @@ def analyze(
     score: UploadFile | None = File(None),
     library_source: str | None = Form(None),
     library_id: str | None = Form(None),
-    tuning_a: float = Form(440.0),
+    # A4 outside 415-466 Hz (baroque pitch to a semitone sharp) is a client bug,
+    # not a tuning preference — reject it instead of grading nonsense.
+    tuning_a: float = Form(440.0, ge=415.0, le=466.0),
     expressive: bool = Form(False),
     auto_tempo: bool = Form(False),
 ) -> dict:
@@ -327,9 +390,12 @@ def analyze(
             raise HTTPException(404, "library score not found")
         score_path = str(lib_path)
     elif score is not None:
-        fd, temp_score_path = tempfile.mkstemp(suffix=".musicxml")
+        score_data = _read_upload(score, MAX_SCORE_MB, "score")
+        _check_score_payload(score_data)
+        suffix = Path(score.filename or "").suffix or ".musicxml"
+        fd, temp_score_path = tempfile.mkstemp(suffix=suffix)
         with os.fdopen(fd, "wb") as f:
-            f.write(score.file.read())
+            f.write(score_data)
         score_path = temp_score_path
     else:
         score_path = str(_score_path_for_id(score_id))  # type: ignore[arg-type]
@@ -337,13 +403,24 @@ def analyze(
     audio_suffix = Path(audio.filename or "").suffix or ".wav"
     fd, audio_path = tempfile.mkstemp(suffix=audio_suffix)
     with os.fdopen(fd, "wb") as f:
-        f.write(audio.file.read())
+        f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
 
     try:
-        bpm = get_tempo_bpm(score_path)
-        expected = parse_score(score_path, annotate_expressive=expressive)
-        points = analyze_audio(audio_path)
-        onsets = detect_onsets(audio_path)
+        # User-input failures are 400s with a usable message; only genuinely
+        # internal errors fall through to the generic 500 below.
+        try:
+            bpm = get_tempo_bpm(score_path)
+            expected = parse_score(score_path, annotate_expressive=expressive)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+        try:
+            points = analyze_audio(audio_path)
+            onsets = detect_onsets(audio_path)
+        except Exception:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400,
+                detail="couldn't read that recording — is it a valid audio file?",
+            )
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust
         # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
@@ -376,8 +453,11 @@ def analyze(
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
         return asdict(report)
-    except Exception as e:  # noqa: BLE001 - surface analysis failures to the client
-        raise HTTPException(status_code=500, detail=f"analysis failed: {e}")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - log internals, never echo them to the client
+        logging.getLogger("tentacle").exception("analysis failed")
+        raise HTTPException(status_code=500, detail="analysis failed — see server logs")
     finally:
         for p in (audio_path, temp_score_path):
             if p and os.path.exists(p):

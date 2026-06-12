@@ -6,8 +6,37 @@
  * does NOT go through here. See ROADMAP.md → Commercial / Backend Architecture.
  */
 
-const BASE_URL =
+const DEFAULT_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
+
+/** Settings can point the app at a different server (essential on a phone, where
+ *  localhost is the device itself). Persisted; empty/unset = the build default. */
+const BASE_URL_KEY = "tentacle.apiBase";
+
+export function apiBaseUrl(): string {
+  try {
+    const v = localStorage.getItem(BASE_URL_KEY)?.trim();
+    if (v) return v.replace(/\/$/, "");
+  } catch {
+    /* storage unavailable (Node/private mode) — use the default */
+  }
+  return DEFAULT_BASE_URL;
+}
+
+/** Persist a server override (null/empty = back to the build default). */
+export function setApiBaseUrl(url: string | null): void {
+  try {
+    const v = url?.trim();
+    if (v) localStorage.setItem(BASE_URL_KEY, v.replace(/\/$/, ""));
+    else localStorage.removeItem(BASE_URL_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function defaultApiBaseUrl(): string {
+  return DEFAULT_BASE_URL;
+}
 
 export interface HealthResponse {
   status: string;
@@ -37,16 +66,35 @@ export interface OmrJob {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, init);
+  let res: Response;
+  try {
+    res = await fetch(`${apiBaseUrl()}${path}`, init);
+  } catch {
+    // fetch rejects with an opaque TypeError when the server is unreachable —
+    // every section surfaces this message, so make it say what to actually do.
+    throw new Error(
+      "Can't reach the practice server. Check that it's running, and the server address in Settings.",
+    );
+  }
   if (!res.ok) {
+    // Prefer the server's structured detail; never show a multi-KB traceback.
     const body = await res.text().catch(() => "");
-    throw new Error(`API ${res.status} ${res.statusText}: ${body}`);
+    let detail = body;
+    try {
+      detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
+    } catch {
+      /* not JSON */
+    }
+    if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
+    throw new Error(`API ${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
-  baseUrl: BASE_URL,
+  get baseUrl(): string {
+    return apiBaseUrl();
+  },
 
   health(): Promise<HealthResponse> {
     return request<HealthResponse>("/health");
@@ -70,7 +118,7 @@ export const api = {
 
   /** Absolute URL to a finished job's MusicXML (for OSMD rendering / download). */
   resultUrl(job: OmrJob): string | null {
-    return job.result_musicxml_url ? `${BASE_URL}${job.result_musicxml_url}` : null;
+    return job.result_musicxml_url ? `${apiBaseUrl()}${job.result_musicxml_url}` : null;
   },
 
   /** Built-in library pieces available for score-based scoring. */
@@ -87,6 +135,7 @@ export const api = {
     target: AnalyzeTarget,
     tuningA = 440,
     expressive = false,
+    autoTempo = false,
   ): Promise<PerformanceReport> {
     const form = new FormData();
     form.append("audio", audio);
@@ -98,6 +147,7 @@ export const api = {
     }
     form.append("tuning_a", String(tuningA));
     if (expressive) form.append("expressive", "true");
+    if (autoTempo) form.append("auto_tempo", "true");
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -178,12 +228,12 @@ export const api = {
 
   /** Absolute URL to a library score's MusicXML (for OSMD / download). */
   libraryMusicXmlUrl(score: LibraryScore): string {
-    return `${BASE_URL}${score.musicxml_url}`;
+    return `${apiBaseUrl()}${score.musicxml_url}`;
   },
 
   /** Absolute URL to a built-in piece's MusicXML (for OSMD notation). */
   scoreMusicXmlUrl(id: string): string {
-    return `${BASE_URL}/scores/${encodeURIComponent(id)}/musicxml`;
+    return `${apiBaseUrl()}/scores/${encodeURIComponent(id)}/musicxml`;
   },
 
   /**
