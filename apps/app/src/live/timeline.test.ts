@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { drillToTimeline, soundingHzsFor, targetHzFor, timelineFromNotes } from "./timeline.ts";
+import {
+  drillToTimeline,
+  sliceTimeline,
+  snapToMeasures,
+  soundingHzsFor,
+  targetHzFor,
+  timelineFromNotes,
+} from "./timeline.ts";
 import type { ExpectedNote } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
 
@@ -71,6 +78,64 @@ describe("timelineFromNotes", () => {
     const tl = timelineFromNotes("Waltz", 120, notes, 3, 1);
     expect(tl.beatsPerMeasure).toBe(3);
     expect(tl.pickupBeats).toBe(1);
+  });
+});
+
+describe("sliceTimeline (measure drills)", () => {
+  // Two 4/4 bars: C4 D4 E4 F4 | G4 A4 — quarter notes.
+  const piece: ExpectedNote[] = ["C4", "D4", "E4", "F4", "G4", "A4"].map((p, i) => ({
+    index: i,
+    pitch_name: p,
+    target_hz: 440,
+    beat_start: i,
+    duration_beats: 1,
+    is_rest: false,
+  }));
+  const tl = timelineFromNotes("Piece", 120, piece);
+
+  it("keeps only notes starting in [from, to) and rebases them to beat 0", () => {
+    const s = sliceTimeline(tl, 4, 8, "Measure 2 drill");
+    expect(s.title).toBe("Measure 2 drill");
+    expect(s.notes.map((n) => n.display)).toEqual(["G4", "A4"]);
+    expect(s.notes.map((n) => n.beatStart)).toEqual([0, 1]);
+    expect(s.totalBeats).toBe(2);
+    expect(s.pickupBeats).toBe(0); // a slice starts on its own downbeat
+    expect(s.beatsPerMeasure).toBe(4);
+  });
+
+  it("a note may ring past the slice end (kept whole)", () => {
+    const long = timelineFromNotes("P", 120, [
+      { index: 0, pitch_name: "C4", target_hz: 440, beat_start: 0, duration_beats: 6, is_rest: false },
+    ]);
+    const s = sliceTimeline(long, 0, 4);
+    expect(s.notes).toHaveLength(1);
+    expect(s.totalBeats).toBe(6);
+  });
+
+  it("keeps the source title when none is given", () => {
+    expect(sliceTimeline(tl, 0, 4).title).toBe("Piece");
+  });
+});
+
+describe("snapToMeasures", () => {
+  const tl = timelineFromNotes("P", 120, [], 4, 0);
+
+  it("widens mid-bar bounds to whole measures", () => {
+    expect(snapToMeasures(tl, 5, 7)).toEqual([4, 8]);
+    expect(snapToMeasures(tl, 4, 8)).toEqual([4, 8]); // already aligned
+  });
+
+  it("respects a pickup: bar lines sit at pickup + k·meter", () => {
+    const waltz = timelineFromNotes("W", 120, [], 3, 1);
+    // Beat 5 is inside the second full bar [4, 7).
+    expect(snapToMeasures(waltz, 5, 6)).toEqual([4, 7]);
+  });
+
+  it("never collapses below one bar and never goes negative", () => {
+    expect(snapToMeasures(tl, 0, 0)).toEqual([0, 4]);
+    const waltz = timelineFromNotes("W", 120, [], 3, 1);
+    // The pickup itself: clamps the start to 0 and still spans a bar.
+    expect(snapToMeasures(waltz, 0, 0.5)).toEqual([0, 1]);
   });
 });
 

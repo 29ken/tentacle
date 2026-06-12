@@ -86,6 +86,41 @@ export function soundingHzsFor(n: TimelineNote, a4: number): number[] {
   return hz > 0 ? [hz] : [];
 }
 
+/**
+ * Cut a beat window out of a timeline (the practice-plan measure drills).
+ *
+ * Notes *starting* inside [fromBeat, toBeat) are kept and rebased so the slice
+ * starts at beat 0 (a note may ring past `toBeat` — that's musical). Callers
+ * should pass measure-aligned bounds (see `snapToMeasures`) so the metronome's
+ * downbeat accents stay truthful; the slice itself has no pickup.
+ */
+export function sliceTimeline(
+  tl: PlayTimeline,
+  fromBeat: number,
+  toBeat: number,
+  title?: string,
+): PlayTimeline {
+  const EPS = 1e-6;
+  const notes = tl.notes
+    .filter((n) => n.beatStart >= fromBeat - EPS && n.beatStart < toBeat - EPS)
+    .map((n) => ({ ...n, beatStart: Math.max(0, n.beatStart - fromBeat) }));
+  return withTotal(title ?? tl.title, tl.bpm, notes, tl.beatsPerMeasure, 0);
+}
+
+/** Widen [fromBeat, toBeat) to whole-measure bounds (respecting any pickup). */
+export function snapToMeasures(
+  tl: PlayTimeline,
+  fromBeat: number,
+  toBeat: number,
+): [number, number] {
+  const bar = tl.beatsPerMeasure;
+  const origin = tl.pickupBeats;
+  const lo = Math.max(0, origin + Math.floor((fromBeat - origin) / bar) * bar);
+  let hi = origin + Math.ceil((toBeat - origin) / bar) * bar;
+  if (hi <= lo) hi += bar; // an empty window still spans one bar
+  return [lo, hi];
+}
+
 /** A practice drill → one note per beat (drills carry no rhythm of their own). */
 export function drillToTimeline(drill: Drill): PlayTimeline {
   const notes: TimelineNote[] = drill.notes.map((name, i) => ({

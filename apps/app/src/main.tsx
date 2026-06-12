@@ -2,16 +2,19 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
+import { initTheme } from "./state/useTheme.ts";
 import "./styles.css";
 
+// Apply the persisted theme (System/Light/Dark) before first paint; the theme
+// store also keeps the native status-bar STYLE in step from here on.
+initTheme();
+
 // On native (iOS/Android via Capacitor), let the web content draw under the
-// status bar so our M3 top app bar owns the full top area, and match its style.
+// status bar so our top app bar owns the full top area.
 async function setupNative() {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    const { StatusBar, Style } = await import("@capacitor/status-bar");
-    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    await StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light });
+    const { StatusBar } = await import("@capacitor/status-bar");
     await StatusBar.setOverlaysWebView({ overlay: true });
   } catch {
     // StatusBar plugin not available (e.g. web) — ignore.

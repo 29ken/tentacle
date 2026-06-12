@@ -10,6 +10,8 @@ import type { LibraryScore } from "./api/client.ts";
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
+  GearIcon,
   PlayIcon,
   ScanIcon,
   ScoreIcon,
@@ -17,10 +19,16 @@ import {
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
+import { HistoryView } from "./history/HistoryView.tsx";
 import { Logo } from "./ui/Logo.tsx";
+import { SettingsView } from "./settings/SettingsView.tsx";
+import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 
-type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
-type View = "home" | Tab;
+type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "history" | "omr";
+type View = "home" | "settings" | "soundcheck" | Tab;
+
+/** Sections where a bad mic setup would corrupt grading — they get the nudge. */
+const PRACTICE_TABS: Tab[] = ["tuner", "scales", "score"];
 
 interface Section {
   id: Tab;
@@ -115,13 +123,31 @@ export function App() {
     go("score");
   };
 
+  // Settings can be opened from anywhere; its back button returns to the origin.
+  const settingsFrom = useRef<View>("home");
+  const openSettings = () => {
+    if (view === "settings") return;
+    settingsFrom.current = view;
+    go("settings");
+  };
+
+  // Sound Check (first-run onboarding) — nudged on practice sections until done.
+  const [showSoundNudge, setShowSoundNudge] = useState(() => !isOnboarded());
+  const soundcheckFrom = useRef<View>("home");
+  const openSoundCheck = () => {
+    if (view === "soundcheck") return;
+    soundcheckFrom.current = view;
+    go("soundcheck");
+  };
+
   const SECTIONS: Section[] = [
     { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, node: <Tuner /> },
     { id: "scales", label: "Scales", blurb: "The daily ritual", hue: "pink", icon: <TargetIcon />, node: <ScalePractice /> },
     { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
     { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
-    { id: "omr", label: "OMR", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard /> },
+    { id: "history", label: "History", blurb: "Trends and streaks", hue: "violet", icon: <ClockIcon />, node: <HistoryView /> },
+    { id: "omr", label: "Import", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard onGoToScore={() => go("score")} /> },
   ];
 
   const turning = dest !== null;
@@ -148,6 +174,9 @@ export function App() {
       <>
         {veil}
         <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
+        <button className="settings-btn" aria-label="Settings" onClick={openSettings}>
+          <GearIcon />
+        </button>
         <header className="home-hero">
           <Logo size={44} className="hero-logo" />
           <h1 className="brand">
@@ -187,6 +216,65 @@ export function App() {
     );
   }
 
+  if (view === "settings") {
+    return (
+      <div
+        key="settings"
+        className={["section-page", turning ? "page-leave-back" : "page-enter"].join(" ")}
+      >
+        <header className="m3-top-app-bar">
+          <button
+            className="back-btn"
+            onClick={() => go(settingsFrom.current)}
+            aria-label="Back"
+          >
+            <ArrowLeftIcon />
+          </button>
+          <span className="head-icon hue-violet" aria-hidden="true">
+            <GearIcon />
+          </span>
+          <span className="title">Settings</span>
+        </header>
+
+        <main>
+          <SettingsView onRunSoundCheck={openSoundCheck} />
+        </main>
+      </div>
+    );
+  }
+
+  if (view === "soundcheck") {
+    return (
+      <div
+        key="soundcheck"
+        className={["section-page", turning ? "page-leave-back" : "page-enter"].join(" ")}
+      >
+        <header className="m3-top-app-bar">
+          <button
+            className="back-btn"
+            onClick={() => go(soundcheckFrom.current)}
+            aria-label="Back"
+          >
+            <ArrowLeftIcon />
+          </button>
+          <span className="head-icon hue-violet" aria-hidden="true">
+            <TuneIcon />
+          </span>
+          <span className="title">Sound Check</span>
+        </header>
+
+        <main>
+          <SoundCheck
+            onDone={() => {
+              setShowSoundNudge(false);
+              go(soundcheckFrom.current);
+            }}
+          />
+        </main>
+      </div>
+    );
+  }
+
   const section = SECTIONS.find((s) => s.id === view)!;
   return (
     <div
@@ -205,9 +293,17 @@ export function App() {
         </span>
         <span className="title">{section.label}</span>
         <span className="subtitle">{section.blurb}</span>
+        <button className="back-btn bar-gear" aria-label="Settings" onClick={openSettings}>
+          <GearIcon />
+        </button>
       </header>
 
-      <main className={section.wide ? "wide" : ""}>{section.node}</main>
+      <main className={section.wide ? "wide" : ""}>
+        {showSoundNudge && PRACTICE_TABS.includes(section.id) && (
+          <SoundCheckBanner onOpen={openSoundCheck} onDismiss={() => setShowSoundNudge(false)} />
+        )}
+        {section.node}
+      </main>
     </div>
   );
 }

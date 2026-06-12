@@ -30,11 +30,40 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
     score = converter.parse(musicxml_path)
     flat = score.flatten()  # notes/rests in time order across all measures
 
+    # Measure boundaries: (offset, printed number) per bar, from the first part.
+    # flatten() can lose per-element measureNumber, so we map by offset instead.
+    bounds: list[tuple[float, int]] = []
+    try:
+        for m in score.recurse().getElementsByClass(stream.Measure):
+            off = float(m.getOffsetInHierarchy(score))
+            num = int(m.number) if m.number is not None else 0
+            if not any(abs(off - o) < 1e-6 for o, _ in bounds):  # first part only
+                bounds.append((off, num))
+        bounds.sort()
+        # Some files leave every bar unnumbered (all 0): renumber sequentially
+        # from 1 so weakest-measure coaching still names real positions.
+        if len(bounds) > 1 and len({n for _, n in bounds}) <= 1:
+            bounds = [(off, i + 1) for i, (off, _) in enumerate(bounds)]
+    except Exception:
+        bounds = []
+
+    def measure_for(beat: float) -> int | None:
+        if not bounds:
+            return None
+        num = bounds[0][1]
+        for off, n in bounds:
+            if off <= beat + 1e-6:
+                num = n
+            else:
+                break
+        return num
+
     expected: list[ExpectedNote] = []
     idx = 0
     for element in flat.notesAndRests:
         beat_start = float(element.offset)
         duration_beats = float(element.quarterLength)
+        measure = measure_for(beat_start)
 
         if isinstance(element, note.Note):
             expected.append(
@@ -45,6 +74,7 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
                     beat_start=beat_start,
                     duration_beats=duration_beats,
                     is_rest=False,
+                    measure=measure,
                 )
             )
             idx += 1
@@ -57,6 +87,7 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
                     beat_start=beat_start,
                     duration_beats=duration_beats,
                     is_rest=True,
+                    measure=measure,
                 )
             )
             idx += 1
@@ -75,6 +106,7 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
                     is_rest=False,
                     chord_names=names,
                     chord_hzs=hzs,
+                    measure=measure,
                 )
             )
             idx += 1

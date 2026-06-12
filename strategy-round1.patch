@@ -1,0 +1,774 @@
+diff -ruN a/apps/app/src/App.tsx b/apps/app/src/App.tsx
+--- a/apps/app/src/App.tsx	2026-06-12 10:45:13
++++ b/apps/app/src/App.tsx	2026-06-12 10:45:13
+@@ -20,10 +20,14 @@
+ } from "./ui/icons.tsx";
+ import { Logo } from "./ui/Logo.tsx";
+ import { SettingsView } from "./settings/SettingsView.tsx";
++import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
+ 
+ type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
+-type View = "home" | "settings" | Tab;
++type View = "home" | "settings" | "soundcheck" | Tab;
+ 
++/** Sections where a bad mic setup would corrupt grading — they get the nudge. */
++const PRACTICE_TABS: Tab[] = ["tuner", "scales", "score"];
++
+ interface Section {
+   id: Tab;
+   label: string;
+@@ -125,13 +129,22 @@
+     go("settings");
+   };
+ 
++  // Sound Check (first-run onboarding) — nudged on practice sections until done.
++  const [showSoundNudge, setShowSoundNudge] = useState(() => !isOnboarded());
++  const soundcheckFrom = useRef<View>("home");
++  const openSoundCheck = () => {
++    if (view === "soundcheck") return;
++    soundcheckFrom.current = view;
++    go("soundcheck");
++  };
++
+   const SECTIONS: Section[] = [
+     { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, node: <Tuner /> },
+     { id: "scales", label: "Scales", blurb: "The daily ritual", hue: "pink", icon: <TargetIcon />, node: <ScalePractice /> },
+     { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
+     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
+     { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
+-    { id: "omr", label: "OMR", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard /> },
++    { id: "omr", label: "Import", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard onGoToScore={() => go("score")} /> },
+   ];
+ 
+   const turning = dest !== null;
+@@ -221,12 +234,44 @@
+         </header>
+ 
+         <main>
+-          <SettingsView />
++          <SettingsView onRunSoundCheck={openSoundCheck} />
+         </main>
+       </div>
+     );
+   }
+ 
++  if (view === "soundcheck") {
++    return (
++      <div
++        key="soundcheck"
++        className={["section-page", turning ? "page-leave-back" : "page-enter"].join(" ")}
++      >
++        <header className="m3-top-app-bar">
++          <button
++            className="back-btn"
++            onClick={() => go(soundcheckFrom.current)}
++            aria-label="Back"
++          >
++            <ArrowLeftIcon />
++          </button>
++          <span className="head-icon hue-violet" aria-hidden="true">
++            <TuneIcon />
++          </span>
++          <span className="title">Sound Check</span>
++        </header>
++
++        <main>
++          <SoundCheck
++            onDone={() => {
++              setShowSoundNudge(false);
++              go(soundcheckFrom.current);
++            }}
++          />
++        </main>
++      </div>
++    );
++  }
++
+   const section = SECTIONS.find((s) => s.id === view)!;
+   return (
+     <div
+@@ -250,7 +295,12 @@
+         </button>
+       </header>
+ 
+-      <main className={section.wide ? "wide" : ""}>{section.node}</main>
++      <main className={section.wide ? "wide" : ""}>
++        {showSoundNudge && PRACTICE_TABS.includes(section.id) && (
++          <SoundCheckBanner onOpen={openSoundCheck} onDismiss={() => setShowSoundNudge(false)} />
++        )}
++        {section.node}
++      </main>
+     </div>
+   );
+ }
+diff -ruN a/apps/app/src/omr/OmrWizard.tsx b/apps/app/src/omr/OmrWizard.tsx
+--- a/apps/app/src/omr/OmrWizard.tsx	2026-06-12 10:45:13
++++ b/apps/app/src/omr/OmrWizard.tsx	2026-06-12 10:45:13
+@@ -46,7 +46,7 @@
+  *   (rendered notation, flagged bars highlighted) → 4 Download.
+  * Steps are URL-driven (?step=N) so the flow is shareable and back/forward works.
+  */
+-export function OmrWizard() {
++export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
+   const [step, setStep] = useState<Step>(() => {
+     const s = readStepFromUrl();
+     return s === 1 ? 1 : 1; // a deep-link past step 1 has no job yet — start fresh
+@@ -160,9 +160,41 @@
+         ))}
+       </ol>
+ 
+-      {/* Step 1 — Upload */}
++      {/* Step 1 — Upload. Primary path: convert externally with ACE Studio's free
++          web tool (commercial-grade OMR), then add the MusicXML in Score. The
++          in-app pipeline below remains as the offline/beta fallback. */}
+       {step === 1 && (
+         <>
++          <div className="import-card">
++            <div className="settings-row-text">
++              <span className="settings-row-title">Best results: convert with ACE Studio (free)</span>
++              <ol className="import-steps">
++                <li>
++                  Upload your PDF or photo at{" "}
++                  <a
++                    href="https://acestudio.ai/pdf-to-musicxml/"
++                    target="_blank"
++                    rel="noreferrer"
++                    className="import-link"
++                  >
++                    acestudio.ai/pdf-to-musicxml
++                  </a>
++                </li>
++                <li>Download the converted MusicXML file</li>
++                <li>Add it in the Score section to play and get graded</li>
++              </ol>
++            </div>
++            {onGoToScore && (
++              <button className="primary" onClick={onGoToScore}>
++                I have my MusicXML
++              </button>
++            )}
++          </div>
++
++          <div className="import-divider">
++            <span>or convert in-app (beta)</span>
++          </div>
++
+           <div
+             className={`dropzone ${dragging ? "dragging" : ""}`}
+             onDragOver={(e) => {
+diff -ruN a/apps/app/src/onboarding/SoundCheck.test.ts b/apps/app/src/onboarding/SoundCheck.test.ts
+--- a/apps/app/src/onboarding/SoundCheck.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/onboarding/SoundCheck.test.ts	2026-06-12 10:45:13
+@@ -0,0 +1,14 @@
++import { describe, expect, it } from "vitest";
++import { isOnboarded, markOnboarded, preferredA4 } from "./SoundCheck.tsx";
++
++describe("Sound Check persistence", () => {
++  it("treats a storage-less environment as already onboarded (no nagging)", () => {
++    // vitest's node env has no functional localStorage -> canStore() is false.
++    expect(isOnboarded()).toBe(true);
++    expect(() => markOnboarded()).not.toThrow();
++  });
++
++  it("falls back to A4=442 without storage", () => {
++    expect(preferredA4()).toBe(442);
++  });
++});
+diff -ruN a/apps/app/src/onboarding/SoundCheck.tsx b/apps/app/src/onboarding/SoundCheck.tsx
+--- a/apps/app/src/onboarding/SoundCheck.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/onboarding/SoundCheck.tsx	2026-06-12 10:45:13
+@@ -0,0 +1,236 @@
++/**
++ * Sound Check — the guided first-run that makes the grade trustworthy.
++ *
++ * A bad mic setup is the #1 way practice-grading apps lose trust (mic placement
++ * famously throws SmartMusic's scores). Three quick steps, all reusing existing
++ * plumbing:
++ *   1. Mic — permission + a live level meter (useMicRms).
++ *   2. Timing — per-device round-trip latency calibration (live/latency.ts).
++ *   3. Pitch — the A4 reference the player tunes to.
++ * Offered once via a banner on the practice sections (persisted flag), and
++ * re-runnable any time from Settings → Practice.
++ */
++import { useCallback, useEffect, useState } from "react";
++import { useMicRms } from "../audio/useMicRms.ts";
++import { measureRoundTripLatency } from "../live/latency.ts";
++import { useLatency } from "../live/useLatency.ts";
++
++const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
++
++const DONE_KEY = "tentacle.onboarded";
++const A4_KEY = "tentacle.a4";
++
++function canStore(): boolean {
++  try {
++    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
++  } catch {
++    return false;
++  }
++}
++
++export function isOnboarded(): boolean {
++  if (!canStore()) return true; // can't persist → don't nag every launch
++  try {
++    return localStorage.getItem(DONE_KEY) === "1";
++  } catch {
++    return true;
++  }
++}
++
++export function markOnboarded(): void {
++  if (!canStore()) return;
++  try {
++    localStorage.setItem(DONE_KEY, "1");
++  } catch {
++    /* ignore */
++  }
++}
++
++/** The A4 chosen during Sound Check (442 default — orchestral common ground). */
++export function preferredA4(): number {
++  if (!canStore()) return 442;
++  try {
++    const v = Number(localStorage.getItem(A4_KEY));
++    return A4_OPTIONS.includes(v) ? v : 442;
++  } catch {
++    return 442;
++  }
++}
++
++type Step = 1 | 2 | 3;
++
++export function SoundCheck({ onDone }: { onDone: () => void }) {
++  const [step, setStep] = useState<Step>(1);
++  const mic = useMicRms();
++  const [micOk, setMicOk] = useState(false);
++  const inputMs = useLatency((s) => s.inputMs);
++  const setInputMs = useLatency((s) => s.setInputMs);
++  const [calStatus, setCalStatus] = useState<"idle" | "running" | "done" | "error">(
++    inputMs > 0 ? "done" : "idle",
++  );
++  const [calMsg, setCalMsg] = useState<string | null>(null);
++  const [a4, setA4] = useState(preferredA4());
++
++  // A real signal = the mic works. ~0.01 RMS is a quiet hum/note near the mic.
++  useEffect(() => {
++    if (mic.rms > 0.01) setMicOk(true);
++  }, [mic.rms]);
++
++  // Stop the mic when leaving step 1.
++  useEffect(() => {
++    if (step !== 1) mic.stop();
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [step]);
++
++  const calibrate = useCallback(async () => {
++    setCalStatus("running");
++    setCalMsg("Listening for clicks — stay quiet…");
++    try {
++      const res = await measureRoundTripLatency();
++      if (res.clicksDetected < 2) {
++        setCalStatus("error");
++        setCalMsg("Couldn't hear the clicks. Turn speakers up (no headphones) and retry.");
++        return;
++      }
++      setInputMs(res.inputMs);
++      setCalStatus("done");
++      setCalMsg(`Measured: ${res.inputMs} ms mic delay (${res.clicksDetected}/${res.clicksTotal} clicks heard).`);
++    } catch (e) {
++      setCalStatus("error");
++      setCalMsg(e instanceof Error ? e.message : "Calibration failed.");
++    }
++  }, [setInputMs]);
++
++  const finish = () => {
++    if (canStore()) {
++      try {
++        localStorage.setItem(A4_KEY, String(a4));
++      } catch {
++        /* ignore */
++      }
++    }
++    markOnboarded();
++    mic.stop();
++    onDone();
++  };
++
++  const pct = Math.min(100, Math.round(mic.rms * 400));
++
++  return (
++    <div className="panel sound-check">
++      <div className="row">
++        <strong>Sound Check</strong>
++        <span className="sc-steps mono">{step} / 3</span>
++      </div>
++
++      {step === 1 && (
++        <>
++          <h1 className="sc-title">1 · Your microphone</h1>
++          <p className="hint" style={{ marginTop: 4 }}>
++            Tentacle grades what the mic hears — let's make sure it hears you. Start the mic and
++            play (or hum) a note.
++          </p>
++          <div className="row" style={{ marginTop: 14, gap: 12 }}>
++            <button
++              className="tonal"
++              onClick={mic.status === "running" ? mic.stop : mic.start}
++              disabled={mic.status === "requesting"}
++            >
++              {mic.status === "running" ? "Stop mic" : mic.status === "requesting" ? "Requesting…" : "Start mic"}
++            </button>
++            <div className="meter" aria-label="input level">
++              <span style={{ width: `${pct}%` }} />
++            </div>
++          </div>
++          {mic.error && <p className="status-bad mono">{mic.error}</p>}
++          {micOk && <p className="status-ok" style={{ marginTop: 10 }}>Hearing you loud and clear.</p>}
++          <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
++            <button className="primary" onClick={() => setStep(2)} disabled={!micOk}>
++              Next
++            </button>
++          </div>
++        </>
++      )}
++
++      {step === 2 && (
++        <>
++          <h1 className="sc-title">2 · Your device's timing</h1>
++          <p className="hint" style={{ marginTop: 4 }}>
++            Every device hears with a small delay. Measuring it once makes rhythm grading honest.
++            Speakers ON (no headphones), room quiet — you'll hear a few clicks.
++          </p>
++          <div className="row" style={{ marginTop: 14, gap: 12 }}>
++            <button className="tonal" onClick={calibrate} disabled={calStatus === "running"}>
++              {calStatus === "running" ? "Calibrating…" : calStatus === "done" ? "Re-calibrate" : "Calibrate"}
++            </button>
++            {calStatus === "done" && <span className="status-ok">Done — {inputMs} ms</span>}
++          </div>
++          {calMsg && (
++            <p className={calStatus === "error" ? "status-bad" : "hint"} style={{ marginTop: 10 }}>
++              {calMsg}
++            </p>
++          )}
++          <div className="row" style={{ marginTop: 16, justifyContent: "space-between" }}>
++            <button className="text-btn" onClick={() => setStep(3)}>
++              Skip for now
++            </button>
++            <button className="primary" onClick={() => setStep(3)} disabled={calStatus !== "done"}>
++              Next
++            </button>
++          </div>
++        </>
++      )}
++
++      {step === 3 && (
++        <>
++          <h1 className="sc-title">3 · Your tuning reference</h1>
++          <p className="hint" style={{ marginTop: 4 }}>
++            What A do you tune to? Most orchestras use 440–442 Hz. You can change this anywhere
++            later.
++          </p>
++          <div className="segmented" role="radiogroup" aria-label="A4 reference" style={{ marginTop: 14 }}>
++            {A4_OPTIONS.map((hz) => (
++              <button
++                key={hz}
++                role="radio"
++                aria-checked={a4 === hz}
++                className={`segment ${a4 === hz ? "segment-active" : ""}`}
++                onClick={() => setA4(hz)}
++              >
++                {hz}
++              </button>
++            ))}
++          </div>
++          <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
++            <button className="primary" onClick={finish}>
++              All set
++            </button>
++          </div>
++        </>
++      )}
++    </div>
++  );
++}
++
++/** The dismissible "set up your sound" nudge shown on practice sections pre-onboarding. */
++export function SoundCheckBanner({ onOpen, onDismiss }: { onOpen: () => void; onDismiss: () => void }) {
++  return (
++    <div className="sc-banner">
++      <div className="settings-row-text">
++        <span className="settings-row-title">Set up your sound</span>
++        <span className="settings-row-sub">
++          60 seconds: mic check, timing calibration, tuning reference — so every grade is one you
++          can trust.
++        </span>
++      </div>
++      <div className="row" style={{ gap: 8, flex: "none" }}>
++        <button className="text-btn" onClick={onDismiss}>
++          Later
++        </button>
++        <button className="primary" onClick={onOpen}>
++          Start
++        </button>
++      </div>
++    </div>
++  );
++}
+diff -ruN a/apps/app/src/settings/SettingsView.tsx b/apps/app/src/settings/SettingsView.tsx
+--- a/apps/app/src/settings/SettingsView.tsx	2026-06-12 10:45:13
++++ b/apps/app/src/settings/SettingsView.tsx	2026-06-12 10:45:13
+@@ -8,11 +8,11 @@
+ ];
+ 
+ /**
+- * App settings. Today: appearance (System/Light/Dark) and the per-device latency
+- * calibration. The Notifications and Account rows are the planned surface for
+- * push notifications and login — visible but marked "soon" until they exist.
++ * App settings. Today: appearance (System/Light/Dark), Sound Check, and the
++ * per-device latency calibration. The Notifications and Account rows are the
++ * planned surface for push notifications and login — "soon" until they exist.
+  */
+-export function SettingsView() {
++export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void }) {
+   const mode = useTheme((s) => s.mode);
+   const setMode = useTheme((s) => s.setMode);
+ 
+@@ -44,6 +44,19 @@
+         <div className="row">
+           <strong>Practice</strong>
+         </div>
++        {onRunSoundCheck && (
++          <div className="settings-row">
++            <div className="settings-row-text">
++              <span className="settings-row-title">Sound Check</span>
++              <span className="settings-row-sub">
++                The 60-second setup: mic check, timing calibration, tuning reference.
++              </span>
++            </div>
++            <button className="tonal" onClick={onRunSoundCheck}>
++              Run
++            </button>
++          </div>
++        )}
+         <div className="settings-row">
+           <div className="settings-row-text">
+             <span className="settings-row-title">Audio latency</span>
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-12 10:45:13
++++ b/apps/app/src/styles.css	2026-06-12 10:45:13
+@@ -2225,6 +2225,90 @@
+ }
+ 
+ /* ----------------------------------------------------------------------------
++   14b. IMPORT (ACE path) + SOUND CHECK ONBOARDING
++   -------------------------------------------------------------------------- */
++.import-card {
++  display: flex;
++  flex-direction: column;
++  gap: 14px;
++  margin-top: 16px;
++  padding: 16px;
++  border-radius: var(--shape-l);
++  background: var(--mint-container);
++  color: var(--on-mint-container);
++}
++
++.import-card .settings-row-title {
++  font-size: 1rem;
++}
++
++.import-card .primary {
++  align-self: flex-start;
++}
++
++.import-steps {
++  margin: 8px 0 0;
++  padding-left: 20px;
++  font-size: 0.875rem;
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++}
++
++.import-link {
++  color: inherit;
++  font-weight: 700;
++  text-underline-offset: 3px;
++}
++
++.import-divider {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  margin-top: 18px;
++  color: var(--md-on-surface-variant);
++  font-size: 0.78rem;
++  font-weight: 600;
++}
++
++.import-divider::before,
++.import-divider::after {
++  content: "";
++  flex: 1;
++  height: 1px;
++  background: var(--md-outline-variant);
++}
++
++/* Sound Check */
++.sound-check .sc-title {
++  margin-top: 14px;
++  border: none;
++  padding: 0;
++}
++
++.sc-steps {
++  color: var(--md-on-surface-variant);
++  font-size: 0.85rem;
++}
++
++.sc-banner {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 14px;
++  margin-bottom: 14px;
++  padding: 14px 16px;
++  border-radius: var(--shape-l);
++  background: var(--md-primary-container);
++  color: var(--md-on-primary-container);
++}
++
++.sc-banner .settings-row-sub {
++  color: inherit;
++  opacity: 0.85;
++}
++
++/* ----------------------------------------------------------------------------
+    15. SETTINGS
+    -------------------------------------------------------------------------- */
+ .settings-row {
+diff -ruN a/apps/server/scripts/grade_take.py b/apps/server/scripts/grade_take.py
+--- a/apps/server/scripts/grade_take.py	1970-01-01 09:00:00
++++ b/apps/server/scripts/grade_take.py	2026-06-12 10:45:13
+@@ -0,0 +1,94 @@
++"""Grade a recorded take against a score, from the command line.
++
++The comparison harness for STRATEGY.md's "same take, both apps" protocol: run the
++exact pipeline the app uses (/analyze) and print the full report — overall /
++intonation / rhythm, the qualitative analysis + recommendations, and a per-note
++table — so a take graded here can be set side-by-side with the same take graded
++in MakeMusic Cloud.
++
++Usage (from apps/server):
++    python scripts/grade_take.py path/to/score.musicxml path/to/take.wav
++        [--expressive] [--auto-tempo] [--a4 442]
++"""
++
++from __future__ import annotations
++
++import argparse
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++from app.scoring import (  # noqa: E402
++    ChordAnalyzer,
++    analyze_audio,
++    attach_note_metrics,
++    audio_quality,
++    build_analysis,
++    build_report,
++    detect_onsets,
++    fit_tempo_from_onsets,
++    get_tempo_bpm,
++    parse_score,
++)
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="Grade a recorded take against a MusicXML score.")
++    ap.add_argument("score", help="MusicXML score (.musicxml/.xml/.mxl)")
++    ap.add_argument("take", help="audio recording (.wav etc.)")
++    ap.add_argument("--expressive", action="store_true", help="forgive sharp leading/high notes")
++    ap.add_argument("--auto-tempo", action="store_true", help="fit the tempo to the take's onsets")
++    ap.add_argument("--a4", type=float, default=440.0, help="tuning reference (default 440)")
++    args = ap.parse_args()
++
++    expected = parse_score(args.score, annotate_expressive=args.expressive)
++    bpm = get_tempo_bpm(args.score)
++    points = analyze_audio(args.take)
++    onsets = detect_onsets(args.take)
++    if args.auto_tempo:
++        fitted = fit_tempo_from_onsets(expected, onsets, bpm)
++        print(f"tempo: score marks {bpm:g} bpm, take fitted to {fitted:g} bpm")
++        bpm = fitted
++
++    report = build_report(
++        expected, bpm, points, onsets, args.a4, args.expressive,
++        chord_analyzer=ChordAnalyzer(args.take),
++    )
++    report.warnings = audio_quality(args.take)
++    attach_note_metrics(report, expected, bpm, points, onsets, args.take)
++    report.analysis = build_analysis(report)
++
++    a = report.analysis
++    print()
++    print(f"OVERALL {report.overall_score}   intonation {report.pitch_score}   "
++          f"rhythm {report.rhythm_score if report.rhythm_score is not None else 'n/a'}")
++    print(f"engine: {a.detector_engine}   tendency: "
++          f"{a.pitch_tendency_cents if a.pitch_tendency_cents is not None else '—'}¢   "
++          f"steadiness: ±{a.steadiness_cents if a.steadiness_cents is not None else '—'}¢   "
++          f"vibrato: {a.vibrato_rate_hz if a.vibrato_rate_hz is not None else '—'} Hz")
++    for w in report.warnings:
++        print(f"  WARNING: {w}")
++    if a.recommendations:
++        print("\nWhat to practise:")
++        for r in a.recommendations:
++            print(f"  - {r}")
++
++    print(f"\n{'note':<10}{'target':>9}{'heard':>9}{'cents':>8}  {'grade':<8}{'timing':>9}")
++    for n in report.notes:
++        if n.pitch_name == "rest":
++            continue
++        heard = f"{n.detected_hz:.1f}" if n.detected_hz is not None else "—"
++        cents = f"{n.cents_off:+.0f}" if n.cents_off is not None else "—"
++        timing = f"{n.timing_ms_off:+.0f}ms" if n.timing_ms_off is not None else "—"
++        tag = f" ({n.expressive_role})" if n.expressive_role else ""
++        print(f"{n.pitch_name:<10}{n.target_hz:>9.1f}{heard:>9}{cents:>8}  {n.grade:<8}{timing:>9}{tag}")
++        for p in n.chord_notes:
++            pheard = f"{p.detected_hz:.1f}" if p.detected_hz is not None else "—"
++            pcents = f"{p.cents_off:+.0f}" if p.cents_off is not None else "—"
++            print(f"  · {p.pitch_name:<6}{p.target_hz:>9.1f}{pheard:>9}{pcents:>8}  {p.grade}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff -ruN a/apps/server/tests/test_regression_real.py b/apps/server/tests/test_regression_real.py
+--- a/apps/server/tests/test_regression_real.py	1970-01-01 09:00:00
++++ b/apps/server/tests/test_regression_real.py	2026-06-12 10:45:13
+@@ -0,0 +1,123 @@
++"""Engine regression vs REAL violin recordings (strategy pillar 1: trust the grade).
++
++Golden-range assertions over the real-recordings corpus so engine changes can
++never silently tank real-world accuracy. Thresholds sit ~5 points under the
++values measured when the suite was created (fast-yin engine, 2026-06):
++twinkle 90.6 · scale 94.4 · minuet 78.4 (onset-fit tempo).
++
++The corpus is the friend's-repo clone (not vendored — multi-MB binaries):
++set TENTACLE_CORPUS_DIR or keep the default repo-relative clone path. The whole
++module SKIPS cleanly when the corpus is absent, so CI without the clone stays green.
++"""
++
++import os
++from pathlib import Path
++
++import pytest
++
++from app.scoring import (
++    ChordAnalyzer,
++    analyze_audio,
++    build_report,
++    detect_onsets,
++    fit_tempo_from_onsets,
++    get_tempo_bpm,
++    parse_score,
++)
++
++CORPUS = Path(
++    os.environ.get(
++        "TENTACLE_CORPUS_DIR",
++        Path(__file__).resolve().parents[3] / "main-tentacles",
++    )
++)
++RECORDINGS = CORPUS / "recordings"
++SCORES = CORPUS / "scores"
++
++pytestmark = pytest.mark.skipif(
++    not RECORDINGS.is_dir() or not SCORES.is_dir(),
++    reason="real-recordings corpus not present (set TENTACLE_CORPUS_DIR)",
++)
++
++
++def _grade(score_name: str, wav_name: str, auto_tempo: bool = True):
++    score = str(SCORES / score_name)
++    wav = str(RECORDINGS / wav_name)
++    expected = parse_score(score)
++    bpm = get_tempo_bpm(score)
++    points = analyze_audio(wav)
++    onsets = detect_onsets(wav)
++    if auto_tempo:
++        bpm = fit_tempo_from_onsets(expected, onsets, bpm)
++    return build_report(
++        expected, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav)
++    )
++
++
++# --- Melodic takes: overall floors -------------------------------------------
++
++def test_twinkle_floor():
++    assert _grade("twinkle.musicxml", "twinkle.wav").overall_score >= 85.0
++
++
++def test_scale_floor():
++    assert _grade("scale.musicxml", "scale.wav").overall_score >= 88.0
++
++
++def test_minuet_floor():
++    """The long real-world take — the case the duration-based auto-tempo once
++    collapsed to 35. Must stay healthy with the onset-fit aligner."""
++    assert _grade("minuet.musicxml", "minuet.wav").overall_score >= 72.0
++
++
++# --- Chords: every expected pitch heard, intonation locked to the real take ---
++
++@pytest.mark.parametrize("name", ["chord_g_major", "chord_d_major"])
++def test_chords_every_pitch_detected(name):
++    """Golden behavior: the analyzer measures EVERY chord pitch of the real
++    recordings, mostly in tune. (The G-major take's B string really was played
++    ~+30c sharp — the engine correctly reports it, so the ceiling allows it.)"""
++    report = _grade(f"{name}.musicxml", f"{name}.wav", auto_tempo=False)
++    pitches = [p for r in report.notes for p in r.chord_notes]
++    assert pitches, "expected chord breakdowns"
++    detected = [p for p in pitches if p.detected_hz is not None]
++    assert len(detected) == len(pitches), "every chord pitch should be measured"
++    cents = sorted(abs(p.cents_off) for p in detected)
++    assert cents[-1] <= 40.0, f"worst pitch {cents[-1]}c — beyond the golden ceiling"
++    assert sum(1 for c in cents if c <= 25.0) >= len(cents) - 1, "at most one pitch may exceed 25c"
++
++
++def test_double_stops_mostly_detected():
++    report = _grade("doublestops.musicxml", "doublestops.wav", auto_tempo=False)
++    pitches = [p for r in report.notes for p in r.chord_notes]
++    assert pitches
++    detected = [p for p in pitches if p.detected_hz is not None]
++    assert len(detected) / len(pitches) >= 0.8
++
++
++# --- Discrimination: out-of-tune takes must score BELOW their in-tune twins ---
++# The stress takes are a sustained A unison (~A=442 tuning) and sustained G
++# octaves; grade each against a synthetic one-note score at the played pitch and
++# the deliberately-detuned twin must come out worse.
++
++def _pitch_score_single(wav_name: str, pitch_name: str, target_hz: float, tuning_a: float) -> float:
++    from app.scoring import ExpectedNote
++
++    wav = str(RECORDINGS / wav_name)
++    expected = [ExpectedNote(0, pitch_name, target_hz, 0.0, 6.0)]  # one long note @60bpm
++    points = analyze_audio(wav)
++    return build_report(expected, 60.0, points, [], tuning_a, False).pitch_score
++
++
++@pytest.mark.parametrize(
++    "in_tune, out_of_tune, pitch, hz, a4",
++    [
++        ("Unison.wav", "Unison out-tuned.wav", "A4", 440.0, 442.0),
++        ("Octave vibrato.wav", "Octave vib out-tuned.wav", "G4", 392.0, 440.0),
++    ],
++)
++def test_out_of_tune_scores_below_in_tune(in_tune, out_of_tune, pitch, hz, a4):
++    good = _pitch_score_single(in_tune, pitch, hz, a4)
++    bad = _pitch_score_single(out_of_tune, pitch, hz, a4)
++    assert bad < good, f"{out_of_tune} ({bad}) should grade below {in_tune} ({good})"
++    assert good >= 70.0, f"in-tune take {in_tune} unexpectedly low ({good})"

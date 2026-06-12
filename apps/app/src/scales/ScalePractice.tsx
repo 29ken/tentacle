@@ -5,6 +5,7 @@ import { scaleToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
+import { ChevronRightIcon } from "../ui/icons.tsx";
 import {
   ROOTS,
   SCALE_TYPES,
@@ -14,8 +15,11 @@ import {
   scaleTypeById,
 } from "./scales.ts";
 import { scaleToMusicXml } from "./scaleMusicXml.ts";
+import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
+import { countGrades, runId } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
 const ScoreView = lazy(() =>
@@ -46,6 +50,7 @@ export function ScalePractice() {
   const [a4, setA4] = useState(442);
   const [mode, setMode] = useState<Mode>("live");
   const [expressive, setExpressive] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
 
   const [report, setReport] = useState<PerformanceReport | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -77,6 +82,29 @@ export function ScalePractice() {
   const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
   const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
 
+  // Record completed scale runs into practice history (live + upload).
+  const recordRun = useHistory((s) => s.record);
+  const recordedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (live.phase !== "done" || live.overall == null) return;
+    const date = new Date().toISOString();
+    const id = runId(date, `scale:${label}`, live.overall);
+    if (recordedRef.current === id) return;
+    recordedRef.current = id;
+    recordRun({
+      id,
+      key: `scale:${label}`,
+      title: label,
+      date,
+      kind: "live",
+      bpm,
+      a4,
+      overall: live.overall,
+      grades: countGrades(live.notes.map((n) => n.grade)),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live.phase, live.overall]);
+
   const analyze = useCallback(
     async (file: File) => {
       setAudioError(null);
@@ -84,41 +112,46 @@ export function ScalePractice() {
       setReport(null);
       try {
         const xml = scaleToMusicXml(notes, bpm, label, true);
-        setReport(await api.analyzeWithScore(file, xml, a4, expressive));
+        const rep = await api.analyzeWithScore(file, xml, a4, expressive);
+        setReport(rep);
+        const date = new Date().toISOString();
+        recordRun({
+          id: runId(date, `scale:${label}`, rep.overall_score),
+          key: `scale:${label}`,
+          title: label,
+          date,
+          kind: "upload",
+          bpm,
+          a4,
+          overall: rep.overall_score,
+          pitch: rep.pitch_score,
+          rhythm: rep.rhythm_score,
+          grades: countGrades(rep.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
+        });
       } catch (e) {
         setAudioError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(false);
       }
     },
-    [notes, bpm, label, a4, expressive],
+    [notes, bpm, label, a4, expressive, recordRun],
   );
 
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
         <strong>Scales</strong>
-        <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
-          <input
-            type="checkbox"
-            checked={expressive}
-            onChange={(e) => setExpressive(e.target.checked)}
-            disabled={active}
-          />
-          Expressive
-        </label>
-        <label className="a-ref">
-          A4
-          <select value={a4} onChange={(e) => setA4(Number(e.target.value))} disabled={active}>
-            {A4_OPTIONS.map((hz) => (
-              <option key={hz} value={hz}>
-                {hz} Hz
-              </option>
-            ))}
-          </select>
-        </label>
+        <button
+          className={`advanced-toggle ${advanced ? "open" : ""}`}
+          onClick={() => setAdvanced((a) => !a)}
+          aria-expanded={advanced}
+        >
+          Advanced
+          <ChevronRightIcon />
+        </button>
       </div>
 
+      {/* The essentials: what scale, how fast. Everything else lives in Advanced. */}
       <div className="scale-controls">
         <label className="a-ref">
           Root
@@ -144,34 +177,61 @@ export function ScalePractice() {
             ))}
           </select>
         </label>
-        <label className="a-ref">
-          Octave
-          <select
-            value={startOctave}
-            onChange={(e) => setStartOctave(Number(e.target.value))}
-            disabled={active}
-          >
-            {[3, 4, 5].map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="a-ref">
-          Octaves
-          <select
-            value={octaves}
-            onChange={(e) => setOctaves(Number(e.target.value))}
-            disabled={active}
-          >
-            {[1, 2].map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
+      </div>
+
+      <div className={`advanced-panel ${advanced ? "open" : ""}`}>
+        <div className="advanced-inner">
+          <div className="advanced-grid">
+            <label className="a-ref">
+              A4
+              <select value={a4} onChange={(e) => setA4(Number(e.target.value))} disabled={active}>
+                {A4_OPTIONS.map((hz) => (
+                  <option key={hz} value={hz}>
+                    {hz} Hz
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="a-ref">
+              Start octave
+              <select
+                value={startOctave}
+                onChange={(e) => setStartOctave(Number(e.target.value))}
+                disabled={active}
+              >
+                {[3, 4, 5].map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="a-ref">
+              Octaves
+              <select
+                value={octaves}
+                onChange={(e) => setOctaves(Number(e.target.value))}
+                disabled={active}
+              >
+                {[1, 2].map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
+            <input
+              type="checkbox"
+              checked={expressive}
+              onChange={(e) => setExpressive(e.target.checked)}
+              disabled={active}
+            />
+            Expressive intonation
+          </label>
+          <LiveSettingsBar settings={settings} disabled={active || previewing} />
+        </div>
       </div>
 
       <div className="scale-tempo">
@@ -241,7 +301,6 @@ export function ScalePractice() {
           wrapperClass=""
           controls={
             <>
-              <LiveSettingsBar settings={settings} disabled={active || previewing} />
               <div className="row" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
                   {notes.length} notes · {bpm} bpm
@@ -307,7 +366,11 @@ export function ScalePractice() {
                 </span>
               </div>
               <ReportSummary report={report} />
-              <ReportNotes notes={report.notes} />
+              <AnnotatedScore musicXml={displayXml} notes={report.notes} />
+              <details className="note-list-details">
+                <summary>Show every note</summary>
+                <ReportNotes notes={report.notes} />
+              </details>
             </>
           )}
           {audioError && <p className="status-bad mono">{audioError}</p>}

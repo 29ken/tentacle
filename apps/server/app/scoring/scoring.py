@@ -243,12 +243,16 @@ def score_note(
     """
     start_ms, end_ms, timing_off = window
     if note.is_rest:
-        return NoteResult(note.index, "rest", 0.0, None, None, "green", None)
+        return NoteResult(note.index, "rest", 0.0, None, None, "green", None,
+                          beat_start=note.beat_start, duration_beats=note.duration_beats,
+                          measure=note.measure)
 
     target_hz = note.target_hz * (tuning_a / 440.0)
     matched = points_in_window(start_ms, end_ms, points)
     if not matched:
-        return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing", timing_off)
+        return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing",
+                          timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats,
+                          measure=note.measure)
 
     detected_hz = float(np.median([p.detected_hz for p in matched]))
     detected_hz = snap_to_octave(detected_hz, target_hz)
@@ -270,6 +274,9 @@ def score_note(
         timing_ms_off=timing_off,
         expressive_bonus=note_bonus,
         expressive_role=role,
+        beat_start=note.beat_start,
+        duration_beats=note.duration_beats,
+        measure=note.measure,
     )
 
 
@@ -315,6 +322,9 @@ def score_chord(
         grade=overall_grade,
         timing_ms_off=timing_off,
         chord_notes=pitches,
+        beat_start=note.beat_start,
+        duration_beats=note.duration_beats,
+        measure=note.measure,
     )
 
 

@@ -2,10 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
 import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
 import { PlayAlong } from "../live/PlayAlong.tsx";
-import { timelineFromNotes, type PlayTimeline } from "../live/timeline.ts";
+import {
+  sliceTimeline,
+  snapToMeasures,
+  timelineFromNotes,
+  type PlayTimeline,
+} from "../live/timeline.ts";
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
+import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
+import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
+import { countGrades, runId } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
 
 const A4_OPTIONS = [440, 441, 442, 443];
 
@@ -14,6 +23,8 @@ interface OwnPiece {
   file: File;
   title: string;
   timeline: PlayTimeline;
+  /** Raw MusicXML text for rendering the annotated sheet (absent for zipped .mxl). */
+  xml?: string;
 }
 
 /**
@@ -29,19 +40,22 @@ export function ScorePractice() {
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
   const [tuningA, setTuningA] = useState(442);
-  const [report, setReport] = useState<PerformanceReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<PerformanceReport | null>(null);  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<ScoreMode>("upload");
   // Expressive intonation for advanced players (forgive sharp leading/high notes).
   const [expressive, setExpressive] = useState(false);
   // Object URL of the uploaded recording, so you can hear your take back.
   const [recUrl, setRecUrl] = useState<string | null>(null);
+  // A measure drill cut from the piece (practice plan's "Practice now").
+  const [drill, setDrill] = useState<{ timeline: PlayTimeline; label: string } | null>(null);
+  const [drillBusy, setDrillBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const xmlRef = useRef<HTMLInputElement>(null);
   const libraryScore = useActiveScore((s) => s.score);
   const storeMode = useActiveScore((s) => s.mode);
   const setActiveScore = useActiveScore((s) => s.setScore);
+  const recordRun = useHistory((s) => s.record);
 
   // Adopt the mode chosen when arriving from the Library tab ("Play along" vs
   // "Score a recording"). Keyed on the score + store mode so a fresh hand-off wins.
@@ -90,9 +104,13 @@ export function ScorePractice() {
           tl.beats_per_measure,
           tl.pickup_beats,
         );
-        setOwn({ file, title, timeline });
+        // Keep the raw XML for the annotated sheet (uncompressed formats only; a
+        // zipped .mxl would read as binary, so the annotated view is skipped there).
+        const xml = /\.mxl$/i.test(file.name) ? undefined : await file.text();
+        setOwn({ file, title, timeline, xml });
         setActiveScore(null); // a fresh upload supersedes any library hand-off
         setReport(null);
+        setDrill(null);
       } catch (e) {
         setOwnError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -107,7 +125,48 @@ export function ScorePractice() {
     setActiveScore(null);
     setReport(null);
     setRecording(null);
+    setDrill(null);
   }, [setActiveScore, setRecording]);
+
+  // "Practice now" on a weak measure: cut that bar out of the piece's timeline
+  // and play it live at 75% tempo (the player can step it back up on the slider).
+  const startDrill = useCallback(
+    async (m: WeakMeasure) => {
+      if (m.beat_start == null || m.beat_end == null) return;
+      setError(null);
+      setDrillBusy(true);
+      try {
+        let base = usingOwn ? own!.timeline : null;
+        if (!base) {
+          const tl = await api.getTimeline(target!);
+          base = timelineFromNotes(
+            pieceTitle,
+            tl.tempo_bpm,
+            tl.notes,
+            tl.beats_per_measure,
+            tl.pickup_beats,
+          );
+        }
+        const [lo, hi] = snapToMeasures(base, m.beat_start, m.beat_end);
+        const label = `Measure ${m.measure} drill`;
+        const sliced = sliceTimeline(base, lo, hi, label);
+        if (!sliced.notes.some((n) => !n.isRest)) {
+          setError("Could not cut that measure out of the piece.");
+          return;
+        }
+        setDrill({
+          timeline: { ...sliced, bpm: Math.max(30, Math.round(base.bpm * 0.75)) },
+          label,
+        });
+        setMode("live");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setDrillBusy(false);
+      }
+    },
+    [usingOwn, own, target, pieceTitle],
+  );
 
   const analyze = useCallback(
     async (file: File) => {
@@ -123,13 +182,32 @@ export function ScorePractice() {
           ? await api.analyzeWithScore(file, own!.file, tuningA, expressive, true)
           : await api.analyze(file, target!, tuningA, expressive);
         setReport(r);
+        // Practice history: every graded upload counts as a run.
+        const date = new Date().toISOString();
+        const key = usingOwn
+          ? `own:${own!.title}`
+          : typeof target === "string"
+            ? `builtin:${target}`
+            : `${target!.source}:${target!.id}`;
+        recordRun({
+          id: runId(date, key, r.overall_score),
+          key,
+          title: pieceTitle,
+          date,
+          kind: "upload",
+          a4: tuningA,
+          overall: r.overall_score,
+          pitch: r.pitch_score,
+          rhythm: r.rhythm_score,
+          grades: countGrades(r.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
+        });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(false);
       }
     },
-    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording],
+    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, pieceTitle],
   );
 
   const pieceBar = (
@@ -198,7 +276,10 @@ export function ScorePractice() {
           role="tab"
           aria-selected={mode === "live"}
           className={`segment ${mode === "live" ? "segment-active" : ""}`}
-          onClick={() => setMode("live")}
+          onClick={() => {
+            setDrill(null); // picking the tab by hand means the full piece
+            setMode("live");
+          }}
         >
           Play live
         </button>
@@ -216,7 +297,28 @@ export function ScorePractice() {
       {ownError && <p className="status-bad mono">{ownError}</p>}
 
       {mode === "live" ? (
-        havePiece ? (
+        drill ? (
+          <>
+            <div className="drill-banner">
+              <span>
+                <strong>{drill.label}</strong>
+                {pieceTitle ? ` · ${pieceTitle}` : ""} at 75% tempo — loop it until it goes
+                green.
+              </span>
+              <button className="text-btn" onClick={() => setDrill(null)}>
+                Back to full piece
+              </button>
+            </div>
+            <PlayAlong
+              key={`drill:${drill.label}:${drill.timeline.bpm}`}
+              suppliedTimeline={drill.timeline}
+              title={drill.label}
+              subtitle={pieceTitle}
+              expressive={expressive}
+              wrapperClass=""
+            />
+          </>
+        ) : havePiece ? (
           // Remount on piece change so PlayAlong reloads the timeline cleanly.
           <PlayAlong
             key={usingOwn ? `own:${own!.title}` : typeof target === "string" ? target : `${target!.source}:${target!.id}`}
@@ -268,7 +370,20 @@ export function ScorePractice() {
                 </span>
               </div>
               <ReportSummary report={report} />
-              <ReportNotes notes={report.notes} />
+              {report.analysis && (
+                <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
+              )}
+              {(usingOwn ? own?.xml : pieceXmlUrl) ? (
+                <AnnotatedScore
+                  musicXml={usingOwn ? own?.xml : undefined}
+                  musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
+                  notes={report.notes}
+                />
+              ) : null}
+              <details className="note-list-details">
+                <summary>Show every note</summary>
+                <ReportNotes notes={report.notes} />
+              </details>
             </>
           )}
 

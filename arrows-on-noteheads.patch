@@ -1,0 +1,110 @@
+diff -ruN a/apps/app/src/scoring/annotate.ts b/apps/app/src/scoring/annotate.ts
+--- a/apps/app/src/scoring/annotate.ts	2026-06-12 09:21:16
++++ b/apps/app/src/scoring/annotate.ts	2026-06-12 09:21:16
+@@ -108,10 +108,31 @@
+ }
+ 
+ /**
++ * The exact on-screen rectangle of a note's drawn NOTEHEAD (not its stem/flags):
++ * OSMD's VexFlowGraphicalNote exposes the note's SVG group; the `.vf-notehead`
++ * children inside it are the actual rendered heads (one per chord pitch —
++ * `indexInEntry` picks this note's own). Real DOM geometry, so it is exact at any
++ * zoom and layout. Returns null when unavailable (caller falls back to unit math).
++ */
++function noteheadClientRect(gnote: any, indexInEntry: number): DOMRect | null {
++  try {
++    const g: SVGGElement | null = gnote?.getSVGGElement?.() ?? null;
++    if (!g || typeof g.getBoundingClientRect !== "function") return null;
++    const heads = g.querySelectorAll?.(".vf-notehead");
++    const el = heads && heads.length > 0 ? heads[Math.min(indexInEntry, heads.length - 1)] : g;
++    const r = (el as Element).getBoundingClientRect();
++    return r.width > 0 || r.height > 0 ? r : null;
++  } catch {
++    return null;
++  }
++}
++
++/**
+  * Build a ↑/↓ overlay for every OFF note (yellow/red). Must run AFTER `osmd.render()`.
+- * Position comes from the note's graphical bounding box (OSMD units → px via
+- * UnitInPixels × zoom), offset by the host element's position so the overlay sits in
+- * the scroll container's content space (mirrors ScoreView's flagged-measure overlay).
++ * Anchored to the drawn notehead's own SVG geometry (exact at any zoom/layout),
++ * converted into the scroll wrap's content space so arrows ride the sheet when it
++ * scrolls; falls back to OSMD layout units (UnitInPixels × zoom) only when a note
++ * has no SVG element to measure.
+  */
+ export function computeArrows(
+   osmd: OpenSheetMusicDisplay,
+@@ -119,6 +140,13 @@
+   host: HTMLElement,
+ ): Arrow[] {
+   const lookup = makeBeatLookup(notes);
++  // The arrows are absolutely positioned inside the scroll wrap (the host's
++  // offset parent), so convert client rects into its content space.
++  const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement ?? host;
++  const wrapRect = wrap.getBoundingClientRect();
++  const scrollX = wrap.scrollLeft;
++  const scrollY = wrap.scrollTop;
++  // Fallback unit math (only when a note has no SVG element to measure).
+   const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
+   const baseLeft = host.offsetLeft;
+   const baseTop = host.offsetTop;
+@@ -128,7 +156,9 @@
+     for (const gm of perStaff ?? []) {
+       for (const se of gm?.staffEntries ?? []) {
+         for (const gve of se?.graphicalVoiceEntries ?? []) {
+-          for (const gnote of gve?.notes ?? []) {
++          const gnotes: any[] = gve?.notes ?? [];
++          for (let ni = 0; ni < gnotes.length; ni++) {
++            const gnote = gnotes[ni];
+             const src = gnote?.sourceNote;
+             if (!src || src.isRest?.()) continue;
+             const beat = noteBeat(src);
+@@ -137,16 +167,26 @@
+             if (!res || res.cents_off == null || (res.grade !== "yellow" && res.grade !== "red")) {
+               continue;
+             }
+-            // Note geometry (fall back to the staff entry's if a note lacks its own).
+-            const pos =
+-              gnote?.PositionAndShape?.AbsolutePosition ?? se?.PositionAndShape?.AbsolutePosition;
+-            if (!pos) continue;
++            let left: number;
++            let top: number;
++            const rect = noteheadClientRect(gnote, ni);
++            if (rect) {
++              // Anchor: top-centre of the drawn notehead itself.
++              left = rect.left + rect.width / 2 - wrapRect.left + scrollX;
++              top = rect.top - wrapRect.top + scrollY;
++            } else {
++              const pos =
++                gnote?.PositionAndShape?.AbsolutePosition ?? se?.PositionAndShape?.AbsolutePosition;
++              if (!pos) continue;
++              left = baseLeft + pos.x * unit;
++              top = baseTop + pos.y * unit;
++            }
+             const sharp = res.cents_off > 0;
+             const cents = Math.round(res.cents_off);
+             out.push({
+               key: `${res.index}`,
+-              left: baseLeft + pos.x * unit,
+-              top: baseTop + pos.y * unit,
++              left,
++              top,
+               dir: sharp ? "up" : "down",
+               color: PITCH_COLOR[res.grade],
+               label: `${res.pitch_name} ${cents > 0 ? "+" : ""}${cents}¢ ${sharp ? "sharp" : "flat"}`,
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-12 09:21:16
++++ b/apps/app/src/styles.css	2026-06-12 09:21:16
+@@ -1741,8 +1741,8 @@
+ 
+ .intonation-arrow {
+   position: absolute;
+-  /* (left, top) is the notehead anchor; sit the arrow centred just above it. */
+-  transform: translate(-50%, -110%);
++  /* (left, top) = the drawn notehead's top-centre; the arrow sits right on it. */
++  transform: translate(-50%, -100%);
+   font-weight: 800;
+   font-size: 0.9rem;
+   line-height: 1;

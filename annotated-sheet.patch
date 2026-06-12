@@ -1,0 +1,713 @@
+diff -ruN a/apps/app/src/api/client.ts b/apps/app/src/api/client.ts
+--- a/apps/app/src/api/client.ts	2026-06-12 08:59:42
++++ b/apps/app/src/api/client.ts	2026-06-12 08:59:42
+@@ -319,6 +319,10 @@
+   /** Sharp allowance applied + label ("leading tone") when expressive grading excused sharpness. */
+   expressive_bonus?: number;
+   expressive_role?: string;
++  /** Position in the piece, in quarter-note beats from the top — used to place this
++   *  result on the rendered notation (the annotated sheet view). */
++  beat_start?: number;
++  duration_beats?: number;
+ }
+ 
+ /** Take-level qualitative analysis: tendencies, tone, and what to practise. */
+diff -ruN a/apps/app/src/components/ScorePractice.tsx b/apps/app/src/components/ScorePractice.tsx
+--- a/apps/app/src/components/ScorePractice.tsx	2026-06-12 08:59:42
++++ b/apps/app/src/components/ScorePractice.tsx	2026-06-12 08:59:42
+@@ -4,6 +4,7 @@
+ import { PlayAlong } from "../live/PlayAlong.tsx";
+ import { timelineFromNotes, type PlayTimeline } from "../live/timeline.ts";
+ import { RecordingPlayer } from "./RecordingPlayer.tsx";
++import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
+ import { ReportSummary } from "../scoring/ReportSummary.tsx";
+ 
+@@ -14,6 +15,8 @@
+   file: File;
+   title: string;
+   timeline: PlayTimeline;
++  /** Raw MusicXML text for rendering the annotated sheet (absent for zipped .mxl). */
++  xml?: string;
+ }
+ 
+ /**
+@@ -90,7 +93,10 @@
+           tl.beats_per_measure,
+           tl.pickup_beats,
+         );
+-        setOwn({ file, title, timeline });
++        // Keep the raw XML for the annotated sheet (uncompressed formats only; a
++        // zipped .mxl would read as binary, so the annotated view is skipped there).
++        const xml = /\.mxl$/i.test(file.name) ? undefined : await file.text();
++        setOwn({ file, title, timeline, xml });
+         setActiveScore(null); // a fresh upload supersedes any library hand-off
+         setReport(null);
+       } catch (e) {
+@@ -268,7 +274,17 @@
+                 </span>
+               </div>
+               <ReportSummary report={report} />
+-              <ReportNotes notes={report.notes} />
++              {(usingOwn ? own?.xml : pieceXmlUrl) ? (
++                <AnnotatedScore
++                  musicXml={usingOwn ? own?.xml : undefined}
++                  musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
++                  notes={report.notes}
++                />
++              ) : null}
++              <details className="note-list-details">
++                <summary>Show every note</summary>
++                <ReportNotes notes={report.notes} />
++              </details>
+             </>
+           )}
+ 
+diff -ruN a/apps/app/src/scales/ScalePractice.tsx b/apps/app/src/scales/ScalePractice.tsx
+--- a/apps/app/src/scales/ScalePractice.tsx	2026-06-12 08:59:42
++++ b/apps/app/src/scales/ScalePractice.tsx	2026-06-12 08:59:42
+@@ -15,6 +15,7 @@
+   scaleTypeById,
+ } from "./scales.ts";
+ import { scaleToMusicXml } from "./scaleMusicXml.ts";
++import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
+ import { ReportSummary } from "../scoring/ReportSummary.tsx";
+ 
+@@ -325,7 +326,11 @@
+                 </span>
+               </div>
+               <ReportSummary report={report} />
+-              <ReportNotes notes={report.notes} />
++              <AnnotatedScore musicXml={displayXml} notes={report.notes} />
++              <details className="note-list-details">
++                <summary>Show every note</summary>
++                <ReportNotes notes={report.notes} />
++              </details>
+             </>
+           )}
+           {audioError && <p className="status-bad mono">{audioError}</p>}
+diff -ruN a/apps/app/src/scoring/AnnotatedScore.tsx b/apps/app/src/scoring/AnnotatedScore.tsx
+--- a/apps/app/src/scoring/AnnotatedScore.tsx	1970-01-01 09:00:00
++++ b/apps/app/src/scoring/AnnotatedScore.tsx	2026-06-12 08:59:42
+@@ -0,0 +1,228 @@
++import { useCallback, useEffect, useRef, useState } from "react";
++import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
++import type { NoteResult } from "../api/client.ts";
++import {
++  type Arrow,
++  colorNotes,
++  computeArrows,
++  DRAGGING_COLOR,
++  fetchXml,
++  PITCH_COLOR,
++  RUSHED_COLOR,
++} from "./annotate.ts";
++
++/**
++ * The graded report drawn ON the sheet music instead of as a flat list: each
++ * notehead is coloured for intonation, each off note gets a ↑/↓ sharp/flat arrow,
++ * and each stem is coloured for timing — so the player sees WHEN each mistake
++ * happened, and which way it was off, not a scroll of note rows.
++ *
++ * This component owns only the OSMD lifecycle (load → colour → render → place
++ * arrows), zoom, and resize handling. The painting logic lives in ./annotate.ts.
++ */
++
++const MIN_ZOOM = 0.3;
++const MAX_ZOOM = 1.5;
++const ZOOM_STEP = 0.15;
++const DEFAULT_ZOOM = 0.6;
++const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
++
++interface AnnotatedScoreProps {
++  /** Absolute URL of the MusicXML to render (library / built-in pieces). */
++  musicXmlUrl?: string;
++  /** Raw MusicXML to render directly (an uploaded piece). Takes precedence. */
++  musicXml?: string;
++  /** The graded per-note results to paint onto the notation. */
++  notes: NoteResult[];
++}
++
++export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreProps) {
++  const hostRef = useRef<HTMLDivElement>(null);
++  const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
++  // Latest results, so a zoom/resize re-render (no notes in scope) can re-place arrows.
++  const notesRef = useRef<NoteResult[]>(notes);
++  notesRef.current = notes;
++  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
++  const [arrows, setArrows] = useState<Arrow[]>([]);
++  const [error, setError] = useState<string | null>(null);
++  const [loading, setLoading] = useState(true);
++
++  const refreshArrows = useCallback(() => {
++    const osmd = osmdRef.current;
++    const host = hostRef.current;
++    if (!osmd || !host) return;
++    try {
++      setArrows(computeArrows(osmd, notesRef.current, host));
++    } catch {
++      setArrows([]);
++    }
++  }, []);
++
++  const changeZoom = useCallback(
++    (next: number) => {
++      const z = clampZoom(next);
++      setZoom(z);
++      const osmd = osmdRef.current;
++      if (!osmd) return;
++      osmd.zoom = z;
++      try {
++        osmd.render();
++        refreshArrows();
++      } catch {
++        /* a render during teardown is harmless */
++      }
++    },
++    [refreshArrows],
++  );
++
++  // Load → colour → render → place arrows, whenever the source or the results change.
++  useEffect(() => {
++    let cancelled = false;
++    const host = hostRef.current;
++    if (!host) return;
++    setLoading(true);
++    setError(null);
++    setArrows([]);
++
++    const osmd =
++      osmdRef.current ??
++      new OpenSheetMusicDisplay(host, {
++        autoResize: true,
++        backend: "svg",
++        drawingParameters: "compact",
++        drawTitle: false,
++        coloringEnabled: true,
++      });
++    osmdRef.current = osmd;
++
++    (async () => {
++      try {
++        const xml = musicXml ?? (musicXmlUrl ? await fetchXml(musicXmlUrl) : "");
++        if (!xml) throw new Error("no MusicXML source provided");
++        if (cancelled) return;
++        await osmd.load(xml);
++        if (cancelled) return;
++        colorNotes(osmd, notes); // must precede render — OSMD reads source colours then
++        osmd.zoom = zoom;
++        osmd.render();
++        if (!cancelled) refreshArrows();
++      } catch (err) {
++        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
++      } finally {
++        if (!cancelled) setLoading(false);
++      }
++    })();
++
++    return () => {
++      cancelled = true;
++    };
++    // zoom excluded — handled by changeZoom without a reload.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [musicXmlUrl, musicXml, notes, refreshArrows]);
++
++  // OSMD's autoResize re-lays-out the notation AFTER the first render (once it has
++  // measured the real container width), which moves every note — so arrows computed
++  // right after that first render would land wrong until something nudged them. Watch
++  // the host's rendered size and re-place the arrows on every re-layout / font load /
++  // window resize, via rAF so we read geometry only after the browser finishes layout.
++  useEffect(() => {
++    const host = hostRef.current;
++    if (!host || typeof ResizeObserver === "undefined") return;
++    let raf = 0;
++    const ro = new ResizeObserver(() => {
++      cancelAnimationFrame(raf);
++      raf = requestAnimationFrame(() => refreshArrows());
++    });
++    ro.observe(host);
++    return () => {
++      cancelAnimationFrame(raf);
++      ro.disconnect();
++    };
++  }, [refreshArrows]);
++
++  return (
++    <div className="annotated-score">
++      <div className="score-toolbar">
++        <span className="annotated-title">Your performance on the score</span>
++        <span style={{ flex: 1 }} />
++        <button
++          className="zoom-btn"
++          onClick={() => changeZoom(zoom - ZOOM_STEP)}
++          disabled={loading || zoom <= MIN_ZOOM}
++          aria-label="Zoom out"
++        >
++          −
++        </button>
++        <span className="zoom-level mono">{Math.round(zoom * 100)}%</span>
++        <button
++          className="zoom-btn"
++          onClick={() => changeZoom(zoom + ZOOM_STEP)}
++          disabled={loading || zoom >= MAX_ZOOM}
++          aria-label="Zoom in"
++        >
++          +
++        </button>
++      </div>
++
++      <div className="score-wrap annotated-wrap">
++        {loading && (
++          <div className="omr-status">
++            <span className="spinner" /> Rendering notation…
++          </div>
++        )}
++        {error && <p className="status-bad mono">Could not render score: {error}</p>}
++        <div className="score-host" ref={hostRef} />
++        {arrows.map((a) => (
++          <span
++            key={a.key}
++            className="intonation-arrow"
++            style={{ left: a.left, top: a.top, color: a.color }}
++            title={a.label}
++          >
++            {a.dir === "up" ? "↑" : "↓"}
++          </span>
++        ))}
++      </div>
++
++      <ScoreLegend />
++    </div>
++  );
++}
++
++/** The colour/arrow key shown beneath the annotated sheet. */
++function ScoreLegend() {
++  return (
++    <>
++      <ul className="annotated-legend">
++        <li>
++          <span className="swatch" style={{ background: PITCH_COLOR.green }} /> In tune
++        </li>
++        <li>
++          <span className="swatch" style={{ background: PITCH_COLOR.yellow }} /> Slightly off
++        </li>
++        <li>
++          <span className="swatch" style={{ background: PITCH_COLOR.red }} /> Out of tune
++        </li>
++        <li>
++          <span className="swatch" style={{ background: PITCH_COLOR.missing }} /> Not detected
++        </li>
++        <li className="legend-sep">
++          <span className="arrow-key">↑</span> Played sharp
++        </li>
++        <li>
++          <span className="arrow-key">↓</span> Played flat
++        </li>
++        <li className="legend-sep">
++          <span className="swatch stem" style={{ background: RUSHED_COLOR }} /> Rushed (early)
++        </li>
++        <li>
++          <span className="swatch stem" style={{ background: DRAGGING_COLOR }} /> Dragging (late)
++        </li>
++      </ul>
++      <p className="hint" style={{ marginTop: 4 }}>
++        Notehead colour = how far off · ↑/↓ = sharp/flat · stem colour = timing (black = on the
++        beat). Hover an arrow for its exact cents.
++      </p>
++    </>
++  );
++}
+diff -ruN a/apps/app/src/scoring/annotate.test.ts b/apps/app/src/scoring/annotate.test.ts
+--- a/apps/app/src/scoring/annotate.test.ts	1970-01-01 09:00:00
++++ b/apps/app/src/scoring/annotate.test.ts	2026-06-12 08:59:42
+@@ -0,0 +1,46 @@
++import { describe, expect, it } from "vitest";
++import { makeBeatLookup, PITCH_COLOR, TIMING_TOL_MS } from "./annotate.ts";
++import type { NoteResult } from "../api/client.ts";
++
++function res(beat: number, name = "A4", grade = "green"): NoteResult {
++  return {
++    index: Math.round(beat * 4),
++    pitch_name: name,
++    target_hz: 440,
++    detected_hz: 441,
++    cents_off: 4,
++    grade: grade as NoteResult["grade"],
++    timing_ms_off: null,
++    beat_start: beat,
++    duration_beats: 1,
++  };
++}
++
++describe("makeBeatLookup", () => {
++  it("matches a result by exact beat and by tiny float drift", () => {
++    const lookup = makeBeatLookup([res(0), res(1.5), res(3)]);
++    expect(lookup(1.5)?.beat_start).toBe(1.5);
++    expect(lookup(1.5 + 0.01)?.beat_start).toBe(1.5); // tuplet drift tolerated
++    expect(lookup(0)?.beat_start).toBe(0);
++  });
++
++  it("returns null beyond the tolerance and for unmatched beats", () => {
++    const lookup = makeBeatLookup([res(0), res(2)]);
++    expect(lookup(1)).toBeNull();
++    expect(lookup(2.2)).toBeNull();
++  });
++
++  it("skips rests and results without a beat", () => {
++    const rest = { ...res(1), pitch_name: "rest" };
++    const noBeat = { ...res(2), beat_start: undefined };
++    const lookup = makeBeatLookup([res(0), rest, noBeat]);
++    expect(lookup(1)).toBeNull();
++    expect(lookup(2)).toBeNull();
++    expect(lookup(0)).not.toBeNull();
++  });
++
++  it("annotation constants stay sane", () => {
++    expect(Object.keys(PITCH_COLOR).sort()).toEqual(["green", "missing", "red", "yellow"]);
++    expect(TIMING_TOL_MS).toBe(50);
++  });
++});
+diff -ruN a/apps/app/src/scoring/annotate.ts b/apps/app/src/scoring/annotate.ts
+--- a/apps/app/src/scoring/annotate.ts	1970-01-01 09:00:00
++++ b/apps/app/src/scoring/annotate.ts	2026-06-12 08:59:42
+@@ -0,0 +1,169 @@
++/**
++ * Annotation engine for the performance sheet: how a graded report is painted onto
++ * an OSMD-rendered score. Pure logic (no React) so it can be reasoned about and
++ * tested on its own — the <AnnotatedScore> component just drives it.
++ *
++ * Three signals, three channels:
++ *   • notehead colour = intonation (how far off)      — OSMD native NoteheadColor
++ *   • stem colour     = timing (rushed / dragging)    — OSMD native StemColor
++ *   • ↑/↓ arrow       = direction (sharp / flat)      — HTML overlay (see computeArrows)
++ *
++ * Results are matched to notes by absolute beat (quarter notes from the top) — the
++ * same key the score pipeline uses (`ExpectedNote.beat_start` == OSMD's note
++ * timestamp ×4), so the mapping is exact rather than relying on list order.
++ */
++
++import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
++import type { NoteResult } from "../api/client.ts";
++
++// --- Colour scheme -----------------------------------------------------------
++// Concrete hexes (OSMD needs literal colours). Intonation hues match
++// --tune-green/yellow/red; timing hues are kept distinct from them so the two
++// dimensions never read ambiguously.
++export const PITCH_COLOR: Record<string, string> = {
++  green: "#1e7c40",
++  yellow: "#9b6f00",
++  red: "#c2362b",
++  missing: "#8a8a85",
++};
++export const RUSHED_COLOR = "#2563eb"; // played early  (stem)
++export const DRAGGING_COLOR = "#7c3aed"; // played late  (stem)
++export const TIMING_TOL_MS = 50; // within this of the beat = on time (server TIMING_GOOD_MS)
++
++/** One ↑/↓ direction marker, positioned in the score container's content space. */
++export interface Arrow {
++  key: string;
++  left: number;
++  top: number;
++  dir: "up" | "down";
++  color: string;
++  label: string;
++}
++
++// --- Beat → result matching --------------------------------------------------
++
++/** A beat → result lookup that tolerates tiny float drift (tuplets) by nearest match. */
++export function makeBeatLookup(notes: NoteResult[]): (beat: number) => NoteResult | null {
++  const graded = notes
++    .filter((n) => n.pitch_name !== "rest" && n.beat_start != null)
++    .map((n) => ({ beat: n.beat_start as number, res: n }))
++    .sort((a, b) => a.beat - b.beat);
++  return (beat: number): NoteResult | null => {
++    let best: NoteResult | null = null;
++    let bestDiff = 0.03; // ~1/32 note tolerance
++    for (const g of graded) {
++      const d = Math.abs(g.beat - beat);
++      if (d <= bestDiff) {
++        best = g.res;
++        bestDiff = d;
++      }
++      if (g.beat - beat > bestDiff) break; // sorted — no closer match ahead
++    }
++    return best;
++  };
++}
++
++/** The absolute beat of an OSMD source/graphical note (quarter notes from the top). */
++function noteBeat(srcNote: any): number | null {
++  try {
++    return srcNote.getAbsoluteTimestamp().RealValue * 4;
++  } catch {
++    return null;
++  }
++}
++
++// --- Painting ----------------------------------------------------------------
++
++/**
++ * Colour every notehead (intonation) and stem (timing) from the report onto the
++ * loaded OSMD sheet. Must run BEFORE `osmd.render()` — OSMD reads these source-note
++ * colours during rendering.
++ */
++export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): void {
++  const lookup = makeBeatLookup(notes);
++  const sheet: any = (osmd as any).Sheet;
++  if (!sheet?.Instruments) return;
++  for (const instrument of sheet.Instruments) {
++    for (const voice of instrument.Voices ?? []) {
++      for (const ve of voice.VoiceEntries ?? []) {
++        let entryRes: NoteResult | null = null;
++        for (const note of ve.Notes ?? []) {
++          if (note.isRest?.()) continue;
++          const beat = noteBeat(note);
++          if (beat == null) continue;
++          const res = lookup(beat);
++          if (!res) continue;
++          entryRes = entryRes ?? res;
++          note.NoteheadColor = PITCH_COLOR[res.grade] ?? PITCH_COLOR.missing;
++        }
++        // Stem colour = timing, only when measured and actually off the beat, so
++        // on-time notes keep default stems and off-beat ones stand out.
++        const t = entryRes?.timing_ms_off;
++        if (t != null && Math.abs(t) > TIMING_TOL_MS) {
++          ve.StemColor = t < 0 ? RUSHED_COLOR : DRAGGING_COLOR;
++        }
++      }
++    }
++  }
++}
++
++/**
++ * Build a ↑/↓ overlay for every OFF note (yellow/red). Must run AFTER `osmd.render()`.
++ * Position comes from the note's graphical bounding box (OSMD units → px via
++ * UnitInPixels × zoom), offset by the host element's position so the overlay sits in
++ * the scroll container's content space (mirrors ScoreView's flagged-measure overlay).
++ */
++export function computeArrows(
++  osmd: OpenSheetMusicDisplay,
++  notes: NoteResult[],
++  host: HTMLElement,
++): Arrow[] {
++  const lookup = makeBeatLookup(notes);
++  const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
++  const baseLeft = host.offsetLeft;
++  const baseTop = host.offsetTop;
++  const out: Arrow[] = [];
++  const measureList: any[][] = (osmd as any).GraphicSheet?.MeasureList ?? [];
++  for (const perStaff of measureList) {
++    for (const gm of perStaff ?? []) {
++      for (const se of gm?.staffEntries ?? []) {
++        for (const gve of se?.graphicalVoiceEntries ?? []) {
++          for (const gnote of gve?.notes ?? []) {
++            const src = gnote?.sourceNote;
++            if (!src || src.isRest?.()) continue;
++            const beat = noteBeat(src);
++            if (beat == null) continue;
++            const res = lookup(beat);
++            if (!res || res.cents_off == null || (res.grade !== "yellow" && res.grade !== "red")) {
++              continue;
++            }
++            // Note geometry (fall back to the staff entry's if a note lacks its own).
++            const pos =
++              gnote?.PositionAndShape?.AbsolutePosition ?? se?.PositionAndShape?.AbsolutePosition;
++            if (!pos) continue;
++            const sharp = res.cents_off > 0;
++            const cents = Math.round(res.cents_off);
++            out.push({
++              key: `${res.index}`,
++              left: baseLeft + pos.x * unit,
++              top: baseTop + pos.y * unit,
++              dir: sharp ? "up" : "down",
++              color: PITCH_COLOR[res.grade],
++              label: `${res.pitch_name} ${cents > 0 ? "+" : ""}${cents}¢ ${sharp ? "sharp" : "flat"}`,
++            });
++          }
++        }
++      }
++    }
++  }
++  return out;
++}
++
++// --- Misc --------------------------------------------------------------------
++
++/** Plain MusicXML fetch (no shared cache — the report view loads each piece once). */
++export async function fetchXml(url: string): Promise<string> {
++  const r = await fetch(url);
++  if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
++  return r.text();
++}
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-12 08:59:42
++++ b/apps/app/src/styles.css	2026-06-12 08:59:42
+@@ -1681,6 +1681,88 @@
+   white-space: nowrap;
+ }
+ 
++/* ---- Annotated performance sheet (graded report drawn on the notation) ---- */
++.annotated-score {
++  margin-top: 16px;
++}
++
++.annotated-title {
++  font-weight: 600;
++  font-size: 0.9rem;
++}
++
++.annotated-legend {
++  list-style: none;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px 16px;
++  padding: 8px 0 0;
++  margin: 8px 0 0;
++  font-size: 0.8rem;
++  color: var(--md-on-surface-variant);
++}
++
++.annotated-legend li {
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++}
++
++.annotated-legend .swatch {
++  width: 12px;
++  height: 12px;
++  border-radius: 3px;
++  display: inline-block;
++}
++
++.annotated-legend .swatch.stem {
++  width: 4px;
++  height: 14px;
++  border-radius: 2px;
++}
++
++.annotated-legend .arrow-key {
++  font-weight: 700;
++  font-size: 0.95rem;
++  line-height: 1;
++  color: var(--md-on-surface);
++}
++
++.annotated-legend .legend-sep {
++  margin-left: 8px;
++  padding-left: 12px;
++  border-left: 1px solid var(--md-outline-variant);
++}
++
++/* The arrow overlays are positioned in this container's content space. */
++.annotated-wrap {
++  position: relative;
++}
++
++.intonation-arrow {
++  position: absolute;
++  /* (left, top) is the notehead anchor; sit the arrow centred just above it. */
++  transform: translate(-50%, -150%);
++  font-weight: 800;
++  font-size: 0.9rem;
++  line-height: 1;
++  pointer-events: auto;
++  /* halo so the arrow stays legible over staff lines (plate is always light) */
++  text-shadow: 0 0 2px #fff, 0 0 2px #fff;
++}
++
++.note-list-details {
++  margin-top: 12px;
++}
++
++.note-list-details > summary {
++  cursor: pointer;
++  font-size: 0.85rem;
++  font-weight: 600;
++  color: var(--md-on-surface-variant);
++  padding: 6px 0;
++}
++
+ /* ----------------------------------------------------------------------------
+    11. PRO COMPARE
+    -------------------------------------------------------------------------- */
+diff -ruN a/apps/server/app/scoring/contract.py b/apps/server/app/scoring/contract.py
+--- a/apps/server/app/scoring/contract.py	2026-06-12 08:59:42
++++ b/apps/server/app/scoring/contract.py	2026-06-12 08:59:42
+@@ -105,6 +105,11 @@
+     # actually excused real sharpness) + a label ("leading tone") for the report.
+     expressive_bonus: float = 0.0
+     expressive_role: str = ""
++    # Where this note sits in the piece, in quarter-note beats from the top (mirrors
++    # the score's ExpectedNote.beat_start). Lets the client place each graded result
++    # on the rendered notation by absolute position — for the annotated sheet view.
++    beat_start: float = 0.0
++    duration_beats: float = 0.0
+ 
+ 
+ @dataclass
+diff -ruN a/apps/server/app/scoring/scoring.py b/apps/server/app/scoring/scoring.py
+--- a/apps/server/app/scoring/scoring.py	2026-06-12 08:59:42
++++ b/apps/server/app/scoring/scoring.py	2026-06-12 08:59:42
+@@ -243,12 +243,14 @@
+     """
+     start_ms, end_ms, timing_off = window
+     if note.is_rest:
+-        return NoteResult(note.index, "rest", 0.0, None, None, "green", None)
++        return NoteResult(note.index, "rest", 0.0, None, None, "green", None,
++                          beat_start=note.beat_start, duration_beats=note.duration_beats)
+ 
+     target_hz = note.target_hz * (tuning_a / 440.0)
+     matched = points_in_window(start_ms, end_ms, points)
+     if not matched:
+-        return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing", timing_off)
++        return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing",
++                          timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats)
+ 
+     detected_hz = float(np.median([p.detected_hz for p in matched]))
+     detected_hz = snap_to_octave(detected_hz, target_hz)
+@@ -270,6 +272,8 @@
+         timing_ms_off=timing_off,
+         expressive_bonus=note_bonus,
+         expressive_role=role,
++        beat_start=note.beat_start,
++        duration_beats=note.duration_beats,
+     )
+ 
+ 
+@@ -315,6 +319,8 @@
+         grade=overall_grade,
+         timing_ms_off=timing_off,
+         chord_notes=pitches,
++        beat_start=note.beat_start,
++        duration_beats=note.duration_beats,
+     )
+ 
+ 
+diff -ruN a/apps/server/tests/test_analysis_compare.py b/apps/server/tests/test_analysis_compare.py
+--- a/apps/server/tests/test_analysis_compare.py	2026-06-12 08:59:42
++++ b/apps/server/tests/test_analysis_compare.py	2026-06-12 08:59:42
+@@ -431,6 +431,20 @@
+         os.remove(wav)
+ 
+ 
++def test_note_results_carry_beat_position(tmp_path, minuet):
++    """NoteResults mirror ExpectedNote.beat_start/duration_beats so the client can
++    place each graded result on the rendered notation (annotated sheet view)."""
++    _, expected, bpm = minuet
++    exp = expected[:12]
++    wav = str(tmp_path / "beats.wav")
++    sf.write(wav, _synth_notes(expected, bpm, count=12), SR)
++    points = analyze_audio(wav)
++    onsets = detect_onsets(wav)
++    report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
++    assert [r.beat_start for r in report.notes] == [n.beat_start for n in exp]
++    assert [r.duration_beats for r in report.notes] == [n.duration_beats for n in exp]
++
++
+ def test_compare_report_serializes():
+     """ComparisonReport.to_json round-trips (used by the /compare endpoint)."""
+     from app.compare import ComparisonReport, SegmentScore

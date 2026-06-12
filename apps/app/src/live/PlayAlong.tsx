@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AnalyzeTarget } from "../api/client.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
@@ -6,6 +6,8 @@ import { useLiveScore } from "./useLiveScore.ts";
 import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
+import { countGrades, runId } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
 const ScoreView = lazy(() =>
@@ -65,6 +67,33 @@ export function PlayAlong({
       ? target
       : `${target.source}:${target.id}`
     : "supplied";
+
+  // Record every COMPLETED live run into practice history (once per completion).
+  const recordRun = useHistory((s) => s.record);
+  const recordedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (live.phase !== "done" || live.overall == null) return;
+    const date = new Date().toISOString();
+    const id = runId(date, `live:${targetKey}`, live.overall);
+    if (recordedRef.current === id) return;
+    recordedRef.current = id;
+    recordRun({
+      id,
+      key: target
+        ? typeof target === "string"
+          ? `builtin:${target}`
+          : `${target.source}:${target.id}`
+        : `own:${title}`,
+      title,
+      date,
+      kind: "live",
+      bpm: bpm ?? undefined,
+      a4: live.a4,
+      overall: live.overall,
+      grades: countGrades(live.notes.map((n) => n.grade)),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live.phase, live.overall]);
 
   useEffect(() => {
     // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.

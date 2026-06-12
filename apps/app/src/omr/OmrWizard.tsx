@@ -46,7 +46,7 @@ function writeStepToUrl(step: Step) {
  *   (rendered notation, flagged bars highlighted) → 4 Download.
  * Steps are URL-driven (?step=N) so the flow is shareable and back/forward works.
  */
-export function OmrWizard() {
+export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
   const [step, setStep] = useState<Step>(() => {
     const s = readStepFromUrl();
     return s === 1 ? 1 : 1; // a deep-link past step 1 has no job yet — start fresh
@@ -160,9 +160,41 @@ export function OmrWizard() {
         ))}
       </ol>
 
-      {/* Step 1 — Upload */}
+      {/* Step 1 — Upload. Primary path: convert externally with ACE Studio's free
+          web tool (commercial-grade OMR), then add the MusicXML in Score. The
+          in-app pipeline below remains as the offline/beta fallback. */}
       {step === 1 && (
         <>
+          <div className="import-card">
+            <div className="settings-row-text">
+              <span className="settings-row-title">Best results: convert with ACE Studio (free)</span>
+              <ol className="import-steps">
+                <li>
+                  Upload your PDF or photo at{" "}
+                  <a
+                    href="https://acestudio.ai/pdf-to-musicxml/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="import-link"
+                  >
+                    acestudio.ai/pdf-to-musicxml
+                  </a>
+                </li>
+                <li>Download the converted MusicXML file</li>
+                <li>Add it in the Score section to play and get graded</li>
+              </ol>
+            </div>
+            {onGoToScore && (
+              <button className="primary" onClick={onGoToScore}>
+                I have my MusicXML
+              </button>
+            )}
+          </div>
+
+          <div className="import-divider">
+            <span>or convert in-app (beta)</span>
+          </div>
+
           <div
             className={`dropzone ${dragging ? "dragging" : ""}`}
             onDragOver={(e) => {

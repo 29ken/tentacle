@@ -1,0 +1,1325 @@
+--- a/apps/app/src/App.tsx
++++ b/apps/app/src/App.tsx
+@@ -10,6 +10,7 @@
+ import {
+   ArrowLeftIcon,
+   ChevronRightIcon,
++  ClockIcon,
+   GearIcon,
+   PlayIcon,
+   ScanIcon,
+@@ -18,11 +19,12 @@
+   TargetIcon,
+   TuneIcon,
+ } from "./ui/icons.tsx";
++import { HistoryView } from "./history/HistoryView.tsx";
+ import { Logo } from "./ui/Logo.tsx";
+ import { SettingsView } from "./settings/SettingsView.tsx";
+ import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
+ 
+-type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "omr";
++type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "history" | "omr";
+ type View = "home" | "settings" | "soundcheck" | Tab;
+ 
+ /** Sections where a bad mic setup would corrupt grading — they get the nudge. */
+@@ -144,6 +146,7 @@
+     { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
+     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
+     { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
++    { id: "history", label: "History", blurb: "Trends and streaks", hue: "violet", icon: <ClockIcon />, node: <HistoryView /> },
+     { id: "omr", label: "Import", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard onGoToScore={() => go("score")} /> },
+   ];
+ 
+--- a/apps/app/src/api/client.ts
++++ b/apps/app/src/api/client.ts
+@@ -337,6 +337,14 @@
+   vibrato_coverage: number | null;
+   dynamic_range_db: number | null;
+   weakest_notes: { index: number; pitch_name: string; grade: NoteGrade; cents_off: number | null }[];
++  /** Lowest-scoring measures (intonation credit /100) + their beat bounds, for drills. */
++  weakest_measures?: {
++    measure: number;
++    score: number;
++    note_count: number;
++    beat_start?: number;
++    beat_end?: number;
++  }[];
+   recommendations: string[];
+ }
+ 
+--- a/apps/app/src/components/ScorePractice.tsx
++++ b/apps/app/src/components/ScorePractice.tsx
+@@ -2,11 +2,19 @@
+ import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+ import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
+ import { PlayAlong } from "../live/PlayAlong.tsx";
+-import { timelineFromNotes, type PlayTimeline } from "../live/timeline.ts";
++import {
++  sliceTimeline,
++  snapToMeasures,
++  timelineFromNotes,
++  type PlayTimeline,
++} from "../live/timeline.ts";
+ import { RecordingPlayer } from "./RecordingPlayer.tsx";
+ import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
++import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
+ import { ReportSummary } from "../scoring/ReportSummary.tsx";
++import { countGrades, runId } from "../state/history.ts";
++import { useHistory } from "../state/useHistory.ts";
+ 
+ const A4_OPTIONS = [440, 441, 442, 443];
+ 
+@@ -32,19 +40,22 @@
+   const [ownLoading, setOwnLoading] = useState(false);
+   const [ownError, setOwnError] = useState<string | null>(null);
+   const [tuningA, setTuningA] = useState(442);
+-  const [report, setReport] = useState<PerformanceReport | null>(null);
+-  const [error, setError] = useState<string | null>(null);
++  const [report, setReport] = useState<PerformanceReport | null>(null);  const [error, setError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+   const [mode, setMode] = useState<ScoreMode>("upload");
+   // Expressive intonation for advanced players (forgive sharp leading/high notes).
+   const [expressive, setExpressive] = useState(false);
+   // Object URL of the uploaded recording, so you can hear your take back.
+   const [recUrl, setRecUrl] = useState<string | null>(null);
++  // A measure drill cut from the piece (practice plan's "Practice now").
++  const [drill, setDrill] = useState<{ timeline: PlayTimeline; label: string } | null>(null);
++  const [drillBusy, setDrillBusy] = useState(false);
+   const fileRef = useRef<HTMLInputElement>(null);
+   const xmlRef = useRef<HTMLInputElement>(null);
+   const libraryScore = useActiveScore((s) => s.score);
+   const storeMode = useActiveScore((s) => s.mode);
+   const setActiveScore = useActiveScore((s) => s.setScore);
++  const recordRun = useHistory((s) => s.record);
+ 
+   // Adopt the mode chosen when arriving from the Library tab ("Play along" vs
+   // "Score a recording"). Keyed on the score + store mode so a fresh hand-off wins.
+@@ -99,6 +110,7 @@
+         setOwn({ file, title, timeline, xml });
+         setActiveScore(null); // a fresh upload supersedes any library hand-off
+         setReport(null);
++        setDrill(null);
+       } catch (e) {
+         setOwnError(e instanceof Error ? e.message : String(e));
+       } finally {
+@@ -113,8 +125,49 @@
+     setActiveScore(null);
+     setReport(null);
+     setRecording(null);
++    setDrill(null);
+   }, [setActiveScore, setRecording]);
+ 
++  // "Practice now" on a weak measure: cut that bar out of the piece's timeline
++  // and play it live at 75% tempo (the player can step it back up on the slider).
++  const startDrill = useCallback(
++    async (m: WeakMeasure) => {
++      if (m.beat_start == null || m.beat_end == null) return;
++      setError(null);
++      setDrillBusy(true);
++      try {
++        let base = usingOwn ? own!.timeline : null;
++        if (!base) {
++          const tl = await api.getTimeline(target!);
++          base = timelineFromNotes(
++            pieceTitle,
++            tl.tempo_bpm,
++            tl.notes,
++            tl.beats_per_measure,
++            tl.pickup_beats,
++          );
++        }
++        const [lo, hi] = snapToMeasures(base, m.beat_start, m.beat_end);
++        const label = `Measure ${m.measure} drill`;
++        const sliced = sliceTimeline(base, lo, hi, label);
++        if (!sliced.notes.some((n) => !n.isRest)) {
++          setError("Could not cut that measure out of the piece.");
++          return;
++        }
++        setDrill({
++          timeline: { ...sliced, bpm: Math.max(30, Math.round(base.bpm * 0.75)) },
++          label,
++        });
++        setMode("live");
++      } catch (e) {
++        setError(e instanceof Error ? e.message : String(e));
++      } finally {
++        setDrillBusy(false);
++      }
++    },
++    [usingOwn, own, target, pieceTitle],
++  );
++
+   const analyze = useCallback(
+     async (file: File) => {
+       if (!havePiece) return;
+@@ -129,13 +182,32 @@
+           ? await api.analyzeWithScore(file, own!.file, tuningA, expressive, true)
+           : await api.analyze(file, target!, tuningA, expressive);
+         setReport(r);
++        // Practice history: every graded upload counts as a run.
++        const date = new Date().toISOString();
++        const key = usingOwn
++          ? `own:${own!.title}`
++          : typeof target === "string"
++            ? `builtin:${target}`
++            : `${target!.source}:${target!.id}`;
++        recordRun({
++          id: runId(date, key, r.overall_score),
++          key,
++          title: pieceTitle,
++          date,
++          kind: "upload",
++          a4: tuningA,
++          overall: r.overall_score,
++          pitch: r.pitch_score,
++          rhythm: r.rhythm_score,
++          grades: countGrades(r.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
++        });
+       } catch (e) {
+         setError(e instanceof Error ? e.message : String(e));
+       } finally {
+         setBusy(false);
+       }
+     },
+-    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording],
++    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, pieceTitle],
+   );
+ 
+   const pieceBar = (
+@@ -204,7 +276,10 @@
+           role="tab"
+           aria-selected={mode === "live"}
+           className={`segment ${mode === "live" ? "segment-active" : ""}`}
+-          onClick={() => setMode("live")}
++          onClick={() => {
++            setDrill(null); // picking the tab by hand means the full piece
++            setMode("live");
++          }}
+         >
+           Play live
+         </button>
+@@ -222,7 +297,28 @@
+       {ownError && <p className="status-bad mono">{ownError}</p>}
+ 
+       {mode === "live" ? (
+-        havePiece ? (
++        drill ? (
++          <>
++            <div className="drill-banner">
++              <span>
++                <strong>{drill.label}</strong>
++                {pieceTitle ? ` · ${pieceTitle}` : ""} at 75% tempo — loop it until it goes
++                green.
++              </span>
++              <button className="text-btn" onClick={() => setDrill(null)}>
++                Back to full piece
++              </button>
++            </div>
++            <PlayAlong
++              key={`drill:${drill.label}:${drill.timeline.bpm}`}
++              suppliedTimeline={drill.timeline}
++              title={drill.label}
++              subtitle={pieceTitle}
++              expressive={expressive}
++              wrapperClass=""
++            />
++          </>
++        ) : havePiece ? (
+           // Remount on piece change so PlayAlong reloads the timeline cleanly.
+           <PlayAlong
+             key={usingOwn ? `own:${own!.title}` : typeof target === "string" ? target : `${target!.source}:${target!.id}`}
+@@ -274,6 +370,9 @@
+                 </span>
+               </div>
+               <ReportSummary report={report} />
++              {report.analysis && (
++                <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
++              )}
+               {(usingOwn ? own?.xml : pieceXmlUrl) ? (
+                 <AnnotatedScore
+                   musicXml={usingOwn ? own?.xml : undefined}
+--- a/apps/app/src/live/PlayAlong.tsx
++++ b/apps/app/src/live/PlayAlong.tsx
+@@ -1,4 +1,4 @@
+-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
++import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+ import { api, type AnalyzeTarget } from "../api/client.ts";
+ import { TempoSlider } from "../components/TempoSlider.tsx";
+ import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
+@@ -6,6 +6,8 @@
+ import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+ import { LivePlayView } from "./LivePlayView.tsx";
+ import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
++import { countGrades, runId } from "../state/history.ts";
++import { useHistory } from "../state/useHistory.ts";
+ 
+ // OSMD notation, lazy (shared chunk with the library/OMR viewers).
+ const ScoreView = lazy(() =>
+@@ -66,7 +68,34 @@
+       : `${target.source}:${target.id}`
+     : "supplied";
+ 
++  // Record every COMPLETED live run into practice history (once per completion).
++  const recordRun = useHistory((s) => s.record);
++  const recordedRef = useRef<string | null>(null);
+   useEffect(() => {
++    if (live.phase !== "done" || live.overall == null) return;
++    const date = new Date().toISOString();
++    const id = runId(date, `live:${targetKey}`, live.overall);
++    if (recordedRef.current === id) return;
++    recordedRef.current = id;
++    recordRun({
++      id,
++      key: target
++        ? typeof target === "string"
++          ? `builtin:${target}`
++          : `${target.source}:${target.id}`
++        : `own:${title}`,
++      title,
++      date,
++      kind: "live",
++      bpm: bpm ?? undefined,
++      a4: live.a4,
++      overall: live.overall,
++      grades: countGrades(live.notes.map((n) => n.grade)),
++    });
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [live.phase, live.overall]);
++
++  useEffect(() => {
+     // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
+     if (suppliedTimeline) {
+       live.stop();
+--- a/apps/app/src/live/timeline.ts
++++ b/apps/app/src/live/timeline.ts
+@@ -86,6 +86,41 @@
+   return hz > 0 ? [hz] : [];
+ }
+ 
++/**
++ * Cut a beat window out of a timeline (the practice-plan measure drills).
++ *
++ * Notes *starting* inside [fromBeat, toBeat) are kept and rebased so the slice
++ * starts at beat 0 (a note may ring past `toBeat` — that's musical). Callers
++ * should pass measure-aligned bounds (see `snapToMeasures`) so the metronome's
++ * downbeat accents stay truthful; the slice itself has no pickup.
++ */
++export function sliceTimeline(
++  tl: PlayTimeline,
++  fromBeat: number,
++  toBeat: number,
++  title?: string,
++): PlayTimeline {
++  const EPS = 1e-6;
++  const notes = tl.notes
++    .filter((n) => n.beatStart >= fromBeat - EPS && n.beatStart < toBeat - EPS)
++    .map((n) => ({ ...n, beatStart: Math.max(0, n.beatStart - fromBeat) }));
++  return withTotal(title ?? tl.title, tl.bpm, notes, tl.beatsPerMeasure, 0);
++}
++
++/** Widen [fromBeat, toBeat) to whole-measure bounds (respecting any pickup). */
++export function snapToMeasures(
++  tl: PlayTimeline,
++  fromBeat: number,
++  toBeat: number,
++): [number, number] {
++  const bar = tl.beatsPerMeasure;
++  const origin = tl.pickupBeats;
++  const lo = Math.max(0, origin + Math.floor((fromBeat - origin) / bar) * bar);
++  let hi = origin + Math.ceil((toBeat - origin) / bar) * bar;
++  if (hi <= lo) hi += bar; // an empty window still spans one bar
++  return [lo, hi];
++}
++
+ /** A practice drill → one note per beat (drills carry no rhythm of their own). */
+ export function drillToTimeline(drill: Drill): PlayTimeline {
+   const notes: TimelineNote[] = drill.notes.map((name, i) => ({
+--- a/apps/app/src/live/timeline.test.ts
++++ b/apps/app/src/live/timeline.test.ts
+@@ -1,5 +1,12 @@
+ import { describe, expect, it } from "vitest";
+-import { drillToTimeline, soundingHzsFor, targetHzFor, timelineFromNotes } from "./timeline.ts";
++import {
++  drillToTimeline,
++  sliceTimeline,
++  snapToMeasures,
++  soundingHzsFor,
++  targetHzFor,
++  timelineFromNotes,
++} from "./timeline.ts";
+ import type { ExpectedNote } from "../api/client.ts";
+ import type { Drill } from "../practice/drills.ts";
+ 
+@@ -74,6 +81,64 @@
+   });
+ });
+ 
++describe("sliceTimeline (measure drills)", () => {
++  // Two 4/4 bars: C4 D4 E4 F4 | G4 A4 — quarter notes.
++  const piece: ExpectedNote[] = ["C4", "D4", "E4", "F4", "G4", "A4"].map((p, i) => ({
++    index: i,
++    pitch_name: p,
++    target_hz: 440,
++    beat_start: i,
++    duration_beats: 1,
++    is_rest: false,
++  }));
++  const tl = timelineFromNotes("Piece", 120, piece);
++
++  it("keeps only notes starting in [from, to) and rebases them to beat 0", () => {
++    const s = sliceTimeline(tl, 4, 8, "Measure 2 drill");
++    expect(s.title).toBe("Measure 2 drill");
++    expect(s.notes.map((n) => n.display)).toEqual(["G4", "A4"]);
++    expect(s.notes.map((n) => n.beatStart)).toEqual([0, 1]);
++    expect(s.totalBeats).toBe(2);
++    expect(s.pickupBeats).toBe(0); // a slice starts on its own downbeat
++    expect(s.beatsPerMeasure).toBe(4);
++  });
++
++  it("a note may ring past the slice end (kept whole)", () => {
++    const long = timelineFromNotes("P", 120, [
++      { index: 0, pitch_name: "C4", target_hz: 440, beat_start: 0, duration_beats: 6, is_rest: false },
++    ]);
++    const s = sliceTimeline(long, 0, 4);
++    expect(s.notes).toHaveLength(1);
++    expect(s.totalBeats).toBe(6);
++  });
++
++  it("keeps the source title when none is given", () => {
++    expect(sliceTimeline(tl, 0, 4).title).toBe("Piece");
++  });
++});
++
++describe("snapToMeasures", () => {
++  const tl = timelineFromNotes("P", 120, [], 4, 0);
++
++  it("widens mid-bar bounds to whole measures", () => {
++    expect(snapToMeasures(tl, 5, 7)).toEqual([4, 8]);
++    expect(snapToMeasures(tl, 4, 8)).toEqual([4, 8]); // already aligned
++  });
++
++  it("respects a pickup: bar lines sit at pickup + k·meter", () => {
++    const waltz = timelineFromNotes("W", 120, [], 3, 1);
++    // Beat 5 is inside the second full bar [4, 7).
++    expect(snapToMeasures(waltz, 5, 6)).toEqual([4, 7]);
++  });
++
++  it("never collapses below one bar and never goes negative", () => {
++    expect(snapToMeasures(tl, 0, 0)).toEqual([0, 4]);
++    const waltz = timelineFromNotes("W", 120, [], 3, 1);
++    // The pickup itself: clamps the start to 0 and still spans a bar.
++    expect(snapToMeasures(waltz, 0, 0.5)).toEqual([0, 1]);
++  });
++});
++
+ describe("targetHzFor", () => {
+   const note = (over: Partial<import("./timeline.ts").TimelineNote> = {}) => ({
+     name: "A4",
+--- a/apps/app/src/scales/ScalePractice.tsx
++++ b/apps/app/src/scales/ScalePractice.tsx
+@@ -18,6 +18,8 @@
+ import { AnnotatedScore } from "../scoring/AnnotatedScore.tsx";
+ import { ReportNotes } from "../scoring/ReportNotes.tsx";
+ import { ReportSummary } from "../scoring/ReportSummary.tsx";
++import { countGrades, runId } from "../state/history.ts";
++import { useHistory } from "../state/useHistory.ts";
+ 
+ // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
+ const ScoreView = lazy(() =>
+@@ -79,6 +81,29 @@
+   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
+   const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
+   const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
++
++  // Record completed scale runs into practice history (live + upload).
++  const recordRun = useHistory((s) => s.record);
++  const recordedRef = useRef<string | null>(null);
++  useEffect(() => {
++    if (live.phase !== "done" || live.overall == null) return;
++    const date = new Date().toISOString();
++    const id = runId(date, `scale:${label}`, live.overall);
++    if (recordedRef.current === id) return;
++    recordedRef.current = id;
++    recordRun({
++      id,
++      key: `scale:${label}`,
++      title: label,
++      date,
++      kind: "live",
++      bpm,
++      a4,
++      overall: live.overall,
++      grades: countGrades(live.notes.map((n) => n.grade)),
++    });
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [live.phase, live.overall]);
+ 
+   const analyze = useCallback(
+     async (file: File) => {
+@@ -87,14 +112,29 @@
+       setReport(null);
+       try {
+         const xml = scaleToMusicXml(notes, bpm, label, true);
+-        setReport(await api.analyzeWithScore(file, xml, a4, expressive));
++        const rep = await api.analyzeWithScore(file, xml, a4, expressive);
++        setReport(rep);
++        const date = new Date().toISOString();
++        recordRun({
++          id: runId(date, `scale:${label}`, rep.overall_score),
++          key: `scale:${label}`,
++          title: label,
++          date,
++          kind: "upload",
++          bpm,
++          a4,
++          overall: rep.overall_score,
++          pitch: rep.pitch_score,
++          rhythm: rep.rhythm_score,
++          grades: countGrades(rep.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
++        });
+       } catch (e) {
+         setAudioError(e instanceof Error ? e.message : String(e));
+       } finally {
+         setBusy(false);
+       }
+     },
+-    [notes, bpm, label, a4, expressive],
++    [notes, bpm, label, a4, expressive, recordRun],
+   );
+ 
+   return (
+--- a/apps/app/src/ui/icons.tsx
++++ b/apps/app/src/ui/icons.tsx
+@@ -60,6 +60,15 @@
+   );
+ }
+ 
++export function ClockIcon(_: IconProps) {
++  return (
++    <svg {...base} aria-hidden="true">
++      <circle cx="12" cy="12" r="8.5" />
++      <path d="M12 7.5V12l3 2" />
++    </svg>
++  );
++}
++
+ export function GearIcon(_: IconProps) {
+   return (
+     <svg {...base} aria-hidden="true">
+--- a/apps/app/src/styles.css
++++ b/apps/app/src/styles.css
+@@ -2353,8 +2353,145 @@
+ }
+ 
+ /* ----------------------------------------------------------------------------
+-   16. ACCESSIBILITY
++   16. PRACTICE HISTORY
+    -------------------------------------------------------------------------- */
++.streak-chip {
++  flex: none;
++  padding: 4px 14px;
++  border-radius: var(--shape-full);
++  background: var(--md-primary-container);
++  color: var(--md-on-primary-container);
++  font-size: 0.78rem;
++  font-weight: 700;
++}
++
++/* A piece row: full-width tap target that expands its runs. */
++.history-piece {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  width: 100%;
++  padding: 4px 0;
++  border: none;
++  background: none;
++  color: inherit;
++  font: inherit;
++  text-align: left;
++  cursor: pointer;
++}
++
++.history-piece-title {
++  flex: 1;
++  min-width: 0;
++  font-weight: 600;
++  font-size: 0.95rem;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.history-trend {
++  flex: none;
++  font-size: 0.82rem;
++  color: var(--md-primary);
++  font-weight: 600;
++}
++
++.history-runs {
++  list-style: none;
++  margin: 10px 0 0;
++  padding: 0;
++}
++
++.history-run {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 9px 0;
++  font-size: 0.85rem;
++}
++
++.history-run + .history-run {
++  border-top: 1px solid var(--md-outline-variant);
++}
++
++.history-run .hint {
++  flex: 1;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.history-score {
++  flex: none;
++  font-variant-numeric: tabular-nums;
++  font-size: 1rem;
++}
++
++/* Practice plan (weakest measures → one-tap drills) */
++.practice-plan {
++  margin-top: 14px;
++  padding: 14px 16px;
++  border-radius: var(--shape-l);
++  background: var(--md-surface-container);
++}
++
++.practice-plan h4 {
++  margin: 0 0 2px;
++  font-size: 0.95rem;
++}
++
++.plan-list {
++  list-style: none;
++  margin: 0;
++  padding: 0;
++}
++
++.plan-item {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  padding: 9px 0;
++}
++
++.plan-item + .plan-item {
++  border-top: 1px solid var(--md-outline-variant);
++}
++
++.plan-measure {
++  flex: none;
++  font-weight: 600;
++  font-size: 0.9rem;
++}
++
++.plan-item .tonal {
++  flex: none;
++  padding: 8px 16px;
++  font-size: 0.82rem;
++}
++
++/* Banner above a live measure drill */
++.drill-banner {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 14px;
++  margin-top: 12px;
++  padding: 12px 16px;
++  border-radius: var(--shape-l);
++  background: var(--md-primary-container);
++  color: var(--md-on-primary-container);
++  font-size: 0.88rem;
++}
++
++.drill-banner .text-btn {
++  flex: none;
++}
++
++/* ----------------------------------------------------------------------------
++   17. ACCESSIBILITY
++   -------------------------------------------------------------------------- */
+ @media (prefers-reduced-motion: reduce) {
+   *,
+   *::before,
+--- a/apps/server/app/scoring/analysis.py
++++ b/apps/server/app/scoring/analysis.py
+@@ -232,6 +232,31 @@
+         if r.grade in {"red", "yellow", "missing"}
+     ][:5]
+ 
++    # --- Weakest measures (drives the practice-plan drills) ----------------
++    by_measure: dict[int, list[NoteResult]] = {}
++    for r in scored:
++        if r.measure is not None:
++            by_measure.setdefault(r.measure, []).append(r)
++    measure_scores = []
++    for m, rs in by_measure.items():
++        credits = [
++            max(0.0, 100.0 * (1 - min(abs(r.cents_off), 60.0) / 60.0)) if r.cents_off is not None else 0.0
++            for r in rs
++        ]
++        measure_scores.append(
++            {
++                "measure": m,
++                "score": round(sum(credits) / len(credits), 1),
++                "note_count": len(rs),
++                # Beat bounds of the measure's played notes — the client slices the
++                # play-along timeline with these to launch a one-tap drill.
++                "beat_start": round(min(r.beat_start for r in rs), 3),
++                "beat_end": round(max(r.beat_start + r.duration_beats for r in rs), 3),
++            }
++        )
++    measure_scores.sort(key=lambda d: d["score"])
++    analysis.weakest_measures = [d for d in measure_scores if d["score"] < 85.0][:3]
++
+     analysis.recommendations = _recommendations(report, analysis)
+     return analysis
+ 
+--- a/apps/server/app/scoring/contract.py
++++ b/apps/server/app/scoring/contract.py
+@@ -41,6 +41,9 @@
+     # pipeline when annotate_expressive=True; used only in expressive grading.
+     expressive_bonus: float = 0.0
+     expressive_role: str = ""   # e.g. "leading tone", "secondary leading tone"
++    # Printed measure number (music21 measureNumber; a pickup bar is 0). None when
++    # the source had no measure info. Drives weakest-measure coaching + drills.
++    measure: int | None = None
+ 
+     @property
+     def is_chord(self) -> bool:
+@@ -110,6 +113,8 @@
+     # on the rendered notation by absolute position — for the annotated sheet view.
+     beat_start: float = 0.0
+     duration_beats: float = 0.0
++    # Printed measure number (mirrors ExpectedNote.measure).
++    measure: int | None = None
+ 
+ 
+ @dataclass
+@@ -135,6 +140,8 @@
+     dynamic_range_db: float | None = None
+     # The indices of the notes most worth re-practising (worst first), with labels.
+     weakest_notes: list[dict] = field(default_factory=list)
++    # The measures most worth drilling (worst first): {measure, score, note_count}.
++    weakest_measures: list[dict] = field(default_factory=list)
+     # Plain-language, actionable practice suggestions (ordered, most useful first).
+     recommendations: list[str] = field(default_factory=list)
+ 
+--- a/apps/server/app/scoring/score_pipeline.py
++++ b/apps/server/app/scoring/score_pipeline.py
+@@ -30,11 +30,40 @@
+     score = converter.parse(musicxml_path)
+     flat = score.flatten()  # notes/rests in time order across all measures
+ 
++    # Measure boundaries: (offset, printed number) per bar, from the first part.
++    # flatten() can lose per-element measureNumber, so we map by offset instead.
++    bounds: list[tuple[float, int]] = []
++    try:
++        for m in score.recurse().getElementsByClass(stream.Measure):
++            off = float(m.getOffsetInHierarchy(score))
++            num = int(m.number) if m.number is not None else 0
++            if not any(abs(off - o) < 1e-6 for o, _ in bounds):  # first part only
++                bounds.append((off, num))
++        bounds.sort()
++        # Some files leave every bar unnumbered (all 0): renumber sequentially
++        # from 1 so weakest-measure coaching still names real positions.
++        if len(bounds) > 1 and len({n for _, n in bounds}) <= 1:
++            bounds = [(off, i + 1) for i, (off, _) in enumerate(bounds)]
++    except Exception:
++        bounds = []
++
++    def measure_for(beat: float) -> int | None:
++        if not bounds:
++            return None
++        num = bounds[0][1]
++        for off, n in bounds:
++            if off <= beat + 1e-6:
++                num = n
++            else:
++                break
++        return num
++
+     expected: list[ExpectedNote] = []
+     idx = 0
+     for element in flat.notesAndRests:
+         beat_start = float(element.offset)
+         duration_beats = float(element.quarterLength)
++        measure = measure_for(beat_start)
+ 
+         if isinstance(element, note.Note):
+             expected.append(
+@@ -45,6 +74,7 @@
+                     beat_start=beat_start,
+                     duration_beats=duration_beats,
+                     is_rest=False,
++                    measure=measure,
+                 )
+             )
+             idx += 1
+@@ -57,6 +87,7 @@
+                     beat_start=beat_start,
+                     duration_beats=duration_beats,
+                     is_rest=True,
++                    measure=measure,
+                 )
+             )
+             idx += 1
+@@ -75,6 +106,7 @@
+                     is_rest=False,
+                     chord_names=names,
+                     chord_hzs=hzs,
++                    measure=measure,
+                 )
+             )
+             idx += 1
+--- a/apps/server/app/scoring/scoring.py
++++ b/apps/server/app/scoring/scoring.py
+@@ -244,13 +244,15 @@
+     start_ms, end_ms, timing_off = window
+     if note.is_rest:
+         return NoteResult(note.index, "rest", 0.0, None, None, "green", None,
+-                          beat_start=note.beat_start, duration_beats=note.duration_beats)
++                          beat_start=note.beat_start, duration_beats=note.duration_beats,
++                          measure=note.measure)
+ 
+     target_hz = note.target_hz * (tuning_a / 440.0)
+     matched = points_in_window(start_ms, end_ms, points)
+     if not matched:
+         return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing",
+-                          timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats)
++                          timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats,
++                          measure=note.measure)
+ 
+     detected_hz = float(np.median([p.detected_hz for p in matched]))
+     detected_hz = snap_to_octave(detected_hz, target_hz)
+@@ -274,6 +276,7 @@
+         expressive_role=role,
+         beat_start=note.beat_start,
+         duration_beats=note.duration_beats,
++        measure=note.measure,
+     )
+ 
+ 
+@@ -321,6 +324,7 @@
+         chord_notes=pitches,
+         beat_start=note.beat_start,
+         duration_beats=note.duration_beats,
++        measure=note.measure,
+     )
+ 
+ 
+--- a/apps/server/tests/test_analysis_compare.py
++++ b/apps/server/tests/test_analysis_compare.py
+@@ -396,11 +396,12 @@
+     lts = [n for n in annotated if n.expressive_role]
+     assert lts, "expected leading tones to be flagged"
+     lt = lts[0]
+-    # +30¢ sharp on a leading tone: red strict, but green/yellow expressive.
+-    assert grade_cents(30, lt.target_hz, False, lt.expressive_bonus) == "red"
+-    assert grade_cents(30, lt.target_hz, True, lt.expressive_bonus) in {"green", "yellow"}
++    # +40¢ sharp on a leading tone: past the 35¢ yellow band strict, but the
++    # expressive allowance (≥12¢ leading-tone bonus) pulls it back to acceptable.
++    assert grade_cents(40, lt.target_hz, False, lt.expressive_bonus) == "red"
++    assert grade_cents(40, lt.target_hz, True, lt.expressive_bonus) in {"green", "yellow"}
+     # Flatness is never forgiven.
+-    assert grade_cents(-30, lt.target_hz, True, lt.expressive_bonus) == "red"
++    assert grade_cents(-40, lt.target_hz, True, lt.expressive_bonus) == "red"
+ 
+ 
+ def test_analyze_expressive_flag_annotates(minuet):
+@@ -443,6 +444,43 @@
+     report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
+     assert [r.beat_start for r in report.notes] == [n.beat_start for n in exp]
+     assert [r.duration_beats for r in report.notes] == [n.duration_beats for n in exp]
++
++
++def test_weakest_measures_pinpoint_the_sour_bar(tmp_path, minuet):
++    """One deliberately detuned bar surfaces (worst-first) in
++    analysis.weakest_measures, carrying the beat bounds the client slices the
++    play-along timeline with for a one-tap practice drill."""
++    import dataclasses
++
++    _, expected, bpm = minuet
++    exp = expected[:24]
++    assert all(n.measure is not None for n in exp), "parse_score must number measures"
++    sour = next(n.measure for n in exp if not n.is_rest and n.measure >= 2)
++    # Render that one bar 45¢ flat; everything else in tune.
++    detuned = [
++        dataclasses.replace(n, target_hz=n.target_hz * 2 ** (-45.0 / 1200.0))
++        if (n.measure == sour and not n.is_rest)
++        else n
++        for n in exp
++    ]
++    wav = str(tmp_path / "sour.wav")
++    sf.write(wav, _synth_notes(detuned, bpm, count=24), SR)
++    points = analyze_audio(wav)
++    onsets = detect_onsets(wav)
++    report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
++    # NoteResults mirror the score's measure numbers.
++    assert [r.measure for r in report.notes] == [n.measure for n in exp]
++    analysis = build_analysis(report)
++    assert analysis.weakest_measures, "the sour bar should be flagged"
++    worst = analysis.weakest_measures[0]
++    assert worst["measure"] == sour
++    assert worst["score"] < 60.0
++    # Beat bounds match the bar's played notes (what the drill slices on).
++    in_bar = [n for n in exp if n.measure == sour]
++    assert worst["beat_start"] == pytest.approx(min(n.beat_start for n in in_bar), abs=1e-3)
++    assert worst["beat_end"] == pytest.approx(
++        max(n.beat_start + n.duration_beats for n in in_bar), abs=1e-3
++    )
+ 
+ 
+ def test_compare_report_serializes():
+--- /dev/null
++++ b/apps/app/src/scoring/PracticePlan.tsx
+@@ -0,0 +1,48 @@
++import type { ReportAnalysis } from "../api/client.ts";
++
++export type WeakMeasure = NonNullable<ReportAnalysis["weakest_measures"]>[number];
++
++interface PracticePlanProps {
++  analysis: ReportAnalysis;
++  /** Launch a slowed-down live drill on this measure (absent → plan is read-only). */
++  onDrill?: (m: WeakMeasure) => void;
++  /** Disable the drill buttons (e.g. while a timeline is being fetched). */
++  busy?: boolean;
++}
++
++/**
++ * The coaching step after a graded take: turn `analysis.weakest_measures` into
++ * a concrete practice plan — each weak bar gets a one-tap "Practice now" that
++ * launches a live play-along drill on just that measure at a slower tempo.
++ * This is the "coach, don't just score" pillar: a number tells you how you did,
++ * a plan tells you what to do next. Renders nothing when every bar scored well.
++ */
++export function PracticePlan({ analysis, onDrill, busy }: PracticePlanProps) {
++  const weak = analysis.weakest_measures ?? [];
++  if (weak.length === 0) return null;
++
++  return (
++    <div className="practice-plan">
++      <h4>Practice plan</h4>
++      <p className="hint" style={{ margin: "2px 0 8px" }}>
++        Your weakest bars by intonation, worst first. Drill each at 75% tempo until it goes
++        green, then step the tempo back up.
++      </p>
++      <ul className="plan-list">
++        {weak.map((m) => (
++          <li key={m.measure} className="plan-item">
++            <span className="plan-measure">Measure {m.measure}</span>
++            <span className="hint" style={{ margin: 0, flex: 1 }}>
++              {Math.round(m.score)}/100
++            </span>
++            {onDrill && m.beat_start != null && m.beat_end != null && (
++              <button className="tonal" onClick={() => onDrill(m)} disabled={busy}>
++                Practice now
++              </button>
++            )}
++          </li>
++        ))}
++      </ul>
++    </div>
++  );
++}
+--- /dev/null
++++ b/apps/app/src/state/history.ts
+@@ -0,0 +1,105 @@
++/**
++ * Practice history — pure logic (storage-free, fully unit-testable).
++ *
++ * Every COMPLETED run (live play-along or graded upload) becomes a PracticeRun.
++ * The store keeps a bounded list; this module owns the shapes and the math:
++ * grouping per piece, score trends, and the practice streak.
++ */
++
++export type RunKind = "live" | "upload";
++
++export interface GradeCounts {
++  green: number;
++  yellow: number;
++  red: number;
++  missing: number;
++}
++
++export interface PracticeRun {
++  id: string;
++  /** Piece identity: "builtin:<id>" | "<source>:<ext_id>" | "own:<title>" | "scale:<label>" */
++  key: string;
++  title: string;
++  date: string; // ISO
++  kind: RunKind;
++  bpm?: number;
++  a4?: number;
++  overall: number;
++  pitch?: number | null;
++  rhythm?: number | null;
++  grades: GradeCounts;
++}
++
++export const MAX_RUNS = 200;
++
++/** Prepend a run, enforcing the cap (newest first). */
++export function addRun(runs: PracticeRun[], run: PracticeRun): PracticeRun[] {
++  return [run, ...runs].slice(0, MAX_RUNS);
++}
++
++export interface PieceGroup {
++  key: string;
++  title: string;
++  runs: PracticeRun[]; // newest first
++  best: number;
++  /** Chronological score trend, oldest → newest, e.g. [72, 81, 88]. */
++  trend: number[];
++}
++
++/** Group runs per piece, most recently practiced piece first. */
++export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
++  const map = new Map<string, PracticeRun[]>();
++  for (const r of runs) {
++    const list = map.get(r.key) ?? [];
++    list.push(r);
++    map.set(r.key, list);
++  }
++  return [...map.entries()].map(([key, list]) => ({
++    key,
++    title: list[0].title, // newest naming wins
++    runs: list,
++    best: Math.max(...list.map((r) => r.overall)),
++    trend: [...list].reverse().map((r) => r.overall),
++  }));
++}
++
++/** Local calendar day (YYYY-MM-DD) of an ISO date. */
++function dayOf(iso: string): string {
++  const d = new Date(iso);
++  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
++}
++
++/**
++ * Consecutive practice days ending today (or yesterday — practicing daily at
++ * 9pm shouldn't read as a broken streak at 8am). 0 when the streak is broken.
++ */
++export function streakDays(runs: PracticeRun[], now: Date = new Date()): number {
++  if (runs.length === 0) return 0;
++  const days = new Set(runs.map((r) => dayOf(r.date)));
++  const cursor = new Date(now);
++  // Anchor on today, else yesterday.
++  if (!days.has(dayOf(cursor.toISOString()))) {
++    cursor.setDate(cursor.getDate() - 1);
++    if (!days.has(dayOf(cursor.toISOString()))) return 0;
++  }
++  let streak = 0;
++  while (days.has(dayOf(cursor.toISOString()))) {
++    streak += 1;
++    cursor.setDate(cursor.getDate() - 1);
++  }
++  return streak;
++}
++
++/** Tiny unique-enough id without pulling a dependency. */
++export function runId(date: string, key: string, overall: number): string {
++  return `${date}|${key}|${overall}`;
++}
++
++/** Tally green/yellow/red/missing from any per-note grade list (rest/null skipped). */
++export function countGrades(grades: (string | null | undefined)[]): GradeCounts {
++  const c: GradeCounts = { green: 0, yellow: 0, red: 0, missing: 0 };
++  for (const g of grades) {
++    if (g === "green" || g === "yellow" || g === "red" || g === "missing") c[g] += 1;
++  }
++  return c;
++}
+--- /dev/null
++++ b/apps/app/src/state/useHistory.ts
+@@ -0,0 +1,64 @@
++/**
++ * Persisted practice-history store (guarded localStorage, same pattern as
++ * useLatency/useTheme — degrades to in-memory when storage is unavailable).
++ */
++import { create } from "zustand";
++import { addRun, MAX_RUNS, type PracticeRun } from "./history.ts";
++
++const KEY = "tentacle.history.v1";
++
++function canStore(): boolean {
++  try {
++    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
++  } catch {
++    return false;
++  }
++}
++
++function load(): PracticeRun[] {
++  if (!canStore()) return [];
++  try {
++    const raw = localStorage.getItem(KEY);
++    const parsed = raw ? JSON.parse(raw) : [];
++    return Array.isArray(parsed) ? parsed.slice(0, MAX_RUNS) : [];
++  } catch {
++    return [];
++  }
++}
++
++function save(runs: PracticeRun[]): void {
++  if (!canStore()) return;
++  try {
++    localStorage.setItem(KEY, JSON.stringify(runs));
++  } catch {
++    /* quota/serialization issues must never break practicing */
++  }
++}
++
++interface HistoryState {
++  runs: PracticeRun[];
++  record: (run: PracticeRun) => void;
++  remove: (id: string) => void;
++  clear: () => void;
++}
++
++export const useHistory = create<HistoryState>((set) => ({
++  runs: load(),
++  record: (run) =>
++    set((s) => {
++      const runs = addRun(s.runs, run);
++      save(runs);
++      return { runs };
++    }),
++  remove: (id) =>
++    set((s) => {
++      const runs = s.runs.filter((r) => r.id !== id);
++      save(runs);
++      return { runs };
++    }),
++  clear: () =>
++    set(() => {
++      save([]);
++      return { runs: [] };
++    }),
++}));
+--- /dev/null
++++ b/apps/app/src/state/history.test.ts
+@@ -0,0 +1,105 @@
++import { describe, expect, it } from "vitest";
++import {
++  addRun,
++  countGrades,
++  groupByPiece,
++  MAX_RUNS,
++  runId,
++  streakDays,
++  type PracticeRun,
++} from "./history.ts";
++
++function run(over: Partial<PracticeRun> = {}): PracticeRun {
++  const date = over.date ?? "2026-06-12T10:00:00.000Z";
++  const key = over.key ?? "builtin:minuet_g";
++  const overall = over.overall ?? 80;
++  return {
++    id: runId(date, key, overall),
++    key,
++    title: "Minuet in G",
++    date,
++    kind: "live",
++    overall,
++    grades: { green: 5, yellow: 2, red: 1, missing: 0 },
++    ...over,
++  };
++}
++
++describe("addRun", () => {
++  it("prepends newest first and enforces the cap", () => {
++    let runs: PracticeRun[] = [];
++    for (let i = 0; i < MAX_RUNS + 10; i++) {
++      runs = addRun(runs, run({ overall: i, date: `2026-01-01T00:00:${String(i % 60).padStart(2, "0")}.${i}Z` }));
++    }
++    expect(runs).toHaveLength(MAX_RUNS);
++    expect(runs[0].overall).toBe(MAX_RUNS + 9); // newest kept
++  });
++});
++
++describe("groupByPiece", () => {
++  it("groups per key with best and a chronological trend", () => {
++    const runs = [
++      run({ overall: 88, date: "2026-06-12T10:00:00Z" }), // newest first, like the store
++      run({ overall: 81, date: "2026-06-11T10:00:00Z" }),
++      run({ overall: 72, date: "2026-06-10T10:00:00Z" }),
++      run({ key: "scale:D major · 2 octaves", title: "D major", overall: 95 }),
++    ];
++    const groups = groupByPiece(runs);
++    expect(groups).toHaveLength(2);
++    const minuet = groups.find((g) => g.key === "builtin:minuet_g")!;
++    expect(minuet.best).toBe(88);
++    expect(minuet.trend).toEqual([72, 81, 88]); // oldest → newest
++    expect(minuet.runs[0].overall).toBe(88); // runs stay newest-first
++  });
++
++  it("most recently practiced piece comes first", () => {
++    const runs = [
++      run({ key: "scale:A", title: "A", overall: 90, date: "2026-06-12T10:00:00Z" }),
++      run({ key: "builtin:minuet_g", overall: 80, date: "2026-06-10T10:00:00Z" }),
++    ];
++    expect(groupByPiece(runs)[0].key).toBe("scale:A");
++  });
++});
++
++describe("streakDays", () => {
++  const now = new Date("2026-06-12T08:00:00");
++
++  it("counts consecutive days ending today", () => {
++    const runs = [
++      run({ date: "2026-06-12T07:00:00" }),
++      run({ date: "2026-06-11T19:00:00" }),
++      run({ date: "2026-06-10T19:00:00" }),
++      run({ date: "2026-06-07T19:00:00" }), // gap — not part of the streak
++    ];
++    expect(streakDays(runs, now)).toBe(3);
++  });
++
++  it("a streak ending yesterday still counts (evening practicer at 8am)", () => {
++    const runs = [run({ date: "2026-06-11T21:00:00" }), run({ date: "2026-06-10T21:00:00" })];
++    expect(streakDays(runs, now)).toBe(2);
++  });
++
++  it("broken when the last run is older than yesterday", () => {
++    expect(streakDays([run({ date: "2026-06-09T10:00:00" })], now)).toBe(0);
++  });
++
++  it("0 with no runs", () => {
++    expect(streakDays([], now)).toBe(0);
++  });
++
++  it("multiple runs in one day count once", () => {
++    const runs = [
++      run({ date: "2026-06-12T07:00:00" }),
++      run({ date: "2026-06-12T06:00:00", overall: 70 }),
++    ];
++    expect(streakDays(runs, now)).toBe(1);
++  });
++});
++
++describe("countGrades", () => {
++  it("tallies grades and skips rests/nulls/unknowns", () => {
++    expect(
++      countGrades(["green", "green", "yellow", "red", "missing", null, undefined, "rest"]),
++    ).toEqual({ green: 2, yellow: 1, red: 1, missing: 1 });
++  });
++});
+--- /dev/null
++++ b/apps/app/src/history/HistoryView.tsx
+@@ -0,0 +1,100 @@
++import { useState } from "react";
++import { groupByPiece, streakDays } from "../state/history.ts";
++import { useHistory } from "../state/useHistory.ts";
++
++function dateLabel(iso: string): string {
++  const d = new Date(iso);
++  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
++}
++
++/**
++ * Practice history: the retention loop. Runs grouped per piece with a score
++ * trend ("72 → 81 → 88"), the current practice streak up top, expandable runs,
++ * and delete/clear. All client-side (the store persists to localStorage).
++ */
++export function HistoryView() {
++  const runs = useHistory((s) => s.runs);
++  const remove = useHistory((s) => s.remove);
++  const clear = useHistory((s) => s.clear);
++  const [open, setOpen] = useState<string | null>(null);
++
++  const groups = groupByPiece(runs);
++  const streak = streakDays(runs);
++
++  if (runs.length === 0) {
++    return (
++      <div className="panel">
++        <div className="row">
++          <strong>History</strong>
++        </div>
++        <p className="hint">
++          Every completed run — live play-along or a graded recording — lands here, with score
++          trends per piece and your practice streak. Play something!
++        </p>
++      </div>
++    );
++  }
++
++  return (
++    <>
++      <div className="panel">
++        <div className="row">
++          <strong>History</strong>
++          <span className="streak-chip">
++            {streak > 0 ? `${streak}-day streak` : "no streak yet"}
++          </span>
++        </div>
++        <p className="hint" style={{ marginTop: 6 }}>
++          {runs.length} run{runs.length === 1 ? "" : "s"} across {groups.length} piece
++          {groups.length === 1 ? "" : "s"}.
++        </p>
++      </div>
++
++      {groups.map((g) => (
++        <div className="panel" key={g.key}>
++          <button
++            className="history-piece"
++            onClick={() => setOpen(open === g.key ? null : g.key)}
++            aria-expanded={open === g.key}
++          >
++            <span className="history-piece-title">{g.title}</span>
++            <span className="history-trend mono">
++              {g.trend.slice(-5).map((s) => Math.round(s)).join(" → ")}
++            </span>
++            <span className="hint" style={{ margin: 0 }}>
++              {g.runs.length} run{g.runs.length === 1 ? "" : "s"} · best {Math.round(g.best)}
++            </span>
++          </button>
++
++          {open === g.key && (
++            <ul className="history-runs">
++              {g.runs.map((r) => (
++                <li key={r.id} className="history-run">
++                  <span className="mono">{dateLabel(r.date)}</span>
++                  <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
++                    {r.kind}
++                  </span>
++                  <span className="hint" style={{ margin: 0 }}>
++                    {r.bpm ? `${r.bpm} bpm · ` : ""}
++                    {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
++                    {r.grades.missing ? `/${r.grades.missing}m` : ""}
++                  </span>
++                  <strong className="history-score">{Math.round(r.overall)}</strong>
++                  <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
++                    Delete
++                  </button>
++                </li>
++              ))}
++            </ul>
++          )}
++        </div>
++      ))}
++
++      <div className="row" style={{ justifyContent: "flex-end" }}>
++        <button className="text-btn" onClick={() => window.confirm("Clear all practice history?") && clear()}>
++          Clear all history
++        </button>
++      </div>
++    </>
++  );
++}

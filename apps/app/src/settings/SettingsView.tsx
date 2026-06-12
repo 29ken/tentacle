@@ -1,0 +1,92 @@
+import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
+import { useTheme, type ThemeMode } from "../state/useTheme.ts";
+
+const MODES: { id: ThemeMode; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+
+/**
+ * App settings. Today: appearance (System/Light/Dark), Sound Check, and the
+ * per-device latency calibration. The Notifications and Account rows are the
+ * planned surface for push notifications and login — "soon" until they exist.
+ */
+export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void }) {
+  const mode = useTheme((s) => s.mode);
+  const setMode = useTheme((s) => s.setMode);
+
+  return (
+    <>
+      <div className="panel">
+        <div className="row">
+          <strong>Appearance</strong>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="Theme" style={{ marginTop: 12 }}>
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              role="radio"
+              aria-checked={mode === m.id}
+              className={`segment ${mode === m.id ? "segment-active" : ""}`}
+              onClick={() => setMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <p className="hint">
+          System follows your device's appearance; Light and Dark pin the theme.
+        </p>
+      </div>
+
+      <div className="panel">
+        <div className="row">
+          <strong>Practice</strong>
+        </div>
+        {onRunSoundCheck && (
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <span className="settings-row-title">Sound Check</span>
+              <span className="settings-row-sub">
+                The 60-second setup: mic check, timing calibration, tuning reference.
+              </span>
+            </div>
+            <button className="tonal" onClick={onRunSoundCheck}>
+              Run
+            </button>
+          </div>
+        )}
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Audio latency</span>
+            <span className="settings-row-sub">
+              Measure this device's mic delay for tighter live timing (speakers on).
+            </span>
+          </div>
+          <CalibrateLatencyButton />
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="row">
+          <strong>Coming soon</strong>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Notifications</span>
+            <span className="settings-row-sub">Practice reminders and streaks.</span>
+          </div>
+          <span className="soon-badge">Soon</span>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Account</span>
+            <span className="settings-row-sub">Sign in to sync practice history across devices.</span>
+          </div>
+          <span className="soon-badge">Soon</span>
+        </div>
+      </div>
+    </>
+  );
+}

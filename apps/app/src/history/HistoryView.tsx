@@ -1,0 +1,100 @@
+import { useState } from "react";
+import { groupByPiece, streakDays } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
+
+function dateLabel(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/**
+ * Practice history: the retention loop. Runs grouped per piece with a score
+ * trend ("72 → 81 → 88"), the current practice streak up top, expandable runs,
+ * and delete/clear. All client-side (the store persists to localStorage).
+ */
+export function HistoryView() {
+  const runs = useHistory((s) => s.runs);
+  const remove = useHistory((s) => s.remove);
+  const clear = useHistory((s) => s.clear);
+  const [open, setOpen] = useState<string | null>(null);
+
+  const groups = groupByPiece(runs);
+  const streak = streakDays(runs);
+
+  if (runs.length === 0) {
+    return (
+      <div className="panel">
+        <div className="row">
+          <strong>History</strong>
+        </div>
+        <p className="hint">
+          Every completed run — live play-along or a graded recording — lands here, with score
+          trends per piece and your practice streak. Play something!
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="panel">
+        <div className="row">
+          <strong>History</strong>
+          <span className="streak-chip">
+            {streak > 0 ? `${streak}-day streak` : "no streak yet"}
+          </span>
+        </div>
+        <p className="hint" style={{ marginTop: 6 }}>
+          {runs.length} run{runs.length === 1 ? "" : "s"} across {groups.length} piece
+          {groups.length === 1 ? "" : "s"}.
+        </p>
+      </div>
+
+      {groups.map((g) => (
+        <div className="panel" key={g.key}>
+          <button
+            className="history-piece"
+            onClick={() => setOpen(open === g.key ? null : g.key)}
+            aria-expanded={open === g.key}
+          >
+            <span className="history-piece-title">{g.title}</span>
+            <span className="history-trend mono">
+              {g.trend.slice(-5).map((s) => Math.round(s)).join(" → ")}
+            </span>
+            <span className="hint" style={{ margin: 0 }}>
+              {g.runs.length} run{g.runs.length === 1 ? "" : "s"} · best {Math.round(g.best)}
+            </span>
+          </button>
+
+          {open === g.key && (
+            <ul className="history-runs">
+              {g.runs.map((r) => (
+                <li key={r.id} className="history-run">
+                  <span className="mono">{dateLabel(r.date)}</span>
+                  <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
+                    {r.kind}
+                  </span>
+                  <span className="hint" style={{ margin: 0 }}>
+                    {r.bpm ? `${r.bpm} bpm · ` : ""}
+                    {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
+                    {r.grades.missing ? `/${r.grades.missing}m` : ""}
+                  </span>
+                  <strong className="history-score">{Math.round(r.overall)}</strong>
+                  <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
+                    Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        <button className="text-btn" onClick={() => window.confirm("Clear all practice history?") && clear()}>
+          Clear all history
+        </button>
+      </div>
+    </>
+  );
+}

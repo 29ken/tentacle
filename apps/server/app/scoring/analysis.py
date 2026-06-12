@@ -232,6 +232,31 @@ def build_analysis(report: PerformanceReport) -> ReportAnalysis:
         if r.grade in {"red", "yellow", "missing"}
     ][:5]
 
+    # --- Weakest measures (drives the practice-plan drills) ----------------
+    by_measure: dict[int, list[NoteResult]] = {}
+    for r in scored:
+        if r.measure is not None:
+            by_measure.setdefault(r.measure, []).append(r)
+    measure_scores = []
+    for m, rs in by_measure.items():
+        credits = [
+            max(0.0, 100.0 * (1 - min(abs(r.cents_off), 60.0) / 60.0)) if r.cents_off is not None else 0.0
+            for r in rs
+        ]
+        measure_scores.append(
+            {
+                "measure": m,
+                "score": round(sum(credits) / len(credits), 1),
+                "note_count": len(rs),
+                # Beat bounds of the measure's played notes — the client slices the
+                # play-along timeline with these to launch a one-tap drill.
+                "beat_start": round(min(r.beat_start for r in rs), 3),
+                "beat_end": round(max(r.beat_start + r.duration_beats for r in rs), 3),
+            }
+        )
+    measure_scores.sort(key=lambda d: d["score"])
+    analysis.weakest_measures = [d for d in measure_scores if d["score"] < 85.0][:3]
+
     analysis.recommendations = _recommendations(report, analysis)
     return analysis
 

@@ -319,6 +319,10 @@ export interface NoteResult {
   /** Sharp allowance applied + label ("leading tone") when expressive grading excused sharpness. */
   expressive_bonus?: number;
   expressive_role?: string;
+  /** Position in the piece, in quarter-note beats from the top — used to place this
+   *  result on the rendered notation (the annotated sheet view). */
+  beat_start?: number;
+  duration_beats?: number;
 }
 
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */
@@ -333,6 +337,14 @@ export interface ReportAnalysis {
   vibrato_coverage: number | null;
   dynamic_range_db: number | null;
   weakest_notes: { index: number; pitch_name: string; grade: NoteGrade; cents_off: number | null }[];
+  /** Lowest-scoring measures (intonation credit /100) + their beat bounds, for drills. */
+  weakest_measures?: {
+    measure: number;
+    score: number;
+    note_count: number;
+    beat_start?: number;
+    beat_end?: number;
+  }[];
   recommendations: string[];
 }
 

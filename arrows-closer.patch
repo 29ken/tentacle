@@ -1,0 +1,12 @@
+diff -ruN a/apps/app/src/styles.css b/apps/app/src/styles.css
+--- a/apps/app/src/styles.css	2026-06-12 09:12:40
++++ b/apps/app/src/styles.css	2026-06-12 09:12:40
+@@ -1742,7 +1742,7 @@
+ .intonation-arrow {
+   position: absolute;
+   /* (left, top) is the notehead anchor; sit the arrow centred just above it. */
+-  transform: translate(-50%, -150%);
++  transform: translate(-50%, -110%);
+   font-weight: 800;
+   font-size: 0.9rem;
+   line-height: 1;

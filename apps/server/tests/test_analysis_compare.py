@@ -396,11 +396,12 @@ def test_expressive_leading_tone(minuet):
     lts = [n for n in annotated if n.expressive_role]
     assert lts, "expected leading tones to be flagged"
     lt = lts[0]
-    # +30¢ sharp on a leading tone: red strict, but green/yellow expressive.
-    assert grade_cents(30, lt.target_hz, False, lt.expressive_bonus) == "red"
-    assert grade_cents(30, lt.target_hz, True, lt.expressive_bonus) in {"green", "yellow"}
+    # +40¢ sharp on a leading tone: past the 35¢ yellow band strict, but the
+    # expressive allowance (≥12¢ leading-tone bonus) pulls it back to acceptable.
+    assert grade_cents(40, lt.target_hz, False, lt.expressive_bonus) == "red"
+    assert grade_cents(40, lt.target_hz, True, lt.expressive_bonus) in {"green", "yellow"}
     # Flatness is never forgiven.
-    assert grade_cents(-30, lt.target_hz, True, lt.expressive_bonus) == "red"
+    assert grade_cents(-40, lt.target_hz, True, lt.expressive_bonus) == "red"
 
 
 def test_analyze_expressive_flag_annotates(minuet):
@@ -429,6 +430,57 @@ def test_analyze_expressive_flag_annotates(minuet):
         assert all("expressive_role" in n for n in resp.json()["notes"])
     finally:
         os.remove(wav)
+
+
+def test_note_results_carry_beat_position(tmp_path, minuet):
+    """NoteResults mirror ExpectedNote.beat_start/duration_beats so the client can
+    place each graded result on the rendered notation (annotated sheet view)."""
+    _, expected, bpm = minuet
+    exp = expected[:12]
+    wav = str(tmp_path / "beats.wav")
+    sf.write(wav, _synth_notes(expected, bpm, count=12), SR)
+    points = analyze_audio(wav)
+    onsets = detect_onsets(wav)
+    report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
+    assert [r.beat_start for r in report.notes] == [n.beat_start for n in exp]
+    assert [r.duration_beats for r in report.notes] == [n.duration_beats for n in exp]
+
+
+def test_weakest_measures_pinpoint_the_sour_bar(tmp_path, minuet):
+    """One deliberately detuned bar surfaces (worst-first) in
+    analysis.weakest_measures, carrying the beat bounds the client slices the
+    play-along timeline with for a one-tap practice drill."""
+    import dataclasses
+
+    _, expected, bpm = minuet
+    exp = expected[:24]
+    assert all(n.measure is not None for n in exp), "parse_score must number measures"
+    sour = next(n.measure for n in exp if not n.is_rest and n.measure >= 2)
+    # Render that one bar 45¢ flat; everything else in tune.
+    detuned = [
+        dataclasses.replace(n, target_hz=n.target_hz * 2 ** (-45.0 / 1200.0))
+        if (n.measure == sour and not n.is_rest)
+        else n
+        for n in exp
+    ]
+    wav = str(tmp_path / "sour.wav")
+    sf.write(wav, _synth_notes(detuned, bpm, count=24), SR)
+    points = analyze_audio(wav)
+    onsets = detect_onsets(wav)
+    report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
+    # NoteResults mirror the score's measure numbers.
+    assert [r.measure for r in report.notes] == [n.measure for n in exp]
+    analysis = build_analysis(report)
+    assert analysis.weakest_measures, "the sour bar should be flagged"
+    worst = analysis.weakest_measures[0]
+    assert worst["measure"] == sour
+    assert worst["score"] < 60.0
+    # Beat bounds match the bar's played notes (what the drill slices on).
+    in_bar = [n for n in exp if n.measure == sour]
+    assert worst["beat_start"] == pytest.approx(min(n.beat_start for n in in_bar), abs=1e-3)
+    assert worst["beat_end"] == pytest.approx(
+        max(n.beat_start + n.duration_beats for n in in_bar), abs=1e-3
+    )
 
 
 def test_compare_report_serializes():

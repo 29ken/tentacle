@@ -60,6 +60,24 @@ export function SearchIcon(_: IconProps) {
   );
 }
 
+export function ClockIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
+  );
+}
+
+export function GearIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.6A7.6 7.6 0 0 0 7 6.6l-2.4-1-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4z" />
+    </svg>
+  );
+}
+
 export function ChevronRightIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

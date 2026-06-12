@@ -41,6 +41,9 @@ class ExpectedNote:
     # pipeline when annotate_expressive=True; used only in expressive grading.
     expressive_bonus: float = 0.0
     expressive_role: str = ""   # e.g. "leading tone", "secondary leading tone"
+    # Printed measure number (music21 measureNumber; a pickup bar is 0). None when
+    # the source had no measure info. Drives weakest-measure coaching + drills.
+    measure: int | None = None
 
     @property
     def is_chord(self) -> bool:
@@ -105,6 +108,13 @@ class NoteResult:
     # actually excused real sharpness) + a label ("leading tone") for the report.
     expressive_bonus: float = 0.0
     expressive_role: str = ""
+    # Where this note sits in the piece, in quarter-note beats from the top (mirrors
+    # the score's ExpectedNote.beat_start). Lets the client place each graded result
+    # on the rendered notation by absolute position — for the annotated sheet view.
+    beat_start: float = 0.0
+    duration_beats: float = 0.0
+    # Printed measure number (mirrors ExpectedNote.measure).
+    measure: int | None = None
 
 
 @dataclass
@@ -130,6 +140,8 @@ class ReportAnalysis:
     dynamic_range_db: float | None = None
     # The indices of the notes most worth re-practising (worst first), with labels.
     weakest_notes: list[dict] = field(default_factory=list)
+    # The measures most worth drilling (worst first): {measure, score, note_count}.
+    weakest_measures: list[dict] = field(default_factory=list)
     # Plain-language, actionable practice suggestions (ordered, most useful first).
     recommendations: list[str] = field(default_factory=list)
 
