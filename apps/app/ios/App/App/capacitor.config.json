@@ -1,0 +1,11 @@
+{
+	"appId": "com.tentacle.app",
+	"appName": "Tentacle",
+	"webDir": "dist",
+	"ios": {
+		"contentInset": "never"
+	},
+	"packageClassList": [
+		"StatusBarPlugin"
+	]
+}

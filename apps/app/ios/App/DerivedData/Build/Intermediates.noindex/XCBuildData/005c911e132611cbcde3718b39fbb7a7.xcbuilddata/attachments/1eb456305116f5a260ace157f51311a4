@@ -1,0 +1,59 @@
+{
+  "" : {
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin-primary.dia",
+    "emit-module-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin-primary-emit-module.dia",
+    "pch" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin-primary.swiftdeps"
+  },
+  "/Users/kenk/Downloads/tentacles/node_modules/@capacitor/status-bar/ios/Sources/StatusBarPlugin/StatusBar.swift" : {
+    "const-values" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.swiftconstvalues",
+    "dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.d",
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.dia",
+    "index-unit-output-path" : "/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.o",
+    "llvm-bc" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.bc",
+    "object" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.o",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar.swiftdeps",
+    "swiftmodule" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBar~partial.swiftmodule"
+  },
+  "/Users/kenk/Downloads/tentacles/node_modules/@capacitor/status-bar/ios/Sources/StatusBarPlugin/StatusBarConfig.swift" : {
+    "const-values" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.swiftconstvalues",
+    "dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.d",
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.dia",
+    "index-unit-output-path" : "/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.o",
+    "llvm-bc" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.bc",
+    "object" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.o",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig.swiftdeps",
+    "swiftmodule" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarConfig~partial.swiftmodule"
+  },
+  "/Users/kenk/Downloads/tentacles/node_modules/@capacitor/status-bar/ios/Sources/StatusBarPlugin/StatusBarInfo.swift" : {
+    "const-values" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.swiftconstvalues",
+    "dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.d",
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.dia",
+    "index-unit-output-path" : "/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.o",
+    "llvm-bc" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.bc",
+    "object" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.o",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo.swiftdeps",
+    "swiftmodule" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarInfo~partial.swiftmodule"
+  },
+  "/Users/kenk/Downloads/tentacles/node_modules/@capacitor/status-bar/ios/Sources/StatusBarPlugin/StatusBarPlugin.swift" : {
+    "const-values" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.swiftconstvalues",
+    "dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.d",
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.dia",
+    "index-unit-output-path" : "/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.o",
+    "llvm-bc" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.bc",
+    "object" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.o",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin.swiftdeps",
+    "swiftmodule" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/StatusBarPlugin~partial.swiftmodule"
+  },
+  "/Users/kenk/Downloads/tentacles/node_modules/@capacitor/status-bar/ios/Sources/StatusBarPlugin/UIColor.swift" : {
+    "const-values" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.swiftconstvalues",
+    "dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.d",
+    "diagnostics" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.dia",
+    "index-unit-output-path" : "/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.o",
+    "llvm-bc" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.bc",
+    "object" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.o",
+    "swift-dependencies" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor.swiftdeps",
+    "swiftmodule" : "/Users/kenk/Downloads/tentacles/apps/app/ios/App/DerivedData/Build/Intermediates.noindex/CapacitorStatusBar.build/Debug-iphonesimulator/StatusBarPlugin.build/Objects-normal/arm64/UIColor~partial.swiftmodule"
+  }
+}
