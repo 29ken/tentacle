@@ -66,11 +66,17 @@ function ServerRow() {
 
 /**
  * App settings. Today: appearance (System/Light/Dark), Sound Check, the
- * per-device latency calibration, and the practice-server address. The
- * Notifications and Account rows are the planned surface for push notifications
- * and login — "soon" until they exist.
+ * per-device latency calibration, the practice-server address, and replaying
+ * the guided tour. The Notifications and Account rows are the planned surface
+ * for push notifications and login — "soon" until they exist.
  */
-export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void }) {
+export function SettingsView({
+  onRunSoundCheck,
+  onReplayTour,
+}: {
+  onRunSoundCheck?: () => void;
+  onReplayTour?: () => void;
+}) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
 
@@ -126,6 +132,25 @@ export function SettingsView({ onRunSoundCheck }: { onRunSoundCheck?: () => void
         </div>
         <ServerRow />
       </div>
+
+      {onReplayTour && (
+        <div className="panel">
+          <div className="row">
+            <strong>Help</strong>
+          </div>
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <span className="settings-row-title">App tour</span>
+              <span className="settings-row-sub">
+                Replay the guided walkthrough of every section.
+              </span>
+            </div>
+            <button className="tonal" onClick={onReplayTour}>
+              Replay
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="panel">
         <div className="row">

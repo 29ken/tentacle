@@ -1,77 +1,66 @@
-@@ -31,6 +31,8 @@
- import { prefetchScoreViewers } from "./ui/osmdView.ts";
- import { SettingsView } from "./settings/SettingsView.tsx";
- import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
-+import { Tour } from "./tour/Tour.tsx";
-+import { isTourSeen } from "./tour/tour.ts";
+@@ -1,5 +1,6 @@
+ import { useEffect, useRef, type ReactNode } from "react";
+ import { useLiveCents } from "./liveCents.ts";
++import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
+ import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
  
- type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "quests" | "history" | "community" | "omr";
- type View = "home" | "settings" | "soundcheck" | Tab;
-@@ -157,6 +159,23 @@
-     go("soundcheck");
-   };
+ /** The one element that updates per pitch reading (~47×/sec). Isolated in its
+@@ -63,6 +64,8 @@
+     .filter(({ n }) => !n.isRest);
+   const graded = live.notes.filter((n) => n.cents !== null);
+   const greens = live.notes.filter((n) => n.grade === "green").length;
++  const combo = comboState(live.notes);
++  const cleanRun = live.phase === "done" && isCleanRun(live.notes);
  
-+  // Guided tour (first-run walkthrough of the home screen). Auto-starts once
-+  // the boot veil has lifted AND the home entrance animation has detached
-+  // (homeAnim === "") so the spotlight isn't chasing flying cards; replayable
-+  // from Settings → Help. The overlay only renders on home, where its
-+  // data-tour anchors live, so a replay tapped in Settings first turns the
-+  // page back home and the tour appears as home settles.
-+  const [tourOpen, setTourOpen] = useState(false);
-+  useEffect(() => {
-+    if (bootPhase !== "done" || view !== "home" || homeAnim !== "") return;
-+    if (tourOpen || isTourSeen()) return;
-+    setTourOpen(true);
-+  }, [bootPhase, view, homeAnim, tourOpen]);
-+  const replayTour = () => {
-+    setTourOpen(true);
-+    go("home");
-+  };
-+
-   // Phone back gesture: a left-edge swipe right exits the current section /
-   // Settings / Sound Check — same destination as the page's back button.
-   // Disabled on home (nowhere to go back to). go() already ignores calls
-@@ -207,7 +226,7 @@
-       <>
-         {veil}
-         <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
--        <button className="settings-btn" aria-label="Settings" onClick={openSettings}>
-+        <button className="settings-btn" data-tour="settings" aria-label="Settings" onClick={openSettings}>
-           <GearIcon />
-         </button>
-         <header className="home-hero">
-@@ -218,12 +237,16 @@
-           <p className="brand-sub">Strings karaoke · your practice companion</p>
-         </header>
- 
--        <HomeWidgets onOpen={() => go("quests")} />
-+        {/* Layout-neutral wrapper: the tour spotlights the whole widget strip. */}
-+        <div data-tour="widgets">
-+          <HomeWidgets onOpen={() => go("quests")} />
-+        </div>
- 
-         <nav className="home-cards" aria-label="Sections">
-           {SECTIONS.map((s, i) => (
-             <button
-               key={s.id}
-+              data-tour={`card-${s.id}`}
-               className={[
-                 "home-card",
-                 `hue-${s.hue}`,
-@@ -247,6 +270,7 @@
-           ))}
-         </nav>
+   return (
+     <div className={wrapperClass}>
+@@ -87,6 +90,22 @@
          </div>
-+        {tourOpen && <Tour onClose={() => setTourOpen(false)} />}
-       </>
-     );
-   }
-@@ -272,7 +296,7 @@
-         </header>
+       )}
  
-         <main>
--          <SettingsView onRunSoundCheck={openSoundCheck} />
-+          <SettingsView onRunSoundCheck={openSoundCheck} onReplayTour={replayTour} />
-         </main>
-       </div>
-     );
++      {live.phase === "playing" && combo.current >= 2 && (
++        <div
++          className={["live-combo", combo.onFire ? "combo-fire" : ""].join(" ")}
++          aria-live="polite"
++          key={combo.onFire ? "fire" : "combo"}
++        >
++          <span className="combo-flame" aria-hidden="true">
++            {combo.onFire ? "🔥" : "✨"}
++          </span>
++          <span className="combo-count">{combo.current}</span>
++          <span className="combo-label">
++            {combo.onFire ? "on fire!" : "in a row"}
++          </span>
++        </div>
++      )}
++
+       {(live.phase === "playing" || live.phase === "done") && (
+         <div className="play-strip" ref={stripRef}>
+           {playable.map(({ n, i }) => {
+@@ -100,11 +119,26 @@
+         </div>
+       )}
+ 
++      {cleanRun && (
++        <div className="all-green-burst" aria-live="polite">
++          <span className="confetti" aria-hidden="true">
++            {Array.from({ length: 9 }, (_, i) => (
++              <i key={i} style={{ "--ci": i } as React.CSSProperties} />
++            ))}
++          </span>
++          <strong>All green!</strong>
++          <span>Every note in tune — a flawless take.</span>
++        </div>
++      )}
++
+       {live.phase === "done" && (
+         <div className="score-summary">
+           <span className="big-score">{live.overall}</span>
+           <span className="hint">
+             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
++            {combo.best >= ON_FIRE_AT && !cleanRun && (
++              <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>
++            )}
+             {live.tone && (
+               <>
+                 {" "}

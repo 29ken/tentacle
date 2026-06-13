@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useLiveCents } from "./liveCents.ts";
+import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
 import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
 
 /** The one element that updates per pitch reading (~47×/sec). Isolated in its
@@ -63,6 +64,8 @@ export function LivePlayView({
     .filter(({ n }) => !n.isRest);
   const graded = live.notes.filter((n) => n.cents !== null);
   const greens = live.notes.filter((n) => n.grade === "green").length;
+  const combo = comboState(live.notes);
+  const cleanRun = live.phase === "done" && isCleanRun(live.notes);
 
   return (
     <div className={wrapperClass}>
@@ -87,6 +90,22 @@ export function LivePlayView({
         </div>
       )}
 
+      {live.phase === "playing" && combo.current >= 2 && (
+        <div
+          className={["live-combo", combo.onFire ? "combo-fire" : ""].join(" ")}
+          aria-live="polite"
+          key={combo.onFire ? "fire" : "combo"}
+        >
+          <span className="combo-flame" aria-hidden="true">
+            {combo.onFire ? "🔥" : "✨"}
+          </span>
+          <span className="combo-count">{combo.current}</span>
+          <span className="combo-label">
+            {combo.onFire ? "on fire!" : "in a row"}
+          </span>
+        </div>
+      )}
+
       {(live.phase === "playing" || live.phase === "done") && (
         <div className="play-strip" ref={stripRef}>
           {playable.map(({ n, i }) => {
@@ -100,11 +119,26 @@ export function LivePlayView({
         </div>
       )}
 
+      {cleanRun && (
+        <div className="all-green-burst" aria-live="polite">
+          <span className="confetti" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => (
+              <i key={i} style={{ "--ci": i } as React.CSSProperties} />
+            ))}
+          </span>
+          <strong>All green!</strong>
+          <span>Every note in tune — a flawless take.</span>
+        </div>
+      )}
+
       {live.phase === "done" && (
         <div className="score-summary">
           <span className="big-score">{live.overall}</span>
           <span className="hint">
             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
+            {combo.best >= ON_FIRE_AT && !cleanRun && (
+              <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>
+            )}
             {live.tone && (
               <>
                 {" "}

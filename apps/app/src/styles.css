@@ -3616,3 +3616,110 @@ input[type="password"]:focus {
   gap: 2px;
   min-width: 0;
 }
+
+/* Live-play juice: combo counter + "all green!" burst (ENGAGEMENT.md §6.1) —
+   appended, self-contained block so it can't collide with edits above. */
+.live-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px auto 0;
+  padding: 5px 14px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  font-weight: 700;
+  animation: combo-pop 320ms var(--spring);
+}
+
+.live-combo.combo-fire {
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+
+.combo-count {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.combo-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
+.combo-fire .combo-flame {
+  animation: combo-flicker 700ms ease-in-out infinite;
+}
+
+@keyframes combo-pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes combo-flicker {
+  0%, 100% {
+    transform: scale(1) rotate(-4deg);
+  }
+  50% {
+    transform: scale(1.18) rotate(4deg);
+  }
+}
+
+.all-green-burst {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 14px;
+  padding: 16px 14px 12px;
+  border-radius: var(--shape-md, 12px);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  text-align: center;
+  overflow: hidden;
+  animation: combo-pop 360ms var(--spring);
+}
+
+.all-green-burst strong {
+  font-size: 1.3rem;
+}
+
+.all-green-burst span:not(.confetti) {
+  font-size: 0.85rem;
+  opacity: 0.9;
+}
+
+.all-green-burst .confetti {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.all-green-burst .confetti i {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  animation: confetti-burst 1000ms ease-out forwards;
+  animation-delay: calc(var(--ci, 0) * 38ms + 100ms);
+}
+
+.all-green-burst .confetti i:nth-child(even) {
+  background: var(--md-on-primary);
+  border-radius: var(--shape-full);
+}
