@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Logs & OS cruft
+*.log
+.DS_Store
+
+# Claude Code (worktrees, local job state)
+.claude/
+
+# Xcode / CocoaPods build artifacts
+DerivedData/
+xcuserdata/
+Pods/
+
+# Capacitor-generated files (copied into the native projects at build time)
+apps/app/ios/App/App/public/
+apps/app/ios/App/App/capacitor.config.json
+apps/app/ios/App/App/config.xml
+apps/app/ios/capacitor-cordova-ios-plugins/
+apps/app/android/app/src/main/assets/public/
+apps/app/android/app/src/main/assets/capacitor.config.json
+apps/app/android/.gradle/
