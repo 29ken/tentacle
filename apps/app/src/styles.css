@@ -3723,3 +3723,423 @@ input[type="password"]:focus {
   background: var(--md-on-primary);
   border-radius: var(--shape-full);
 }
+
+/* === Welcome screen (first-run onboarding) — recovered from build === */
+.welcome-layer {
+  position:fixed;
+  top:0;
+  right:0;
+  bottom:0;
+  left:0;
+  z-index:9500;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:24px;
+  overflow:hidden;
+  background:var(--md-surface);
+  animation:welcome-fade .32s var(--emph-decel, ease-out) both
+}
+.welcome-bg {
+  position:absolute;
+  top:0;
+  right:0;
+  bottom:0;
+  left:0;
+  overflow:hidden;
+  pointer-events:none
+}
+.wbg-blob {
+  position:absolute;
+  width:60vmax;
+  height:60vmax;
+  border-radius:50%;
+  filter:blur(60px);
+  opacity:.28;
+  will-change:transform
+}
+.wbg-blob-a {
+  top:-22vmax;
+  left:-18vmax;
+  background:radial-gradient(circle at 30% 30%,var(--md-primary),transparent 62%);
+  animation:wblob-a 18s ease-in-out infinite
+}
+.wbg-blob-b {
+  bottom:-24vmax;
+  right:-20vmax;
+  background:radial-gradient(circle at 70% 70%,var(--hue-violet, var(--md-tertiary, var(--md-primary))),transparent 62%);
+  animation:wblob-b 22s ease-in-out infinite
+}
+.wnote {
+  position:absolute;
+  bottom:-10%;
+  left:calc(6% + var(--n) * 12%);
+  font-size:calc(1.1rem + (var(--n) * 7 % 4) * .5rem);
+  color:var(--md-on-surface);
+  opacity:0;
+  will-change:transform,opacity;
+  animation:wnote-rise calc(11s + var(--n) * 1.3s) linear infinite;
+  animation-delay:calc(var(--n) * -2.2s)
+}
+.welcome-card {
+  position:relative;
+  z-index:1;
+  width:100%;
+  max-width:460px;
+  max-height:100%;
+  margin:auto;
+  overflow-y:auto;
+  padding:4px;
+  animation:welcome-rise .52s var(--spring, cubic-bezier(.2, .9, .3, 1.2)) both
+}
+.welcome-hero {
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:12px;
+  margin-bottom:20px;
+  text-align:center
+}
+.welcome-logo-wrap {
+  position:relative;
+  display:inline-flex;
+  animation:welcome-logo-breathe 4.5s ease-in-out 1.3s infinite
+}
+.welcome-logo .logo-curl {
+  stroke-dasharray:230;
+  stroke-dashoffset:230;
+  animation:logo-draw 1.1s cubic-bezier(.6,.14,0,1) .15s forwards
+}
+.welcome-logo .logo-eye {
+  opacity:0;
+  transform-box:fill-box;
+  transform-origin:center;
+  animation:eye-pop .28s var(--spring) 1.15s forwards
+}
+.welcome-ring {
+  position:absolute;
+  top:-6px;
+  right:-6px;
+  bottom:-6px;
+  left:-6px;
+  border-radius:50%;
+  border:2px solid var(--md-primary);
+  opacity:0;
+  animation:welcome-ring 2.6s ease-out 1.2s infinite
+}
+.welcome-title {
+  margin:0;
+  font-size:2.3rem;
+  font-weight:800;
+  letter-spacing:-.015em;
+  line-height:1
+}
+.wl {
+  display:inline-block;
+  opacity:0;
+  transform:translateY(14px);
+  animation:wl-rise .52s var(--spring, cubic-bezier(.2, .9, .3, 1.2)) both;
+  animation-delay:calc(.45s + var(--i) * 45ms)
+}
+.welcome-title .brand-dot {
+  animation:wl-rise .52s var(--spring) both,dot-bounce 2.4s ease-in-out 1.4s infinite;
+  animation-delay:calc(.45s + 315ms),1.4s
+}
+.welcome-term {
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  max-width:100%;
+  padding:6px 12px;
+  border-radius:var(--shape-full, 999px);
+  background:var(--md-surface-container-high);
+  opacity:0;
+  animation:wl-rise .52s var(--emph-decel) both;
+  animation-delay:.65s
+}
+.wt-dot {
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--md-on-surface-variant);
+  opacity:.5;
+  flex:none
+}
+.wt-dot:nth-child(1) {
+  background:#ff5f57;
+  opacity:.8
+}
+.wt-dot:nth-child(2) {
+  background:#febc2e;
+  opacity:.8
+}
+.wt-dot:nth-child(3) {
+  background:#28c840;
+  opacity:.8
+}
+.wt-text {
+  font-size:.78rem;
+  font-family:ui-monospace,SF Mono,Menlo,monospace;
+  color:var(--md-on-surface-variant);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis
+}
+.wt-caret {
+  display:inline-block;
+  width:.55em;
+  height:1em;
+  margin-left:1px;
+  vertical-align:-.12em;
+  background:var(--md-primary);
+  animation:wt-blink 1s steps(1) infinite
+}
+.welcome-body {
+  display:flex;
+  flex-direction:column
+}
+.reveal {
+  opacity:0;
+  transform:translateY(12px);
+  animation:wl-rise .56s var(--emph-decel, cubic-bezier(.05, .7, .1, 1)) both;
+  animation-delay:calc(.45s + var(--i) * 70ms)
+}
+.welcome-lede {
+  margin:0 0 10px;
+  font-size:1.06rem;
+  font-weight:650;
+  line-height:1.45;
+  color:var(--md-on-surface)
+}
+.welcome-actions {
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin-top:18px
+}
+.welcome-actions .primary {
+  width:100%
+}
+.welcome-actions-row {
+  flex-direction:row;
+  justify-content:space-between;
+  margin-top:12px
+}
+.welcome-skip {
+  color:var(--md-on-surface-variant)
+}
+.welcome-cta {
+  position:relative;
+  overflow:hidden
+}
+.welcome-cta>span {
+  position:relative;
+  z-index:1
+}
+.welcome-cta:after {
+  content:"";
+  position:absolute;
+  top:0;
+  left:-60%;
+  width:45%;
+  height:100%;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.35),transparent);
+  transform:skew(-18deg);
+  animation:welcome-sheen 3.6s ease-in-out 1.6s infinite
+}
+.welcome-fine {
+  margin:14px 0 0;
+  font-size:.72rem;
+  line-height:1.4;
+  text-align:center;
+  color:var(--md-on-surface-variant);
+  opacity:.75
+}
+.welcome-formhead {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-bottom:12px
+}
+.welcome-formhead-text {
+  font-weight:700;
+  font-size:.98rem
+}
+.welcome-stamp {
+  flex:none;
+  padding:3px 9px;
+  border:2px solid var(--md-error, #b3261e);
+  border-radius:6px;
+  color:var(--md-error, #b3261e);
+  font-size:.66rem;
+  font-weight:800;
+  letter-spacing:.06em;
+  text-transform:uppercase;
+  transform:rotate(-7deg);
+  opacity:.85;
+  animation:welcome-stamp .42s var(--spring) .72s both
+}
+.welcome-card input[type=password] {
+  -webkit-appearance:none;
+  -moz-appearance:none;
+  appearance:none;
+  min-height:44px;
+  padding:9px 12px;
+  background-color:var(--md-surface-container-high);
+  color:var(--md-on-surface);
+  border:none;
+  border-radius:var(--shape-s);
+  font-size:.9rem;
+  transition:box-shadow .14s,background-color .14s
+}
+.welcome-card input[type=password]:focus {
+  outline:none;
+  box-shadow:0 0 0 2px var(--md-primary)
+}
+.welcome-layer.no-motion .wl,.welcome-layer.no-motion .reveal,.welcome-layer.no-motion .welcome-term,.welcome-layer.no-motion .welcome-stamp {
+  opacity:1;
+  transform:none;
+  animation:none
+}
+.welcome-layer.no-motion .welcome-card,.welcome-layer.no-motion .welcome-logo .logo-curl,.welcome-layer.no-motion .welcome-logo .logo-eye,.welcome-layer.no-motion .welcome-logo-wrap,.welcome-layer.no-motion .welcome-ring,.welcome-layer.no-motion .wnote,.welcome-layer.no-motion .wbg-blob,.welcome-layer.no-motion .welcome-cta:after,.welcome-layer.no-motion .wt-caret {
+  animation:none
+}
+.welcome-layer.no-motion .welcome-logo .logo-curl {
+  stroke-dashoffset:0
+}
+.welcome-layer.no-motion .welcome-logo .logo-eye {
+  opacity:1
+}
+.welcome-layer.no-motion .welcome-ring {
+  display:none
+}
+@keyframes wnote-rise {
+  0% {
+    transform:translateY(0) rotate(0);
+    opacity:0
+  }
+  12% {
+    opacity:.22
+  }
+  88% {
+    opacity:.22
+  }
+  to {
+    transform:translateY(-118vh) rotate(160deg);
+    opacity:0
+  }
+}
+@keyframes wblob-a {
+  0%,to {
+    transform:translate(0) scale(1)
+  }
+  50% {
+    transform:translate(8vmax,6vmax) scale(1.12)
+  }
+}
+@keyframes wblob-b {
+  0%,to {
+    transform:translate(0) scale(1)
+  }
+  50% {
+    transform:translate(-7vmax,-5vmax) scale(1.15)
+  }
+}
+@keyframes logo-draw {
+  to {
+    stroke-dashoffset:0
+  }
+}
+@keyframes eye-pop {
+  0% {
+    opacity:0;
+    transform:scale(0)
+  }
+  to {
+    opacity:1;
+    transform:scale(1)
+  }
+}
+@keyframes wl-rise {
+  to {
+    opacity:1;
+    transform:none
+  }
+}
+@keyframes welcome-ring {
+  0% {
+    transform:scale(.7);
+    opacity:.45
+  }
+  70% {
+    opacity:0
+  }
+  to {
+    transform:scale(1.7);
+    opacity:0
+  }
+}
+@keyframes welcome-sheen {
+  0% {
+    left:-60%
+  }
+  28%,to {
+    left:130%
+  }
+}
+@keyframes welcome-stamp {
+  0% {
+    opacity:0;
+    transform:rotate(-7deg) scale(2.4)
+  }
+  60% {
+    opacity:.85
+  }
+  to {
+    opacity:.85;
+    transform:rotate(-7deg) scale(1)
+  }
+}
+@keyframes dot-bounce {
+  0%,to {
+    transform:translateY(0)
+  }
+  50% {
+    transform:translateY(-5px)
+  }
+}
+@keyframes welcome-logo-breathe {
+  0%,to {
+    transform:scale(1) rotate(0)
+  }
+  50% {
+    transform:scale(1.06) rotate(6deg)
+  }
+}
+@keyframes wt-blink {
+  0%,50% {
+    opacity:1
+  }
+  50.01%,to {
+    opacity:0
+  }
+}
+@keyframes welcome-rise {
+  0% {
+    opacity:0;
+    transform:translateY(16px) scale(.97)
+  }
+  to {
+    opacity:1;
+    transform:none
+  }
+}
+@keyframes welcome-fade {
+  0% {
+    opacity:0
+  }
+  to {
+    opacity:1
+  }
+}

@@ -8,16 +8,21 @@ import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
 import {
+  INSTRUMENTS,
   ROOTS,
   SCALE_TYPES,
   buildScale,
+  instrumentById,
+  playableStartOctaves,
   rootByName,
   scaleLabel,
   scaleTypeById,
+  type ScaleDirection,
 } from "./scales.ts";
 import { scaleToMusicXml } from "./scaleMusicXml.ts";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
+import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -54,8 +59,10 @@ type Mode = "live" | "audio";
 export function ScalePractice() {
   const [rootName, setRootName] = useState("A");
   const [typeId, setTypeId] = useState("ionian");
+  const [instrumentId, setInstrumentId] = useState("violin");
   const [startOctave, setStartOctave] = useState(4);
   const [octaves, setOctaves] = useState(1);
+  const [direction, setDirection] = useState<ScaleDirection>("up");
   const [bpm, setBpm] = useState(80);
   // Shared persisted A4 (state/useA4) — the same reference every surface uses.
   const a4 = useA4((s) => s.a4);
@@ -68,10 +75,23 @@ export function ScalePractice() {
   const [audioError, setAudioError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  // Object URL of the uploaded recording, so you can hear your take back. (The
+  // live take is recorded separately by the scorer and exposed as live.recordingUrl.)
+  const [uploadUrl, setUploadUrl] = useState<string | null>(null);
   // Playback line on the notation + tap/drag-to-seek (starts the preview there).
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // Keep one uploaded-recording object URL alive at a time; revoke the previous
+  // on replace, and on unmount.
+  const setUploadRecording = useCallback((url: string | null) => {
+    setUploadUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return url;
+    });
+  }, []);
+  useEffect(() => () => setUploadRecording(null), [setUploadRecording]);
 
   const live = useLiveScore();
   const settings = useLiveSettings();
@@ -82,11 +102,27 @@ export function ScalePractice() {
 
   const root = rootByName(rootName);
   const type = scaleTypeById(typeId);
+  const instrument = instrumentById(instrumentId);
   const label = scaleLabel(root, type);
 
+  // Start octaves that keep the scale on the chosen instrument (e.g. E starts at
+  // octave 4 on a violin, not 3 — E3 is below the open G string).
+  const octaveOptions = useMemo(
+    () => playableStartOctaves(root, octaves, instrument),
+    [root, octaves, instrument],
+  );
+  // Keep the selected start octave valid as root/octaves/instrument change.
+  useEffect(() => {
+    if (octaveOptions.length === 0 || octaveOptions.includes(startOctave)) return;
+    const nearest = octaveOptions.reduce((best, o) =>
+      Math.abs(o - startOctave) < Math.abs(best - startOctave) ? o : best,
+    );
+    setStartOctave(nearest);
+  }, [octaveOptions, startOctave]);
+
   const notes = useMemo(
-    () => buildScale(root, type, startOctave, octaves),
-    [root, type, startOctave, octaves],
+    () => buildScale(root, type, startOctave, octaves, direction),
+    [root, type, startOctave, octaves, direction],
   );
   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
   const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -128,6 +164,8 @@ export function ScalePractice() {
       setAudioError(null);
       setBusy(true);
       setReport(null);
+      // Keep the uploaded take so you can hear yourself back alongside the report.
+      setUploadRecording(URL.createObjectURL(file));
       try {
         const xml = scaleToMusicXml(notes, bpm, label, true);
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
@@ -159,7 +197,7 @@ export function ScalePractice() {
         setBusy(false);
       }
     },
-    [notes, bpm, label, a4, expressive, recordRun, saveSheet, displayXml],
+    [notes, bpm, label, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
   );
 
   return (
@@ -206,12 +244,21 @@ export function ScalePractice() {
               />
             </label>
             <label className="a-ref">
+              Instrument
+              <Select
+                value={instrumentId}
+                onChange={setInstrumentId}
+                disabled={active}
+                options={INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
+              />
+            </label>
+            <label className="a-ref">
               Start octave
               <Select
                 value={startOctave}
                 onChange={(v) => setStartOctave(Number(v))}
                 disabled={active}
-                options={[3, 4, 5].map((o) => ({ value: String(o), label: String(o) }))}
+                options={octaveOptions.map((o) => ({ value: String(o), label: String(o) }))}
               />
             </label>
             <label className="a-ref">
@@ -220,7 +267,19 @@ export function ScalePractice() {
                 value={octaves}
                 onChange={(v) => setOctaves(Number(v))}
                 disabled={active}
-                options={[1, 2].map((o) => ({ value: String(o), label: String(o) }))}
+                options={[1, 2, 3, 4].map((o) => ({ value: String(o), label: String(o) }))}
+              />
+            </label>
+            <label className="a-ref">
+              Direction
+              <Select
+                value={direction}
+                onChange={(v) => setDirection(v as ScaleDirection)}
+                disabled={active}
+                options={[
+                  { value: "up", label: "Up" },
+                  { value: "updown", label: "Up & down" },
+                ]}
               />
             </label>
           </div>
@@ -328,6 +387,9 @@ export function ScalePractice() {
                   {active ? "Stop" : "Play live"}
                 </button>
               </div>
+              {live.phase === "done" && live.recordingUrl && (
+                <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
+              )}
             </>
           }
           hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device."
@@ -358,6 +420,8 @@ export function ScalePractice() {
               {busy ? "Analyzing…" : "Upload recording"}
             </button>
           </div>
+
+          {uploadUrl && <RecordingPlayer url={uploadUrl} label="Your recording" />}
 
           {report && (
             <>

@@ -34,6 +34,18 @@ export interface ScaleType {
   diatonic: boolean;
 }
 
+/** Ascending only, or ascending then back down to the root ("up & down"). */
+export type ScaleDirection = "up" | "updown";
+
+export interface Instrument {
+  id: string;
+  name: string;
+  /** Lowest playable MIDI note (e.g. a violin's open G = 55). */
+  low: number;
+  /** Highest practical MIDI note. */
+  high: number;
+}
+
 const LETTERS = ["C", "D", "E", "F", "G", "A", "B"];
 const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const SHARP = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -77,12 +89,55 @@ export const SCALE_TYPES: ScaleType[] = [
   { id: "chromatic", name: "Chromatic", group: "Other", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], diatonic: false },
 ];
 
+// MIDI ranges per instrument: `low` is the lowest open string, `high` a
+// practical ceiling. Used to keep generated scales on the chosen instrument.
+export const INSTRUMENTS: Instrument[] = [
+  { id: "violin", name: "Violin", low: 55, high: 105 },
+  { id: "viola", name: "Viola", low: 48, high: 91 },
+  { id: "cello", name: "Cello", low: 36, high: 84 },
+  { id: "bass", name: "Double bass", low: 28, high: 60 },
+  { id: "any", name: "Any range", low: 24, high: 108 },
+];
+
 export function rootByName(name: string): Root {
   return ROOTS.find((r) => r.name === name) ?? ROOTS[0];
 }
 
 export function scaleTypeById(id: string): ScaleType {
   return SCALE_TYPES.find((t) => t.id === id) ?? SCALE_TYPES[0];
+}
+
+export function instrumentById(id: string): Instrument {
+  return INSTRUMENTS.find((i) => i.id === id) ?? INSTRUMENTS[0];
+}
+
+/** MIDI of the root letter+accidental at a given start octave. */
+function rootMidiAt(root: Root, startOctave: number): number {
+  return (startOctave + 1) * 12 + LETTER_PC[root.letter] + root.alter;
+}
+
+/**
+ * Start octaves (0–8) that keep the scale on the instrument: the root must sit
+ * within the instrument's range, and we prefer octaves where the whole span
+ * (root + `octaves`×12) also fits under the ceiling. Falls back to any octave
+ * whose root is in range if none fit fully (e.g. E starts at octave 4 on a
+ * violin, not 3 — E3 is below the open G string).
+ */
+export function playableStartOctaves(
+  root: Root,
+  octaves: number,
+  instrument: Instrument,
+): number[] {
+  const span = octaves * 12;
+  const full: number[] = [];
+  const rootInRange: number[] = [];
+  for (let o = 0; o <= 8; o++) {
+    const midi = rootMidiAt(root, o);
+    if (midi < instrument.low || midi > instrument.high) continue;
+    rootInRange.push(o);
+    if (midi + span <= instrument.high) full.push(o);
+  }
+  return full.length > 0 ? full : rootInRange;
 }
 
 function accidentalGlyph(alter: number): string {
@@ -111,16 +166,18 @@ function spellDiatonic(startLetterIdx: number, degree: number, midi: number): Sc
 }
 
 /**
- * Build the ascending scale for `root` + `type`, starting at `startOctave`, over
- * `octaves` octaves (the top octave note is included). Returns ScaleNote[].
+ * Build the scale for `root` + `type`, starting at `startOctave`, over `octaves`
+ * octaves (the top octave note is included). With `direction === "updown"` it
+ * descends back to the root afterwards without repeating the top tonic.
  */
 export function buildScale(
   root: Root,
   type: ScaleType,
   startOctave: number,
   octaves: number,
+  direction: ScaleDirection = "up",
 ): ScaleNote[] {
-  const rootMidi = (startOctave + 1) * 12 + LETTER_PC[root.letter] + root.alter;
+  const rootMidi = rootMidiAt(root, startOctave);
   const startLetterIdx = LETTERS.indexOf(root.letter);
 
   // Degree offsets across all requested octaves, plus the final tonic.
@@ -130,13 +187,21 @@ export function buildScale(
   }
   offsets.push(octaves * 12); // top tonic
 
+  let ascending: ScaleNote[] | null = null;
   if (type.diatonic) {
     const notes = offsets.map((off, i) => spellDiatonic(startLetterIdx, i, rootMidi + off));
     // Safety: if a theoretical key forced a double accidental, fall back to a
     // clean sharp/flat spelling (valid notation, single accidentals).
-    if (notes.every((n) => Math.abs(n.alter) <= 1)) return notes;
+    if (notes.every((n) => Math.abs(n.alter) <= 1)) ascending = notes;
   }
-  return offsets.map((off) => spellChromatic(rootMidi + off, root.preferFlats));
+  if (!ascending) {
+    ascending = offsets.map((off) => spellChromatic(rootMidi + off, root.preferFlats));
+  }
+
+  // Up & down: ascend, then descend back to the root, without repeating the top tonic.
+  return direction === "updown"
+    ? [...ascending, ...ascending.slice(0, -1).reverse()]
+    : ascending;
 }
 
 /** Human label for a built scale, e.g. "A Dorian" or "B♭ Major (Ionian)". */

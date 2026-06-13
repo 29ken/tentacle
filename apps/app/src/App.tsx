@@ -33,6 +33,7 @@ import { SettingsView } from "./settings/SettingsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
+import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 
 type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "quests" | "history" | "community" | "omr";
 type View = "home" | "settings" | "soundcheck" | Tab;
@@ -165,12 +166,14 @@ export function App() {
   // from Settings → Help. The overlay only renders on home, where its
   // data-tour anchors live, so a replay tapped in Settings first turns the
   // page back home and the tour appears as home settles.
+  // First-run welcome (account setup) — shows once, before the guided tour.
+  const [welcomeOpen, setWelcomeOpen] = useState(() => !isWelcomeSeen());
   const [tourOpen, setTourOpen] = useState(false);
   useEffect(() => {
     if (bootPhase !== "done" || view !== "home" || homeAnim !== "") return;
-    if (tourOpen || isTourSeen()) return;
+    if (welcomeOpen || tourOpen || isTourSeen()) return;
     setTourOpen(true);
-  }, [bootPhase, view, homeAnim, tourOpen]);
+  }, [bootPhase, view, homeAnim, tourOpen, welcomeOpen]);
   const replayTour = () => {
     setTourOpen(true);
     go("home");
@@ -270,6 +273,7 @@ export function App() {
           ))}
         </nav>
         </div>
+        {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
         {tourOpen && <Tour onClose={() => setTourOpen(false)} />}
       </>
     );
