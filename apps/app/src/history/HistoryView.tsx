@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { groupByPiece, streakDays } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { RunDetail } from "./RunDetail.tsx";
 
 function dateLabel(iso: string): string {
   const d = new Date(iso);
@@ -10,13 +11,17 @@ function dateLabel(iso: string): string {
 /**
  * Practice history: the retention loop. Runs grouped per piece with a score
  * trend ("72 → 81 → 88"), the current practice streak up top, expandable runs,
- * and delete/clear. All client-side (the store persists to localStorage).
+ * and delete/clear. Tapping a run opens what you saw when it finished: the
+ * annotated sheet + the feedback. All client-side (the store persists to
+ * localStorage).
  */
 export function HistoryView() {
   const runs = useHistory((s) => s.runs);
+  const sheets = useHistory((s) => s.sheets);
   const remove = useHistory((s) => s.remove);
   const clear = useHistory((s) => s.clear);
   const [open, setOpen] = useState<string | null>(null);
+  const [openRun, setOpenRun] = useState<string | null>(null);
 
   const groups = groupByPiece(runs);
   const streak = streakDays(runs);
@@ -54,7 +59,10 @@ export function HistoryView() {
         <div className="panel" key={g.key}>
           <button
             className="history-piece"
-            onClick={() => setOpen(open === g.key ? null : g.key)}
+            onClick={() => {
+              setOpen(open === g.key ? null : g.key);
+              setOpenRun(null);
+            }}
             aria-expanded={open === g.key}
           >
             <span className="history-piece-title">{g.title}</span>
@@ -70,21 +78,30 @@ export function HistoryView() {
             <ul className="history-runs">
               {g.runs.map((r) => (
                 <li key={r.id} className="history-run">
-                  <span className="mono">{dateLabel(r.date)}</span>
-                  <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
-                    {/* Live runs grade intonation only (no rhythm yet) — scored
-                        on a different scale than uploads, so say so. */}
-                    {r.kind === "live" ? "live · intonation" : r.kind}
-                  </span>
-                  <span className="hint" style={{ margin: 0 }}>
-                    {r.bpm ? `${r.bpm} bpm · ` : ""}
-                    {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
-                    {r.grades.missing ? `/${r.grades.missing}m` : ""}
-                  </span>
-                  <strong className="history-score">{Math.round(r.overall)}</strong>
-                  <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
-                    Delete
-                  </button>
+                  <div className="history-run-row">
+                    <button
+                      className="history-run-main"
+                      onClick={() => setOpenRun(openRun === r.id ? null : r.id)}
+                      aria-expanded={openRun === r.id}
+                    >
+                      <span className="mono">{dateLabel(r.date)}</span>
+                      <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
+                        {/* Live runs grade intonation only (no rhythm yet) — scored
+                            on a different scale than uploads, so say so. */}
+                        {r.kind === "live" ? "live · intonation" : r.kind}
+                      </span>
+                      <span className="hint" style={{ margin: 0 }}>
+                        {r.bpm ? `${r.bpm} bpm · ` : ""}
+                        {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
+                        {r.grades.missing ? `/${r.grades.missing}m` : ""}
+                      </span>
+                      <strong className="history-score">{Math.round(r.overall)}</strong>
+                    </button>
+                    <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
+                      Delete
+                    </button>
+                  </div>
+                  {openRun === r.id && <RunDetail run={r} sheets={sheets} />}
                 </li>
               ))}
             </ul>

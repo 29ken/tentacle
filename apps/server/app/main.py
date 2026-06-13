@@ -20,6 +20,7 @@ import io
 import logging
 import os
 import tempfile
+import threading
 import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -44,6 +46,7 @@ from .scoring import (
     audio_quality,
     build_analysis,
     build_report,
+    clear_decoded_audio_cache,
     detect_onsets,
     fit_tempo_from_onsets,
     get_meter,
@@ -51,6 +54,12 @@ from .scoring import (
     get_title,
     parse_score,
 )
+
+# CPU-bound librosa analyses fan out across FastAPI's default 40-thread pool;
+# unbounded, a burst of uploads oversubscribes every core (each analysis also
+# spins BLAS threads) and ALL of them slow down. Cap concurrency — excess
+# requests queue briefly instead of thrashing. No behavioural change.
+_ANALYSIS_SLOTS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))
 
 queue = JobQueue(num_workers=2)
 
@@ -121,6 +130,11 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
+
+# Compress JSON bodies — a long piece's /notes timeline runs to hundreds of KB
+# of highly repetitive JSON (~10-18x smaller gzipped). Added before CORS so CORS
+# stays outermost (its headers must reach error responses too).
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # CORS: '*' by default for local dev (Vite dev server + Capacitor WebViews).
 # Hosted deployments MUST set an explicit allow-list, e.g.
@@ -327,6 +341,7 @@ def compare(
     Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
     """
     paths: list[str] = []
+    _ANALYSIS_SLOTS.acquire()
     try:
         for up, what in ((audio, "your take"), (reference, "the reference recording")):
             suffix = Path(up.filename or "").suffix or ".wav"
@@ -345,6 +360,8 @@ def compare(
             detail="comparison failed — check both files are readable audio recordings",
         )
     finally:
+        _ANALYSIS_SLOTS.release()
+        clear_decoded_audio_cache()
         for p in paths:
             if p and os.path.exists(p):
                 os.remove(p)
@@ -405,6 +422,7 @@ def analyze(
     with os.fdopen(fd, "wb") as f:
         f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
 
+    _ANALYSIS_SLOTS.acquire()
     try:
         # User-input failures are 400s with a usable message; only genuinely
         # internal errors fall through to the generic 500 below.
@@ -459,6 +477,8 @@ def analyze(
         logging.getLogger("tentacle").exception("analysis failed")
         raise HTTPException(status_code=500, detail="analysis failed — see server logs")
     finally:
+        _ANALYSIS_SLOTS.release()
+        clear_decoded_audio_cache()
         for p in (audio_path, temp_score_path):
             if p and os.path.exists(p):
                 os.remove(p)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type LibraryFilters,
@@ -43,6 +43,11 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<LibraryScore | null>(null);
 
+  // One in-flight search at a time: firing a new one aborts the old, so a slow
+  // stale response can never overwrite fresher results (and the connection stops
+  // carrying bytes nobody will read). State updates are gated on still being
+  // the current request.
+  const searchAbortRef = useRef<AbortController | null>(null);
   const runSearch = useCallback(
     async (
       query: string,
@@ -51,20 +56,25 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       sortBy: LibrarySort,
       filters: LibraryFilters,
     ) => {
+      searchAbortRef.current?.abort();
+      const ac = new AbortController();
+      searchAbortRef.current = ac;
       setLoading(true);
       setError(null);
       try {
         const res = await api.searchLibrary(
-          query, nextPage, PER_PAGE, src || undefined, sortBy, filters,
+          query, nextPage, PER_PAGE, src || undefined, sortBy, filters, ac.signal,
         );
+        if (searchAbortRef.current !== ac) return;
         setTotal(res.total);
         setPage(res.page);
         setSources(res.sources);
         setResults((prev) => (nextPage === 1 ? res.results : [...prev, ...res.results]));
       } catch (e) {
+        if (ac.signal.aborted) return; // superseded — the newer search owns the UI
         setError(e instanceof Error ? e.message : String(e));
       } finally {
-        setLoading(false);
+        if (searchAbortRef.current === ac) setLoading(false);
       }
     },
     [],

@@ -18,7 +18,6 @@ Root resolution per source: ``$TENTACLE_LIB_<NAME>_ROOT`` else ``_library/<name>
 from __future__ import annotations
 
 import os
-from contextlib import closing
 from pathlib import Path
 
 from .. import catalog
@@ -46,12 +45,12 @@ class FolderProvider:
         return Path(__file__).resolve().parents[3] / "_library" / self.name
 
     def search(self, q: str, page: int, per_page: int) -> tuple[list[dict], int]:
-        with closing(catalog.connect()) as conn:
-            return catalog.search(conn, q, page, per_page, source=self.name)
+        # Long-lived per-thread connection: keeps SQLite's page cache warm across
+        # requests instead of rebuilding it per call.
+        return catalog.search(catalog.reader(), q, page, per_page, source=self.name)
 
     def get(self, uid: str) -> dict | None:
-        with closing(catalog.connect()) as conn:
-            return catalog.get(conn, uid)
+        return catalog.get(catalog.reader(), uid)
 
     def musicxml_path(self, uid: str) -> Path | None:
         row = self.get(uid)

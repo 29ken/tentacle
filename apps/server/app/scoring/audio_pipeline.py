@@ -108,6 +108,18 @@ def load_trimmed(wav_path: str):
     return _load_trimmed_cached(wav_path, os.path.getmtime(wav_path))
 
 
+def clear_decoded_audio_cache() -> None:
+    """Free the decoded-audio memo (multi-MB float arrays per take).
+
+    The cache exists so one request's pipeline stages share a single decode;
+    uploads land at unique temp paths, so entries are useless once the request
+    ends — but would otherwise pin the last few takes in RAM indefinitely. The
+    upload endpoints call this in their ``finally``. A concurrent request losing
+    its entry mid-flight just re-decodes (slower, never wrong).
+    """
+    _load_trimmed_cached.cache_clear()
+
+
 def audio_duration(wav_path: str) -> float:
     """Length in seconds of the recording AFTER silence-trim (the played span)."""
     y, sr = load_trimmed(wav_path)

@@ -14,6 +14,10 @@
  */
 const WINDOW = 4096;
 const HOP = 1024; // ~21 ms @ 48 kHz -> ~47 readings/sec
+// Below this RMS the main thread gates the frame out without ever reading the
+// samples (usePitch RMS_MIN — keep in sync), so don't pay the 16 KB window copy
+// + structured-clone transfer for silence; post just the rms.
+const RMS_SILENT = 0.004;
 
 class PitchProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -38,13 +42,17 @@ class PitchProcessor extends AudioWorkletProcessor {
 
     if (this._sinceHop >= HOP && this._filled >= WINDOW) {
       this._sinceHop = 0;
-      const out = new Float32Array(WINDOW);
-      out.set(this._buf);
       let sumSquares = 0;
-      for (let i = 0; i < WINDOW; i++) sumSquares += out[i] * out[i];
+      for (let i = 0; i < WINDOW; i++) sumSquares += this._buf[i] * this._buf[i];
       const rms = Math.sqrt(sumSquares / WINDOW);
-      // Transfer the buffer (zero-copy); we made a fresh one so it's safe to give away.
-      this.port.postMessage({ samples: out, rms }, [out.buffer]);
+      if (rms < RMS_SILENT) {
+        this.port.postMessage({ samples: null, rms });
+      } else {
+        const out = new Float32Array(WINDOW);
+        out.set(this._buf);
+        // Transfer the buffer (zero-copy); we made a fresh one so it's safe to give away.
+        this.port.postMessage({ samples: out, rms }, [out.buffer]);
+      }
     }
     return true;
   }

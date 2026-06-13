@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
+import type { NoteResult } from "../api/client.ts";
 import {
   addRun,
   countGrades,
   groupByPiece,
+  MAX_DETAILED,
   MAX_RUNS,
+  missedDays,
+  monthOf,
+  planFreezes,
+  pruneSheets,
+  putSheet,
   runId,
+  slimNotes,
   streakDays,
   type PracticeRun,
+  type SheetMap,
 } from "./history.ts";
 
 function run(over: Partial<PracticeRun> = {}): PracticeRun {
@@ -25,6 +34,21 @@ function run(over: Partial<PracticeRun> = {}): PracticeRun {
   };
 }
 
+function note(over: Partial<NoteResult> = {}): NoteResult {
+  return {
+    index: 0,
+    pitch_name: "A4",
+    target_hz: 440,
+    detected_hz: 442,
+    cents_off: 8,
+    grade: "green",
+    timing_ms_off: null,
+    beat_start: 0,
+    duration_beats: 1,
+    ...over,
+  };
+}
+
 describe("addRun", () => {
   it("prepends newest first and enforces the cap", () => {
     let runs: PracticeRun[] = [];
@@ -33,6 +57,76 @@ describe("addRun", () => {
     }
     expect(runs).toHaveLength(MAX_RUNS);
     expect(runs[0].overall).toBe(MAX_RUNS + 9); // newest kept
+  });
+
+  it("strips per-note detail beyond the detailed window, keeping aggregates", () => {
+    let runs: PracticeRun[] = [];
+    for (let i = 0; i < MAX_DETAILED + 5; i++) {
+      runs = addRun(
+        runs,
+        run({ overall: i, date: `2026-01-01T00:00:${String(i % 60).padStart(2, "0")}.${i}Z`, detail: { notes: [note()] } }),
+      );
+    }
+    expect(runs[0].detail?.notes).toHaveLength(1); // newest keeps it
+    expect(runs[MAX_DETAILED - 1].detail?.notes).toHaveLength(1); // window edge keeps it
+    expect(runs[MAX_DETAILED].detail).toBeUndefined(); // past the window: aggregates only
+    expect(runs[MAX_DETAILED].overall).toBe(4);
+  });
+});
+
+describe("slimNotes", () => {
+  it("drops the per-note metrics blob and keeps everything else", () => {
+    const slim = slimNotes([
+      {
+        ...note(),
+        metrics: {
+          vibrato_rate_hz: 5.5,
+          vibrato_extent_cents: 30,
+          steadiness_cents: 6,
+          drift_cents: 2,
+          loudness_db: -20,
+        },
+      },
+    ]);
+    expect(slim[0].metrics).toBeUndefined();
+    expect(slim[0].pitch_name).toBe("A4");
+    expect(slim[0].cents_off).toBe(8);
+  });
+});
+
+describe("putSheet / pruneSheets", () => {
+  it("stores under the key and evicts the oldest sheets over budget", () => {
+    let sheets: SheetMap = {};
+    sheets = putSheet(sheets, "a", "x".repeat(40), "2026-01-01T00:00:00Z", 100);
+    sheets = putSheet(sheets, "b", "x".repeat(40), "2026-01-02T00:00:00Z", 100);
+    sheets = putSheet(sheets, "c", "x".repeat(40), "2026-01-03T00:00:00Z", 100);
+    expect(Object.keys(sheets).sort()).toEqual(["b", "c"]); // oldest ("a") evicted
+  });
+
+  it("re-saving an existing key refreshes it instead of evicting it", () => {
+    let sheets: SheetMap = {};
+    sheets = putSheet(sheets, "a", "x".repeat(40), "2026-01-01T00:00:00Z", 100);
+    sheets = putSheet(sheets, "b", "x".repeat(40), "2026-01-02T00:00:00Z", 100);
+    sheets = putSheet(sheets, "a", "y".repeat(40), "2026-01-03T00:00:00Z", 100);
+    expect(Object.keys(sheets).sort()).toEqual(["a", "b"]);
+    expect(sheets.a.xml[0]).toBe("y");
+  });
+
+  it("refuses a sheet bigger than the whole budget", () => {
+    const sheets = putSheet({}, "huge", "x".repeat(200), "2026-01-01T00:00:00Z", 100);
+    expect(sheets).toEqual({});
+  });
+
+  it("prunes sheets no remaining run references", () => {
+    const sheets: SheetMap = {
+      kept: { xml: "<a/>", at: "2026-01-01T00:00:00Z" },
+      orphan: { xml: "<b/>", at: "2026-01-01T00:00:00Z" },
+    };
+    const runs = [run({ detail: { notes: [note()], sheetKey: "kept" } })];
+    expect(Object.keys(pruneSheets(runs, sheets))).toEqual(["kept"]);
+    // Nothing orphaned → same object back (no churn).
+    const all = { kept: sheets.kept };
+    expect(pruneSheets(runs, all)).toBe(all);
   });
 });
 
@@ -93,6 +187,49 @@ describe("streakDays", () => {
       run({ date: "2026-06-12T06:00:00", overall: 70 }),
     ];
     expect(streakDays(runs, now)).toBe(1);
+  });
+});
+
+describe("streak freeze", () => {
+  const now = new Date("2026-06-12T08:00:00");
+
+  it("a frozen day bridges the streak but doesn't add to the count", () => {
+    // Practiced the 9th + 10th, missed the 11th, nothing yet on the 12th.
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(streakDays(runs, now)).toBe(0); // last run older than yesterday → broken
+    expect(streakDays(runs, now, new Set(["2026-06-11"]))).toBe(2); // freeze saves it
+  });
+
+  it("missedDays returns the gap back to the last practiced day (yesterday-first)", () => {
+    const runs = [run({ date: "2026-06-09T19:00:00" })];
+    expect(missedDays(runs, now)).toEqual(["2026-06-11", "2026-06-10"]);
+    // practicing today doesn't change that yesterday is still a gap to bridge
+    const withToday = [run({ date: "2026-06-12T07:00:00" }), run({ date: "2026-06-10T19:00:00" })];
+    expect(missedDays(withToday, now)).toEqual(["2026-06-11"]);
+  });
+
+  it("planFreezes protects a real streak across one missed day", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(planFreezes(runs, new Set(), 1, now)).toEqual(["2026-06-11"]);
+  });
+
+  it("planFreezes spends nothing when there are no freezes", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(planFreezes(runs, new Set(), 0, now)).toEqual([]);
+  });
+
+  it("planFreezes won't waste freezes on a gap too wide to fully bridge", () => {
+    const runs = [run({ date: "2026-06-09T19:00:00" })]; // gap is the 10th + 11th
+    expect(planFreezes(runs, new Set(), 1, now)).toEqual([]);
+  });
+
+  it("planFreezes won't burn a freeze on a mere one-day 'streak'", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" })]; // single day, then a miss
+    expect(planFreezes(runs, new Set(), 1, now)).toEqual([]);
+  });
+
+  it("monthOf is the YYYY-MM grant cadence", () => {
+    expect(monthOf("2026-06-12T23:30:00")).toBe("2026-06");
   });
 });
 

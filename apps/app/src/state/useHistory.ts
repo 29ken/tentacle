@@ -1,11 +1,22 @@
 /**
  * Persisted practice-history store (guarded localStorage, same pattern as
  * useLatency/useTheme — degrades to in-memory when storage is unavailable).
+ *
+ * Two keys: the run list, and a piece-key → MusicXML map so history can
+ * re-render annotated sheets for client-side-only pieces (own uploads, scales).
  */
 import { create } from "zustand";
-import { addRun, MAX_RUNS, type PracticeRun } from "./history.ts";
+import {
+  addRun,
+  MAX_RUNS,
+  pruneSheets,
+  putSheet,
+  type PracticeRun,
+  type SheetMap,
+} from "./history.ts";
 
 const KEY = "tentacle.history.v1";
+const SHEETS_KEY = "tentacle.history.sheets.v1";
 
 function canStore(): boolean {
   try {
@@ -31,34 +42,76 @@ function save(runs: PracticeRun[]): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(runs));
   } catch {
-    /* quota/serialization issues must never break practicing */
+    // Quota: shed the bulky per-note details and retry — losing detail views
+    // beats losing the history itself.
+    try {
+      localStorage.setItem(KEY, JSON.stringify(runs.map(({ detail: _d, ...r }) => r)));
+    } catch {
+      /* storage gone entirely — stay in-memory */
+    }
+  }
+}
+
+function loadSheets(): SheetMap {
+  if (!canStore()) return {};
+  try {
+    const raw = localStorage.getItem(SHEETS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSheets(sheets: SheetMap): void {
+  if (!canStore()) return;
+  try {
+    localStorage.setItem(SHEETS_KEY, JSON.stringify(sheets));
+  } catch {
+    /* quota — the in-memory copy still serves this session */
   }
 }
 
 interface HistoryState {
   runs: PracticeRun[];
+  sheets: SheetMap;
   record: (run: PracticeRun) => void;
+  /** Keep a piece's MusicXML so history can re-render its annotated sheet. */
+  saveSheet: (key: string, xml: string) => void;
   remove: (id: string) => void;
   clear: () => void;
 }
 
 export const useHistory = create<HistoryState>((set) => ({
   runs: load(),
+  sheets: loadSheets(),
   record: (run) =>
     set((s) => {
       const runs = addRun(s.runs, run);
+      const sheets = pruneSheets(runs, s.sheets);
       save(runs);
-      return { runs };
+      if (sheets !== s.sheets) saveSheets(sheets);
+      return { runs, sheets };
+    }),
+  saveSheet: (key, xml) =>
+    set((s) => {
+      const sheets = putSheet(s.sheets, key, xml, new Date().toISOString());
+      if (sheets === s.sheets) return s;
+      saveSheets(sheets);
+      return { sheets };
     }),
   remove: (id) =>
     set((s) => {
       const runs = s.runs.filter((r) => r.id !== id);
+      const sheets = pruneSheets(runs, s.sheets);
       save(runs);
-      return { runs };
+      if (sheets !== s.sheets) saveSheets(sheets);
+      return { runs, sheets };
     }),
   clear: () =>
     set(() => {
       save([]);
-      return { runs: [] };
+      saveSheets({});
+      return { runs: [], sheets: {} };
     }),
 }));

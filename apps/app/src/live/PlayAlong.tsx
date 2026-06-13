@@ -1,7 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
+import { liveNoteResults } from "./liveReport.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
 import { sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
@@ -124,6 +125,7 @@ export function PlayAlong({
   // Bar-range runs record under their own key so a 2-bar loop can never pose as
   // a full-piece score in the trends.
   const recordRun = useHistory((s) => s.record);
+  const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null) return;
@@ -137,6 +139,21 @@ export function PlayAlong({
         ? `builtin:${target}`
         : `${target.source}:${target.id}`
       : `own:${title}`;
+    // Sheet reference for the history detail view: an uploaded piece's XML is
+    // stored client-side (under the base key — the sheet is the full piece even
+    // for a bar-range run); library/built-in pieces re-fetch by API path.
+    let sheetKey: string | undefined;
+    if (musicXml) {
+      sheetKey = baseKey;
+      saveSheet(baseKey, musicXml);
+    }
+    const base = apiBaseUrl();
+    const sheetUrl =
+      !musicXml && musicXmlUrl
+        ? musicXmlUrl.startsWith(base)
+          ? musicXmlUrl.slice(base.length)
+          : musicXmlUrl
+        : undefined;
     recordRun({
       id,
       key: sliceTag ? `${baseKey}:${sliceTag}` : baseKey,
@@ -147,6 +164,15 @@ export function PlayAlong({
       a4: live.a4,
       overall: live.overall,
       grades: countGrades(live.notes.map((n) => n.grade)),
+      detail: play
+        ? {
+            // Server-style per-note results synthesized from the live grades,
+            // offset back onto the full score when a bar range was played.
+            notes: liveNoteResults(live.notes, play.tl.notes, live.a4, play.lo),
+            sheetKey,
+            sheetUrl,
+          }
+        : undefined,
     });
     onRunDoneRef.current?.(live.overall);
     // eslint-disable-next-line react-hooks/exhaustive-deps

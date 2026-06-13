@@ -1,0 +1,156 @@
+/**
+ * Quests section — the motivation loop in one place: streak hero (mascot +
+ * week dots), level ring + lifetime stats, today's three quests, and the
+ * achievement medal cabinet. All data derives from practice history + the
+ * persisted gamification store; nothing here talks to the server.
+ */
+import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../state/quests.ts";
+import { ACHIEVEMENTS, closestAchievement } from "../state/achievements.ts";
+import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { useHistory } from "../state/useHistory.ts";
+import { Badge, GlyphIcon, LevelRing, Mascot, QuestCard, StreakWidget, WeekDots } from "./widgets.tsx";
+
+export function QuestsView() {
+  const runs = useHistory((s) => s.runs);
+  const xp = useGamification((s) => s.xp);
+  const bestStreak = useGamification((s) => s.bestStreak);
+  const unlocked = useGamification((s) => s.unlocked);
+  const totals = useGamification((s) => s.totals);
+
+  const now = new Date();
+  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
+  const doneCount = quests.filter((q) => q.done).length;
+  const { level, into, toNext } = levelFromXp(xp);
+  const badges = ACHIEVEMENTS.filter((a) => a.id in unlocked).length;
+
+  // Context shared by every locked-badge progress bar + the "closest" nudge.
+  const ctx = { totals, bestStreak, xp, level };
+  const closest = closestAchievement(ctx, unlocked);
+
+  return (
+    <>
+      <div className="panel quests-hero">
+        <StreakWidget />
+      </div>
+
+      <div className="panel quests-stats">
+        <LevelRing xp={xp} />
+        <div className="quests-stat">
+          <strong>Level {level}</strong>
+          <span className="hint" style={{ margin: 0 }}>
+            {into}/{toNext} XP to level {level + 1} · {xp} XP total
+          </span>
+        </div>
+        <div className="quests-chips">
+          <span className="streak-chip">
+            {badges}/{ACHIEVEMENTS.length} badges
+          </span>
+          {bestStreak > 1 && <span className="streak-chip">best streak {bestStreak}</span>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="row">
+          <strong>Today’s quests</strong>
+          <span className="streak-chip">{doneCount}/{quests.length}</span>
+        </div>
+        <ul className="quest-list">
+          {quests.map((q) => (
+            <QuestCard key={q.def.id} q={q} />
+          ))}
+        </ul>
+        <p className="hint" style={{ marginTop: 10 }}>
+          New quests in {hoursToRollover(now)}h — they pay XP the moment you complete them, in any
+          section.
+        </p>
+      </div>
+
+      <div className="panel">
+        <div className="row">
+          <strong>Achievements</strong>
+          <span className="streak-chip">{badges}/{ACHIEVEMENTS.length}</span>
+        </div>
+        {closest && (
+          <div className="closest-badge">
+            <span className="closest-glyph" aria-hidden="true">
+              <GlyphIcon glyph={closest.def.glyph} />
+            </span>
+            <span className="closest-text">
+              <strong>Closest: {closest.def.title}</strong>
+              <span className="hint" style={{ margin: 0 }}>
+                {closest.current.toLocaleString()} / {closest.target.toLocaleString()} — {closest.def.blurb.toLowerCase()}
+              </span>
+            </span>
+          </div>
+        )}
+        <ul className="badge-grid">
+          {ACHIEVEMENTS.map((a) => (
+            <Badge
+              key={a.id}
+              def={a}
+              unlockedDate={unlocked[a.id]}
+              progress={a.progress?.(ctx)}
+            />
+          ))}
+        </ul>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The home-screen widget strip: a compact streak tile (mini mascot + dots) and
+ * a today tile (quest count + level ring). One tap opens the Quests section.
+ */
+export function HomeWidgets({ onOpen }: { onOpen: () => void }) {
+  const runs = useHistory((s) => s.runs);
+  const xp = useGamification((s) => s.xp);
+  const frozenDays = useGamification((s) => s.frozenDays);
+
+  const now = new Date();
+  const today = dayOf(now.toISOString());
+  const practicedToday = runs.some((r) => dayOf(r.date) === today);
+  const quests = questProgress(dailyQuests(today), runs, now);
+  const doneCount = quests.filter((q) => q.done).length;
+
+  return (
+    <button className="home-widgets" onClick={onOpen} aria-label="Quests, streak and badges">
+      <span className="widget widget-streak">
+        <Mini practicedToday={practicedToday} runs={runs} frozen={new Set(frozenDays)} />
+      </span>
+      <span className="widget widget-today">
+        <span className="widget-label">Today</span>
+        <span className="widget-big">
+          {doneCount}/{quests.length}
+        </span>
+        <span className="widget-sub">quests</span>
+        <LevelRing xp={xp} size={44} />
+      </span>
+    </button>
+  );
+}
+
+function Mini({
+  practicedToday,
+  runs,
+  frozen,
+}: {
+  practicedToday: boolean;
+  runs: PracticeRun[];
+  frozen: ReadonlySet<string>;
+}) {
+  const streak = streakDays(runs, new Date(), frozen);
+  return (
+    <>
+      <Mascot happy={practicedToday} size={46} />
+      <span className="widget-figures">
+        <span className="widget-big">
+          {streak}
+          <em> day{streak === 1 ? "" : "s"}</em>
+        </span>
+        <WeekDots runs={runs} compact frozen={frozen} />
+      </span>
+    </>
+  );
+}

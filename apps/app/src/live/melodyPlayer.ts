@@ -25,6 +25,12 @@ export interface MelodyHandle {
 
 export interface MelodyOptions {
   a4: number;
+  /** Context to play through. Mobile browsers only let a context make sound when
+   *  it was created/resumed during a user gesture, so callers whose tap is
+   *  consumed by an async step (e.g. fetching the timeline) must create the
+   *  context up front, inside the gesture, and pass it here. Ownership
+   *  transfers: the handle closes it on stop/end. */
+  ctx?: AudioContext;
   /** Tempo override; defaults to the timeline's own bpm. */
   bpm?: number;
   /** Start playing from this beat (a seek); notes already past are skipped. */
@@ -217,43 +223,58 @@ export function buildBody(ctx: AudioContext): GainNode {
  * timers (approximate, fine for a moving highlight).
  */
 export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyHandle {
-  const ctx = new AudioContext();
-  const bpm = opts.bpm ?? timeline.bpm;
-  const beatSec = 60 / bpm;
-  const startBeat = Math.max(0, opts.startBeat ?? 0);
-  const lead = 0.12; // small head start so the first note isn't clipped
-  const t0 = ctx.currentTime + lead;
-
-  const bus = buildBody(ctx);
-
+  const ctx = opts.ctx ?? new AudioContext();
   const timers: ReturnType<typeof setTimeout>[] = [];
   let stopped = false;
 
-  for (const s of scheduleFrom(timeline.notes, startBeat)) {
-    const n = timeline.notes[s.index];
-    const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
-    if (hzs.length === 0) continue;
-    const startAt = t0 + s.offsetBeats * beatSec;
-    const dur = Math.max(0.06, s.durationBeats * beatSec * 0.92);
-    // A double stop shares the bow: scale each pitch down so chords sit at
-    // single-note loudness instead of stacking up.
-    const level = 0.16 / Math.sqrt(hzs.length);
-    for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
-    if (opts.onIndex) {
-      const i = s.index;
-      timers.push(setTimeout(() => opts.onIndex!(i), (lead + s.offsetBeats * beatSec) * 1000));
-    }
-  }
+  const schedule = () => {
+    const bpm = opts.bpm ?? timeline.bpm;
+    const beatSec = 60 / bpm;
+    const startBeat = Math.max(0, opts.startBeat ?? 0);
+    const lead = 0.12; // small head start so the first note isn't clipped
+    const t0 = ctx.currentTime + lead;
 
-  const endMs = (lead + Math.max(0, timeline.totalBeats - startBeat) * beatSec) * 1000 + 250;
-  timers.push(
-    setTimeout(() => {
-      if (stopped) return;
-      stopped = true;
-      opts.onEnd?.();
-      void ctx.close();
-    }, endMs),
-  );
+    const bus = buildBody(ctx);
+
+    for (const s of scheduleFrom(timeline.notes, startBeat)) {
+      const n = timeline.notes[s.index];
+      const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
+      if (hzs.length === 0) continue;
+      const startAt = t0 + s.offsetBeats * beatSec;
+      const dur = Math.max(0.06, s.durationBeats * beatSec * 0.92);
+      // A double stop shares the bow: scale each pitch down so chords sit at
+      // single-note loudness instead of stacking up.
+      const level = 0.16 / Math.sqrt(hzs.length);
+      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
+      if (opts.onIndex) {
+        const i = s.index;
+        timers.push(setTimeout(() => opts.onIndex!(i), (lead + s.offsetBeats * beatSec) * 1000));
+      }
+    }
+
+    const endMs = (lead + Math.max(0, timeline.totalBeats - startBeat) * beatSec) * 1000 + 250;
+    timers.push(
+      setTimeout(() => {
+        if (stopped) return;
+        stopped = true;
+        opts.onEnd?.();
+        void ctx.close();
+      }, endMs),
+    );
+  };
+
+  // Schedule only once the context runs: phones hand out suspended contexts
+  // whose `currentTime` is frozen, so notes queued against it either never
+  // sound (iOS keeps the context suspended) or all fire in a burst when it
+  // finally starts.
+  if (ctx.state === "running") {
+    schedule();
+  } else {
+    const go = () => {
+      if (!stopped) schedule();
+    };
+    ctx.resume().then(go, go);
+  }
 
   return {
     stop: () => {

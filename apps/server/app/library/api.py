@@ -7,11 +7,11 @@ encoded) so the frontend uses it directly, exactly like the OMR ``result_musicxm
 from __future__ import annotations
 
 import os
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -158,8 +158,8 @@ def search(
             raise HTTPException(502, f"{source} search failed: {exc}")
     elif source is not None:
         # A single catalog-backed source (always MusicXML files).
-        with closing(catalog.connect()) as conn:
-            rows, total = catalog.search(conn, q, page, per_page, source=source, sort=sort, **cat)
+        conn = catalog.reader()  # long-lived per-thread connection (warm page cache)
+        rows, total = catalog.search(conn, q, page, per_page, source=source, sort=sort, **cat)
     else:
         # ALL sources. The format filter decides what merges: "musicxml" (default)
         # = local catalog only — every row is renderable/scoreable; "pdf" = live
@@ -169,18 +169,25 @@ def search(
         # metadata on their side).
         rows, total = [], 0
         if fmt != "pdf":
-            with closing(catalog.connect()) as conn:
-                rows, total = catalog.search(conn, q, page, per_page, sort=sort, **cat)
+            conn = catalog.reader()  # long-lived per-thread connection (warm page cache)
+            rows, total = catalog.search(conn, q, page, per_page, sort=sort, **cat)
         if fmt != "musicxml" and q.strip() and not has_filter:
-            for prov in REGISTRY.values():
-                if not getattr(prov, "live", False):
-                    continue
-                try:
-                    live_rows, live_total = prov.search(q, page, per_page)
-                    rows = rows + live_rows
-                    total += live_total
-                except Exception:  # noqa: BLE001 - skip a flaky external source
-                    continue
+            live = [p for p in REGISTRY.values() if getattr(p, "live", False)]
+            if live:
+                # Query external providers CONCURRENTLY — serially their network
+                # latencies stack (worst case one 15 s timeout after another).
+                # ex.map preserves registry order, so merged results are ordered
+                # exactly as the old serial loop produced them.
+                def _safe_search(prov):
+                    try:
+                        return prov.search(q, page, per_page)
+                    except Exception:  # noqa: BLE001 - skip a flaky external source
+                        return ([], 0)
+
+                with ThreadPoolExecutor(max_workers=min(4, len(live))) as ex:
+                    for live_rows, live_total in ex.map(_safe_search, live):
+                        rows = rows + live_rows
+                        total += live_total
 
     return LibrarySearchResponse(
         results=[_to_score(r) for r in rows],
@@ -201,13 +208,27 @@ def get_score(source: str, ext_id: str) -> LibraryScore:
 
 
 @router.get("/{source}/{ext_id}/musicxml")
-def get_musicxml(source: str, ext_id: str) -> Response:
+def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
     provider = _provider_or_404(source)
+    uid = f"{source}:{ext_id}"
+    # Library files only change on re-ingest: a file-stat ETag lets the browser
+    # revalidate for free (304, no multi-MB body) on every re-open of a score.
+    headers: dict[str, str] = {}
+    path = getattr(provider, "musicxml_path", lambda _uid: None)(uid)
+    if path is not None:
+        try:
+            st = os.stat(path)
+            etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            headers = {"ETag": etag, "Cache-Control": "public, max-age=3600"}
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers=headers)
+        except OSError:
+            pass
     try:
-        xml = provider.musicxml(f"{source}:{ext_id}")
+        xml = provider.musicxml(uid)
     except FileNotFoundError:
         raise HTTPException(404, "MusicXML not found for this score")
-    return Response(content=xml, media_type=_MUSICXML_MEDIA)
+    return Response(content=xml, media_type=_MUSICXML_MEDIA, headers=headers)
 
 
 @router.get("/{source}/{ext_id}/notes")

@@ -12,6 +12,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
   GearIcon,
+  MedalIcon,
   PeopleIcon,
   PlayIcon,
   ScanIcon,
@@ -22,13 +23,18 @@ import {
 } from "./ui/icons.tsx";
 import { HistoryView } from "./history/HistoryView.tsx";
 import { CommunityView } from "./community/CommunityView.tsx";
+import { HomeWidgets, QuestsView } from "./quests/QuestsView.tsx";
+import { useGamificationEngine } from "./state/useGamification.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
+import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
+import { Tour } from "./tour/Tour.tsx";
+import { isTourSeen } from "./tour/tour.ts";
 
-type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "history" | "community" | "omr";
+type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "quests" | "history" | "community" | "omr";
 type View = "home" | "settings" | "soundcheck" | Tab;
 
 /** Sections where a bad mic setup would corrupt grading — they get the nudge. */
@@ -61,6 +67,8 @@ const BOOT_REVEAL_MS = 1000; // veil fade (matches .boot-hide's 1s transition)
  * app bar with a back control. No bottom nav.
  */
 export function App() {
+  // Keeps quests/XP/badges in step with practice history from every section.
+  useGamificationEngine();
   const [view, setView] = useState<View>("home");
   const [dest, setDest] = useState<View | null>(null); // set while transitioning
   const [tapped, setTapped] = useState<number | null>(null);
@@ -89,6 +97,13 @@ export function App() {
       bootPhase === "draw" ? BOOT_DRAW_MS : BOOT_REVEAL_MS,
     );
     return () => window.clearTimeout(t);
+  }, [bootPhase]);
+
+  // Warm the notation engine (OSMD's ~1 MB lazy chunk) while the user is still
+  // on the home screen, so the first score view doesn't pay its download+parse.
+  useEffect(() => {
+    if (bootPhase !== "done") return;
+    return prefetchScoreViewers();
   }, [bootPhase]);
 
   // Detach the entrance class once its animation has finished, so later taps
@@ -144,6 +159,23 @@ export function App() {
     go("soundcheck");
   };
 
+  // Guided tour (first-run walkthrough of the home screen). Auto-starts once
+  // the boot veil has lifted AND the home entrance animation has detached
+  // (homeAnim === "") so the spotlight isn't chasing flying cards; replayable
+  // from Settings → Help. The overlay only renders on home, where its
+  // data-tour anchors live, so a replay tapped in Settings first turns the
+  // page back home and the tour appears as home settles.
+  const [tourOpen, setTourOpen] = useState(false);
+  useEffect(() => {
+    if (bootPhase !== "done" || view !== "home" || homeAnim !== "") return;
+    if (tourOpen || isTourSeen()) return;
+    setTourOpen(true);
+  }, [bootPhase, view, homeAnim, tourOpen]);
+  const replayTour = () => {
+    setTourOpen(true);
+    go("home");
+  };
+
   // Phone back gesture: a left-edge swipe right exits the current section /
   // Settings / Sound Check — same destination as the page's back button.
   // Disabled on home (nowhere to go back to). go() already ignores calls
@@ -164,6 +196,7 @@ export function App() {
     { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
     { id: "library", label: "Library", blurb: "250,000 scores to explore", hue: "green", icon: <SearchIcon />, wide: true, node: <LibrarySearch onPractice={handlePractice} /> },
+    { id: "quests", label: "Quests", blurb: "Daily goals, streaks, badges", hue: "amber", icon: <MedalIcon />, node: <QuestsView /> },
     { id: "history", label: "History", blurb: "Trends and streaks", hue: "violet", icon: <ClockIcon />, node: <HistoryView /> },
     { id: "community", label: "Community", blurb: "Friends, feeds, follows", hue: "amber", icon: <PeopleIcon />, node: <CommunityView /> },
     { id: "omr", label: "Import", blurb: "From paper to playable", hue: "cyan", icon: <ScanIcon />, node: <OmrWizard onGoToScore={() => go("score")} /> },
@@ -193,7 +226,7 @@ export function App() {
       <>
         {veil}
         <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
-        <button className="settings-btn" aria-label="Settings" onClick={openSettings}>
+        <button className="settings-btn" data-tour="settings" aria-label="Settings" onClick={openSettings}>
           <GearIcon />
         </button>
         <header className="home-hero">
@@ -204,10 +237,16 @@ export function App() {
           <p className="brand-sub">Strings karaoke · your practice companion</p>
         </header>
 
+        {/* Layout-neutral wrapper: the tour spotlights the whole widget strip. */}
+        <div data-tour="widgets">
+          <HomeWidgets onOpen={() => go("quests")} />
+        </div>
+
         <nav className="home-cards" aria-label="Sections">
           {SECTIONS.map((s, i) => (
             <button
               key={s.id}
+              data-tour={`card-${s.id}`}
               className={[
                 "home-card",
                 `hue-${s.hue}`,
@@ -231,6 +270,7 @@ export function App() {
           ))}
         </nav>
         </div>
+        {tourOpen && <Tour onClose={() => setTourOpen(false)} />}
       </>
     );
   }
@@ -256,7 +296,7 @@ export function App() {
         </header>
 
         <main>
-          <SettingsView onRunSoundCheck={openSoundCheck} />
+          <SettingsView onRunSoundCheck={openSoundCheck} onReplayTour={replayTour} />
         </main>
       </div>
     );

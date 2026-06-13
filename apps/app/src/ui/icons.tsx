@@ -95,6 +95,15 @@ export function ArrowLeftIcon(_: IconProps) {
   );
 }
 
+export function MedalIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="12" cy="9" r="5.5" />
+      <path d="M9.5 13.8L7.5 21l4.5-2.3L16.5 21l-2-7.2" />
+    </svg>
+  );
+}
+
 export function ScanIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

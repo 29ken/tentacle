@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
+import { defaultZoom, useOsmdResize } from "../ui/osmdView.ts";
 
 interface Overlay {
   left: number;
@@ -35,24 +36,35 @@ const NO_FLAGS: number[] = [];
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.0;
 const ZOOM_STEP = 0.2;
-const DEFAULT_ZOOM = 0.5;
+// Phones start further out — the desktop default oversizes the engraving there.
+const DEFAULT_ZOOM = defaultZoom(0.5, 0.35);
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
  * zoom/navigation change) skips the network round-trip and re-download. Failed
- * fetches are evicted so a later attempt can retry.
+ * fetches are evicted so a later attempt can retry. LRU-bounded: big scores are
+ * multi-MB strings and a browse session would otherwise grow this forever.
  */
 const xmlCache = new Map<string, Promise<string>>();
+const XML_CACHE_MAX = 12;
 function loadMusicXml(url: string): Promise<string> {
   let pending = xmlCache.get(url);
-  if (!pending) {
-    pending = fetch(url).then((r) => {
-      if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
-      return r.text();
-    });
-    pending.catch(() => xmlCache.delete(url));
+  if (pending) {
+    // Refresh recency (Map preserves insertion order — oldest is first).
+    xmlCache.delete(url);
     xmlCache.set(url, pending);
+    return pending;
+  }
+  pending = fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
+    return r.text();
+  });
+  pending.catch(() => xmlCache.delete(url));
+  xmlCache.set(url, pending);
+  if (xmlCache.size > XML_CACHE_MAX) {
+    const oldest = xmlCache.keys().next().value;
+    if (oldest !== undefined) xmlCache.delete(oldest);
   }
   return pending;
 }
@@ -66,11 +78,19 @@ function placeCursorAtBeat(osmd: OpenSheetMusicDisplay, beat: number, scroll: bo
   try {
     const cursor = (osmd as any).cursor;
     if (!cursor) return;
-    cursor.reset();
+    // Continue from the current position when moving forward — the live cursor
+    // advances ~per note, and re-iterating the whole score from the top each
+    // placement is O(notes²) over a piece. Rewind only on a backward seek.
+    const lastBeat: number | undefined = cursor.__tentacleBeat;
+    const it0 = cursor.Iterator ?? cursor.iterator;
+    if (lastBeat === undefined || beat < lastBeat || !it0 || it0.EndReached) {
+      cursor.reset();
+    }
     const it = cursor.Iterator ?? cursor.iterator;
     while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < beat - 1e-3) {
       it.moveToNext();
     }
+    cursor.__tentacleBeat = beat;
     cursor.update();
     cursor.show();
     const el: HTMLElement | undefined = cursor.cursorElement;
@@ -135,16 +155,38 @@ export function ScoreView({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const applyZoom = useCallback(
-    (z: number) => {
-      const osmd = osmdRef.current;
-      if (!osmd || !loadedRef.current) return;
-      osmd.zoom = z;
+  // Latest props/state as refs, so the one render path below can stay stable
+  // (identity-wise) and be shared by load, zoom and resize without re-wiring.
+  const zoomRef = useRef(zoom);
+  const flaggedRef = useRef(flaggedMeasures);
+  flaggedRef.current = flaggedMeasures;
+  const cursorBeatRef = useRef(cursorBeat);
+  cursorBeatRef.current = cursorBeat;
+  // Host width the sheet was last laid out for — lets the resize handler skip
+  // re-renders when the width is back unchanged (rotate → rotate back).
+  const renderedWidthRef = useRef(-1);
+
+  /** The single OSMD render path: layout at the current zoom, then re-derive
+   * everything that depends on geometry (overlays, the cursor line). */
+  const renderSheet = useCallback(() => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !host || !loadedRef.current) return;
+    try {
+      osmd.zoom = zoomRef.current;
       osmd.render();
-      setOverlays(computeOverlays(osmd, flaggedMeasures));
-    },
-    [flaggedMeasures],
-  );
+    } catch {
+      return; // a render during teardown is harmless
+    }
+    renderedWidthRef.current = host.clientWidth;
+    setOverlays(computeOverlays(osmd, flaggedRef.current));
+    if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+  }, []);
+
+  // Re-layout once per settled width change (rotation, split-screen) instead of
+  // OSMD's autoResize, which re-rendered the whole score per resize burst and
+  // froze playback for seconds on phones. Width unchanged → no work at all.
+  useOsmdResize(hostRef, renderedWidthRef, renderSheet);
 
   // ---- playback cursor line + tap/drag-to-seek -------------------------------
   const seekDragRef = useRef<{ pointerId: number; beat: number | null } | null>(null);
@@ -220,9 +262,10 @@ export function ScoreView({
     (next: number) => {
       const z = clampZoom(next);
       setZoom(z);
-      applyZoom(z);
+      zoomRef.current = z;
+      renderSheet();
     },
-    [applyZoom],
+    [renderSheet],
   );
 
   useEffect(() => {
@@ -238,7 +281,10 @@ export function ScoreView({
     const osmd =
       osmdRef.current ??
       new OpenSheetMusicDisplay(host, {
-        autoResize: true,
+        // autoResize off: useOsmdResize above re-lays-out once per real width
+        // change, instead of a full render per resize event (and one more right
+        // after load) — the main cost behind slow loads and rotation freezes.
+        autoResize: false,
         backend: "svg",
         drawingParameters: "compact",
         drawTitle: false,
@@ -253,10 +299,8 @@ export function ScoreView({
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;
-        osmd.zoom = zoom;
-        osmd.render();
         loadedRef.current = true;
-        if (!cancelled) setOverlays(computeOverlays(osmd, flaggedMeasures));
+        renderSheet();
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -267,7 +311,7 @@ export function ScoreView({
     return () => {
       cancelled = true;
     };
-    // zoom intentionally excluded — zoom changes go through applyZoom (no reload).
+    // zoom intentionally excluded — zoom changes go through changeZoom (no reload).
     // flaggedKey (content) instead of the array identity avoids reload-per-frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [musicXmlUrl, musicXml, flaggedKey]);

@@ -10,6 +10,7 @@ import {
   PITCH_COLOR,
   RUSHED_COLOR,
 } from "./annotate.ts";
+import { defaultZoom, useOsmdResize } from "../ui/osmdView.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -24,7 +25,8 @@ import {
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 0.15;
-const DEFAULT_ZOOM = 0.6;
+// Phones start further out — the desktop default oversizes the engraving there.
+const DEFAULT_ZOOM = defaultZoom(0.6, 0.45);
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
 
 interface AnnotatedScoreProps {
@@ -42,10 +44,16 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
   // Latest results, so a zoom/resize re-render (no notes in scope) can re-place arrows.
   const notesRef = useRef<NoteResult[]>(notes);
   notesRef.current = notes;
+  const loadedRef = useRef(false);
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const zoomRef = useRef(zoom);
+  // Host width the sheet was last laid out for — lets the resize handler skip
+  // re-renders when the width is back unchanged (rotate → rotate back).
+  const renderedWidthRef = useRef(-1);
 
   const refreshArrows = useCallback(() => {
     const osmd = osmdRef.current;
@@ -58,21 +66,29 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
     }
   }, []);
 
+  /** The single OSMD render path: layout at the current zoom, then re-place arrows. */
+  const renderSheet = useCallback(() => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !host || !loadedRef.current) return;
+    try {
+      osmd.zoom = zoomRef.current;
+      osmd.render();
+    } catch {
+      return; // a render during teardown is harmless
+    }
+    renderedWidthRef.current = host.clientWidth;
+    refreshArrows();
+  }, [refreshArrows]);
+
   const changeZoom = useCallback(
     (next: number) => {
       const z = clampZoom(next);
       setZoom(z);
-      const osmd = osmdRef.current;
-      if (!osmd) return;
-      osmd.zoom = z;
-      try {
-        osmd.render();
-        refreshArrows();
-      } catch {
-        /* a render during teardown is harmless */
-      }
+      zoomRef.current = z;
+      renderSheet();
     },
-    [refreshArrows],
+    [renderSheet],
   );
 
   // Load → colour → render → place arrows, whenever the source or the results change.
@@ -83,11 +99,15 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
     setLoading(true);
     setError(null);
     setArrows([]);
+    loadedRef.current = false;
 
     const osmd =
       osmdRef.current ??
       new OpenSheetMusicDisplay(host, {
-        autoResize: true,
+        // autoResize off: useOsmdResize below re-lays-out once per real width
+        // change, instead of a full render per resize event (and one more right
+        // after load) — the main cost behind slow loads and rotation freezes.
+        autoResize: false,
         backend: "svg",
         drawingParameters: "compact",
         drawTitle: false,
@@ -103,9 +123,8 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
         await osmd.load(xml);
         if (cancelled) return;
         colorNotes(osmd, notes); // must precede render — OSMD reads source colours then
-        osmd.zoom = zoom;
-        osmd.render();
-        if (!cancelled) refreshArrows();
+        loadedRef.current = true;
+        renderSheet();
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -118,27 +137,12 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
     };
     // zoom excluded — handled by changeZoom without a reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicXmlUrl, musicXml, notes, refreshArrows]);
+  }, [musicXmlUrl, musicXml, notes, renderSheet]);
 
-  // OSMD's autoResize re-lays-out the notation AFTER the first render (once it has
-  // measured the real container width), which moves every note — so arrows computed
-  // right after that first render would land wrong until something nudged them. Watch
-  // the host's rendered size and re-place the arrows on every re-layout / font load /
-  // window resize, via rAF so we read geometry only after the browser finishes layout.
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host || typeof ResizeObserver === "undefined") return;
-    let raf = 0;
-    const ro = new ResizeObserver(() => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => refreshArrows());
-    });
-    ro.observe(host);
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-    };
-  }, [refreshArrows]);
+  // Re-layout once per settled width change (rotation, split-screen); on every
+  // other size change (font loads, late layout shifts) just re-place the arrows
+  // via rAF — they're anchored to real DOM geometry, so that's cheap and exact.
+  useOsmdResize(hostRef, renderedWidthRef, renderSheet, refreshArrows);
 
   return (
     <div className="annotated-score">

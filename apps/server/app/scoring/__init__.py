@@ -15,6 +15,7 @@ from .audio_pipeline import (
     analyze_audio,
     audio_duration,
     audio_quality,
+    clear_decoded_audio_cache,
     detect_onsets,
 )
 from .contract import (
@@ -41,6 +42,7 @@ __all__ = [
     "audio_duration",
     "audio_quality",
     "ChordAnalyzer",
+    "clear_decoded_audio_cache",
     "detect_onsets",
     "fit_tempo_from_onsets",
     "infer_tempo_bpm",

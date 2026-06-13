@@ -69,7 +69,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, init);
-  } catch {
+  } catch (e) {
+    // Deliberate aborts (stale searches) must pass through untranslated.
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
     // fetch rejects with an opaque TypeError when the server is unreachable —
     // every section surfaces this message, so make it say what to actually do.
     throw new Error(
@@ -89,6 +91,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(`API ${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`);
   }
   return res.json() as Promise<T>;
+}
+
+/**
+ * Session cache for note timelines. PlayAlong, the Listen preview, and measure
+ * drills all fetch the same `/notes` payload for the same piece (the server
+ * parses a whole score per request); cache the in-flight promise, LRU-bounded.
+ * Failed fetches are evicted so a retry can succeed.
+ */
+const timelineCache = new Map<string, Promise<ScoreTimeline>>();
+const TIMELINE_CACHE_MAX = 20;
+function cachedTimeline(key: string, fetcher: () => Promise<ScoreTimeline>): Promise<ScoreTimeline> {
+  const hit = timelineCache.get(key);
+  if (hit) {
+    timelineCache.delete(key);
+    timelineCache.set(key, hit); // refresh recency (Map keeps insertion order)
+    return hit;
+  }
+  const pending = fetcher();
+  pending.catch(() => timelineCache.delete(key));
+  timelineCache.set(key, pending);
+  if (timelineCache.size > TIMELINE_CACHE_MAX) {
+    const oldest = timelineCache.keys().next().value;
+    if (oldest !== undefined) timelineCache.delete(oldest);
+  }
+  return pending;
 }
 
 export const api = {
@@ -156,13 +183,17 @@ export const api = {
    * play-along (SmartMusic-style real-time scoring), not the upload-and-grade path.
    */
   getScoreNotes(id: string): Promise<ScoreTimeline> {
-    return request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes`);
+    return cachedTimeline(`builtin:${id}`, () =>
+      request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes`),
+    );
   },
 
   /** The note timeline + tempo for a library score (PDMX etc.) — for live play-along. */
   getLibraryNotes(source: string, id: string): Promise<ScoreTimeline> {
-    return request<ScoreTimeline>(
-      `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes`,
+    return cachedTimeline(`${source}:${id}`, () =>
+      request<ScoreTimeline>(
+        `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes`,
+      ),
     );
   },
 
@@ -216,6 +247,7 @@ export const api = {
     source?: string,
     sort: LibrarySort = "relevance",
     filters?: LibraryFilters,
+    signal?: AbortSignal,
   ): Promise<LibrarySearchResponse> {
     const params = new URLSearchParams({ q, page: String(page), per_page: String(perPage), sort });
     if (source) params.set("source", source);
@@ -223,7 +255,7 @@ export const api = {
     if (filters?.genre) params.set("genre", filters.genre);
     if (filters?.solo) params.set("solo", "true");
     if (filters?.format) params.set("format", filters.format);
-    return request<LibrarySearchResponse>(`/library/search?${params.toString()}`);
+    return request<LibrarySearchResponse>(`/library/search?${params.toString()}`, { signal });
   },
 
   /** Absolute URL to a library score's MusicXML (for OSMD / download). */

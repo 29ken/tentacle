@@ -2,13 +2,26 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
+import { QuestToaster } from "./quests/widgets.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
+import { apiBaseUrl } from "./api/client.ts";
 import { initTheme } from "./state/useTheme.ts";
 import "./styles.css";
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
 // store also keeps the native status-bar STYLE in step from here on.
 initTheme();
+
+// Warm the connection to the practice server during boot, so the first real
+// request (library browse, score fetch) skips DNS + TCP + TLS setup.
+try {
+  const link = document.createElement("link");
+  link.rel = "preconnect";
+  link.href = apiBaseUrl();
+  document.head.appendChild(link);
+} catch {
+  /* cosmetic warm-up only */
+}
 
 // On native (iOS/Android via Capacitor), let the web content draw under the
 // status bar so our top app bar owns the full top area.
@@ -29,6 +42,9 @@ createRoot(rootEl).render(
   <StrictMode>
     <ErrorBoundary>
       <App />
+      {/* Celebration toasts (quest done / badge earned / streak extended) —
+          outside App so page-turn transitions never unmount one mid-show. */}
+      <QuestToaster />
     </ErrorBoundary>
   </StrictMode>,
 );

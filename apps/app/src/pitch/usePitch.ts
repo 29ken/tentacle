@@ -27,7 +27,8 @@ export function pitchPipelineDelayMs(sampleRate: number): number {
 }
 
 interface WorkletMessage {
-  samples: Float32Array;
+  /** null on silent frames — the worklet skips the window copy below RMS_MIN. */
+  samples: Float32Array | null;
   rms: number;
 }
 
@@ -183,7 +184,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         const engine = engineRef.current;
         if (!engine) return;
         const { samples, rms } = event.data;
-        const estimate = rms >= RMS_MIN ? engine.detect(samples) : null;
+        const estimate = rms >= RMS_MIN && samples ? engine.detect(samples) : null;
         if (estimate && estimate.clarity >= CLARITY_MIN) {
           silenceRef.current = 0;
           // Median first (rejects octave jumps / scratches), then One-Euro in

@@ -98,6 +98,13 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
 
   const play = async (fromBeat = 0) => {
     setError(null);
+    // Create the context NOW, synchronously inside the user's tap: mobile
+    // browsers only let a context make sound when it was created/resumed during
+    // a gesture, and the timeline fetch below consumes the gesture — created
+    // any later it stays suspended and the preview is silent on phones (same
+    // rule as the live session's metronome, see useLiveScore.start).
+    const ctx = new AudioContext();
+    void ctx.resume();
     let tl = timeline ?? cacheRef.current;
     if (!tl && target) {
       setLoading(true);
@@ -110,20 +117,26 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
         onTimelineRef.current?.(tl);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
+        void ctx.close();
         return;
       } finally {
         setLoading(false);
       }
     }
-    if (!tl) return;
+    if (!tl) {
+      void ctx.close();
+      return;
+    }
     if (!tl.notes.some((n) => !n.isRest)) {
       setError("No playable notes in this score.");
+      void ctx.close();
       return;
     }
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
     setPlaying(true);
     handleRef.current = playMelody(fixed, {
+      ctx,
       a4: effectiveA4,
       bpm,
       startBeat: fromBeat,

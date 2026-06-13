@@ -1,0 +1,471 @@
+/**
+ * Tentacle home-screen widgets — the cute layer, on the springboard.
+ *
+ * Two widgets: Streak (Inky the octopus + day count + 7-day dots) and Daily
+ * quests (level ring + today's three quests). Everything is drawn in code in
+ * the app's identity (ink lines, round caps, one mint accent) — no assets.
+ *
+ * Data arrives from the web app through the App Group: the gamification
+ * engine publishes a JSON snapshot via the WidgetBridge Capacitor plugin
+ * (see App/WidgetBridgePlugin.swift). The widget only ever *reads*; if the
+ * snapshot's day is behind today, quests render as "new day" state and a
+ * 2+ day gap zeroes the shown streak — same semantics as the in-app logic.
+ */
+import SwiftUI
+import WidgetKit
+
+let appGroupId = "group.com.tentacle.app"
+let snapshotKey = "tentacle.widget.snapshot"
+
+/// The single mint accent (#78d6a9) from the app's gallery theme.
+let mint = Color(red: 120 / 255, green: 214 / 255, blue: 169 / 255)
+
+// MARK: - Snapshot (mirrors state/widgetBridge.ts)
+
+struct QuestLine: Codable {
+    var title: String
+    var done: Bool
+}
+
+struct WidgetData: Codable {
+    var day: String = ""
+    var streak: Int = 0
+    var practicedToday: Bool = false
+    var questsDone: Int = 0
+    var questsTotal: Int = 3
+    var quests: [QuestLine] = []
+    var level: Int = 1
+    var xpInto: Int = 0
+    var xpToNext: Int = 100
+    var weekDots: [Bool] = Array(repeating: false, count: 7)
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        day = (try? c.decode(String.self, forKey: .day)) ?? ""
+        streak = (try? c.decode(Int.self, forKey: .streak)) ?? 0
+        practicedToday = (try? c.decode(Bool.self, forKey: .practicedToday)) ?? false
+        questsDone = (try? c.decode(Int.self, forKey: .questsDone)) ?? 0
+        questsTotal = (try? c.decode(Int.self, forKey: .questsTotal)) ?? 3
+        quests = (try? c.decode([QuestLine].self, forKey: .quests)) ?? []
+        level = (try? c.decode(Int.self, forKey: .level)) ?? 1
+        xpInto = (try? c.decode(Int.self, forKey: .xpInto)) ?? 0
+        xpToNext = (try? c.decode(Int.self, forKey: .xpToNext)) ?? 100
+        weekDots = (try? c.decode([Bool].self, forKey: .weekDots)) ?? Array(repeating: false, count: 7)
+    }
+
+    static func load() -> WidgetData? {
+        guard let raw = UserDefaults(suiteName: appGroupId)?.string(forKey: snapshotKey),
+              let data = raw.data(using: .utf8)
+        else { return nil }
+        return try? JSONDecoder().decode(WidgetData.self, from: data)
+    }
+
+    static var sample: WidgetData {
+        var d = WidgetData()
+        d.streak = 3
+        d.practicedToday = true
+        d.questsDone = 2
+        d.questsTotal = 3
+        d.quests = [
+            QuestLine(title: "Tune in", done: true),
+            QuestLine(title: "Three takes", done: true),
+            QuestLine(title: "Hit 85", done: false),
+        ]
+        d.level = 2
+        d.xpInto = 90
+        d.xpToNext = 150
+        d.weekDots = [false, true, false, true, true, false, true]
+        return d
+    }
+}
+
+// MARK: - Timeline
+
+struct Entry: TimelineEntry {
+    let date: Date
+    let data: WidgetData
+    /// Whole local days between the snapshot's day and now (0 = fresh).
+    let staleDays: Int
+}
+
+struct Provider: TimelineProvider {
+    func placeholder(in context: Context) -> Entry {
+        Entry(date: Date(), data: .sample, staleDays: 0)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+        completion(Entry(date: Date(), data: WidgetData.load() ?? .sample, staleDays: 0))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        let now = Date()
+        let data = WidgetData.load() ?? WidgetData()
+        let entry = Entry(date: now, data: data, staleDays: Self.staleDays(snapshotDay: data.day, now: now))
+        // Quests + streak roll over at local midnight; ask for a refresh just after.
+        let nextMidnight = Calendar.current.startOfDay(for: now).addingTimeInterval(86_400 + 90)
+        completion(Timeline(entries: [entry], policy: .after(nextMidnight)))
+    }
+
+    static func staleDays(snapshotDay: String, now: Date) -> Int {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        fmt.calendar = Calendar.current
+        fmt.timeZone = TimeZone.current
+        guard let parsed = fmt.date(from: snapshotDay) else { return 0 }
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: parsed), to: cal.startOfDay(for: now)).day ?? 0
+        return max(0, days)
+    }
+}
+
+/// Entry adjusted for staleness — the widget's display truth.
+struct DisplayState {
+    let streak: Int
+    let practicedToday: Bool
+    let dots: [Bool]
+    let questsDone: Int
+    let questsTotal: Int
+    let quests: [QuestLine]
+    let level: Int
+    let levelFrac: Double
+    let isNewDay: Bool
+
+    init(_ entry: Entry) {
+        let stale = entry.staleDays
+        isNewDay = stale > 0
+        practicedToday = stale == 0 && entry.data.practicedToday
+        // One missed midnight keeps the streak alive (practice today to keep
+        // it); two or more means it's gone — mirrors streakDays() in the app.
+        streak = stale >= 2 ? 0 : entry.data.streak
+        var d = entry.data.weekDots
+        if d.count != 7 { d = Array((d + Array(repeating: false, count: 7)).prefix(7)) }
+        if stale > 0 { d = Array((d + Array(repeating: false, count: min(stale, 7))).suffix(7)) }
+        dots = d
+        questsDone = stale > 0 ? 0 : entry.data.questsDone
+        questsTotal = entry.data.questsTotal
+        quests = stale > 0 ? [] : entry.data.quests
+        level = entry.data.level
+        levelFrac = entry.data.xpToNext > 0
+            ? min(1, Double(entry.data.xpInto) / Double(entry.data.xpToNext))
+            : 0
+    }
+}
+
+// MARK: - Drawing helpers (64-unit mascot space, scaled)
+
+/// Inky the octopus — the same paths as the in-app SVG mascot
+/// (quests/widgets.tsx): solid-ink head, four curling tentacles in the logo's
+/// stroke style, mint cheeks, a smile when today's practice is done.
+struct MascotView: View {
+    var happy: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let ink = scheme == .dark ? Color.white : Color(red: 12 / 255, green: 12 / 255, blue: 12 / 255)
+        let surface = scheme == .dark ? Color(red: 12 / 255, green: 12 / 255, blue: 12 / 255) : Color.white
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height) / 64
+            let ox = (geo.size.width - 64 * s) / 2
+            let oy = (geo.size.height - 64 * s) / 2
+            ZStack {
+                head(s, ox, oy).fill(ink)
+                tentacles(s, ox, oy).stroke(ink, style: StrokeStyle(lineWidth: 4.4 * s, lineCap: .round))
+                Circle().fill(surface).frame(width: 7.4 * s, height: 7.4 * s).position(x: ox + 25.5 * s, y: oy + 24.5 * s)
+                Circle().fill(surface).frame(width: 7.4 * s, height: 7.4 * s).position(x: ox + 38.5 * s, y: oy + 24.5 * s)
+                Circle().fill(ink).frame(width: 3.4 * s, height: 3.4 * s).position(x: ox + 26.2 * s, y: oy + 25 * s)
+                Circle().fill(ink).frame(width: 3.4 * s, height: 3.4 * s).position(x: ox + 39.2 * s, y: oy + 25 * s)
+                Circle().fill(mint).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 21 * s, y: oy + 29.5 * s)
+                Circle().fill(mint).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 43 * s, y: oy + 29.5 * s)
+                if happy {
+                    smile(s, ox, oy).stroke(surface, style: StrokeStyle(lineWidth: 2.2 * s, lineCap: .round))
+                } else {
+                    Circle().strokeBorder(surface, lineWidth: 1.8 * s)
+                        .frame(width: 3.9 * s, height: 3.9 * s)
+                        .position(x: ox + 32 * s, y: oy + 30.5 * s)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    // M16 28 a16 16 0 0 1 32 0 v5 q0 4 -4 4 H20 q-4 0 -4 -4 z
+    private func head(_ s: CGFloat, _ ox: CGFloat, _ oy: CGFloat) -> Path {
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+        var p = Path()
+        p.move(to: pt(16, 28))
+        p.addArc(center: pt(32, 28), radius: 16 * s,
+                 startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+        p.addLine(to: pt(48, 33))
+        p.addQuadCurve(to: pt(44, 37), control: pt(48, 37))
+        p.addLine(to: pt(20, 37))
+        p.addQuadCurve(to: pt(16, 33), control: pt(16, 37))
+        p.closeSubpath()
+        return p
+    }
+
+    private func tentacles(_ s: CGFloat, _ ox: CGFloat, _ oy: CGFloat) -> Path {
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+        var p = Path()
+        p.move(to: pt(21, 38))
+        p.addQuadCurve(to: pt(16, 47), control: pt(20, 45))
+        p.addQuadCurve(to: pt(10.5, 46.2), control: pt(13, 48.6))
+        p.move(to: pt(29, 38.5))
+        p.addQuadCurve(to: pt(25.5, 49.5), control: pt(28.5, 46.5))
+        p.addQuadCurve(to: pt(20.3, 50.5), control: pt(23.1, 51.9))
+        p.move(to: pt(35, 38.5))
+        p.addQuadCurve(to: pt(38.5, 49.5), control: pt(35.5, 46.5))
+        p.addQuadCurve(to: pt(43.7, 50.5), control: pt(40.9, 51.9))
+        p.move(to: pt(43, 38))
+        p.addQuadCurve(to: pt(48, 47), control: pt(44, 45))
+        p.addQuadCurve(to: pt(53.5, 46.2), control: pt(51, 48.6))
+        return p
+    }
+
+    // M28.5 30 q3.5 3.4 7 0
+    private func smile(_ s: CGFloat, _ ox: CGFloat, _ oy: CGFloat) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: ox + 28.5 * s, y: oy + 30 * s))
+        p.addQuadCurve(to: CGPoint(x: ox + 35.5 * s, y: oy + 30 * s),
+                       control: CGPoint(x: ox + 32 * s, y: oy + 33.4 * s))
+        return p
+    }
+}
+
+struct WeekDotsView: View {
+    var dots: [Bool]
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let off = scheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.18)
+        HStack(spacing: 5) {
+            ForEach(dots.indices, id: \.self) { i in
+                ZStack {
+                    if dots[i] {
+                        Circle().fill(mint)
+                    } else {
+                        Circle().strokeBorder(off, lineWidth: 1.3)
+                    }
+                    if i == dots.count - 1 {
+                        Circle().strokeBorder(mint, lineWidth: 1.3).padding(-3)
+                    }
+                }
+                .frame(width: 7, height: 7)
+            }
+        }
+    }
+}
+
+struct LevelRingView: View {
+    var level: Int
+    var frac: Double
+    var size: CGFloat = 40
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let track = scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.1)
+        ZStack {
+            Circle().stroke(track, lineWidth: size / 9)
+            Circle()
+                .trim(from: 0, to: max(0.02, frac))
+                .stroke(mint, style: StrokeStyle(lineWidth: size / 9, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: -1) {
+                Text("LV").font(.system(size: size / 5.4, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Text("\(level)").font(.system(size: size / 2.6, weight: .bold, design: .rounded))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - Streak widget
+
+struct StreakWidgetView: View {
+    var entry: Entry
+
+    var body: some View {
+        let d = DisplayState(entry)
+        VStack(spacing: 7) {
+            HStack(spacing: 10) {
+                MascotView(happy: d.practicedToday).frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: -2) {
+                    Text("\(d.streak)")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                    Text(d.streak == 1 ? "day" : "days")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            WeekDotsView(dots: d.dots)
+            Text(nudge(d))
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(2)
+    }
+
+    private func nudge(_ d: DisplayState) -> String {
+        if d.practicedToday { return d.streak >= 2 ? "Streak safe — bravo!" : "Day one. See you tomorrow!" }
+        if d.streak > 0 { return "Practice today to keep it!" }
+        return "Play anything to start a streak"
+    }
+}
+
+// MARK: - Quests widget
+
+struct QuestRow: View {
+    var quest: QuestLine
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let off = scheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.18)
+        HStack(spacing: 7) {
+            ZStack {
+                if quest.done {
+                    Circle().fill(mint)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                } else {
+                    Circle().strokeBorder(off, lineWidth: 1.4)
+                }
+            }
+            .frame(width: 15, height: 15)
+            Text(quest.title)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .strikethrough(quest.done, color: .secondary)
+                .foregroundStyle(quest.done ? Color.secondary : Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct QuestsWidgetView: View {
+    var entry: Entry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let d = DisplayState(entry)
+        if family == .systemMedium {
+            HStack(spacing: 14) {
+                VStack(spacing: 6) {
+                    MascotView(happy: d.practicedToday).frame(width: 46, height: 46)
+                    Text(d.streak == 1 ? "1 day" : "\(d.streak) days")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                    WeekDotsView(dots: d.dots)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("TODAY")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .tracking(1.2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(d.questsDone)/\(d.questsTotal)")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(d.questsDone >= d.questsTotal ? mint : Color.primary)
+                    }
+                    if d.quests.isEmpty {
+                        Spacer(minLength: 0)
+                        Text(d.isNewDay ? "New quests are ready —\nopen Tentacle to see them!" : "Open Tentacle to start\ntoday's quests")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    } else {
+                        ForEach(d.quests.indices, id: \.self) { i in
+                            QuestRow(quest: d.quests[i])
+                        }
+                    }
+                }
+                LevelRingView(level: d.level, frac: d.levelFrac, size: 44)
+            }
+        } else {
+            VStack(spacing: 6) {
+                HStack {
+                    Text("TODAY")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(1.2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    LevelRingView(level: d.level, frac: d.levelFrac, size: 30)
+                }
+                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("\(d.questsDone)/\(d.questsTotal)")
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                    Text("quests")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 4) {
+                    ForEach(0..<max(1, d.questsTotal), id: \.self) { i in
+                        Capsule()
+                            .fill(i < d.questsDone ? mint : Color.primary.opacity(0.12))
+                            .frame(height: 5)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text(d.questsDone >= d.questsTotal && d.questsTotal > 0
+                    ? "All done — bravo!"
+                    : d.isNewDay ? "New quests are ready!" : "Inky believes in you")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(2)
+        }
+    }
+}
+
+// MARK: - Widget declarations
+
+extension View {
+    @ViewBuilder
+    func widgetContainer() -> some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
+        } else {
+            background(Color(uiColor: .systemBackground))
+        }
+    }
+}
+
+struct StreakWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "TentacleStreakWidget", provider: Provider()) { entry in
+            StreakWidgetView(entry: entry).widgetContainer()
+        }
+        .configurationDisplayName("Practice streak")
+        .description("Inky keeps your streak warm.")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+struct QuestsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "TentacleQuestsWidget", provider: Provider()) { entry in
+            QuestsWidgetView(entry: entry).widgetContainer()
+        }
+        .configurationDisplayName("Daily quests")
+        .description("Today's three quests and your level, at a glance.")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+@main
+struct TentacleWidgets: WidgetBundle {
+    var body: some Widget {
+        StreakWidget()
+        QuestsWidget()
+    }
+}

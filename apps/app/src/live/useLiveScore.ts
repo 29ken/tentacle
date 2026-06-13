@@ -9,6 +9,7 @@ import {
   type AccompanimentOptions,
 } from "./accompaniment.ts";
 import { useLatency } from "./useLatency.ts";
+import { setLiveCents } from "./liveCents.ts";
 import { summarizeCents } from "./liveMetrics.ts";
 import { targetHzFor, type PlayTimeline } from "./timeline.ts";
 
@@ -41,7 +42,6 @@ export interface LiveScoreState {
   countdown: number;
   index: number;
   notes: LiveNoteState[];
-  liveCents: number | null;
   overall: number | null;
   tone: LiveTone | null;
   a4: number;
@@ -117,6 +117,7 @@ export function useLiveScore(): UseLiveScore {
   const indexRef = useRef(-1); // GRADING pointer (response clock — runs behind the ear)
   const displayIndexRef = useRef(-1); // note shown as active (heard clock — see tick)
   const playingSyncedRef = useRef(false); // "playing" phase pushed to the UI yet?
+  const countdownRef = useRef(-1); // last countdown digit shown (dedupe per-frame sets)
   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
   const bufRef = useRef<number[]>([]); // cents readings for the current note
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
@@ -139,7 +140,6 @@ export function useLiveScore(): UseLiveScore {
     countdown: 0,
     index: -1,
     notes: [],
-    liveCents: null,
     overall: null,
     tone: null,
     a4: 442,
@@ -150,12 +150,14 @@ export function useLiveScore(): UseLiveScore {
     setState((s) => ({ ...s, ...patch }));
   }, []);
 
+  // Per-reading cents go to the dedicated readout store (setLiveCents), NOT
+  // React state — readings arrive ~47×/sec and must not re-render the play view.
   const onReading = useCallback((r: NoteReading | null) => {
     if (!r || targetHzRef.current <= 0) return;
     const cents = centsToTarget(r.hz, targetHzRef.current);
     bufRef.current.push(cents);
-    sync({ liveCents: cents });
-  }, [sync]);
+    setLiveCents(cents);
+  }, []);
 
   const pitch = usePitch({ onReading, record: true });
   a4Ref.current = pitch.a4;
@@ -204,7 +206,8 @@ export function useLiveScore(): UseLiveScore {
     stopPitch();
     accRef.current?.dispose();
     accRef.current = null;
-    sync({ phase: "done", overall, tone, notes: [...notesRef.current], liveCents: null });
+    setLiveCents(null);
+    sync({ phase: "done", overall, tone, notes: [...notesRef.current] });
   }, [stopPitch, sync]);
 
   const tick = useCallback(() => {
@@ -225,9 +228,13 @@ export function useLiveScore(): UseLiveScore {
 
     if (heardMs < 0) {
       // The 0.15 s scheduling lead pushes this past the count-in length for an
-      // instant — clamp so a 4-beat count never flashes "5".
+      // instant — clamp so a 4-beat count never flashes "5". Only push state
+      // when the displayed digit actually changes — not 60×/sec.
       const beatsLeft = Math.min(COUNT_IN_BEATS, Math.ceil(-heardMs / beatMs));
-      sync({ phase: "countin", countdown: beatsLeft });
+      if (countdownRef.current !== beatsLeft) {
+        countdownRef.current = beatsLeft;
+        sync({ phase: "countin", countdown: beatsLeft });
+      }
       rafRef.current = requestAnimationFrame(tick);
       return;
     }
@@ -274,7 +281,8 @@ export function useLiveScore(): UseLiveScore {
       if (i >= 0 && !tl.notes[i].isRest) {
         notesRef.current[i] = { ...notesRef.current[i], grade: null };
       }
-      sync({ notes: [...notesRef.current], liveCents: null });
+      setLiveCents(null);
+      sync({ notes: [...notesRef.current] });
     }
 
     // Only grade while we're *inside* the current note's window (not a trailing gap).
@@ -296,6 +304,7 @@ export function useLiveScore(): UseLiveScore {
       indexRef.current = -1;
       displayIndexRef.current = -1;
       playingSyncedRef.current = false;
+      countdownRef.current = -1;
       targetHzRef.current = 0;
       bufRef.current = [];
       steadyRef.current = [];
@@ -306,12 +315,12 @@ export function useLiveScore(): UseLiveScore {
         cents: null,
         extentCents: null,
       }));
+      setLiveCents(null);
       setState({
         phase: "countin",
         countdown: COUNT_IN_BEATS,
         index: -1,
         notes: [...notesRef.current],
-        liveCents: null,
         overall: null,
         tone: null,
         a4: pitch.a4,
@@ -359,7 +368,8 @@ export function useLiveScore(): UseLiveScore {
     pitch.stop();
     accRef.current?.dispose();
     accRef.current = null;
-    sync({ phase: "idle", index: -1, liveCents: null, countdown: 0 });
+    setLiveCents(null);
+    sync({ phase: "idle", index: -1, countdown: 0 });
   }, [pitch, sync]);
 
   return {

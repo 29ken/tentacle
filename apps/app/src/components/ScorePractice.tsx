@@ -13,7 +13,7 @@ import { RecordTakeButton } from "./RecordTakeButton.tsx";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
-import { countGrades, runId } from "../state/history.ts";
+import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
@@ -71,6 +71,7 @@ export function ScorePractice() {
   const storeMode = useActiveScore((s) => s.mode);
   const setActiveScore = useActiveScore((s) => s.setScore);
   const recordRun = useHistory((s) => s.record);
+  const saveSheet = useHistory((s) => s.saveSheet);
 
   // Adopt the mode chosen when arriving from the Library tab ("Play along" vs
   // "Score a recording"). Keyed on the score + store mode so a fresh hand-off wins.
@@ -224,6 +225,10 @@ export function ScorePractice() {
           : typeof target === "string"
             ? `builtin:${target}`
             : `${target!.source}:${target!.id}`;
+        // Keep the sheet + per-note results so history can re-show this
+        // run's annotated sheet and feedback later.
+        const sheetKey = usingOwn && own!.xml ? key : undefined;
+        if (sheetKey) saveSheet(sheetKey, own!.xml!);
         recordRun({
           id: runId(date, key, r.overall_score),
           key,
@@ -235,6 +240,13 @@ export function ScorePractice() {
           pitch: r.pitch_score,
           rhythm: r.rhythm_score,
           grades: countGrades(r.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
+          detail: {
+            notes: slimNotes(r.notes),
+            analysis: r.analysis ?? null,
+            warnings: r.warnings,
+            sheetKey,
+            sheetUrl: !usingOwn && libraryScore ? libraryScore.musicxml_url : undefined,
+          },
         });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -242,7 +254,7 @@ export function ScorePractice() {
         setBusy(false);
       }
     },
-    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, pieceTitle],
+    [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, saveSheet, libraryScore, pieceTitle],
   );
 
   const pieceBar = (

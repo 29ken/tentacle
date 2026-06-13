@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useRef } from "react";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
@@ -19,10 +19,11 @@ export function Tuner() {
 
   // Hold the displayed reading steady through sub-threshold jitter (deadband),
   // snapping only on a real note change — so a held note stops twitching.
-  const [shown, setShown] = useState<NoteReading | null>(null);
-  useEffect(() => {
-    setShown((prev) => nextDisplayReading(prev, reading));
-  }, [reading]);
+  // Derived during render with a ref (nextDisplayReading is idempotent), not via
+  // an effect — the old setState-in-effect made every pitch frame render twice.
+  const shownRef = useRef<NoteReading | null>(null);
+  shownRef.current = nextDisplayReading(shownRef.current, reading);
+  const shown = shownRef.current;
 
   // Needle position across the [-50, +50] cents bar, clamped. Whole-cent display
   // (no flickering tenths).

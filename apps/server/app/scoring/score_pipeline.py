@@ -8,12 +8,36 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
+import dataclasses
+import os
 import re
+import threading
+from functools import lru_cache
 
 from music21 import chord, converter, meter, note, stream, tempo
 from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
+
+# music21's converter.parse is the expensive step (hundreds of ms for a real
+# piece), and one request used to trigger it up to three times for the SAME file
+# (tempo + meter + notes), every request. Parsed scores are cached per
+# (path, mtime) and access is serialized — music21 streams lazily build internal
+# caches and are not thread-safe — while each public function additionally
+# caches its own plain-data output, so warm calls never even take the lock.
+_M21_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=24)
+def _parsed(path: str, _mtime: float):
+    return converter.parse(path)
+
+
+def _mtime(path: str) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return -1.0
 
 # Expressive intonation — cents SHARP a leading tone may legitimately be played.
 # A leading tone that actually resolves up to its tonic earns the full allowance;
@@ -64,7 +88,24 @@ def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[E
     allowance (key + scale-degree + resolution analysis). Opt-in because the key
     analysis isn't free — the expressive grading path turns it on.
     """
-    score = converter.parse(musicxml_path)
+    path = str(musicxml_path)
+    cached = _parse_score_cached(path, _mtime(path), annotate_expressive)
+    # Hand each caller its own note objects so the cached list stays pristine.
+    return [dataclasses.replace(n) for n in cached]
+
+
+@lru_cache(maxsize=48)
+def _parse_score_cached(
+    musicxml_path: str, _file_mtime: float, annotate_expressive: bool
+) -> list[ExpectedNote]:
+    with _M21_LOCK:
+        return _parse_score_uncached(musicxml_path, _file_mtime, annotate_expressive)
+
+
+def _parse_score_uncached(
+    musicxml_path: str, file_mtime: float, annotate_expressive: bool
+) -> list[ExpectedNote]:
+    score = _parsed(musicxml_path, file_mtime)
     solo = _select_solo_part(score)
     flat = solo.flatten()  # the soloist's notes/rests in time order
 
@@ -198,14 +239,22 @@ def get_tempo_bpm(musicxml_path: str, default_bpm: float = 120.0) -> float:
     usable number at all (e.g. ``<per-minute>ca. 60</per-minute>`` parses to
     ``number=None``); those are skipped rather than crashing.
     """
-    score = converter.parse(musicxml_path)
-    for mark in score.flatten().getElementsByClass(tempo.MetronomeMark):
-        bpm = mark.getQuarterBPM()  # beat-unit-corrected; None if no usable number
-        if bpm is None:
-            bpm = mark.number
-        if bpm is not None and bpm > 0:
-            return float(bpm)
-    return default_bpm
+    path = str(musicxml_path)
+    found = _tempo_cached(path, _mtime(path))
+    return found if found is not None else default_bpm
+
+
+@lru_cache(maxsize=64)
+def _tempo_cached(musicxml_path: str, file_mtime: float) -> float | None:
+    with _M21_LOCK:
+        score = _parsed(musicxml_path, file_mtime)
+        for mark in score.flatten().getElementsByClass(tempo.MetronomeMark):
+            bpm = mark.getQuarterBPM()  # beat-unit-corrected; None if no usable number
+            if bpm is None:
+                bpm = mark.number
+            if bpm is not None and bpm > 0:
+                return float(bpm)
+    return None
 
 
 # music21 stamps this placeholder on scores built in-memory with no real title;
@@ -219,11 +268,18 @@ def get_title(musicxml_path: str) -> str | None:
     Built-in pieces use this for a human-readable name instead of the filename.
     music21's default placeholder titles are ignored (treated as no title).
     """
-    score = converter.parse(musicxml_path)
-    md = score.metadata
-    if md is None:
-        return None
-    title = (md.title or md.movementName or "").strip()
+    path = str(musicxml_path)
+    return _title_cached(path, _mtime(path))
+
+
+@lru_cache(maxsize=64)
+def _title_cached(musicxml_path: str, file_mtime: float) -> str | None:
+    with _M21_LOCK:
+        score = _parsed(musicxml_path, file_mtime)
+        md = score.metadata
+        if md is None:
+            return None
+        title = (md.title or md.movementName or "").strip()
     if not title or title.lower() in _PLACEHOLDER_TITLES:
         return None
     return title
@@ -238,7 +294,18 @@ def get_meter(musicxml_path: str) -> tuple[float, float]:
     can accent each bar's beat one even when the piece starts on an upbeat. Both are
     measured in quarter notes, matching ``ExpectedNote.beat_start``.
     """
-    score = converter.parse(musicxml_path)
+    path = str(musicxml_path)
+    return _meter_cached(path, _mtime(path))
+
+
+@lru_cache(maxsize=64)
+def _meter_cached(musicxml_path: str, file_mtime: float) -> tuple[float, float]:
+    with _M21_LOCK:
+        return _get_meter_uncached(musicxml_path, file_mtime)
+
+
+def _get_meter_uncached(musicxml_path: str, file_mtime: float) -> tuple[float, float]:
+    score = _parsed(musicxml_path, file_mtime)
     ts = score.recurse().getElementsByClass(meter.TimeSignature).first()
     beats_per_measure = float(ts.barDuration.quarterLength) if ts is not None else 4.0
 

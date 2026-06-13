@@ -6,6 +6,8 @@
  * grouping per piece, score trends, and the practice streak.
  */
 
+import type { NoteResult, ReportAnalysis } from "../api/client.ts";
+
 export type RunKind = "live" | "upload";
 
 export interface GradeCounts {
@@ -13,6 +15,22 @@ export interface GradeCounts {
   yellow: number;
   red: number;
   missing: number;
+}
+
+/**
+ * Everything needed to re-show a run's annotated sheet + feedback later, from
+ * history. `notes` are server-style results (live runs synthesize them — see
+ * live/liveReport.ts). The sheet itself comes from ONE of:
+ *  - `sheetKey`: MusicXML kept client-side in the sheet store (own uploads, scales)
+ *  - `sheetUrl`: API-relative MusicXML path (library / built-in pieces)
+ */
+export interface RunDetail {
+  notes: NoteResult[];
+  /** Server take-level analysis + coaching (graded uploads only). */
+  analysis?: ReportAnalysis | null;
+  warnings?: string[];
+  sheetKey?: string;
+  sheetUrl?: string;
 }
 
 export interface PracticeRun {
@@ -28,13 +46,75 @@ export interface PracticeRun {
   pitch?: number | null;
   rhythm?: number | null;
   grades: GradeCounts;
+  /** Per-note results + sheet reference for the history detail view. */
+  detail?: RunDetail;
 }
 
 export const MAX_RUNS = 200;
 
-/** Prepend a run, enforcing the cap (newest first). */
+/**
+ * Newest runs that keep their full per-note detail. Older runs keep only the
+ * aggregates — a detail can be hundreds of notes, and 200 of those would blow
+ * the localStorage quota that also holds the stored sheets.
+ */
+export const MAX_DETAILED = 50;
+
+/** Prepend a run, enforcing the cap (newest first) and the detail window. */
 export function addRun(runs: PracticeRun[], run: PracticeRun): PracticeRun[] {
-  return [run, ...runs].slice(0, MAX_RUNS);
+  return [run, ...runs]
+    .slice(0, MAX_RUNS)
+    .map((r, i) => (i < MAX_DETAILED || r.detail == null ? r : { ...r, detail: undefined }));
+}
+
+/** Strip a report's notes to what the history detail view renders (the
+ *  per-note `metrics` blob is by far the heaviest field and is never shown). */
+export function slimNotes(notes: NoteResult[]): NoteResult[] {
+  return notes.map(({ metrics: _metrics, ...keep }) => keep);
+}
+
+export interface StoredSheet {
+  xml: string;
+  /** ISO save time — eviction drops the least recently saved first. */
+  at: string;
+}
+
+/** Piece key → its MusicXML, kept so history can re-render annotated sheets
+ *  for pieces that only ever existed client-side (own uploads, scales). */
+export type SheetMap = Record<string, StoredSheet>;
+
+/** Total character budget across all stored sheets (localStorage is ~5 MB
+ *  per origin and the run list lives there too). */
+export const SHEET_BUDGET = 1_500_000;
+
+/** Store a sheet, evicting the oldest others until the budget fits. A sheet
+ *  too big for the whole budget is not stored (it must not evict everything). */
+export function putSheet(
+  sheets: SheetMap,
+  key: string,
+  xml: string,
+  at: string,
+  budget = SHEET_BUDGET,
+): SheetMap {
+  if (xml.length > budget) return sheets;
+  const next: SheetMap = { ...sheets, [key]: { xml, at } };
+  let total = Object.values(next).reduce((sum, s) => sum + s.xml.length, 0);
+  const evictable = Object.entries(next)
+    .filter(([k]) => k !== key)
+    .sort((a, b) => a[1].at.localeCompare(b[1].at));
+  for (const [k, s] of evictable) {
+    if (total <= budget) break;
+    delete next[k];
+    total -= s.xml.length;
+  }
+  return next;
+}
+
+/** Drop sheets no remaining run references (after a delete or cap eviction). */
+export function pruneSheets(runs: PracticeRun[], sheets: SheetMap): SheetMap {
+  const used = new Set(runs.map((r) => r.detail?.sheetKey).filter(Boolean));
+  const keys = Object.keys(sheets);
+  if (keys.every((k) => used.has(k))) return sheets;
+  return Object.fromEntries(keys.filter((k) => used.has(k)).map((k) => [k, sheets[k]]));
 }
 
 export interface PieceGroup {
@@ -64,30 +144,96 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
 }
 
 /** Local calendar day (YYYY-MM-DD) of an ISO date. */
-function dayOf(iso: string): string {
+export function dayOf(iso: string): string {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Shared empty set so the common (freeze-free) streak call allocates nothing. */
+const NO_FROZEN: ReadonlySet<string> = new Set();
+
+/** Local calendar month (YYYY-MM) of an ISO date — the freeze grant cadence. */
+export function monthOf(iso: string): string {
+  return dayOf(iso).slice(0, 7);
 }
 
 /**
  * Consecutive practice days ending today (or yesterday — practicing daily at
  * 9pm shouldn't read as a broken streak at 8am). 0 when the streak is broken.
+ *
+ * `frozen` is the set of YYYY-MM-DD days a streak-freeze has protected: those
+ * days bridge the streak (it doesn't break across them) but, since you didn't
+ * actually practice, they don't add to the count — matching the genre's
+ * "freeze keeps the flame, doesn't grow it" convention.
  */
-export function streakDays(runs: PracticeRun[], now: Date = new Date()): number {
+export function streakDays(
+  runs: PracticeRun[],
+  now: Date = new Date(),
+  frozen: ReadonlySet<string> = NO_FROZEN,
+): number {
   if (runs.length === 0) return 0;
   const days = new Set(runs.map((r) => dayOf(r.date)));
+  const has = (d: string) => days.has(d) || frozen.has(d);
   const cursor = new Date(now);
-  // Anchor on today, else yesterday.
-  if (!days.has(dayOf(cursor.toISOString()))) {
+  // Anchor on today, else yesterday (either practiced or frozen counts).
+  if (!has(dayOf(cursor.toISOString()))) {
     cursor.setDate(cursor.getDate() - 1);
-    if (!days.has(dayOf(cursor.toISOString()))) return 0;
+    if (!has(dayOf(cursor.toISOString()))) return 0;
   }
   let streak = 0;
-  while (days.has(dayOf(cursor.toISOString()))) {
-    streak += 1;
+  while (has(dayOf(cursor.toISOString()))) {
+    if (days.has(dayOf(cursor.toISOString()))) streak += 1; // frozen days bridge, don't count
     cursor.setDate(cursor.getDate() - 1);
   }
   return streak;
+}
+
+/** Don't walk back further than this looking for the gap before a streak. */
+const MAX_FREEZE_GAP = 7;
+
+/**
+ * The run of missed calendar days immediately before today, back to the most
+ * recent practiced/frozen day. Today is never "missed" — it can still be
+ * practiced — so the walk starts at yesterday. Most-recent-first (yesterday
+ * first); empty when yesterday was practiced/frozen or there are no runs.
+ */
+export function missedDays(
+  runs: PracticeRun[],
+  now: Date = new Date(),
+  frozen: ReadonlySet<string> = NO_FROZEN,
+): string[] {
+  if (runs.length === 0) return [];
+  const days = new Set(runs.map((r) => dayOf(r.date)));
+  const has = (d: string) => days.has(d) || frozen.has(d);
+  const out: string[] = [];
+  const cursor = new Date(now);
+  cursor.setDate(cursor.getDate() - 1);
+  while (!has(dayOf(cursor.toISOString())) && out.length <= MAX_FREEZE_GAP) {
+    out.push(dayOf(cursor.toISOString()));
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return out;
+}
+
+/**
+ * Which missed days to auto-freeze to preserve an existing streak, given the
+ * freezes on hand. Returns [] when there's nothing worth saving: practiced
+ * recently (no gap), no real streak behind the gap (< 2 days), or the gap is
+ * wider than the freezes available — a partial bridge can't save the streak,
+ * so spending freezes on it would just waste them.
+ */
+export function planFreezes(
+  runs: PracticeRun[],
+  frozen: ReadonlySet<string>,
+  freezesAvailable: number,
+  now: Date = new Date(),
+): string[] {
+  if (freezesAvailable <= 0) return [];
+  const gap = missedDays(runs, now, frozen);
+  if (gap.length === 0 || gap.length > freezesAvailable || gap.length > MAX_FREEZE_GAP) return [];
+  const bridged = new Set([...frozen, ...gap]);
+  if (streakDays(runs, now, bridged) < 2) return []; // a 1-day "streak" isn't worth a freeze
+  return gap;
 }
 
 /** Tiny unique-enough id without pulling a dependency. */

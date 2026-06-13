@@ -1,5 +1,17 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useLiveCents } from "./liveCents.ts";
 import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
+
+/** The one element that updates per pitch reading (~47×/sec). Isolated in its
+ *  own component + store subscription so those updates re-render ONLY this. */
+function LiveCentsReadout() {
+  const cents = useLiveCents();
+  return (
+    <span className="tuner-cents mono">
+      {cents === null ? "listening…" : `${cents > 0 ? "+" : ""}${cents.toFixed(0)}¢`}
+    </span>
+  );
+}
 
 function chipClass(grade: LiveGrade, active: boolean): string {
   if (active) return "chip chip-active";
@@ -37,7 +49,6 @@ export function LivePlayView({
   hint,
   wrapperClass = "panel",
 }: LivePlayViewProps) {
-  const cents = live.liveCents;
   const stripRef = useRef<HTMLDivElement>(null);
 
   // Keep the active note scrolled into view as the piece plays.
@@ -72,9 +83,7 @@ export function LivePlayView({
       {live.phase === "playing" && (
         <div className="tuner-note">
           <span className="tuner-name">{live.notes[live.index]?.note ?? ""}</span>
-          <span className="tuner-cents mono">
-            {cents === null ? "listening…" : `${cents > 0 ? "+" : ""}${cents.toFixed(0)}¢`}
-          </span>
+          <LiveCentsReadout />
         </div>
       )}
 

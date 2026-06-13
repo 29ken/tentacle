@@ -10,9 +10,12 @@
    11 compare · 12 player & score viewer · 13 OMR · 14 library · 15 a11y
    ========================================================================== */
 
-@import "@fontsource/roboto/400.css";
-@import "@fontsource/roboto/500.css";
-@import "@fontsource/roboto/700.css";
+/* Latin subsets only: the full imports ship cyrillic/greek/vietnamese subsets in
+   woff+woff2 (~750 KB, 48 files) the all-English UI never renders a glyph from.
+   Same faces, same weights — identical pixels for the text we draw. */
+@import "@fontsource/roboto/latin-400.css";
+@import "@fontsource/roboto/latin-500.css";
+@import "@fontsource/roboto/latin-700.css";
 
 /* ----------------------------------------------------------------------------
    1. DESIGN TOKENS
@@ -2548,18 +2551,38 @@ html.dark .score-wrap {
 }
 
 .history-run {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   padding: 9px 0;
-  font-size: 0.85rem;
 }
 
 .history-run + .history-run {
   border-top: 1px solid var(--md-outline-variant);
 }
 
-.history-run .hint {
+.history-run-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+}
+
+/* The tappable part of a run row (everything but Delete) — opens the run's
+   annotated sheet + feedback beneath it. */
+.history-run-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-run-main .hint {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -2571,6 +2594,14 @@ html.dark .score-wrap {
   flex: none;
   font-variant-numeric: tabular-nums;
   font-size: 1rem;
+}
+
+/* A run opened from the list: what you saw when the run finished. */
+.history-run-detail {
+  margin-top: 10px;
+  padding: 12px 12px 4px;
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container);
 }
 
 /* Practice plan (weakest measures → one-tap drills) */
@@ -2634,7 +2665,570 @@ html.dark .score-wrap {
 }
 
 /* ----------------------------------------------------------------------------
-   17. ACCESSIBILITY
+   17. GAMIFICATION — quests, streak, badges (the cute layer)
+   -------------------------------------------------------------------------- */
+/* Home widget strip — two tiles, one tap opens Quests */
+.home-widgets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto 12px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-in .home-widgets {
+  animation: card-in 460ms var(--spring) backwards;
+  animation-delay: 90ms;
+}
+
+.widget {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  transition:
+    transform 280ms var(--spring),
+    box-shadow 280ms var(--emph),
+    border-color 200ms;
+}
+
+@media (hover: hover) {
+  .home-widgets:hover .widget {
+    transform: translateY(-3px);
+    box-shadow: var(--elev-1);
+    border-color: var(--md-on-surface);
+  }
+}
+
+.home-widgets:active .widget {
+  transform: scale(0.97);
+}
+
+.widget-figures {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.widget-label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+.widget-big {
+  font-size: 1.3rem;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.widget-big em {
+  font-style: normal;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.widget-sub {
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+}
+
+.widget-today {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto auto;
+  column-gap: 10px;
+  row-gap: 1px;
+  align-items: center;
+}
+
+.widget-today .level-ring {
+  grid-row: 1 / 4;
+  grid-column: 2;
+}
+
+/* Inky the octopus */
+.mascot {
+  color: var(--md-on-surface);
+  flex: none;
+}
+
+.mascot-happy {
+  animation: mascot-bob 3s ease-in-out infinite;
+  transform-origin: 50% 90%;
+}
+
+@keyframes mascot-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  30% {
+    transform: translateY(-4px) rotate(-2deg);
+  }
+  60% {
+    transform: translateY(0) rotate(1.5deg);
+  }
+}
+
+/* Week dot row (M T W T F S S) */
+.week-dots {
+  display: flex;
+  gap: 7px;
+}
+
+.week-dot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.week-dot i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--md-outline-variant);
+  background: transparent;
+  transition: background 300ms, border-color 300ms;
+}
+
+.week-dot.dot-on i {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.week-dot.dot-today i {
+  box-shadow: 0 0 0 2px var(--md-surface), 0 0 0 3.5px var(--accent);
+}
+
+.week-dot em {
+  font-style: normal;
+  font-size: 0.58rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+.week-dots-sm {
+  gap: 5px;
+}
+
+.week-dots-sm .week-dot i {
+  width: 8px;
+  height: 8px;
+}
+
+/* Streak hero (Quests section) */
+.streak-widget {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.streak-figures {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.streak-count {
+  font-size: 2.3rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.streak-count em {
+  font-style: normal;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  margin-left: 7px;
+}
+
+/* Level ring */
+.level-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.level-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.level-arc {
+  transition: stroke-dasharray 600ms var(--emph);
+}
+
+.level-num {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.level-num em {
+  font-style: normal;
+  font-size: 0.5rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--md-on-surface-variant);
+}
+
+.quests-stats {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.quests-stat {
+  flex: 1;
+  min-width: 140px;
+}
+
+.quests-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+/* Quest cards */
+.quest-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.quest-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  transition: background 300ms, border-color 300ms;
+}
+
+.quest-glyph {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  transition: background 300ms, border-radius 280ms var(--spring);
+}
+
+.quest-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.quest-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.quest-blurb {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+
+.quest-bar {
+  height: 8px;
+  margin-top: 3px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  overflow: hidden;
+}
+
+.quest-bar i {
+  display: block;
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  transition: width 500ms var(--emph);
+}
+
+.quest-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.quest-meta em {
+  font-style: normal;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.quest-done {
+  background: var(--mint-container);
+  border-color: transparent;
+}
+
+.quest-done .quest-glyph {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--shape-full);
+}
+
+.quest-check {
+  animation: check-pop 420ms var(--spring);
+}
+
+@keyframes check-pop {
+  from {
+    transform: scale(0.3) rotate(-12deg);
+  }
+  to {
+    transform: scale(1) rotate(0);
+  }
+}
+
+/* Achievement medals */
+.badge-grid {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 16px 10px;
+}
+
+.badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+}
+
+.badge-medal {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  color: var(--md-outline-variant); /* the scalloped ring */
+  overflow: hidden;
+  border-radius: 50%;
+}
+
+.badge-core {
+  fill: var(--md-surface-container);
+}
+
+.badge-glyph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--md-on-surface-variant);
+}
+
+.badge-on .badge-medal {
+  color: var(--accent);
+}
+
+.badge-on .badge-core {
+  fill: var(--mint-container);
+}
+
+.badge-on .badge-glyph {
+  color: var(--on-mint-container);
+}
+
+/* A soft shine that sweeps unlocked medals now and then */
+.badge-on .badge-medal::after {
+  content: "";
+  position: absolute;
+  inset: -30% -60%;
+  background: linear-gradient(
+    115deg,
+    transparent 42%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 58%
+  );
+  transform: translateX(-110%);
+  animation: badge-shine 5.5s var(--emph) infinite;
+}
+
+@keyframes badge-shine {
+  0%,
+  72% {
+    transform: translateX(-110%);
+  }
+  88%,
+  100% {
+    transform: translateX(110%);
+  }
+}
+
+.badge-off {
+  opacity: 0.5;
+}
+
+.badge-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  margin-top: 3px;
+}
+
+.badge-blurb {
+  font-size: 0.66rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.3;
+}
+
+/* Celebration toast (quest done / badge earned / streak extended) */
+.celebrate {
+  position: fixed;
+  left: 50%;
+  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(92vw, 420px);
+  padding: 13px 18px;
+  border: none;
+  border-radius: 20px;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  animation: celebrate-in 480ms var(--spring);
+}
+
+@keyframes celebrate-in {
+  from {
+    transform: translateX(-50%) translateY(24px) scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.celebrate-glyph {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.celebrate-glyph .mascot {
+  color: var(--on-accent);
+}
+
+.celebrate-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.celebrate-text strong {
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.celebrate-text span {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+/* Confetti burst — a handful of mint/paper chips popping from the toast */
+.celebrate .confetti {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.celebrate .confetti i {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  animation: confetti-burst 950ms ease-out forwards;
+  animation-delay: calc(var(--ci, 0) * 40ms + 120ms);
+}
+
+.celebrate .confetti i:nth-child(even) {
+  background: var(--md-on-primary);
+  border-radius: var(--shape-full);
+}
+
+@keyframes confetti-burst {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(0);
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc((var(--ci, 0) - 3) * 26px), -54px) rotate(260deg);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   18. ACCESSIBILITY
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -2961,4 +3555,64 @@ input[type="password"]:focus {
 
 .profile-stats strong {
   color: var(--md-on-surface);
+}
+
+/* Streak freeze + badge progress (ENGAGEMENT.md §3.1, §3.3, §3.4) — appended
+   block, self-contained so it can't collide with edits above. */
+.week-dot.dot-frozen i {
+  background: var(--md-surface-container-high);
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.badge-bar {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  margin-top: 4px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  overflow: hidden;
+}
+
+.badge-bar i {
+  display: block;
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--md-outline-variant);
+  transition: width 500ms var(--emph);
+}
+
+.badge-bar em {
+  position: absolute;
+  inset: 0;
+  display: none; /* the bar itself carries the hint; full text is in the title */
+}
+
+.closest-badge {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--shape-md, 12px);
+  background: var(--md-surface-container);
+}
+
+.closest-glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--accent);
+}
+
+.closest-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }

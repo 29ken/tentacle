@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import threading
 from pathlib import Path
 
 _FALLBACK_DB_PATH = Path(__file__).resolve().parent.parent.parent / "_library" / "library.db"
@@ -39,9 +40,61 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
+    # Read-mostly workload over ~227k FTS rows: a generous page cache + mmap make
+    # the browse path's full-table COUNT/ORDER BY dramatically cheaper, and WAL
+    # lets a re-ingest coexist with readers. All semantically no-ops.
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-65536")  # 64 MB page cache
+        conn.execute("PRAGMA mmap_size=268435456")  # 256 MB
+        conn.execute("PRAGMA temp_store=MEMORY")
+    except sqlite3.Error:
+        pass
     # Ensure the schema exists so reads against a not-yet-ingested catalog return
     # empty results instead of crashing with "no such table".
     init_db(conn)
+    return conn
+
+
+# Request-path reads used to open (and page-cache-warm) a fresh connection per
+# request. Keep one long-lived connection per worker thread instead, re-opened
+# when the db file is replaced (re-ingest) so new data is picked up.
+_local = threading.local()
+
+
+def reader(db_path: str | Path | None = None) -> sqlite3.Connection:
+    """A long-lived per-thread read connection. Do NOT close it after use.
+
+    Data changes committed by other connections are visible without re-opening;
+    re-open only when the FILE was replaced (new inode — e.g. a from-scratch
+    re-ingest writing a fresh library.db).
+    """
+    path = _resolve_db_path(db_path)
+    key = str(path)
+    try:
+        st = path.stat()
+        ident = (st.st_dev, st.st_ino)
+    except OSError:
+        ident = (-1, -1)
+    if not hasattr(_local, "conns"):
+        _local.conns = {}
+    conns: dict[str, tuple[sqlite3.Connection, tuple[int, int]]] = _local.conns
+    cached = conns.get(key)
+    if cached and cached[1] == ident:
+        return cached[0]
+    if cached:
+        try:
+            cached[0].close()
+        except sqlite3.Error:
+            pass
+    conn = connect(path)
+    try:
+        st = path.stat()  # connect() may have just created the file
+        ident = (st.st_dev, st.st_ino)
+    except OSError:
+        ident = (-1, -1)
+    conns[key] = (conn, ident)
     return conn
 
 
@@ -75,6 +128,33 @@ def insert_many(conn: sqlite3.Connection, rows: list[dict]) -> int:
     conn.executemany(sql, [tuple(r.get(c) for c in COLUMNS) for r in rows])
     conn.commit()
     return len(rows)
+
+
+# COUNT(*) over the FTS table is a full scan (~600 ms at 227k rows) and the
+# browse page re-ran it on every request for a total that almost never changes.
+# Cache counts keyed by the connection's data_version (SQLite bumps it whenever
+# ANOTHER connection commits), so a re-ingest invalidates automatically and the
+# cached value is always what the same query would return right now.
+_count_cache: dict[tuple, int] = {}
+_COUNT_CACHE_MAX = 512
+
+
+def _cached_count(conn: sqlite3.Connection, sql: str, params: tuple) -> int:
+    try:
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+    except sqlite3.Error:
+        return int(conn.execute(sql, params).fetchone()[0])
+    # total_changes covers writes made through THIS connection (data_version
+    # only moves for other connections' commits).
+    key = (id(conn), version, conn.total_changes, sql, params)
+    hit = _count_cache.get(key)
+    if hit is not None:
+        return hit
+    total = int(conn.execute(sql, params).fetchone()[0])
+    if len(_count_cache) >= _COUNT_CACHE_MAX:
+        _count_cache.clear()
+    _count_cache[key] = total
+    return total
 
 
 def _terms(q: str) -> list[str]:
@@ -135,9 +215,9 @@ def _run_match(
     order_by: str,
 ) -> tuple[list[dict], int]:
     extra = "".join(f" AND {c}" for c in clauses)
-    total = conn.execute(
-        f"SELECT count(*) FROM scores WHERE scores MATCH ?{extra}", (match, *params)
-    ).fetchone()[0]
+    total = _cached_count(
+        conn, f"SELECT count(*) FROM scores WHERE scores MATCH ?{extra}", (match, *params)
+    )
     cur = conn.execute(
         f"SELECT * FROM scores WHERE scores MATCH ?{extra} ORDER BY {order_by} LIMIT ? OFFSET ?",
         (match, *params, per_page, offset),
@@ -179,7 +259,7 @@ def search(
 
     if not terms:  # browse
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-        total = conn.execute(f"SELECT count(*) FROM scores {where}", fparams).fetchone()[0]
+        total = _cached_count(conn, f"SELECT count(*) FROM scores {where}", tuple(fparams))
         cur = conn.execute(
             f"SELECT * FROM scores {where} ORDER BY {_order_by(sort, False)} LIMIT ? OFFSET ?",
             (*fparams, per_page, offset),
@@ -197,6 +277,26 @@ def search(
     return rows, total
 
 
+# uid lookups scan the whole FTS table (UNINDEXED columns can't be indexed), and
+# one piece is fetched repeatedly across detail/notes/musicxml/analyze requests.
+_get_cache: dict[tuple, dict | None] = {}
+_GET_CACHE_MAX = 512
+
+
 def get(conn: sqlite3.Connection, uid: str) -> dict | None:
+    key: tuple | None
+    try:
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        key = (id(conn), version, conn.total_changes, uid)
+    except sqlite3.Error:
+        key = None
+    if key is not None and key in _get_cache:
+        hit = _get_cache[key]
+        return dict(hit) if hit else None
     row = conn.execute("SELECT * FROM scores WHERE uid = ? LIMIT 1", (uid,)).fetchone()
-    return dict(row) if row else None
+    out = dict(row) if row else None
+    if key is not None:
+        if len(_get_cache) >= _GET_CACHE_MAX:
+            _get_cache.clear()
+        _get_cache[key] = dict(out) if out else None
+    return out

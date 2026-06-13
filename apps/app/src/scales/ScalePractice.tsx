@@ -18,7 +18,8 @@ import {
 import { scaleToMusicXml } from "./scaleMusicXml.ts";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
-import { countGrades, runId } from "../state/history.ts";
+import { liveNoteResults } from "../live/liveReport.ts";
+import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
@@ -91,8 +92,11 @@ export function ScalePractice() {
   const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
   const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
 
-  // Record completed scale runs into practice history (live + upload).
+  // Record completed scale runs into practice history (live + upload). The
+  // generated notation is stored alongside so history can re-show the run's
+  // annotated sheet + feedback.
   const recordRun = useHistory((s) => s.record);
+  const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null) return;
@@ -100,6 +104,7 @@ export function ScalePractice() {
     const id = runId(date, `scale:${label}`, live.overall);
     if (recordedRef.current === id) return;
     recordedRef.current = id;
+    saveSheet(`scale:${label}`, displayXml);
     recordRun({
       id,
       key: `scale:${label}`,
@@ -110,6 +115,10 @@ export function ScalePractice() {
       a4,
       overall: live.overall,
       grades: countGrades(live.notes.map((n) => n.grade)),
+      detail: {
+        notes: liveNoteResults(live.notes, timeline.notes, a4),
+        sheetKey: `scale:${label}`,
+      },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.phase, live.overall]);
@@ -124,6 +133,7 @@ export function ScalePractice() {
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
         setReport(rep);
         const date = new Date().toISOString();
+        saveSheet(`scale:${label}`, displayXml);
         recordRun({
           id: runId(date, `scale:${label}`, rep.overall_score),
           key: `scale:${label}`,
@@ -136,6 +146,12 @@ export function ScalePractice() {
           pitch: rep.pitch_score,
           rhythm: rep.rhythm_score,
           grades: countGrades(rep.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
+          detail: {
+            notes: slimNotes(rep.notes),
+            analysis: rep.analysis ?? null,
+            warnings: rep.warnings,
+            sheetKey: `scale:${label}`,
+          },
         });
       } catch (e) {
         setAudioError(e instanceof Error ? e.message : String(e));
@@ -143,7 +159,7 @@ export function ScalePractice() {
         setBusy(false);
       }
     },
-    [notes, bpm, label, a4, expressive, recordRun],
+    [notes, bpm, label, a4, expressive, recordRun, saveSheet, displayXml],
   );
 
   return (
