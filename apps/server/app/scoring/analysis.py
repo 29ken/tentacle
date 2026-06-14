@@ -177,9 +177,14 @@ def attach_note_metrics(
         res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms)
 
 
-def build_analysis(report: PerformanceReport) -> ReportAnalysis:
-    """Roll per-note results + metrics into take-level tendencies + advice."""
-    analysis = ReportAnalysis(detector_engine=active_engine())
+def build_analysis(report: PerformanceReport, engine: str | None = None) -> ReportAnalysis:
+    """Roll per-note results + metrics into take-level tendencies + advice.
+
+    ``engine`` is the per-request detector choice, recorded as ``detector_engine``
+    so the report reflects the engine that ACTUALLY ran (CREPE degrades to YIN when
+    its package is absent, so requested != actual is possible).
+    """
+    analysis = ReportAnalysis(detector_engine=active_engine(engine))
 
     # --- Intonation tendency (single notes + chord components) -------------
     cents_vals: list[float] = []

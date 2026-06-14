@@ -379,6 +379,11 @@ def analyze(
     tuning_a: float = Form(440.0, ge=415.0, le=466.0),
     expressive: bool = Form(False),
     auto_tempo: bool = Form(False),
+    # Pitch detector for this take: "yin" (fast), "pyin" (more accurate), or
+    # "crepe" (neural, most accurate — degrades to YIN if not installed). None =
+    # the server's configured default. Uploads can afford a heavier engine than
+    # the on-device live path, so the client exposes this as a quality setting.
+    pitch_engine: str | None = Form(None),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -432,7 +437,7 @@ def analyze(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
         try:
-            points = analyze_audio(audio_path)
+            points = analyze_audio(audio_path, engine=pitch_engine)
             onsets = detect_onsets(audio_path)
         except Exception:  # noqa: BLE001
             raise HTTPException(
@@ -467,7 +472,7 @@ def analyze(
         # a failure here must not lose the user their grade, so we keep the report.
         try:
             attach_note_metrics(report, expected, bpm, points, onsets, audio_path)
-            report.analysis = build_analysis(report)
+            report.analysis = build_analysis(report, engine=pitch_engine)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
         return asdict(report)

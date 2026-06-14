@@ -126,16 +126,17 @@ def audio_duration(wav_path: str) -> float:
     return len(y) / sr if sr else 0.0
 
 
-def detect_pitch(y: np.ndarray, sr: int):
+def detect_pitch(y: np.ndarray, sr: int, engine: str | None = None):
     """Return (frequencies_hz, confidences, hop_seconds).
 
     Delegates the actual f0 estimation to ``pitch_detectors`` so the engine is
-    swappable (pYIN by default; CREPE when configured + installed). Everything
-    downstream — vibrato smoothing, octave fixing, alignment, chord analysis —
-    consumes this same shape unchanged.
+    swappable (fast YIN by default; pYIN or CREPE when chosen + available).
+    ``engine`` is an optional per-request override. Everything downstream —
+    vibrato smoothing, octave fixing, alignment, chord analysis — consumes this
+    same shape unchanged.
     """
     hop_length = int(sr * HOP_MS / 1000)
-    freqs, confs = detect_f0(y, sr, hop_length)
+    freqs, confs = detect_f0(y, sr, hop_length, engine)
     hop_seconds = hop_length / sr
     return freqs, confs, hop_seconds
 
@@ -197,15 +198,19 @@ def fix_octave_jumps(freqs: np.ndarray, window: int = 15) -> np.ndarray:
     return out
 
 
-def analyze_audio(wav_path: str) -> list[PitchPoint]:
-    """Full audio pipeline: load -> trim silence -> detect -> de-octave -> smooth."""
+def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
+    """Full audio pipeline: load -> trim silence -> detect -> de-octave -> smooth.
+
+    ``engine`` is an optional per-request detector override (the client's dropdown);
+    when None the env-configured engine is used.
+    """
     y, sr = load_trimmed(wav_path)
 
-    freqs, confs, hop_seconds = detect_pitch(y, sr)
+    freqs, confs, hop_seconds = detect_pitch(y, sr, engine)
     freqs = fix_octave_jumps(freqs)
     freqs = smooth_vibrato(freqs)
 
-    floor = active_floor()  # engine-appropriate voicing gate (YIN=energy, pYIN=prob)
+    floor = active_floor(engine)  # engine-appropriate voicing gate (YIN=energy, pYIN=prob)
     points: list[PitchPoint] = []
     for i, (hz, conf) in enumerate(zip(freqs, confs)):
         if hz > 0 and conf >= floor:
@@ -245,10 +250,22 @@ def audio_quality(wav_path: str) -> list[str]:
 
 
 def detect_onsets(wav_path: str) -> list[float]:
-    """Times (ms) where notes actually begin, sharing analyze_audio's zero point."""
+    """Times (ms) where notes actually begin, sharing analyze_audio's zero point.
+
+    Tuned for bowed strings: onsets are soft and vibrato modulates spectral energy,
+    so the default detector both misses gentle bow-changes and fires spuriously
+    mid-note. A MEDIAN-aggregated onset-strength envelope (instead of the default
+    mean) suppresses the vibrato wobble, a finer hop sharpens the timing, and
+    backtracking snaps each onset to the preceding energy trough so a note's window
+    starts at its true attack.
+    """
     y, sr = load_trimmed(wav_path)
-    onset_frames = librosa.onset.onset_detect(y=y, sr=sr, backtrack=True)
-    onset_times = librosa.frames_to_time(onset_frames, sr=sr)
+    hop = 256  # ~12 ms onset resolution (finer than librosa's 512 default)
+    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop, aggregate=np.median)
+    onset_frames = librosa.onset.onset_detect(
+        onset_envelope=env, sr=sr, hop_length=hop, backtrack=True,
+    )
+    onset_times = librosa.frames_to_time(onset_frames, sr=sr, hop_length=hop)
     return [float(t * 1000.0) for t in onset_times]
 
 

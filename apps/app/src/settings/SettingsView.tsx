@@ -2,6 +2,8 @@ import { useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
+import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
+import { Select } from "../ui/Select.tsx";
 
 const MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
@@ -14,6 +16,33 @@ const MODES: { id: ThemeMode; label: string }[] = [
  * the device itself, so pointing at the computer running the server — e.g.
  * http://192.168.1.20:8000 — is what makes Library/Score/Import work at all.
  */
+/**
+ * Picks the pitch detector used to grade UPLOADED recordings. Uploads run on the
+ * server and can afford a heavier, more accurate engine than the on-device live
+ * path — so this is a quality/speed trade the player chooses. CREPE needs the
+ * server to have its packages; if not, the server falls back to YIN.
+ */
+function AnalysisEngineRow() {
+  const engine = useAnalysisEngine((s) => s.engine);
+  const setEngine = useAnalysisEngine((s) => s.setEngine);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Analysis accuracy</span>
+        <span className="settings-row-sub">
+          Detector for graded recordings. More accurate = slower. CREPE needs server support.
+        </span>
+      </div>
+      <Select
+        value={engine}
+        onChange={(v) => setEngine(v as typeof engine)}
+        options={ENGINE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+        title="Pitch detector for recording analysis"
+      />
+    </div>
+  );
+}
+
 function ServerRow() {
   const [value, setValue] = useState(apiBaseUrl());
   const [msg, setMsg] = useState<string | null>(null);
@@ -130,6 +159,7 @@ export function SettingsView({
           </div>
           <CalibrateLatencyButton />
         </div>
+        <AnalysisEngineRow />
         <ServerRow />
       </div>
 

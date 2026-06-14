@@ -6,6 +6,8 @@
  * does NOT go through here. See ROADMAP.md → Commercial / Backend Architecture.
  */
 
+import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
+
 const DEFAULT_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
 
@@ -175,6 +177,9 @@ export const api = {
     form.append("tuning_a", String(tuningA));
     if (expressive) form.append("expressive", "true");
     if (autoTempo) form.append("auto_tempo", "true");
+    // The player's chosen detector (Settings → Accuracy). Uploads can afford a
+    // heavier engine than the live path; the server falls back if it's unavailable.
+    form.append("pitch_engine", loadAnalysisEngine());
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -236,6 +241,7 @@ export const api = {
     form.append("tuning_a", String(tuningA));
     if (expressive) form.append("expressive", "true");
     if (autoTempo) form.append("auto_tempo", "true");
+    form.append("pitch_engine", loadAnalysisEngine());
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 

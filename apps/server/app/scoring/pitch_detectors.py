@@ -57,19 +57,25 @@ def _crepe_available() -> bool:
     return importlib.util.find_spec("crepe") is not None
 
 
-def selected_engine() -> str:
-    """The configured engine name, normalised. Default = fast YIN (instant scoring)."""
-    name = (os.environ.get("TENTACLE_PITCH_ENGINE") or "yin").strip().lower()
+def selected_engine(requested: str | None = None) -> str:
+    """The chosen engine name, normalised.
+
+    A per-request ``requested`` (e.g. the client's dropdown choice) wins; otherwise
+    the ``TENTACLE_PITCH_ENGINE`` env var; otherwise fast YIN (instant scoring).
+    Anything unrecognised falls back to YIN so a bad value never breaks grading.
+    """
+    name = (requested or os.environ.get("TENTACLE_PITCH_ENGINE") or "yin").strip().lower()
     return name if name in _VALID else "yin"
 
 
-def active_engine() -> str:
+def active_engine(requested: str | None = None) -> str:
     """The engine that will actually run, after availability resolution.
 
-    Useful for reporting which detector produced a result (surfaced in the report
-    so a user knows whether the high-accuracy path was used).
+    Surfaced in the report so a user knows which detector produced their grade —
+    crucial because CREPE silently degrades to YIN when its package is absent, so
+    the *requested* engine and the *actual* one can differ.
     """
-    choice = selected_engine()
+    choice = selected_engine(requested)
     if choice in {"crepe", "auto"} and _crepe_available():
         return "crepe"
     if choice == "auto":
@@ -77,9 +83,9 @@ def active_engine() -> str:
     return choice if choice in {"yin", "pyin"} else "yin"
 
 
-def active_floor() -> float:
+def active_floor(requested: str | None = None) -> float:
     """The confidence/voicing floor appropriate to the active engine."""
-    return _FLOORS.get(active_engine(), 0.12)
+    return _FLOORS.get(active_engine(requested), 0.12)
 
 
 def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
@@ -101,7 +107,15 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
     n = min(len(f0), len(rms))
     f0, rms = f0[:n], rms[:n]
-    confs = rms / (float(rms.max()) + 1e-9)
+    # Voicing proxy: normalise to a HIGH PERCENTILE of frame energy, not the max.
+    # A single loud transient (a hard attack, a bow thump) would otherwise depress
+    # every other frame's relative energy and push genuinely-voiced quiet notes
+    # below the floor — the "missing note" false negative. The 90th percentile is
+    # a robust "typical loud" reference; clip so the loudest frames still read 1.0.
+    ref = float(np.percentile(rms, 90)) if rms.size else 0.0
+    if ref <= 0:
+        ref = float(rms.max()) if rms.size else 1.0
+    confs = np.clip(rms / (ref + 1e-9), 0.0, 1.0)
     freqs = np.nan_to_num(f0, nan=0.0)
     return freqs, confs
 
@@ -154,14 +168,16 @@ def _detect_crepe(y: np.ndarray, sr: int, hop_length: int):
     return freqs, confs
 
 
-def detect_f0(y: np.ndarray, sr: int, hop_length: int):
+def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None):
     """Return ``(frequencies_hz, confidences)`` for the chosen engine.
 
-    Default is fast YIN (instant). Never raises for a missing optional engine: an
-    unavailable or failing CREPE degrades to fast YIN so scoring always produces a
-    result. The confidence scale differs per engine — use ``active_floor()`` to gate.
+    ``engine`` is an optional per-request override (e.g. the client's dropdown);
+    when None the env-configured engine is used. Default is fast YIN (instant).
+    Never raises for a missing optional engine: an unavailable or failing CREPE
+    degrades to fast YIN so scoring always produces a result. The confidence scale
+    differs per engine — use ``active_floor()`` to gate.
     """
-    choice = selected_engine()
+    choice = selected_engine(engine)
     if choice in {"crepe", "auto"} and _crepe_available():
         try:
             return _detect_crepe(y, sr, hop_length)
