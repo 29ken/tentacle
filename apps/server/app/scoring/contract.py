@@ -156,6 +156,13 @@ class PerformanceReport:
     analysis: ReportAnalysis | None = None
     # Bad-take / low-coverage warnings ("clipping", "wrong piece?") — empty if fine.
     warnings: list[str] = field(default_factory=list)
+    # Playback-cursor anchors (let the client sync a cursor to the played-back take):
+    #   tempo_bpm      — the tempo grading actually used (fitted when auto_tempo).
+    #   audio_offset_ms— leading silence trimmed from the FRONT of the recording,
+    #                    i.e. where sound begins in the ORIGINAL file the client plays.
+    # With these, cursor_beat(t) = (t - audio_offset_ms/1000) * tempo_bpm / 60.
+    tempo_bpm: float | None = None
+    audio_offset_ms: float | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)

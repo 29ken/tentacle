@@ -125,19 +125,21 @@ export function PlayAlong({
   }, [timeline, fromBar, toBar, barCount, title]);
 
   // Map a recording-playback time (seconds) onto a full-score beat for the cursor.
-  // The take begins with the metronome count-in, so the piece's beat 0 sits
-  // COUNT_IN_BEATS into the audio; before that the cursor waits at the slice start.
-  // `lo` shifts a bar-range slice back onto the full notation.
+  // Prefer the server's grading tempo + leading-silence offset (frame-accurate);
+  // the live take also begins with the metronome count-in, so the piece's beat 0
+  // sits COUNT_IN_BEATS past the first sound. Before that the cursor waits at the
+  // slice start. `lo` shifts a bar-range slice back onto the full notation.
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
       if (!play) return null;
-      const playBpm = bpm ?? play.tl.bpm;
+      const playBpm = fullReport?.tempo_bpm ?? bpm ?? play.tl.bpm;
       if (!playBpm) return null;
+      const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
       const countInSec = (COUNT_IN_BEATS * 60) / playBpm;
-      const beatInSlice = Math.max(0, Math.min(((t - countInSec) * playBpm) / 60, play.tl.totalBeats));
-      return play.lo + beatInSlice;
+      const beats = ((t - offsetSec - countInSec) * playBpm) / 60;
+      return play.lo + Math.max(0, Math.min(beats, play.tl.totalBeats));
     },
-    [play, bpm],
+    [play, bpm, fullReport],
   );
 
   // Record every COMPLETED live run into practice history (once per completion).

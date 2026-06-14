@@ -425,17 +425,23 @@ export function ScorePractice() {
             <RecordingPlayer
               url={recUrl}
               label="Your recording"
-              // Uploaded/recorded takes have no count-in and the tempo is fitted
-              // server-side, so we sweep the cursor PROPORTIONALLY across the
-              // graded note range (tempo-agnostic, monotonic) — a guide, not a
-              // frame-accurate sync.
+              // Uploaded/recorded takes have no count-in. Prefer the server's
+              // grading tempo + leading-silence offset (frame-accurate):
+              // beat = (t - offset) * bpm/60. Fall back to a proportional sweep
+              // across the graded note range when the server didn't supply them.
               onProgress={(t, dur, playing) => {
                 if (!report || dur <= 0) return setPlaybackBeat(null);
-                const totalBeats = report.notes.reduce(
-                  (m, n) => Math.max(m, (n.beat_start ?? 0) + (n.duration_beats ?? 0)),
-                  0,
-                );
-                const beat = (t / dur) * totalBeats;
+                let beat: number;
+                if (report.tempo_bpm) {
+                  const offsetSec = (report.audio_offset_ms ?? 0) / 1000;
+                  beat = Math.max(0, ((t - offsetSec) * report.tempo_bpm) / 60);
+                } else {
+                  const totalBeats = report.notes.reduce(
+                    (m, n) => Math.max(m, (n.beat_start ?? 0) + (n.duration_beats ?? 0)),
+                    0,
+                  );
+                  beat = (t / dur) * totalBeats;
+                }
                 setPlaybackBeat(playing || t > 0.05 ? beat : null);
               }}
             />

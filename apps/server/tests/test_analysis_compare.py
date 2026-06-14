@@ -164,6 +164,20 @@ def test_quiet_note_survives_voicing_gate(tmp_path):
     assert abs(np.median([p.detected_hz for p in late]) - 523.25) < 15.0
 
 
+def test_leading_silence_offset_detected(tmp_path):
+    """leading_silence_ms reports where sound begins, for the playback-cursor anchor."""
+    from app.scoring.audio_pipeline import leading_silence_ms
+
+    sr = SR
+    silence = np.zeros(int(0.5 * sr))  # 500 ms of nothing up front
+    t = np.arange(int(0.8 * sr)) / sr
+    tone = 0.6 * np.sin(2 * np.pi * 440.0 * t)
+    wav = str(tmp_path / "lead.wav")
+    sf.write(wav, np.concatenate([silence, tone]), sr)
+    offset = leading_silence_ms(wav)
+    assert 400.0 <= offset <= 600.0  # ~500 ms, give trim some slack
+
+
 # --- richer report enrichment -------------------------------------------------
 
 def test_metrics_attached_to_detected_notes(tmp_path, minuet):

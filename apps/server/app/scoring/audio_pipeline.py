@@ -126,6 +126,24 @@ def audio_duration(wav_path: str) -> float:
     return len(y) / sr if sr else 0.0
 
 
+def leading_silence_ms(wav_path: str) -> float:
+    """Milliseconds of silence trimmed from the FRONT of the recording.
+
+    Analysis runs on the silence-trimmed audio (beat 0 ~ first sound), but the
+    client plays back the ORIGINAL file — so this is the offset that maps original
+    playback time onto the analysis timeline, anchoring a playback cursor. 0 when
+    the take starts immediately or can't be read.
+    """
+    try:
+        y, sr = _read_audio(wav_path)
+        if y.size == 0 or not sr:
+            return 0.0
+        _, idx = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
+        return float(idx[0]) / sr * 1000.0
+    except Exception:  # noqa: BLE001 - a cursor anchor must never fail the grade
+        return 0.0
+
+
 def detect_pitch(y: np.ndarray, sr: int, engine: str | None = None):
     """Return (frequencies_hz, confidences, hop_seconds).
 

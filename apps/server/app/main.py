@@ -48,6 +48,7 @@ from .scoring import (
     build_report,
     clear_decoded_audio_cache,
     detect_onsets,
+    leading_silence_ms,
     fit_tempo_from_onsets,
     get_meter,
     get_tempo_bpm,
@@ -455,6 +456,10 @@ def analyze(
         report = build_report(
             expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
         )
+        # Playback-cursor anchors: the tempo grading used + where sound starts in
+        # the original take, so the client can sync a cursor to the played-back audio.
+        report.tempo_bpm = round(bpm, 2)
+        report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.
         try:

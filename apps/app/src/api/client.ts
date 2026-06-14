@@ -445,6 +445,11 @@ export interface PerformanceReport {
   analysis?: ReportAnalysis | null;
   /** Bad-take / low-coverage warnings (clipping, too quiet, wrong piece…). */
   warnings?: string[];
+  /** Tempo (BPM) grading actually used — fitted to the take when auto-tempo is on. */
+  tempo_bpm?: number | null;
+  /** Leading silence (ms) trimmed from the front of the take — where sound begins
+   *  in the original recording. With tempo_bpm, anchors a playback cursor. */
+  audio_offset_ms?: number | null;
 }
 
 /** One slice of the reference timeline, scored against the user's take (Phase 5). */
