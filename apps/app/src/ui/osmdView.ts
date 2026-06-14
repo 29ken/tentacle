@@ -1,4 +1,5 @@
 import { useEffect, type MutableRefObject, type RefObject } from "react";
+import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 
 /**
  * Shared performance plumbing for the OSMD viewers (ScoreView, AnnotatedScore).
@@ -88,4 +89,55 @@ export function prefetchScoreViewers(delayMs = 1500): () => void {
     void import("../scoring/AnnotatedScore.tsx").catch(() => undefined);
   }, delayMs);
   return () => window.clearTimeout(t);
+}
+
+/**
+ * Position OSMD's playback cursor (the vertical line) at a beat — quarter notes
+ * from the top, the unit the scoring timeline uses. OSMD's iterator timestamps
+ * are in whole notes, so beat = RealValue * 4. Best-effort across OSMD versions.
+ *
+ * Shared by ScoreView (live-play follow + seek) and AnnotatedScore (recording-
+ * playback follow). It continues forward from the last placement so advancing
+ * the cursor per frame stays O(notes) overall, rewinding only on a backward seek.
+ */
+export function placeCursorAtBeat(
+  osmd: OpenSheetMusicDisplay,
+  beat: number,
+  scroll: boolean,
+): void {
+  try {
+    const cursor = (osmd as any).cursor;
+    if (!cursor) return;
+    const lastBeat: number | undefined = cursor.__tentacleBeat;
+    const it0 = cursor.Iterator ?? cursor.iterator;
+    if (lastBeat === undefined || beat < lastBeat || !it0 || it0.EndReached) {
+      cursor.reset();
+    }
+    const it = cursor.Iterator ?? cursor.iterator;
+    while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < beat - 1e-3) {
+      it.moveToNext();
+    }
+    cursor.__tentacleBeat = beat;
+    cursor.update();
+    cursor.show();
+    const el: HTMLElement | undefined = cursor.cursorElement;
+    if (el) {
+      el.style.touchAction = "none";
+      el.style.cursor = "ew-resize";
+      if (scroll) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  } catch {
+    /* cursor is decorative — never break rendering over it */
+  }
+}
+
+/** Hide OSMD's cursor line (best-effort; safe across versions). */
+export function hideCursor(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const cursor = (osmd as any).cursor;
+    cursor?.hide();
+    if (cursor) cursor.__tentacleBeat = undefined;
+  } catch {
+    /* decorative — ignore */
+  }
 }

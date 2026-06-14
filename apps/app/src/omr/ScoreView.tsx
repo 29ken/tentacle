@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
-import { defaultZoom, useOsmdResize } from "../ui/osmdView.ts";
+import { defaultZoom, hideCursor, placeCursorAtBeat, useOsmdResize } from "../ui/osmdView.ts";
 
 interface Overlay {
   left: number;
@@ -67,42 +67,6 @@ function loadMusicXml(url: string): Promise<string> {
     if (oldest !== undefined) xmlCache.delete(oldest);
   }
   return pending;
-}
-
-/**
- * Position OSMD's playback cursor (the vertical line) at a beat — quarter notes
- * from the top, the unit the scoring timeline uses. OSMD's iterator timestamps
- * are in whole notes, so beat = RealValue * 4. Best-effort across OSMD versions.
- */
-function placeCursorAtBeat(osmd: OpenSheetMusicDisplay, beat: number, scroll: boolean): void {
-  try {
-    const cursor = (osmd as any).cursor;
-    if (!cursor) return;
-    // Continue from the current position when moving forward — the live cursor
-    // advances ~per note, and re-iterating the whole score from the top each
-    // placement is O(notes²) over a piece. Rewind only on a backward seek.
-    const lastBeat: number | undefined = cursor.__tentacleBeat;
-    const it0 = cursor.Iterator ?? cursor.iterator;
-    if (lastBeat === undefined || beat < lastBeat || !it0 || it0.EndReached) {
-      cursor.reset();
-    }
-    const it = cursor.Iterator ?? cursor.iterator;
-    while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < beat - 1e-3) {
-      it.moveToNext();
-    }
-    cursor.__tentacleBeat = beat;
-    cursor.update();
-    cursor.show();
-    const el: HTMLElement | undefined = cursor.cursorElement;
-    if (el) {
-      // The line itself is draggable (seek) — keep touch from scrolling instead.
-      el.style.touchAction = "none";
-      el.style.cursor = "ew-resize";
-      if (scroll) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  } catch {
-    /* cursor is decorative — never break rendering over it */
-  }
 }
 
 /** The beat of the note nearest a click/drag point on the rendered sheet. */
@@ -197,11 +161,7 @@ export function ScoreView({
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current || loading) return;
     if (cursorBeat == null) {
-      try {
-        (osmd as any).cursor?.hide();
-      } catch {
-        /* noop */
-      }
+      hideCursor(osmd);
       return;
     }
     placeCursorAtBeat(osmd, cursorBeat, true);

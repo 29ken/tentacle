@@ -55,6 +55,8 @@ export function ScorePractice() {
   const [expressive, setExpressive] = useState(false);
   // Object URL of the uploaded recording, so you can hear your take back.
   const [recUrl, setRecUrl] = useState<string | null>(null);
+  // Cursor position (full-score beats) while the recording plays back. null = idle.
+  const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
   // A measure drill cut from the piece (practice plan's "Practice now").
   const [drill, setDrill] = useState<{
     timeline: PlayTimeline;
@@ -419,7 +421,25 @@ export function ScorePractice() {
             </button>
           </div>
 
-          {recUrl && <RecordingPlayer url={recUrl} label="Your recording" />}
+          {recUrl && (
+            <RecordingPlayer
+              url={recUrl}
+              label="Your recording"
+              // Uploaded/recorded takes have no count-in and the tempo is fitted
+              // server-side, so we sweep the cursor PROPORTIONALLY across the
+              // graded note range (tempo-agnostic, monotonic) — a guide, not a
+              // frame-accurate sync.
+              onProgress={(t, dur, playing) => {
+                if (!report || dur <= 0) return setPlaybackBeat(null);
+                const totalBeats = report.notes.reduce(
+                  (m, n) => Math.max(m, (n.beat_start ?? 0) + (n.duration_beats ?? 0)),
+                  0,
+                );
+                const beat = (t / dur) * totalBeats;
+                setPlaybackBeat(playing || t > 0.05 ? beat : null);
+              }}
+            />
+          )}
 
           {report && (
             <>
@@ -446,6 +466,7 @@ export function ScorePractice() {
                     musicXml={usingOwn ? own?.xml : undefined}
                     musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
                     notes={report.notes}
+                    cursorBeat={playbackBeat}
                   />
                 </Suspense>
               ) : null}

@@ -13,7 +13,9 @@ import { setLiveCents } from "./liveCents.ts";
 import { summarizeCents } from "./liveMetrics.ts";
 import { targetHzFor, type PlayTimeline } from "./timeline.ts";
 
-const COUNT_IN_BEATS = 4;
+/** Metronome count-in before the piece (also the lead-in present in a recorded
+ *  take, so playback-cursor mapping can offset past it). */
+export const COUNT_IN_BEATS = 4;
 
 export type LivePhase = "idle" | "countin" | "playing" | "done";
 

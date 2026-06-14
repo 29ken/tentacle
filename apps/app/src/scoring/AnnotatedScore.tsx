@@ -10,7 +10,7 @@ import {
   PITCH_COLOR,
   RUSHED_COLOR,
 } from "./annotate.ts";
-import { defaultZoom, useOsmdResize } from "../ui/osmdView.ts";
+import { defaultZoom, hideCursor, placeCursorAtBeat, useOsmdResize } from "../ui/osmdView.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -36,9 +36,15 @@ interface AnnotatedScoreProps {
   musicXml?: string;
   /** The graded per-note results to paint onto the notation. */
   notes: NoteResult[];
+  /**
+   * Playback position (quarter-note beats from the top of the score) to mark with
+   * OSMD's cursor line while a take plays back — so the player sees WHERE on the
+   * sheet the audio is. null/undefined hides the line.
+   */
+  cursorBeat?: number | null;
 }
 
-export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreProps) {
+export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: AnnotatedScoreProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   // Latest results, so a zoom/resize re-render (no notes in scope) can re-place arrows.
@@ -143,6 +149,17 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes }: AnnotatedScoreP
   // other size change (font loads, late layout shifts) just re-place the arrows
   // via rAF — they're anchored to real DOM geometry, so that's cheap and exact.
   useOsmdResize(hostRef, renderedWidthRef, renderSheet, refreshArrows);
+
+  // Playback cursor: follow the recording as it plays back over the graded sheet.
+  useEffect(() => {
+    const osmd = osmdRef.current;
+    if (!osmd || !loadedRef.current || loading) return;
+    if (cursorBeat == null) {
+      hideCursor(osmd);
+      return;
+    }
+    placeCursorAtBeat(osmd, cursorBeat, true);
+  }, [cursorBeat, zoom, loading]);
 
   return (
     <div className="annotated-score">

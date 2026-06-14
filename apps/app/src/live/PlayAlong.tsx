@@ -3,7 +3,7 @@ import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport } from "../
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "./liveReport.ts";
-import { useLiveScore } from "./useLiveScore.ts";
+import { COUNT_IN_BEATS, useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
 import { sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
@@ -81,6 +81,9 @@ export function PlayAlong({
   const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  // Where the recording playback currently is, in full-score beats — drives the
+  // cursor on the annotated sheet while you "hear your take". null = not playing.
+  const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
   const onRunDoneRef = useRef(onRunDone);
   onRunDoneRef.current = onRunDone;
 
@@ -120,6 +123,22 @@ export function PlayAlong({
     const sliceTag = `bars ${from}–${to}`;
     return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, sliceTag };
   }, [timeline, fromBar, toBar, barCount, title]);
+
+  // Map a recording-playback time (seconds) onto a full-score beat for the cursor.
+  // The take begins with the metronome count-in, so the piece's beat 0 sits
+  // COUNT_IN_BEATS into the audio; before that the cursor waits at the slice start.
+  // `lo` shifts a bar-range slice back onto the full notation.
+  const playbackBeatFromTime = useCallback(
+    (t: number): number | null => {
+      if (!play) return null;
+      const playBpm = bpm ?? play.tl.bpm;
+      if (!playBpm) return null;
+      const countInSec = (COUNT_IN_BEATS * 60) / playBpm;
+      const beatInSlice = Math.max(0, Math.min(((t - countInSec) * playBpm) / 60, play.tl.totalBeats));
+      return play.lo + beatInSlice;
+    },
+    [play, bpm],
+  );
 
   // Record every COMPLETED live run into practice history (once per completion).
   // Bar-range runs record under their own key so a 2-bar loop can never pose as
@@ -380,7 +399,16 @@ export function PlayAlong({
             </button>
           </div>
           {live.phase === "done" && live.recordingUrl && (
-            <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
+            <RecordingPlayer
+              url={live.recordingUrl}
+              label="Hear your take"
+              // Drive the cursor on the annotated sheet (shown once the full
+              // report loads). Keep the line where it is when paused; clear it
+              // only at the very start so a fresh report shows no stray cursor.
+              onProgress={(t, _dur, playing) =>
+                setPlaybackBeat(playing || t > 0.05 ? playbackBeatFromTime(t) : null)
+              }
+            />
           )}
           {live.phase === "done" &&
             live.recordingUrl &&
@@ -420,6 +448,7 @@ export function PlayAlong({
                     musicXml={musicXml}
                     musicXmlUrl={musicXml ? undefined : musicXmlUrl}
                     notes={fullReport.notes}
+                    cursorBeat={playbackBeat}
                   />
                 </Suspense>
               )}
