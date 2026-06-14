@@ -29,7 +29,8 @@ describe("TOUR_STEPS", () => {
     const anchors = new Set([
       "widgets",
       "settings",
-      "card-tuner",
+      "tuner",
+      "metronome",
       "card-scales",
       "card-score",
       "card-pro",

@@ -260,11 +260,18 @@ h1 {
    3. HOME — TONAL SECTION CARDS
    -------------------------------------------------------------------------- */
 /* The settings gear, floating top-right of the home page */
-.settings-btn {
+/* Home corner toolbar: the Tuner, Metronome and Settings quick-tools as small
+   circular icon buttons in the top-right. */
+.home-toolbar {
   position: absolute;
   top: calc(14px + env(safe-area-inset-top, 0px));
   right: 14px;
   z-index: 2;
+  display: flex;
+  gap: 8px;
+}
+
+.corner-btn {
   width: 44px;
   height: 44px;
   display: grid;
@@ -278,15 +285,14 @@ h1 {
 }
 
 @media (hover: hover) {
-  .settings-btn:hover {
+  .corner-btn:hover {
     background: var(--md-surface-container-high);
     color: var(--md-on-surface);
-    transform: rotate(20deg);
   }
 }
 
-.settings-btn:active {
-  transform: scale(0.92) rotate(20deg);
+.corner-btn:active {
+  transform: scale(0.92);
 }
 
 /* The gear at the right edge of a section's app bar */
@@ -4142,4 +4148,309 @@ input[type="password"]:focus {
   to {
     opacity:1
   }
+}
+
+/* --- Guided tour overlay (tour/Tour.tsx) ---------------------------------
+   The spotlight is one div whose enormous box-shadow spread is the scrim: the
+   target stays at full brightness while everything around it dims, with a mint
+   ring drawn around it. Spot + card are position:fixed because Tour.tsx feeds
+   them viewport-relative coords (getBoundingClientRect) as inline top/left. */
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9400;
+  /* Transparent but full-screen, so it captures clicks: the app behind can't
+     be poked mid-tour. Stepping is done via the card's own buttons. */
+}
+.tour-dim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  animation: tour-fade 0.2s var(--emph-decel, ease-out) both;
+}
+/* No movement transition: Tour.tsx repositions the spot every animation frame
+   (it follows scrollIntoView + card entrance), so a CSS transition would only
+   lag a frame-perfect track. */
+.tour-spot {
+  position: fixed;
+  border-radius: var(--shape-m);
+  box-shadow:
+    0 0 0 9999px rgba(0, 0, 0, 0.55),
+    0 0 0 2px var(--accent),
+    0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent);
+  pointer-events: none;
+}
+.tour-card {
+  position: fixed;
+  z-index: 1;
+  width: min(340px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  border-radius: var(--shape-l);
+  box-shadow: var(--elev-2);
+  animation: tour-card-in 0.28s var(--spring) both;
+}
+.tour-count {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--md-on-surface-variant);
+}
+.tour-title {
+  margin: 6px 0 4px;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.tour-body {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.45;
+  color: var(--md-on-surface-variant);
+}
+.tour-dots {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 12px;
+}
+.tour-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shape-full);
+  background: var(--md-outline-variant);
+  transition: width 0.2s var(--emph), background 0.2s var(--emph);
+}
+.tour-dots i.on {
+  width: 16px;
+  background: var(--accent);
+}
+.tour-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Push Skip to the left so Back/Next sit together on the right. */
+.tour-skip {
+  margin-right: auto;
+}
+
+@keyframes tour-fade {
+  from {
+    opacity: 0
+  }
+  to {
+    opacity: 1
+  }
+}
+@keyframes tour-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px)
+  }
+  to {
+    opacity: 1;
+    transform: none
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-dim,
+  .tour-card,
+  .tour-dots i {
+    animation: none;
+    transition: none
+  }
+}
+
+/* --- Metronome (metronome/Metronome.tsx) --------------------------------- */
+/* Pendulum: a fixed pivot at the bottom, an arm that swings each beat. */
+.metro-pendulum {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: 120px;
+  margin: 8px 0 4px;
+}
+.metro-arm {
+  position: relative;
+  width: 4px;
+  height: 108px;
+  transform-origin: bottom center;
+  border-radius: var(--shape-full);
+  background: var(--md-outline-variant);
+  transition: transform 0.4s ease-in-out;
+}
+.metro-arm.swinging {
+  background: var(--accent);
+  transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1); /* even swing */
+}
+.metro-bob {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translateX(-50%);
+  border-radius: var(--shape-full);
+  background: var(--md-on-surface);
+}
+.metro-arm.swinging .metro-bob {
+  background: var(--accent);
+}
+
+.metronome .metro-dots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 4px 0 8px;
+}
+.metro-dot {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+  border: 2px solid var(--md-outline-variant);
+  cursor: pointer;
+  transition: transform 90ms var(--emph), background 90ms, border-color 90ms, opacity 90ms;
+}
+.metro-dot.accent {
+  border-color: var(--accent);
+  border-width: 3px;
+}
+.metro-dot.mute {
+  opacity: 0.4;
+  border-style: dashed;
+}
+.metro-dot.on {
+  background: var(--md-on-surface);
+  border-color: var(--md-on-surface);
+  transform: scale(1.35);
+}
+.metro-dot.accent.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.metro-bpm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin: 8px 0;
+}
+.metro-step {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  font-size: 1.5rem;
+  line-height: 1;
+  border-radius: var(--shape-full);
+}
+.metro-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 96px;
+}
+.metro-num {
+  font-size: 2.6rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.metro-unit {
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  color: var(--md-on-surface-variant);
+}
+.metro-slider {
+  width: 100%;
+  margin: 12px 0 4px;
+  accent-color: var(--accent);
+}
+.metro-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: end;
+  margin-top: 16px;
+}
+.metro-grid .a-ref {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  white-space: normal;
+}
+.metro-tap {
+  height: 44px;
+}
+
+/* --- Tuner extras: flat/sharp LEDs, signal bar, tone-pipe keys ----------- */
+.tuner-leds {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 22px;
+  margin: 6px 0 2px;
+}
+.tuner-leds .led {
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--md-outline-variant);
+  opacity: 0.5;
+  transition: color 120ms, opacity 120ms, transform 120ms var(--emph);
+}
+.led.on {
+  opacity: 1;
+  transform: scale(1.15);
+}
+.led-flat.on,
+.led-sharp.on {
+  color: var(--grade-yellow);
+}
+.led-ok.on {
+  color: var(--grade-green);
+}
+
+.tuner-signal {
+  height: 6px;
+  margin-top: 14px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+  overflow: hidden;
+}
+.tuner-signal-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.tone-keys {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  margin-top: 18px;
+}
+.tone-key {
+  height: 44px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms, color 120ms, border-color 120ms, transform 120ms var(--spring);
+}
+.tone-key.sharp {
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-high);
+}
+.tone-key.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.tone-key:active {
+  transform: scale(0.94);
 }

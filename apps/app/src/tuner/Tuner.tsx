@@ -1,8 +1,9 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
-import { A4_OPTIONS } from "../state/useA4.ts";
+import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
+import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
 
 /** In-tune within ±5 cents (green), close within ±15 (amber), else off (red). */
@@ -13,23 +14,89 @@ function centsClass(cents: number): string {
   return "off-tune";
 }
 
-export function Tuner() {
+const OCTAVES = [2, 3, 4, 5, 6];
+
+/**
+ * Pitch-pipe / tone generator: a sustained reference tone for any note, gated
+ * by a soft gain envelope so start/stop don't click. Kept here because the
+ * Tuner owns the "play a reference, match it by ear" workflow.
+ */
+function useTone(a4: number) {
+  const ctxRef = useRef<AudioContext | null>(null);
+  const oscRef = useRef<OscillatorNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const [playing, setPlaying] = useState(false);
+
+  const stop = () => {
+    const ctx = ctxRef.current;
+    const osc = oscRef.current;
+    const gain = gainRef.current;
+    if (ctx && osc && gain) {
+      const now = ctx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(gain.gain.value, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+      osc.stop(now + 0.06);
+    }
+    oscRef.current = null;
+    gainRef.current = null;
+    setPlaying(false);
+  };
+
+  const play = async (hz: number) => {
+    let ctx = ctxRef.current;
+    if (!ctx) {
+      ctx = new AudioContext();
+      ctxRef.current = ctx;
+    }
+    if (ctx.state !== "running") {
+      try {
+        await ctx.resume();
+      } catch {
+        /* tone still starts once resumed */
+      }
+    }
+    if (oscRef.current) stop();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.value = hz;
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.03);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    oscRef.current = osc;
+    gainRef.current = gain;
+    setPlaying(true);
+  };
+
+  useEffect(
+    () => () => {
+      void ctxRef.current?.close();
+    },
+    [],
+  );
+
+  // Keep `a4` referenced so the hook re-reads it (the caller recomputes hz).
+  void a4;
+  return { playing, play, stop };
+}
+
+function TuneView() {
   const { status, reading, clarity, a4, setA4, error, start, stop } = usePitch();
   const running = status === "running";
 
-  // Hold the displayed reading steady through sub-threshold jitter (deadband),
-  // snapping only on a real note change — so a held note stops twitching.
-  // Derived during render with a ref (nextDisplayReading is idempotent), not via
-  // an effect — the old setState-in-effect made every pitch frame render twice.
+  // Hold the displayed reading steady through sub-threshold jitter (deadband).
   const shownRef = useRef<NoteReading | null>(null);
   shownRef.current = nextDisplayReading(shownRef.current, reading);
   const shown = shownRef.current;
 
-  // Needle position across the [-50, +50] cents bar, clamped. Whole-cent display
-  // (no flickering tenths).
   const cents = shown ? Math.round(shown.cents) : 0;
   const needlePct = 50 + Math.max(-50, Math.min(50, cents));
   const tuneClass = shown ? centsClass(cents) : "";
+  // Flat (cents < 0) → raise the pitch; sharp (cents > 0) → lower it.
+  const direction = !shown || Math.abs(cents) <= 5 ? "ok" : cents < 0 ? "flat" : "sharp";
 
   return (
     <div className="panel">
@@ -38,6 +105,13 @@ export function Tuner() {
         <button className="primary" onClick={running ? stop : () => void start()}>
           {running ? "Stop" : status === "requesting" ? "Starting…" : "Start"}
         </button>
+      </div>
+
+      {/* Flat / in-tune / sharp LED row. */}
+      <div className="tuner-leds" aria-hidden="true">
+        <span className={["led", "led-flat", direction === "flat" ? "on" : ""].join(" ")}>♭</span>
+        <span className={["led", "led-ok", direction === "ok" && shown ? "on" : ""].join(" ")}>●</span>
+        <span className={["led", "led-sharp", direction === "sharp" ? "on" : ""].join(" ")}>♯</span>
       </div>
 
       <div className={`tuner-note ${tuneClass}`}>
@@ -59,9 +133,7 @@ export function Tuner() {
 
       <div className="needle">
         <div className="needle-center" />
-        {shown && (
-          <div className={`needle-mark ${tuneClass}`} style={{ left: `${needlePct}%` }} />
-        )}
+        {shown && <div className={`needle-mark ${tuneClass}`} style={{ left: `${needlePct}%` }} />}
       </div>
       <div className="needle-scale mono">
         <span>-50</span>
@@ -69,10 +141,17 @@ export function Tuner() {
         <span>+50</span>
       </div>
 
+      {/* Signal strength (clarity of the detected pitch). */}
+      <div className="tuner-signal" aria-label="Signal strength">
+        <span className="tuner-signal-fill" style={{ width: `${Math.round(clarity * 100)}%` }} />
+      </div>
+
       <div className="row" style={{ marginTop: 16 }}>
         <span className="hint">
           {shown
-            ? `${shown.hz.toFixed(1)} Hz · clarity ${(clarity * 100).toFixed(0)}%`
+            ? `${shown.hz.toFixed(1)} Hz · ${
+                direction === "ok" ? "in tune" : direction === "flat" ? "tune up ♯" : "tune down ♭"
+              }`
             : running
               ? "Play a note…"
               : "Tap Start and play a single sustained note."}
@@ -91,9 +170,110 @@ export function Tuner() {
 
       <p className="hint">
         Detection runs on-device: pitchy (MPM) with a pitchfinder (YIN) octave cross-check,
-        clarity-gated, then median + adaptive (One-Euro) smoothing for a steady readout that still
-        snaps when you change notes. No audio leaves your device.
+        clarity-gated, then median + adaptive (One-Euro) smoothing. No audio leaves your device.
       </p>
     </div>
+  );
+}
+
+function ToneView() {
+  const a4 = useA4((s) => s.a4);
+  const setA4 = useA4((s) => s.setA4);
+  const [noteIdx, setNoteIdx] = useState(9); // A
+  const [octave, setOctave] = useState(4);
+  const { playing, play, stop } = useTone(a4);
+
+  const midi = (octave + 1) * 12 + noteIdx;
+  const hz = hzFromMidi(midi, a4);
+
+  // Retune a held tone when the note/octave/A4 changes.
+  useEffect(() => {
+    if (playing) void play(hz);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hz]);
+
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Reference tone</strong>
+        <button className="primary" onClick={playing ? stop : () => void play(hz)}>
+          {playing ? "Stop" : "Play"}
+        </button>
+      </div>
+
+      <div className={`tuner-note ${playing ? "in-tune" : ""}`}>
+        <span className="tuner-name">
+          {NOTE_NAMES[noteIdx]}
+          <sub>{octave}</sub>
+        </span>
+        <span className="tuner-cents mono">{hz.toFixed(1)} Hz</span>
+      </div>
+
+      <div className="tone-keys" role="group" aria-label="Note">
+        {NOTE_NAMES.map((n, i) => (
+          <button
+            key={n}
+            type="button"
+            className={[
+              "tone-key",
+              n.includes("#") ? "sharp" : "",
+              i === noteIdx ? "on" : "",
+            ].join(" ")}
+            onClick={() => setNoteIdx(i)}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+
+      <div className="row" style={{ marginTop: 16 }}>
+        <label className="a-ref">
+          Octave
+          <Select
+            value={String(octave)}
+            onChange={(v) => setOctave(Number(v))}
+            options={OCTAVES.map((o) => ({ value: String(o), label: String(o) }))}
+          />
+        </label>
+        <label className="a-ref">
+          A4
+          <Select
+            value={a4}
+            onChange={(v) => setA4(Number(v))}
+            options={A4_OPTIONS.map((h) => ({ value: String(h), label: `${h} Hz` }))}
+          />
+        </label>
+      </div>
+
+      <p className="hint">
+        Sounds a steady reference pitch (a pitch pipe). Pick a note and octave to match by ear, or
+        sound it alongside your instrument and listen for the beats to slow as you close in.
+      </p>
+    </div>
+  );
+}
+
+export function Tuner() {
+  const [mode, setMode] = useState<"tune" | "tone">("tune");
+  return (
+    <>
+      <div className="segmented" style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          className={["segment", mode === "tune" ? "segment-active" : ""].join(" ")}
+          onClick={() => setMode("tune")}
+        >
+          Tune
+        </button>
+        <button
+          type="button"
+          className={["segment", mode === "tone" ? "segment-active" : ""].join(" ")}
+          onClick={() => setMode("tone")}
+        >
+          Tone
+        </button>
+      </div>
+      {mode === "tune" ? <TuneView /> : <ToneView />}
+    </>
   );
 }

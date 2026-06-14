@@ -34,9 +34,15 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     id: "tuner",
-    target: "card-tuner",
+    target: "tuner",
     title: "Tuner",
-    body: "Cents-accurate live tuning. Pick your A reference (438–443 Hz) and watch the needle settle as you play.",
+    body: "Up here: cents-accurate live tuning. Pick your A reference (438–443 Hz) and watch the needle settle as you play.",
+  },
+  {
+    id: "metronome",
+    target: "metronome",
+    title: "Metronome",
+    body: "And a plain metronome — tap or dial in a tempo, pick your time signature, and keep time while you practise.",
   },
   {
     id: "scales",

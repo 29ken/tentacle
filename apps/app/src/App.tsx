@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
+import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
 import { ProCompare } from "./compare/ProCompare.tsx";
@@ -13,6 +14,7 @@ import {
   ClockIcon,
   GearIcon,
   MedalIcon,
+  MetronomeIcon,
   PeopleIcon,
   PlayIcon,
   ScanIcon,
@@ -35,7 +37,7 @@ import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 
-type Tab = "tuner" | "scales" | "score" | "pro" | "library" | "quests" | "history" | "community" | "omr";
+type Tab = "tuner" | "metronome" | "scales" | "score" | "pro" | "library" | "quests" | "history" | "community" | "omr";
 type View = "home" | "settings" | "soundcheck" | Tab;
 
 /** Sections where a bad mic setup would corrupt grading — they get the nudge. */
@@ -51,6 +53,9 @@ interface Section {
   icon: ReactNode;
   /** Wider main column (notation-heavy sections). */
   wide?: boolean;
+  /** Rendered as a small icon button in the home corner toolbar (next to the
+   *  Settings gear) instead of as a full-width home card. */
+  corner?: boolean;
   node: ReactNode;
 }
 
@@ -194,7 +199,8 @@ export function App() {
   useSwipeBack(backTo === null ? null : () => go(backTo));
 
   const SECTIONS: Section[] = [
-    { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, node: <Tuner /> },
+    { id: "tuner", label: "Tuner", blurb: "True intonation, live", hue: "violet", icon: <TuneIcon />, corner: true, node: <Tuner /> },
+    { id: "metronome", label: "Metronome", blurb: "Keep time", hue: "cyan", icon: <MetronomeIcon />, corner: true, node: <Metronome /> },
     { id: "scales", label: "Scales", blurb: "The daily ritual", hue: "pink", icon: <TargetIcon />, node: <ScalePractice /> },
     { id: "score", label: "Score", blurb: "Play your music, get graded", hue: "blue", icon: <ScoreIcon />, wide: true, node: <ScorePractice /> },
     { id: "pro", label: "Pro", blurb: "Study the masters", hue: "amber", icon: <PlayIcon />, wide: true, node: <ProCompare /> },
@@ -229,9 +235,25 @@ export function App() {
       <>
         {veil}
         <div className={["home-screen", turning ? "page-leave" : homeAnim].join(" ")}>
-        <button className="settings-btn" data-tour="settings" aria-label="Settings" onClick={openSettings}>
-          <GearIcon />
-        </button>
+        {/* Quick-tool toolbar: the Tuner and Metronome live here as small icon
+            buttons (not home cards), alongside the Settings gear. */}
+        <div className="home-toolbar">
+          {SECTIONS.filter((s) => s.corner).map((s) => (
+            <button
+              key={s.id}
+              className="corner-btn"
+              data-tour={s.id}
+              aria-label={s.label}
+              title={s.label}
+              onClick={() => go(s.id)}
+            >
+              {s.icon}
+            </button>
+          ))}
+          <button className="corner-btn" data-tour="settings" aria-label="Settings" onClick={openSettings}>
+            <GearIcon />
+          </button>
+        </div>
         <header className="home-hero">
           <Logo size={44} className="hero-logo" />
           <h1 className="brand">
@@ -246,7 +268,7 @@ export function App() {
         </div>
 
         <nav className="home-cards" aria-label="Sections">
-          {SECTIONS.map((s, i) => (
+          {SECTIONS.filter((s) => !s.corner).map((s, i) => (
             <button
               key={s.id}
               data-tour={`card-${s.id}`}

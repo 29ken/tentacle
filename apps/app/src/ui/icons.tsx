@@ -41,6 +41,17 @@ export function PlayIcon(_: IconProps) {
   );
 }
 
+export function MetronomeIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      {/* Trapezoid body with a swinging pendulum arm. */}
+      <path d="M10 3 h4 l4 18 H6 Z" />
+      <line x1="8.5" y1="15" x2="15.5" y2="15" />
+      <line x1="12" y1="14.5" x2="14.5" y2="6.5" />
+    </svg>
+  );
+}
+
 export function ScoreIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">
