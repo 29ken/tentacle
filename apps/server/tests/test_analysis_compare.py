@@ -117,6 +117,32 @@ def test_pitch_detection_still_works_through_delegation(minuet):
         os.remove(f)
 
 
+def test_swiftf0_self_disables_to_pyin(monkeypatch):
+    """Requesting SwiftF0 without the package present resolves to pYIN (not all the
+    way to fast YIN) — an 'accurate' request keeps as much accuracy as possible."""
+    from app.scoring.pitch_detectors import _swiftf0_available, active_engine
+
+    monkeypatch.delenv("TENTACLE_PITCH_ENGINE", raising=False)
+    assert selected_engine("swiftf0") == "swiftf0"
+    if not _swiftf0_available():
+        assert active_engine("swiftf0") == "pyin"
+
+
+def test_analyze_audio_swiftf0_engine_runs(minuet):
+    """analyze_audio(engine='swiftf0') always yields pitch — via SwiftF0 if present,
+    else the pYIN fallback — never raising for the missing optional package."""
+    _, expected, bpm = minuet
+    import tempfile
+
+    audio = _synth_notes(expected, bpm)
+    f = tempfile.mktemp(suffix=".wav")
+    sf.write(f, audio, SR)
+    try:
+        assert len(analyze_audio(f, engine="swiftf0")) > 30
+    finally:
+        os.remove(f)
+
+
 def test_per_request_engine_overrides_env(monkeypatch):
     """A per-request engine (the client dropdown) wins over the env default."""
     monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "yin")

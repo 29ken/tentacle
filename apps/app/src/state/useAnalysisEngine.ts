@@ -3,22 +3,26 @@
  * chosen by the player and persisted. Uploads can afford a heavier, more accurate
  * detector than the on-device live path, so this is exposed as a quality setting:
  *
- *   yin   — fastest; good. The default (matches the server's instant-scoring path).
- *   pyin  — more accurate (real voicing probability, fewer octave slips); slower.
- *   crepe — neural, most accurate on real violin tone; slowest, and only if the
- *           server has the `crepe`/TensorFlow packages — otherwise it falls back
- *           to YIN (the report's `detector_engine` shows which actually ran).
+ *   yin     — fastest; good. The default (matches the server's instant-scoring path).
+ *   swiftf0 — neural (ONNX CNN), accurate and noise-robust without TensorFlow;
+ *             needs `swift-f0` on the server, else falls back to pYIN.
+ *   pyin    — more accurate than YIN (real voicing, fewer octave slips); slower.
+ *   crepe   — neural, accurate but pulls in TensorFlow; only if installed, else
+ *             falls back to YIN. (Kept until SwiftF0 is validated on real violin.)
+ *
+ * The report's `detector_engine` shows which engine ACTUALLY ran (after fallback).
  *
  * Guarded localStorage (no-ops under Node/vitest), same pattern as state/useA4.
  */
 import { create } from "zustand";
 
-export type AnalysisEngine = "yin" | "pyin" | "crepe";
+export type AnalysisEngine = "yin" | "swiftf0" | "pyin" | "crepe";
 
 export const ENGINE_OPTIONS: { value: AnalysisEngine; label: string }[] = [
   { value: "yin", label: "Fast (YIN)" },
-  { value: "pyin", label: "Accurate (pYIN)" },
-  { value: "crepe", label: "Best (CREPE, if installed)" },
+  { value: "swiftf0", label: "Accurate (SwiftF0)" },
+  { value: "pyin", label: "pYIN" },
+  { value: "crepe", label: "CREPE (if installed)" },
 ];
 export const ENGINE_DEFAULT: AnalysisEngine = "yin";
 

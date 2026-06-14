@@ -22,10 +22,16 @@ anthropic>=0.69              # Claude VISION OMR (primary engine, reads the page
 # --- Phase 4: score-based intonation scoring (adapted from 29ken/main-tentacles) ---
 librosa>=0.10                # pYIN pitch detection + onset detection; chroma + DTW (Phase 5)
 soundfile>=0.12              # WAV/AIFF I/O for librosa + sample generation
-# Optional, self-disabling: neural (deep-learning) pitch detection. More accurate on
-# noisy/vibrato-heavy violin tone, but pulls in TensorFlow, so NOT installed by default.
-# Enable with TENTACLE_PITCH_ENGINE=crepe once installed; falls back to pYIN when the
-# package is absent (see app/scoring/pitch_detectors.py).
+# Optional, self-disabling neural pitch detectors (see app/scoring/pitch_detectors.py).
+# Both are probed at runtime and fall back when absent, so neither is required.
+#
+# SwiftF0 — lightweight ONNX CNN (~96k params, ~42x faster than CREPE on CPU, no
+# TensorFlow). Pick it via the client's "Accurate" engine or TENTACLE_PITCH_ENGINE=
+# swiftf0; falls back to pYIN when uninstalled.
+# swift-f0>=0.1             # + onnxruntime (pulled in automatically)
+#
+# CREPE — neural f0, more accurate on noisy tone but pulls in TensorFlow (heavy).
+# Enable with TENTACLE_PITCH_ENGINE=crepe; falls back to fast YIN when absent.
 # crepe>=0.0.15              # + tensorflow
 
 # Dev/test
