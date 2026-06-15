@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { TapTempo } from "./TapTempo.tsx";
 
 export const MIN_BPM = 40;
 export const MAX_BPM = 208;
@@ -29,6 +30,7 @@ export function TempoSlider({ bpm, onChange, scoreBpm, disabled }: TempoSliderPr
         />
       </label>
       <div className="tempo-step">
+        <TapTempo onTap={onChange} min={MIN_BPM} max={MAX_BPM} disabled={disabled} />
         <button
           className="zoom-btn"
           onClick={() => onChange(clamp(bpm - 1))}

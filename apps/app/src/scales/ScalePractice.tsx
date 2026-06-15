@@ -6,6 +6,7 @@ import { scaleToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
+import { TapTempo } from "../components/TapTempo.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
 import {
   INSTRUMENTS,
@@ -309,6 +310,7 @@ export function ScalePractice() {
           />
         </label>
         <div className="scale-bpm-step">
+          <TapTempo onTap={setBpm} min={MIN_BPM} max={MAX_BPM} disabled={active} />
           <button className="zoom-btn" onClick={() => setBpm((b) => Math.max(MIN_BPM, b - 1))} disabled={active}>
             −
           </button>
