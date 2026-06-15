@@ -8,3 +8,6 @@ __pycache__/
 # Local virtualenvs
 .venv/
 venv/
+
+# Local library catalog database + downloaded scores (generated at runtime)
+_library/
