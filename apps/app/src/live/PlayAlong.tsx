@@ -125,14 +125,16 @@ export function PlayAlong({
   }, [timeline, fromBar, toBar, barCount, title]);
 
   // Map a recording-playback time (seconds) onto a full-score beat for the cursor.
-  // Prefer the server's grading tempo + leading-silence offset (frame-accurate);
-  // the live take also begins with the metronome count-in, so the piece's beat 0
-  // sits COUNT_IN_BEATS past the first sound. Before that the cursor waits at the
-  // slice start. `lo` shifts a bar-range slice back onto the full notation.
+  // A live take is played to the metronome at the RUN tempo, so that tempo (not the
+  // server's fitted average) is the exact clock for both the count-in and the piece
+  // — using it keeps the cursor in sync instead of drifting. The recording starts
+  // with a short lead of silence (audio_offset_ms) then COUNT_IN_BEATS of clicks,
+  // so the piece's beat 0 sits that far in. `lo` shifts a bar-range slice back onto
+  // the full notation.
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
       if (!play) return null;
-      const playBpm = fullReport?.tempo_bpm ?? bpm ?? play.tl.bpm;
+      const playBpm = bpm ?? play.tl.bpm; // the metronome tempo the take was played to
       if (!playBpm) return null;
       const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
       const countInSec = (COUNT_IN_BEATS * 60) / playBpm;
@@ -400,17 +402,11 @@ export function PlayAlong({
               {active ? "Stop" : "Play live"}
             </button>
           </div>
-          {live.phase === "done" && live.recordingUrl && (
-            <RecordingPlayer
-              url={live.recordingUrl}
-              label="Hear your take"
-              // Drive the cursor on the annotated sheet (shown once the full
-              // report loads). Keep the line where it is when paused; clear it
-              // only at the very start so a fresh report shows no stray cursor.
-              onProgress={(t, _dur, playing) =>
-                setPlaybackBeat(playing || t > 0.05 ? playbackBeatFromTime(t) : null)
-              }
-            />
+          {/* Before the report: a quick "hear yourself" player. Once the report
+              loads, the player moves down to sit just above the annotated sheet
+              (and drives its cursor) — see the fullReport block below. */}
+          {live.phase === "done" && live.recordingUrl && !fullReport && (
+            <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
           )}
           {live.phase === "done" &&
             live.recordingUrl &&
@@ -438,6 +434,17 @@ export function PlayAlong({
               </div>
               <ReportSummary report={fullReport} />
               {fullReport.analysis && <PracticePlan analysis={fullReport.analysis} />}
+              {/* Player sits between the plan and the sheet, and drives the sheet's
+                  playback cursor as it plays. */}
+              {live.recordingUrl && (
+                <RecordingPlayer
+                  url={live.recordingUrl}
+                  label="Hear your take"
+                  onProgress={(t, _dur, playing) =>
+                    setPlaybackBeat(playing || t > 0.05 ? playbackBeatFromTime(t) : null)
+                  }
+                />
+              )}
               {(musicXml || musicXmlUrl) && (
                 <Suspense
                   fallback={

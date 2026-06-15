@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import type { NoteResult } from "../api/client.ts";
 import {
@@ -168,9 +168,20 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
     };
   }, []);
 
+  // Note onsets (quarter-note beats), ascending — to snap the playback cursor to
+  // the note currently SOUNDING so it dwells there for the note's full length.
+  const noteStarts = useMemo(
+    () =>
+      [...new Set(notes.map((n) => n.beat_start ?? 0))].sort((a, b) => a - b),
+    [notes],
+  );
+
   // Playback cursor: follow the recording as it plays back over the graded sheet.
-  // Auto-scroll only when the user hasn't scrolled in the last ~2.5s, so they can
-  // freely scroll up mid-playback; following resumes once they stop.
+  // The playback beat increases continuously; snapping it back to the current
+  // note's onset keeps the cursor ON that note until the next note begins (so a
+  // half note holds the cursor for its 2 beats) instead of jumping ahead the
+  // instant the note starts. Auto-scroll only when the user hasn't scrolled in the
+  // last ~2.5s, so they can scroll up mid-playback; following resumes once they stop.
   useEffect(() => {
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current || loading) return;
@@ -178,9 +189,14 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
       hideCursor(osmd);
       return;
     }
+    let snapped = noteStarts.length ? noteStarts[0] : cursorBeat;
+    for (const s of noteStarts) {
+      if (s <= cursorBeat + 1e-3) snapped = s;
+      else break;
+    }
     const follow = performance.now() - lastGestureRef.current > 2500;
-    placeCursorAtBeat(osmd, cursorBeat, follow);
-  }, [cursorBeat, zoom, loading]);
+    placeCursorAtBeat(osmd, snapped, follow);
+  }, [cursorBeat, noteStarts, zoom, loading]);
 
   return (
     <div className="annotated-score">

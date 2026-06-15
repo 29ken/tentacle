@@ -423,31 +423,10 @@ export function ScorePractice() {
             </button>
           </div>
 
-          {recUrl && (
-            <RecordingPlayer
-              url={recUrl}
-              label="Your recording"
-              // Uploaded/recorded takes have no count-in. Prefer the server's
-              // grading tempo + leading-silence offset (frame-accurate):
-              // beat = (t - offset) * bpm/60. Fall back to a proportional sweep
-              // across the graded note range when the server didn't supply them.
-              onProgress={(t, dur, playing) => {
-                if (!report || dur <= 0) return setPlaybackBeat(null);
-                let beat: number;
-                if (report.tempo_bpm) {
-                  const offsetSec = (report.audio_offset_ms ?? 0) / 1000;
-                  beat = Math.max(0, ((t - offsetSec) * report.tempo_bpm) / 60);
-                } else {
-                  const totalBeats = report.notes.reduce(
-                    (m, n) => Math.max(m, (n.beat_start ?? 0) + (n.duration_beats ?? 0)),
-                    0,
-                  );
-                  beat = (t / dur) * totalBeats;
-                }
-                setPlaybackBeat(playing || t > 0.05 ? beat : null);
-              }}
-            />
-          )}
+          {/* Before the report: a simple "hear yourself" player. Once the report
+              loads it moves below, just above the annotated sheet (and drives its
+              playback cursor). */}
+          {recUrl && !report && <RecordingPlayer url={recUrl} label="Your recording" />}
 
           {report && (
             <>
@@ -461,6 +440,31 @@ export function ScorePractice() {
               <ReportSummary report={report} />
               {report.analysis && (
                 <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
+              )}
+              {/* Player between the plan and the sheet; drives the sheet's cursor.
+                  Uploaded/recorded takes have no count-in — prefer the server's
+                  grading tempo + leading-silence offset (frame-accurate), else a
+                  proportional sweep across the graded note range. */}
+              {recUrl && (
+                <RecordingPlayer
+                  url={recUrl}
+                  label="Your recording"
+                  onProgress={(t, dur, playing) => {
+                    if (!report || dur <= 0) return setPlaybackBeat(null);
+                    let beat: number;
+                    if (report.tempo_bpm) {
+                      const offsetSec = (report.audio_offset_ms ?? 0) / 1000;
+                      beat = Math.max(0, ((t - offsetSec) * report.tempo_bpm) / 60);
+                    } else {
+                      const totalBeats = report.notes.reduce(
+                        (m, n) => Math.max(m, (n.beat_start ?? 0) + (n.duration_beats ?? 0)),
+                        0,
+                      );
+                      beat = (t / dur) * totalBeats;
+                    }
+                    setPlaybackBeat(playing || t > 0.05 ? beat : null);
+                  }}
+                />
               )}
               {(usingOwn ? own?.xml : pieceXmlUrl) ? (
                 <Suspense
