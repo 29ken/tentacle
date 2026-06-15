@@ -268,22 +268,10 @@ def audio_quality(wav_path: str) -> list[str]:
 
 
 def detect_onsets(wav_path: str) -> list[float]:
-    """Times (ms) where notes actually begin, sharing analyze_audio's zero point.
-
-    Tuned for bowed strings: onsets are soft and vibrato modulates spectral energy,
-    so the default detector both misses gentle bow-changes and fires spuriously
-    mid-note. A MEDIAN-aggregated onset-strength envelope (instead of the default
-    mean) suppresses the vibrato wobble, a finer hop sharpens the timing, and
-    backtracking snaps each onset to the preceding energy trough so a note's window
-    starts at its true attack.
-    """
+    """Times (ms) where notes actually begin, sharing analyze_audio's zero point."""
     y, sr = load_trimmed(wav_path)
-    hop = 256  # ~12 ms onset resolution (finer than librosa's 512 default)
-    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop, aggregate=np.median)
-    onset_frames = librosa.onset.onset_detect(
-        onset_envelope=env, sr=sr, hop_length=hop, backtrack=True,
-    )
-    onset_times = librosa.frames_to_time(onset_frames, sr=sr, hop_length=hop)
+    onset_frames = librosa.onset.onset_detect(y=y, sr=sr, backtrack=True)
+    onset_times = librosa.frames_to_time(onset_frames, sr=sr)
     return [float(t * 1000.0) for t in onset_times]
 
 

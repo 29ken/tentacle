@@ -117,15 +117,7 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
     n = min(len(f0), len(rms))
     f0, rms = f0[:n], rms[:n]
-    # Voicing proxy: normalise to a HIGH PERCENTILE of frame energy, not the max.
-    # A single loud transient (a hard attack, a bow thump) would otherwise depress
-    # every other frame's relative energy and push genuinely-voiced quiet notes
-    # below the floor — the "missing note" false negative. The 90th percentile is
-    # a robust "typical loud" reference; clip so the loudest frames still read 1.0.
-    ref = float(np.percentile(rms, 90)) if rms.size else 0.0
-    if ref <= 0:
-        ref = float(rms.max()) if rms.size else 1.0
-    confs = np.clip(rms / (ref + 1e-9), 0.0, 1.0)
+    confs = rms / (float(rms.max()) + 1e-9)
     freqs = np.nan_to_num(f0, nan=0.0)
     return freqs, confs
 

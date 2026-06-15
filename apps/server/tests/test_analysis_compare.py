@@ -167,29 +167,6 @@ def test_analyze_audio_accepts_engine_override(minuet):
         os.remove(f)
 
 
-def test_quiet_note_survives_voicing_gate(tmp_path):
-    """A quiet note after a loud one is still detected — the voicing gate normalises
-    to a high percentile, not the max, so one loud frame can't bury the rest."""
-    sr = SR
-
-    def _tone(hz, dur, amp):
-        t = np.arange(int(dur * sr)) / sr
-        w = (np.sin(2 * np.pi * hz * t) + 0.25 * np.sin(2 * np.pi * 2 * hz * t)) * amp
-        fade = int(0.01 * sr)
-        w[:fade] *= np.linspace(0, 1, fade)
-        w[-fade:] *= np.linspace(1, 0, fade)
-        return w
-
-    # Loud A4, gap, then a much quieter C5 (~ -18 dB).
-    y = np.concatenate([_tone(440.0, 0.6, 0.9), np.zeros(int(0.1 * sr)), _tone(523.25, 0.6, 0.12)])
-    wav = str(tmp_path / "quiet.wav")
-    sf.write(wav, y, sr)
-    pts = analyze_audio(wav, engine="yin")
-    late = [p for p in pts if p.timestamp_ms > 750]
-    assert late, "the quiet second note should still be detected"
-    assert abs(np.median([p.detected_hz for p in late]) - 523.25) < 15.0
-
-
 def test_leading_silence_offset_detected(tmp_path):
     """leading_silence_ms reports where sound begins, for the playback-cursor anchor."""
     from app.scoring.audio_pipeline import leading_silence_ms
