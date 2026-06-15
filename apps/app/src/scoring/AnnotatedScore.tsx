@@ -150,7 +150,27 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
   // via rAF — they're anchored to real DOM geometry, so that's cheap and exact.
   useOsmdResize(hostRef, renderedWidthRef, renderSheet, refreshArrows);
 
+  // While the cursor follows playback it auto-scrolls the sheet — but that would
+  // fight the user trying to scroll back up to read. So we pause auto-follow for a
+  // moment after any manual scroll gesture (wheel/touch), then resume. We watch
+  // wheel/touch (real input) rather than scroll events, which fire for our own
+  // programmatic scrollIntoView too.
+  const lastGestureRef = useRef(0);
+  useEffect(() => {
+    const onGesture = () => {
+      lastGestureRef.current = performance.now();
+    };
+    window.addEventListener("wheel", onGesture, { passive: true });
+    window.addEventListener("touchmove", onGesture, { passive: true });
+    return () => {
+      window.removeEventListener("wheel", onGesture);
+      window.removeEventListener("touchmove", onGesture);
+    };
+  }, []);
+
   // Playback cursor: follow the recording as it plays back over the graded sheet.
+  // Auto-scroll only when the user hasn't scrolled in the last ~2.5s, so they can
+  // freely scroll up mid-playback; following resumes once they stop.
   useEffect(() => {
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current || loading) return;
@@ -158,7 +178,8 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
       hideCursor(osmd);
       return;
     }
-    placeCursorAtBeat(osmd, cursorBeat, true);
+    const follow = performance.now() - lastGestureRef.current > 2500;
+    placeCursorAtBeat(osmd, cursorBeat, follow);
   }, [cursorBeat, zoom, loading]);
 
   return (
