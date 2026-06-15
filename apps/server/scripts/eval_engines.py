@@ -49,7 +49,7 @@ from app.scoring.pitch_detectors import (  # noqa: E402
 )
 
 SCORE_EXTS = (".musicxml", ".xml", ".mxl")
-AUDIO_EXTS = (".wav", ".flac", ".ogg", ".m4a", ".mp3", ".aiff", ".aif")
+AUDIO_EXTS = (".wav", ".flac", ".ogg", ".m4a", ".mp3", ".aiff", ".aif", ".webm")
 
 
 def _find_pairs(folder: Path) -> list[tuple[str, Path, Path]]:

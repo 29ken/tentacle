@@ -11,3 +11,10 @@ venv/
 
 # Local library catalog database + downloaded scores (generated at runtime)
 _library/
+
+# Engine-eval recordings/scores stay local (but keep the README)
+samples/*
+!samples/README.md
+
+# Runtime upload temp dir
+_uploads/
