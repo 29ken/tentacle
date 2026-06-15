@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { getMicStream } from "./mic.ts";
 
 export type MicStatus = "idle" | "requesting" | "running" | "error";
 
@@ -39,7 +40,7 @@ export function useMicRms(): UseMicRms {
     setError(null);
     setStatus("requesting");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await getMicStream({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,

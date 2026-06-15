@@ -17,6 +17,8 @@
  * without any audio hardware.
  */
 
+import { getMicStream } from "../audio/mic.ts";
+
 export interface LatencyResult {
   /** Full output→air→mic round-trip, milliseconds (median across clicks). */
   roundTripMs: number;
@@ -116,7 +118,7 @@ export async function measureRoundTripLatency(opts: CalibrationOptions = {}): Pr
   const clicks = opts.clicks ?? 6;
   const intervalSec = opts.intervalSec ?? 0.6;
 
-  const stream = await navigator.mediaDevices.getUserMedia({
+  const stream = await getMicStream({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
   const ctx = new AudioContext();
