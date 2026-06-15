@@ -153,3 +153,45 @@ export function CommentIcon(_: IconProps) {
     </svg>
   );
 }
+
+export function HomeIcon({ filled }: IconProps) {
+  return (
+    <svg {...base} fill={filled ? "currentColor" : "none"} aria-hidden="true">
+      <path d="M4 11.5 12 4l8 7.5" />
+      <path d="M6 10.5V20h12v-9.5" />
+    </svg>
+  );
+}
+
+/** Karaoke / play-along — a vocal-style mic on a stand. */
+export function MicIcon({ filled }: IconProps) {
+  return (
+    <svg {...base} fill="none" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3" fill={filled ? "currentColor" : "none"} />
+      <path d="M6 11a6 6 0 0 0 12 0" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+      <line x1="9" y1="21" x2="15" y2="21" />
+    </svg>
+  );
+}
+
+/** Library — a stack of books on a shelf. */
+export function BookIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <rect x="4" y="4" width="5" height="16" rx="1" />
+      <rect x="11" y="4" width="5" height="16" rx="1" />
+      <path d="M17.5 5.2l2.8.7-3.3 14.6-2.8-.7" />
+    </svg>
+  );
+}
+
+/** Account — a single person silhouette. */
+export function PersonIcon({ filled }: IconProps) {
+  return (
+    <svg {...base} fill="none" aria-hidden="true">
+      <circle cx="12" cy="8" r="3.6" fill={filled ? "currentColor" : "none"} />
+      <path d="M5 20c.8-3.8 3.5-5.8 7-5.8s6.2 2 7 5.8" />
+    </svg>
+  );
+}

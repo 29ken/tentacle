@@ -34,7 +34,12 @@ def _resolve_db_path(db_path: str | Path | None) -> Path:
 def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     path = _resolve_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    # check_same_thread=False: the connection is per-request but FastAPI dispatches
+    # each sync dependency (get_db, then current_user, then the endpoint) to its own
+    # threadpool thread, so one request's connection legitimately moves between
+    # threads. Those deps run sequentially (never concurrently on the same conn), so
+    # relaxing the thread guard is safe here.
+    conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     init_db(conn)
