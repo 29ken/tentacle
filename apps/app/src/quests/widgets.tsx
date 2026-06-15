@@ -130,18 +130,22 @@ export function Mascot({ happy, size = 84 }: { happy: boolean; size?: number }) 
         fill="currentColor"
         stroke="none"
       />
-      {/* tentacles — four curls */}
-      <g stroke="currentColor" strokeWidth="4.4" strokeLinecap="round">
+      {/* tentacles — four curls (sway like they're treading water) */}
+      <g className="mascot-tentacles" stroke="currentColor" strokeWidth="4.4" strokeLinecap="round">
         <path d="M21 38q-1 7-5 9-3 1.6-5.5-.8" />
         <path d="M29 38.5q-.5 8-3.5 11-2.4 2.4-5.2 1" />
         <path d="M35 38.5q.5 8 3.5 11 2.4 2.4 5.2 1" />
         <path d="M43 38q1 7 5 9 3 1.6 5.5-.8" />
       </g>
-      {/* eyes */}
-      <circle cx="25.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
-      <circle cx="38.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
-      <circle cx="26.2" cy="25" r="1.7" fill="currentColor" />
-      <circle cx="39.2" cy="25" r="1.7" fill="currentColor" />
+      {/* eyes — whites blink shut now and then; pupils dart around */}
+      <g className="mascot-eyes">
+        <circle cx="25.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
+        <circle cx="38.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
+        <g className="mascot-pupils">
+          <circle cx="26.2" cy="25" r="1.7" fill="currentColor" />
+          <circle cx="39.2" cy="25" r="1.7" fill="currentColor" />
+        </g>
+      </g>
       {/* mint cheeks */}
       <circle cx="21" cy="29.5" r="2.1" fill="var(--accent)" />
       <circle cx="43" cy="29.5" r="2.1" fill="var(--accent)" />

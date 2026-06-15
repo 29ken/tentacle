@@ -240,7 +240,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
           <li key={s.uid}>
             <button className="library-card" onClick={() => setSelected(s)}>
               <span className="library-card-title">
-                {s.title}
+                <span className="library-card-name">{s.title}</span>
                 {s.is_solo && <span className="badge-solo">Solo</span>}
                 {s.kind === "external" && <span className="badge-pdf">PDF</span>}
               </span>

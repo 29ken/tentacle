@@ -366,8 +366,8 @@ h1 {
   gap: 20px;
   background: var(--md-surface);
   color: var(--md-on-surface);
-  /* The site's veil: 1s, cubic-bezier(.6,.14,0,1) */
-  transition: opacity 1s cubic-bezier(0.6, 0.14, 0, 1);
+  /* The veil's slow lift (kept in step with BOOT_REVEAL_MS in App.tsx). */
+  transition: opacity 1.8s cubic-bezier(0.6, 0.14, 0, 1);
 }
 
 .boot-hide {
@@ -378,14 +378,18 @@ h1 {
 .boot-logo .logo-curl {
   stroke-dasharray: 230;
   stroke-dashoffset: 230;
-  animation: logo-draw 1.1s cubic-bezier(0.6, 0.14, 0, 1) 120ms forwards;
+  /* Even, steady ink-in — no long slow tail, so the curl keeps visibly moving
+     right up until it lands and there's no dead pause before the dot. */
+  animation: logo-draw 2.4s cubic-bezier(0.4, 0, 0.3, 1) 300ms forwards;
 }
 
 .boot-logo .logo-eye {
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: eye-pop 280ms var(--spring) 1.1s forwards;
+  /* The dot is pulled out of the spiral: it grows through the final stretch of
+     the draw and finishes just as the curl lands — one continuous motion. */
+  animation: eye-bloom 650ms cubic-bezier(0.2, 0, 0, 1) 2150ms forwards;
 }
 
 .boot-word {
@@ -394,7 +398,8 @@ h1 {
   letter-spacing: 0.22em;
   text-transform: uppercase;
   opacity: 0;
-  animation: fade-up 450ms var(--emph-decel) 1.15s forwards;
+  /* Arrives as the mark completes — no gap after the dot. */
+  animation: fade-up 550ms var(--emph-decel) 2600ms forwards;
 }
 
 @keyframes logo-draw {
@@ -403,10 +408,11 @@ h1 {
   }
 }
 
-@keyframes eye-pop {
+/* Boot dot: grows from a point at the spiral's terminus into the full eye. */
+@keyframes eye-bloom {
   from {
     opacity: 0;
-    transform: scale(0);
+    transform: scale(0.2);
   }
 
   to {
@@ -2350,7 +2356,14 @@ html.dark .score-wrap {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+/* Long / unbroken titles wrap inside the card instead of overflowing it. */
+.library-card-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .badge-solo,
@@ -2378,6 +2391,45 @@ html.dark .score-wrap {
   font-size: 1.35rem;
   font-weight: 700;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Detail actions — scale cleanly: a full-width primary on a phone with the
+   secondary actions wrapping below; one tidy row when there's room. */
+.library-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.library-play {
+  width: 100%;
+}
+
+.library-actions-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (min-width: 560px) {
+  .library-actions {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .library-play {
+    width: auto;
+    order: 2; /* primary sits on the right */
+  }
+
+  .library-actions-secondary {
+    order: 1;
+    flex: 1;
+  }
 }
 
 .external-score {
@@ -2780,15 +2832,38 @@ html.dark .score-wrap {
   grid-column: 2;
 }
 
-/* Inky the octopus */
+/* Inky the octopus — always gently afloat; livelier bob when happy. */
 .mascot {
   color: var(--md-on-surface);
   flex: none;
+  transform-origin: 50% 90%;
+  animation: mascot-float 4.5s ease-in-out infinite;
 }
 
 .mascot-happy {
+  /* More specific rule after .mascot wins, swapping the idle float for a bob. */
   animation: mascot-bob 3s ease-in-out infinite;
-  transform-origin: 50% 90%;
+}
+
+/* The tentacle group sways side to side, pivoting where it meets the body. */
+.mascot-tentacles {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: tentacle-sway 3.8s ease-in-out infinite;
+}
+
+.mascot-happy .mascot-tentacles {
+  animation-duration: 2.6s; /* swims faster when cheerful */
+}
+
+@keyframes mascot-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(0.6deg);
+  }
 }
 
 @keyframes mascot-bob {
@@ -2801,6 +2876,69 @@ html.dark .score-wrap {
   }
   60% {
     transform: translateY(0) rotate(1.5deg);
+  }
+}
+
+@keyframes tentacle-sway {
+  0%,
+  100% {
+    transform: rotate(-2.6deg);
+  }
+  50% {
+    transform: rotate(2.6deg);
+  }
+}
+
+/* Eyes: the whites blink shut briefly; the pupils glance around inside them. */
+.mascot-eyes {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: mascot-blink 5.2s ease-in-out infinite;
+}
+
+.mascot-pupils {
+  transform-box: fill-box;
+  animation: mascot-look 6s ease-in-out infinite;
+}
+
+.mascot-happy .mascot-eyes {
+  animation-duration: 3.4s; /* blinks more often when cheerful */
+}
+
+@keyframes mascot-blink {
+  0%,
+  90%,
+  100% {
+    transform: scaleY(1);
+  }
+  93% {
+    transform: scaleY(0.12);
+  }
+  96% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes mascot-look {
+  0%,
+  16% {
+    transform: translate(0, 0);
+  }
+  22%,
+  38% {
+    transform: translate(1.6px, 0.4px); /* glance right */
+  }
+  44%,
+  60% {
+    transform: translate(-1.6px, 0.4px); /* glance left */
+  }
+  66%,
+  82% {
+    transform: translate(0, -1px); /* glance up */
+  }
+  88%,
+  100% {
+    transform: translate(0, 0);
   }
 }
 
@@ -4463,4 +4601,503 @@ input[type="password"]:focus {
 }
 .tone-key:active {
   transform: scale(0.94);
+}
+
+/* ----------------------------------------------------------------------------
+   BOTTOM-NAV SHELL + HOME FEED  (tab-bar redesign)
+   -------------------------------------------------------------------------- */
+
+:root {
+  /* Bar height without the safe-area inset (added per-rule). */
+  --nav-h: 60px;
+}
+
+.app-shell {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* Clear the status bar / notch at the top (these tabs have no app bar) and the
+   fixed bottom nav at the bottom, so content never hides behind either. */
+.tab-main {
+  padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(20px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+}
+
+/* Header-less tabs want a touch more breathing room below the status bar. */
+.tab-main.tab-community,
+.tab-main.tab-library,
+.tab-main.tab-account {
+  padding-top: calc(32px + env(safe-area-inset-top, 0px));
+}
+
+/* Spring each tab's content in on switch (Home runs its own .home-feed
+   entrance, so it's excluded to avoid a double animation). */
+.tab-main:not(.home-tab) {
+  animation: page-in 360ms var(--spring);
+}
+
+.tab-main:not(.home-tab) .panel {
+  animation: fade-up 320ms var(--emph-decel) backwards;
+}
+
+/* The home tab owns its own padding (hero + toolbar); reset main's. */
+.tab-main.home-tab {
+  max-width: none;
+  padding: 0;
+}
+
+/* --- Bottom tab bar --- */
+.bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: color-mix(in srgb, var(--md-surface) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(12px);
+  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+.bottom-nav-item {
+  flex: 1 1 0;
+  max-width: 120px;
+  min-height: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 0 2px;
+  background: none;
+  border: none;
+  border-radius: var(--shape-m);
+  cursor: pointer;
+  color: var(--md-on-surface-variant);
+  transition: color 140ms, transform 240ms var(--spring);
+}
+
+.bottom-nav-item .bottom-nav-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 30px;
+  border-radius: var(--shape-full);
+  transition: background 180ms var(--emph), color 140ms;
+}
+
+.bottom-nav-item.active {
+  color: var(--md-on-surface);
+}
+
+/* M3 "pill" indicator behind the active icon. */
+.bottom-nav-item.active .bottom-nav-icon {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.bottom-nav-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.bottom-nav-item:active {
+  transform: scale(0.92);
+}
+
+/* Karaoke — the primary action: a larger mint circle raised above the bar. */
+.bottom-nav-primary {
+  color: var(--md-on-surface);
+}
+
+.bottom-nav-primary .bottom-nav-icon {
+  width: 60px;
+  height: 60px;
+  margin-top: -26px;
+  margin-bottom: 2px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border: 4px solid var(--md-surface);
+  box-shadow: var(--elev-2);
+}
+
+.bottom-nav-primary .bottom-nav-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+/* Active center button intensifies to the solid accent. */
+.bottom-nav-primary.active .bottom-nav-icon {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.bottom-nav-primary:active {
+  transform: scale(0.96);
+}
+
+/* Slide-to-pick: the item under the finger pops up with the mint pill, and the
+   bar dims its siblings so the highlighted target stands out. */
+.bottom-nav.scrubbing .bottom-nav-item {
+  transition: transform 160ms var(--spring), color 140ms, opacity 140ms;
+  opacity: 0.55;
+}
+
+.bottom-nav.scrubbing .bottom-nav-icon {
+  transition: background 160ms var(--emph), color 140ms, transform 160ms var(--spring);
+}
+
+.bottom-nav-item.scrub-hover {
+  opacity: 1;
+  color: var(--md-on-surface);
+  transform: translateY(-6px);
+}
+
+.bottom-nav-item.scrub-hover .bottom-nav-icon {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  transform: scale(1.14);
+}
+
+.bottom-nav-primary.scrub-hover {
+  transform: none; /* the raised center icon lifts via its own scale below */
+}
+
+.bottom-nav-primary.scrub-hover .bottom-nav-icon {
+  background: var(--accent);
+  color: var(--on-accent);
+  transform: scale(1.12);
+}
+
+/* --- Home feed --- */
+.home-feed {
+  position: relative;
+  width: 100%;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px
+    calc(24px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  animation: page-in 360ms var(--spring);
+}
+
+.home-feed .home-hero {
+  padding: 4vh 4px 4px;
+  margin: 0;
+}
+
+.feed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feed-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.feed-section-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+/* A full-width tappable banner (Daily scales) — reuses card-icon/titles/chevron. */
+.feed-banner {
+  display: grid;
+  grid-template-columns: 56px 1fr 24px;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 280ms var(--spring), border-radius 280ms var(--spring),
+    box-shadow 280ms var(--emph), border-color 200ms;
+}
+
+@media (hover: hover) {
+  .feed-banner:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--elev-1);
+    border-color: var(--md-on-surface);
+  }
+}
+
+.feed-banner:active {
+  transform: scale(0.98);
+  border-radius: var(--shape-l);
+}
+
+/* Horizontal rails (Continue practicing, Recommended). */
+.feed-rail {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.feed-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.continue-card,
+.spotlight-card {
+  flex: 0 0 auto;
+  width: 148px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph);
+}
+
+@media (hover: hover) {
+  .continue-card:hover,
+  .spotlight-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--elev-1);
+  }
+}
+
+.continue-card:active,
+.spotlight-card:active {
+  transform: scale(0.97);
+}
+
+.continue-card .chip {
+  align-self: flex-start;
+}
+
+.continue-title,
+.spotlight-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.continue-sub,
+.spotlight-sub {
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+
+.spotlight-art {
+  display: grid;
+  place-items: center;
+  height: 64px;
+  border-radius: var(--shape-m);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  margin-bottom: 2px;
+}
+
+/* Community peek rows. */
+.feed-community {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+}
+
+.feed-post {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  background: none;
+  border: none;
+  border-radius: var(--shape-m);
+  cursor: pointer;
+  text-align: left;
+  color: var(--md-on-surface);
+  transition: background 140ms;
+}
+
+@media (hover: hover) {
+  .feed-post:hover {
+    background: var(--md-surface-container);
+  }
+}
+
+.feed-post-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.feed-post-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.feed-post-text {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Karaoke fork --- */
+.karaoke-fork {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 8px;
+}
+
+.karaoke-fork-head {
+  text-align: center;
+}
+
+.karaoke-fork-head h1 {
+  margin: 14px 0 8px;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.karaoke-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--shape-l);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+
+.karaoke-mark svg {
+  width: 32px;
+  height: 32px;
+}
+
+.karaoke-choices {
+  display: grid;
+  gap: 14px;
+}
+
+.karaoke-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 22px 20px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 280ms var(--spring), border-radius 280ms var(--spring),
+    box-shadow 280ms var(--emph), border-color 200ms;
+}
+
+@media (hover: hover) {
+  .karaoke-choice:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--elev-2);
+    border-color: var(--md-on-surface);
+  }
+}
+
+.karaoke-choice:active {
+  transform: scale(0.98);
+  border-radius: var(--shape-l);
+}
+
+.karaoke-choice-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--shape-m);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  margin-bottom: 4px;
+}
+
+.karaoke-choice-title {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.karaoke-choice-sub {
+  font-size: 0.88rem;
+  color: var(--md-on-surface-variant);
+}
+
+/* --- Account header --- */
+.account-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.account-avatar {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: var(--shape-full);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+
+.account-id {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@media (min-width: 880px) {
+  .home-feed {
+    max-width: 720px;
+  }
+
+  .bottom-nav {
+    gap: 8px;
+  }
+
+  .feed-rail {
+    flex-wrap: wrap;
+  }
 }

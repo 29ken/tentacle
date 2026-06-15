@@ -25,20 +25,17 @@ describe("TOUR_STEPS", () => {
   });
 
   it("only points at anchors the home screen defines", () => {
-    // The data-tour attributes App.tsx renders on the home screen.
+    // The data-tour attributes the home screen + bottom nav render.
     const anchors = new Set([
       "widgets",
       "settings",
       "tuner",
       "metronome",
-      "card-scales",
-      "card-score",
-      "card-pro",
-      "card-library",
-      "card-quests",
-      "card-history",
-      "card-community",
-      "card-omr",
+      "nav-home",
+      "nav-community",
+      "nav-karaoke",
+      "nav-library",
+      "nav-account",
     ]);
     for (const s of TOUR_STEPS) {
       if (s.target !== null) expect(anchors.has(s.target), s.target).toBe(true);
