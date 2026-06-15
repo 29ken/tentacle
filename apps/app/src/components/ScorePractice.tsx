@@ -264,7 +264,9 @@ export function ScorePractice() {
       <input
         ref={xmlRef}
         type="file"
-        accept=".musicxml,.xml,.mxl,application/xml,text/xml"
+        // No `accept` filter: iOS recognizes file types by UTI, and .musicxml/.mxl
+        // aren't registered ones, so an accept list GREYS THEM OUT in the Files
+        // picker. We allow any file and validate the content in pickOwn instead.
         style={{ display: "none" }}
         onChange={(e) => {
           const f = e.target.files?.[0];

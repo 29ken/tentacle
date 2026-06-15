@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PitchEngine } from "./detector.ts";
 import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes.ts";
+import { getMicStream } from "../audio/mic.ts";
 import { useA4 } from "../state/useA4.ts";
 
 export type PitchStatus = "idle" | "requesting" | "running" | "error";
@@ -144,7 +145,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     setError(null);
     setStatus("requesting");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await getMicStream({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       streamRef.current = stream;

@@ -47,14 +47,20 @@ PITCH_SR = 16000       # resample to this for pitch tracking (from e.g. 44.1/48 
 YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
 
 # Per-engine voicing floor. YIN has no voicing probability, so we gate on frame
-# energy (RMS relative to the loudest frame); pYIN/CREPE give a real 0..1 confidence.
-_FLOORS = {"yin": 0.12, "pyin": 0.5, "crepe": 0.5}
-_VALID = {"yin", "pyin", "crepe", "auto"}
+# energy (RMS relative to the loudest frame); pYIN/CREPE/SwiftF0 give a real 0..1
+# confidence.
+_FLOORS = {"yin": 0.12, "pyin": 0.5, "crepe": 0.5, "swiftf0": 0.5}
+_VALID = {"yin", "pyin", "crepe", "swiftf0", "auto"}
 
 
 def _crepe_available() -> bool:
     """Whether CREPE can run here (package present). Cheap, import-free probe."""
     return importlib.util.find_spec("crepe") is not None
+
+
+def _swiftf0_available() -> bool:
+    """Whether SwiftF0 can run here (the `swift_f0` package is installed)."""
+    return importlib.util.find_spec("swift_f0") is not None
 
 
 def selected_engine(requested: str | None = None) -> str:
@@ -76,6 +82,10 @@ def active_engine(requested: str | None = None) -> str:
     the *requested* engine and the *actual* one can differ.
     """
     choice = selected_engine(requested)
+    # SwiftF0 degrades to pYIN (not all the way to fast YIN): a request for the
+    # accurate engine should keep as much accuracy as possible when SwiftF0 is absent.
+    if choice == "swiftf0":
+        return "swiftf0" if _swiftf0_available() else "pyin"
     if choice in {"crepe", "auto"} and _crepe_available():
         return "crepe"
     if choice == "auto":
@@ -107,15 +117,7 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
     n = min(len(f0), len(rms))
     f0, rms = f0[:n], rms[:n]
-    # Voicing proxy: normalise to a HIGH PERCENTILE of frame energy, not the max.
-    # A single loud transient (a hard attack, a bow thump) would otherwise depress
-    # every other frame's relative energy and push genuinely-voiced quiet notes
-    # below the floor — the "missing note" false negative. The 90th percentile is
-    # a robust "typical loud" reference; clip so the loudest frames still read 1.0.
-    ref = float(np.percentile(rms, 90)) if rms.size else 0.0
-    if ref <= 0:
-        ref = float(rms.max()) if rms.size else 1.0
-    confs = np.clip(rms / (ref + 1e-9), 0.0, 1.0)
+    confs = rms / (float(rms.max()) + 1e-9)
     freqs = np.nan_to_num(f0, nan=0.0)
     return freqs, confs
 
@@ -168,6 +170,50 @@ def _detect_crepe(y: np.ndarray, sr: int, hop_length: int):
     return freqs, confs
 
 
+_SWIFTF0_DETECTOR = None  # lazy singleton — the ONNX model load is the cost
+
+
+def _swiftf0_detector():
+    """Cached SwiftF0 instance (loads the ONNX model once). Range matches the
+    pipeline so its outputs are comparable to the other engines."""
+    global _SWIFTF0_DETECTOR
+    if _SWIFTF0_DETECTOR is None:
+        from swift_f0 import SwiftF0  # type: ignore  # optional dependency
+
+        _SWIFTF0_DETECTOR = SwiftF0(fmin=FMIN_HZ, fmax=FMAX_HZ)
+    return _SWIFTF0_DETECTOR
+
+
+def _detect_swiftf0(y: np.ndarray, sr: int, hop_length: int):
+    """Neural f0 via SwiftF0 (ONNX). Same shape as pYIN: (frequencies, confidences)
+    on the pipeline's hop grid.
+
+    SwiftF0 runs at its own fixed internal frame rate, so we resample its per-frame
+    output onto our hop grid by NEAREST frame (nearest, not linear — interpolating
+    pitch across a note boundary would invent a smear). Unvoiced frames are zeroed
+    so the downstream Hz gate drops them. Raises on failure so the caller falls back.
+    """
+    res = _swiftf0_detector().detect_from_array(np.asarray(y, dtype=np.float32), sr)
+    src_t = np.asarray(res.timestamps, dtype=float)
+    pitch = np.asarray(res.pitch_hz, dtype=float)
+    conf = np.asarray(res.confidence, dtype=float)
+    voiced = np.asarray(res.voicing, dtype=bool)
+    if src_t.size == 0:
+        return np.zeros(0), np.zeros(0)
+
+    n = max(1, int(len(y) / hop_length) + 1)
+    tgt_t = np.arange(n) * (hop_length / sr)
+    hi = np.searchsorted(src_t, tgt_t).clip(0, len(src_t) - 1)
+    lo = (hi - 1).clip(0, len(src_t) - 1)
+    nn = np.where(np.abs(src_t[lo] - tgt_t) <= np.abs(src_t[hi] - tgt_t), lo, hi)
+
+    freqs = np.where(voiced[nn], pitch[nn], 0.0)
+    confs = conf[nn]
+    out_of_range = (freqs < FMIN_HZ) | (freqs > FMAX_HZ)
+    freqs = np.where(out_of_range, 0.0, freqs)
+    return freqs, confs
+
+
 def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None):
     """Return ``(frequencies_hz, confidences)`` for the chosen engine.
 
@@ -178,6 +224,20 @@ def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None
     differs per engine — use ``active_floor()`` to gate.
     """
     choice = selected_engine(engine)
+    # SwiftF0 (neural, no TensorFlow). Degrades to pYIN — a request for the accurate
+    # engine keeps as much accuracy as possible when SwiftF0 is unavailable/failing.
+    if choice == "swiftf0":
+        if _swiftf0_available():
+            try:
+                return _detect_swiftf0(y, sr, hop_length)
+            except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
+                log.warning("SwiftF0 pitch detection failed (%s); falling back to pYIN", e)
+                return _detect_pyin(y, sr, hop_length)
+        log.warning(
+            "pitch engine 'swiftf0' requested but the 'swift-f0' package is not "
+            "installed; falling back to pYIN. Install with: pip install swift-f0"
+        )
+        return _detect_pyin(y, sr, hop_length)
     if choice in {"crepe", "auto"} and _crepe_available():
         try:
             return _detect_crepe(y, sr, hop_length)

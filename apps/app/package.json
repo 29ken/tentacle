@@ -10,7 +10,7 @@
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "sync": "npm run build && cap sync",
-    "ios:live": "concurrently -k -n vite,ios -c green,blue \"vite\" \"cap run ios --live-reload --port 5173\"",
+    "ios:live": "concurrently -k -n vite,ios -c green,blue \"vite\" \"cap run ios --live-reload --host $(ipconfig getifaddr en0) --port 5173\"",
     "ios": "npm run build && cap sync ios && cap open ios",
     "android": "npm run build && cap sync android && cap open android"
   },

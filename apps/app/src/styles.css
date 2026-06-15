@@ -986,6 +986,16 @@ button.tonal:disabled {
   cursor: default;
 }
 
+/* Tap-tempo button: wider than the ± nudgers so "Tap" / the flashed BPM fits. */
+.tap-tempo-btn {
+  width: auto;
+  min-width: 46px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 /* ----------------------------------------------------------------------------
    7. FORMS
    -------------------------------------------------------------------------- */

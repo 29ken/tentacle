@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getMicStream } from "../audio/mic.ts";
 
 /** Map the recorder's mime to a sensible file extension for the upload. */
 function extFor(mime: string): string {
@@ -49,7 +50,7 @@ export function RecordTakeButton({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await getMicStream({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       streamRef.current = stream;
