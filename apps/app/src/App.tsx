@@ -3,6 +3,7 @@ import { Tuner } from "./tuner/Tuner.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
+import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
 import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
@@ -37,7 +38,16 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 
 /** Full-screen views pushed over the tab shell (own app bar + back; no nav bar). */
-type Push = "tuner" | "metronome" | "scales" | "play" | "import" | "settings" | "soundcheck" | "bowcheck";
+type Push =
+  | "tuner"
+  | "metronome"
+  | "scales"
+  | "play"
+  | "import"
+  | "settings"
+  | "soundcheck"
+  | "bowcheck"
+  | "practiceset";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
@@ -55,6 +65,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   metronome: { title: "Metronome", icon: <MetronomeIcon />, hue: "cyan" },
   scales: { title: "Scales", icon: <TargetIcon />, hue: "pink" },
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
+  practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
   import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
@@ -246,6 +257,7 @@ export function App() {
         setShowSoundNudge(false);
         pop();
       },
+      onStartStep: startStep,
     });
     return (
       <>
@@ -291,14 +303,19 @@ export function App() {
             onOpenCommunity={() => selectTab("community")}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
-            onStartStep={startStep}
+            onOpenPracticeSet={() => push("practiceset")}
           />
         );
       case "community":
         return <CommunityView />;
       case "karaoke":
         return (
-          <KaraokeView onImport={() => push("import")} onFindMusic={() => selectTab("library")} />
+          <KaraokeView
+            onImport={() => push("import")}
+            onFindMusic={() => selectTab("library")}
+            onWarmup={() => push("bowcheck")}
+            onScales={() => push("scales")}
+          />
         );
       case "library":
         return <LibrarySearch onPractice={playScore} />;
@@ -334,6 +351,7 @@ function pushedNode(
     onRunSoundCheck: () => void;
     onReplayTour: () => void;
     onSoundCheckDone: () => void;
+    onStartStep: (step: PracticeStep) => void;
   },
 ): ReactNode {
   switch (p) {
@@ -345,6 +363,8 @@ function pushedNode(
       return <ScalePractice />;
     case "bowcheck":
       return <BowCheck />;
+    case "practiceset":
+      return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
       return <ScorePractice />;
     case "import":

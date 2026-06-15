@@ -1,19 +1,22 @@
-import { MicIcon, ScanIcon, SearchIcon } from "../ui/icons.tsx";
+import { MicIcon, ScanIcon, SearchIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
 
 interface KaraokeViewProps {
   /** "I have my own sheet music" → the OMR import wizard. */
   onImport: () => void;
   /** "Find a piece to play" → the Library tab. */
   onFindMusic: () => void;
+  /** Open strings & bow control warm-up. */
+  onWarmup: () => void;
+  /** Scales & arpeggios. */
+  onScales: () => void;
 }
 
 /**
- * Karaoke — the "get a piece to play" funnel. It asks the one question that
- * forks the whole flow: do you already have the sheet music, or do you want to
- * find some? "Have my own" → scan it in (OMR); "Find a piece" → the Library.
- * Either path lands in the play-along + scoring session.
+ * Karaoke — the "get a piece to play" funnel. Quick warm-up shortcuts (open
+ * strings / scales & arpeggios) sit up top; below, the one question that forks
+ * the flow: do you already have the sheet music, or want to find some?
  */
-export function KaraokeView({ onImport, onFindMusic }: KaraokeViewProps) {
+export function KaraokeView({ onImport, onFindMusic, onWarmup, onScales }: KaraokeViewProps) {
   return (
     <div className="karaoke-fork">
       <div className="karaoke-fork-head">
@@ -22,8 +25,25 @@ export function KaraokeView({ onImport, onFindMusic }: KaraokeViewProps) {
         </span>
         <h1>Let's play something.</h1>
         <p className="hint">
-          Do you have your own sheet music, or want to find a piece to play along to?
+          Warm up first, or jump straight to a piece — do you have your own sheet music, or want to
+          find one?
         </p>
+      </div>
+
+      {/* Warm-up shortcuts, above the sheet-music fork. */}
+      <div className="karaoke-warmups">
+        <button className="karaoke-warmup hue-green" onClick={onWarmup}>
+          <span className="karaoke-warmup-icon" aria-hidden="true">
+            <TuneIcon />
+          </span>
+          <span className="karaoke-warmup-label">Open strings &amp; bow control</span>
+        </button>
+        <button className="karaoke-warmup hue-pink" onClick={onScales}>
+          <span className="karaoke-warmup-icon" aria-hidden="true">
+            <TargetIcon />
+          </span>
+          <span className="karaoke-warmup-label">Scales &amp; arpeggios</span>
+        </button>
       </div>
 
       <div className="karaoke-choices">

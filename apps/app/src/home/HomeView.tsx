@@ -1,11 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
-import {
-  STEP_PRESETS,
-  usePracticeSet,
-  type PracticeStep,
-  type StepKind,
-} from "../state/usePracticeSet.ts";
+import { usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, type PieceGroup } from "../state/history.ts";
@@ -33,8 +28,8 @@ interface HomeViewProps {
   onOpenKaraoke: () => void;
   /** Resume / launch a library piece in the play-along session. */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
-  /** Start a step of the daily practice set (warm-up / scales / own piece). */
-  onStartStep: (step: PracticeStep) => void;
+  /** Open the full daily practice-set screen (start / edit / record). */
+  onOpenPracticeSet: () => void;
 }
 
 /** Rebuild the minimal LibraryScore a play session needs from a history group.
@@ -72,7 +67,7 @@ export function HomeView({
   onOpenCommunity,
   onOpenKaraoke,
   onPlayScore,
-  onStartStep,
+  onOpenPracticeSet,
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
   const recent = groupByPiece(runs).slice(0, 8);
@@ -109,7 +104,7 @@ export function HomeView({
         <HomeWidgets onOpen={onOpenAccount} />
       </div>
 
-      <DailyPracticeSet onStartStep={onStartStep} onOpenScales={onOpenScales} />
+      <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
 
       {recent.length > 0 && (
         <ContinueRow
@@ -138,154 +133,41 @@ const STEP_ICON: Record<StepKind, ReactNode> = {
 const STEP_HUE: Record<StepKind, string> = { warmup: "green", scales: "pink", piece: "blue" };
 
 /**
- * The daily practice routine — an ordered, editable set of steps shown on the home
- * feed. Tap a step to start it; an "Edit" mode lets the player reorder/add/remove
- * steps and attach their own MusicXML to a piece step.
+ * Home preview of the daily routine: one bordered box listing the activities as
+ * divided rows (not separate buttons). Pressing it opens the full practice-set
+ * screen to start, record, and edit.
  */
-function DailyPracticeSet({
-  onStartStep,
-  onOpenScales,
-}: {
-  onStartStep: (step: PracticeStep) => void;
-  onOpenScales: () => void;
-}) {
+function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   const steps = usePracticeSet((s) => s.steps);
-  const [editing, setEditing] = useState(false);
-
   return (
-    <section className="feed-section practice-set">
+    <section className="feed-section">
       <div className="feed-section-head">
         <h2>Daily practice set</h2>
-        <button className="text-btn" onClick={() => setEditing((e) => !e)}>
-          {editing ? "Done" : "Edit"}
-        </button>
+        <span className="practice-open-hint" aria-hidden="true">
+          <ChevronRightIcon />
+        </span>
       </div>
-      <ol className="practice-steps">
-        {steps.map((step, i) =>
-          editing ? (
-            <EditStepRow key={step.id} step={step} index={i} count={steps.length} />
-          ) : (
-            <StepRow
-              key={step.id}
-              step={step}
-              index={i}
-              onStart={() => (step.kind === "scales" ? onOpenScales() : onStartStep(step))}
-            />
-          ),
-        )}
-      </ol>
-      {editing && <EditControls />}
+      <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
+        <ol className="practice-list">
+          {steps.map((step, i) => (
+            <li key={step.id}>
+              <span className="practice-row preview">
+                <span className="practice-row-no mono">{i + 1}</span>
+                <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
+                  {STEP_ICON[step.kind]}
+                </span>
+                <span className="practice-row-text">
+                  <span className="practice-row-title">{step.label}</span>
+                  {step.kind === "piece" && step.pieceTitle && (
+                    <span className="practice-row-sub">{step.pieceTitle}</span>
+                  )}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </button>
     </section>
-  );
-}
-
-function StepRow({ step, index, onStart }: { step: PracticeStep; index: number; onStart: () => void }) {
-  const needsPiece = step.kind === "piece" && !step.pieceXml;
-  const sub =
-    step.kind === "warmup"
-      ? "Clean, even tone on open strings"
-      : step.kind === "scales"
-        ? "Graded scales & arpeggios"
-        : needsPiece
-          ? "Tap Edit to add your MusicXML"
-          : (step.pieceTitle ?? "Your piece");
-  return (
-    <li>
-      <button
-        className={`practice-step hue-${STEP_HUE[step.kind]}`}
-        onClick={onStart}
-        disabled={needsPiece}
-      >
-        <span className="practice-step-no mono">{index + 1}</span>
-        <span className="card-icon" aria-hidden="true">
-          {STEP_ICON[step.kind]}
-        </span>
-        <span className="card-titles">
-          <span className="card-title">{step.label}</span>
-          <span className="card-sub">{sub}</span>
-        </span>
-        {!needsPiece && (
-          <span className="card-chevron" aria-hidden="true">
-            <ChevronRightIcon />
-          </span>
-        )}
-      </button>
-    </li>
-  );
-}
-
-function EditStepRow({ step, index, count }: { step: PracticeStep; index: number; count: number }) {
-  const { moveStep, removeStep, renameStep, setPiece } = usePracticeSet.getState();
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const onFile = async (file: File) => {
-    // Practice-set pieces store the raw MusicXML text (so they persist); use an
-    // uncompressed .musicxml/.xml. The text is parsed/validated when you play it.
-    const xml = await file.text();
-    const title = file.name.replace(/\.[^.]+$/, "");
-    setPiece(step.id, xml, title);
-  };
-
-  return (
-    <li className="practice-step-edit">
-      <input
-        type="text"
-        className="practice-step-name"
-        value={step.label}
-        onChange={(e) => renameStep(step.id, e.target.value)}
-        aria-label="Step name"
-      />
-      <div className="practice-step-tools">
-        <button className="zoom-btn" disabled={index === 0} onClick={() => moveStep(step.id, -1)} aria-label="Move up">
-          ↑
-        </button>
-        <button
-          className="zoom-btn"
-          disabled={index === count - 1}
-          onClick={() => moveStep(step.id, 1)}
-          aria-label="Move down"
-        >
-          ↓
-        </button>
-        {step.kind === "piece" && (
-          <>
-            <input
-              ref={fileRef}
-              type="file"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void onFile(f);
-                e.target.value = "";
-              }}
-            />
-            <button className="zoom-btn" onClick={() => fileRef.current?.click()} title="Add / replace MusicXML">
-              {step.pieceXml ? "♪✓" : "♪+"}
-            </button>
-          </>
-        )}
-        <button className="zoom-btn" disabled={count <= 1} onClick={() => removeStep(step.id)} aria-label="Remove">
-          ×
-        </button>
-      </div>
-    </li>
-  );
-}
-
-function EditControls() {
-  const { addStep, resetToDefault } = usePracticeSet.getState();
-  return (
-    <div className="practice-add">
-      <span className="hint">Add a step:</span>
-      {STEP_PRESETS.map((p) => (
-        <button key={p.kind} className="tonal" onClick={() => addStep(p.kind)}>
-          + {p.label}
-        </button>
-      ))}
-      <button className="text-btn" onClick={resetToDefault}>
-        Reset to default
-      </button>
-    </div>
   );
 }
 

@@ -5102,52 +5102,108 @@ input[type="password"]:focus {
   }
 }
 
-/* --- Daily practice set (home/HomeView.tsx) ------------------------------- */
-.practice-set .feed-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+/* --- Daily practice set (home preview + practice/PracticeSetView.tsx) ----- */
+.practice-open-hint {
+  color: var(--md-on-surface-variant);
+  display: inline-flex;
 }
-.practice-steps {
+/* Home: one bordered box; activities are divided rows, not separate buttons. */
+.practice-box {
+  display: block;
+  width: 100%;
+  padding: 4px 0;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 200ms, background 200ms, transform 200ms var(--spring);
+}
+.practice-box:active {
+  transform: scale(0.99);
+}
+
+.practice-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
-.practice-step {
+/* Lines between activities. */
+.practice-list li + li {
+  border-top: 1px solid var(--md-outline-variant);
+}
+.practice-row {
   display: grid;
-  grid-template-columns: 22px 44px 1fr 20px;
+  grid-template-columns: 20px 40px 1fr 18px;
   align-items: center;
   gap: 12px;
   width: 100%;
   padding: 14px 16px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-l);
-  background: var(--md-surface-container-low);
+  background: none;
+  border: none;
   color: var(--md-on-surface);
   text-align: left;
   cursor: pointer;
-  transition: transform 200ms var(--spring), border-color 200ms, background 200ms;
 }
-.practice-step:disabled {
-  opacity: 0.6;
+.practice-row.preview {
+  cursor: inherit;
+}
+.practice-row:disabled {
+  opacity: 0.55;
   cursor: default;
 }
-.practice-step:active:not(:disabled) {
-  transform: scale(0.99);
-}
-.practice-step-no {
+.practice-row-no {
   text-align: center;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   color: var(--md-on-surface-variant);
 }
-.practice-step-edit {
+.practice-row-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+}
+.practice-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.practice-row-title {
+  font-weight: 600;
+}
+.practice-row-sub {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+}
+.practice-row-go {
+  color: var(--md-on-surface-variant);
+  display: inline-flex;
+}
+
+/* Edit mode: drag-to-reorder rows. */
+.practice-list.editing li {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  padding: 8px 4px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+.practice-list.editing li.dragging {
+  background: var(--md-surface-container-high);
+  border-radius: var(--shape-s);
+}
+.practice-grip {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  font-size: 1.2rem;
+  line-height: 1;
+  color: var(--md-on-surface-variant);
+  cursor: grab;
+  touch-action: none; /* let the grip drag without the page scrolling */
+  user-select: none;
 }
 .practice-step-name {
   flex: 1;
@@ -5159,16 +5215,49 @@ input[type="password"]:focus {
   color: var(--md-on-surface);
   font-size: 0.95rem;
 }
-.practice-step-tools {
-  display: flex;
-  gap: 6px;
-}
 .practice-add {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin-top: 12px;
+  margin-top: 14px;
+}
+
+/* Karaoke warm-up shortcuts (karaoke/KaraokeView.tsx). */
+.karaoke-warmups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.karaoke-warmup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), border-color 200ms;
+}
+.karaoke-warmup:active {
+  transform: scale(0.98);
+}
+.karaoke-warmup-icon {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container-high);
+}
+.karaoke-warmup-label {
+  font-weight: 600;
+  font-size: 0.92rem;
 }
 
 /* --- Bow control (practice/BowCheck.tsx) --------------------------------- */

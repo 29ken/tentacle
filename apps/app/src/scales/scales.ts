@@ -84,6 +84,12 @@ export const SCALE_TYPES: ScaleType[] = [
   { id: "major-pentatonic", name: "Major pentatonic", group: "Pentatonic & blues", intervals: [0, 2, 4, 7, 9], diatonic: false },
   { id: "minor-pentatonic", name: "Minor pentatonic", group: "Pentatonic & blues", intervals: [0, 3, 5, 7, 10], diatonic: false },
   { id: "blues", name: "Blues", group: "Pentatonic & blues", intervals: [0, 3, 5, 6, 7, 10], diatonic: false },
+  // Arpeggios — broken chords, the other half of the daily ritual.
+  { id: "major-arp", name: "Major arpeggio", group: "Arpeggios", intervals: [0, 4, 7], diatonic: false },
+  { id: "minor-arp", name: "Minor arpeggio", group: "Arpeggios", intervals: [0, 3, 7], diatonic: false },
+  { id: "dominant7-arp", name: "Dominant 7th arpeggio", group: "Arpeggios", intervals: [0, 4, 7, 10], diatonic: false },
+  { id: "diminished7-arp", name: "Diminished 7th arpeggio", group: "Arpeggios", intervals: [0, 3, 6, 9], diatonic: false },
+
   // Other.
   { id: "whole-tone", name: "Whole tone", group: "Other", intervals: [0, 2, 4, 6, 8, 10], diatonic: false },
   { id: "chromatic", name: "Chromatic", group: "Other", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], diatonic: false },
