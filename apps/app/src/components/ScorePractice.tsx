@@ -9,6 +9,7 @@ import {
   type PlayTimeline,
 } from "../live/timeline.ts";
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
+import { usePendingPiece } from "../state/usePendingPiece.ts";
 import { RecordTakeButton } from "./RecordTakeButton.tsx";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
@@ -104,17 +105,21 @@ export function ScorePractice() {
   useEffect(() => () => setRecording(null), [setRecording]);
 
   const pickOwn = useCallback(
-    async (file: File) => {
+    // Accepts a picked File or raw MusicXML text (the latter from a practice-set
+    // "piece" step, which stores the XML string + a title).
+    async (src: File | { xml: string; title: string }) => {
       setOwnError(null);
       setOwnLoading(true);
       try {
-        const tl = await api.scoreNotesFromXml(file);
+        const isFile = src instanceof File;
+        const tl = await api.scoreNotesFromXml(isFile ? src : src.xml);
         const playable = tl.notes.filter((n) => !n.is_rest);
         if (playable.length === 0) {
           setOwnError("This MusicXML has no playable notes.");
           return;
         }
-        const title = tl.title || file.name.replace(/\.[^.]+$/, "");
+        const fallbackTitle = isFile ? src.name.replace(/\.[^.]+$/, "") : src.title;
+        const title = tl.title || fallbackTitle;
         const timeline = timelineFromNotes(
           title,
           tl.tempo_bpm,
@@ -124,7 +129,8 @@ export function ScorePractice() {
         );
         // Keep the raw XML for the annotated sheet (uncompressed formats only; a
         // zipped .mxl would read as binary, so the annotated view is skipped there).
-        const xml = /\.mxl$/i.test(file.name) ? undefined : await file.text();
+        const xml = isFile ? (/\.mxl$/i.test(src.name) ? undefined : await src.text()) : src.xml;
+        const file = isFile ? src : new File([src.xml], `${title}.musicxml`, { type: "application/xml" });
         setOwn({ file, title, timeline, xml });
         setActiveScore(null); // a fresh upload supersedes any library hand-off
         setReport(null);
@@ -145,6 +151,17 @@ export function ScorePractice() {
     setRecording(null);
     setDrill(null);
   }, [setActiveScore, setRecording]);
+
+  // A practice-set "piece" step hands its uploaded MusicXML here: load it once,
+  // then clear the baton so it doesn't reload on the next visit.
+  const pendingXml = usePendingPiece((s) => s.xml);
+  const pendingTitle = usePendingPiece((s) => s.title);
+  const clearPending = usePendingPiece((s) => s.clear);
+  useEffect(() => {
+    if (!pendingXml) return;
+    void pickOwn({ xml: pendingXml, title: pendingTitle ?? "Your piece" });
+    clearPending();
+  }, [pendingXml, pendingTitle, clearPending, pickOwn]);
 
   // "Practice now" on a weak measure: cut that bar out of the piece's timeline
   // and play it live at 75% tempo (the player can step it back up on the slider).

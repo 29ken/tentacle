@@ -36,11 +36,12 @@ interface WorkletMessage {
 export interface UsePitchOptions {
   /**
    * Called for every analysis frame with the latest reading (or null when the
-   * signal is gated out). Lets consumers (live scorer, practice drills) react
-   * per-frame without depending on React state cadence. Kept in a ref so the
+   * signal is gated out) and its clarity (0..1, the detector's periodicity ≈ tone
+   * cleanliness). Lets consumers (live scorer, practice drills, bow-control check)
+   * react per-frame without depending on React state cadence. Kept in a ref so the
    * latest callback is always used without re-subscribing the worklet.
    */
-  onReading?: (reading: NoteReading | null) => void;
+  onReading?: (reading: NoteReading | null, clarity: number) => void;
   /**
    * Also record the mic to a Blob (via MediaRecorder) so the take can be played
    * back afterwards. Exposed as `recordingUrl` once the run stops. Off by default.
@@ -113,7 +114,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const emit = useCallback((r: NoteReading | null, c: number) => {
     setReading(r);
     setClarity(c);
-    onReadingRef.current?.(r);
+    onReadingRef.current?.(r, c);
   }, []);
 
   const stop = useCallback(() => {

@@ -2,10 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
+import { BowCheck } from "./practice/BowCheck.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
 import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
+import { usePendingPiece } from "./state/usePendingPiece.ts";
+import type { PracticeStep } from "./state/usePracticeSet.ts";
 import type { LibraryScore } from "./api/client.ts";
 import {
   ArrowLeftIcon,
@@ -34,7 +37,7 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 
 /** Full-screen views pushed over the tab shell (own app bar + back; no nav bar). */
-type Push = "tuner" | "metronome" | "scales" | "play" | "import" | "settings" | "soundcheck";
+type Push = "tuner" | "metronome" | "scales" | "play" | "import" | "settings" | "soundcheck" | "bowcheck";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
@@ -51,6 +54,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   tuner: { title: "Tuner", icon: <TuneIcon />, hue: "violet" },
   metronome: { title: "Metronome", icon: <MetronomeIcon />, hue: "cyan" },
   scales: { title: "Scales", icon: <TargetIcon />, hue: "pink" },
+  bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
   import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
@@ -85,6 +89,7 @@ export function App() {
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
   const busy = useRef(false);
   const setActiveScore = useActiveScore((s) => s.setScore);
+  const setPendingPiece = usePendingPiece((s) => s.set);
 
   const reduceMotion =
     typeof window !== "undefined" &&
@@ -171,6 +176,17 @@ export function App() {
   const playScore = (score: LibraryScore, mode: ScoreMode = "live") => {
     setActiveScore(score, mode);
     push("play");
+  };
+
+  // Start a step of the home practice set: warm-up → bow control, scales → Scales,
+  // piece → open the player's own uploaded MusicXML in the graded play view.
+  const startStep = (step: PracticeStep) => {
+    if (step.kind === "warmup") return push("bowcheck");
+    if (step.kind === "scales") return push("scales");
+    if (step.kind === "piece" && step.pieceXml) {
+      setPendingPiece(step.pieceXml, step.pieceTitle ?? "Your piece");
+      push("play");
+    }
   };
 
   // Sound Check (first-run onboarding) — nudged on practice pushes until done.
@@ -275,6 +291,7 @@ export function App() {
             onOpenCommunity={() => selectTab("community")}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
+            onStartStep={startStep}
           />
         );
       case "community":
@@ -326,6 +343,8 @@ function pushedNode(
       return <Metronome />;
     case "scales":
       return <ScalePractice />;
+    case "bowcheck":
+      return <BowCheck />;
     case "play":
       return <ScorePractice />;
     case "import":

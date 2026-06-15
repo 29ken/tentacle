@@ -5101,3 +5101,113 @@ input[type="password"]:focus {
     flex-wrap: wrap;
   }
 }
+
+/* --- Daily practice set (home/HomeView.tsx) ------------------------------- */
+.practice-set .feed-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.practice-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.practice-step {
+  display: grid;
+  grid-template-columns: 22px 44px 1fr 20px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), border-color 200ms, background 200ms;
+}
+.practice-step:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.practice-step:active:not(:disabled) {
+  transform: scale(0.99);
+}
+.practice-step-no {
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+}
+.practice-step-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.practice-step-name {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  font-size: 0.95rem;
+}
+.practice-step-tools {
+  display: flex;
+  gap: 6px;
+}
+.practice-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+/* --- Bow control (practice/BowCheck.tsx) --------------------------------- */
+.bow-score {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 18px 0 6px;
+}
+.bow-score-num {
+  font-size: 3rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.bow-score.in-tune .bow-score-num {
+  color: var(--grade-green);
+}
+.bow-score.near-tune .bow-score-num {
+  color: var(--grade-yellow);
+}
+.bow-score.off-tune .bow-score-num {
+  color: var(--grade-red);
+}
+.bow-score-unit {
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  color: var(--md-on-surface-variant);
+}
+.bow-verdict {
+  text-align: center;
+  font-weight: 600;
+  margin-top: 10px;
+}
+.bow-verdict.in-tune {
+  color: var(--grade-green);
+}
+.bow-verdict.near-tune {
+  color: var(--grade-yellow);
+}
+.bow-verdict.off-tune {
+  color: var(--grade-red);
+}
