@@ -1,10 +1,11 @@
 /**
  * Guided tour — the first-run walkthrough of the app.
  *
- * A spotlight overlay steps across the home screen: every section card, the
- * quests widget strip, and the Settings gear, each with one line on what it
- * does. Shown once on first launch (persisted flag, same recipe as Sound
- * Check's) and replayable any time from Settings → Help → App tour.
+ * A spotlight overlay steps across the home screen and the bottom tab bar: the
+ * quests widget strip, the corner tools, each primary destination, and the
+ * Settings gear, with one line on what each does. Shown once on first launch
+ * (persisted flag, same recipe as Sound Check's) and replayable any time from
+ * Settings → Help → App tour.
  *
  * This file is the pure half (step definitions, spotlight padding, card
  * placement, the seen flag) so it's unit-testable; the overlay component
@@ -13,7 +14,7 @@
 
 export interface TourStep {
   id: string;
-  /** Matches a [data-tour=...] element on the home screen; null = no spotlight (centered card). */
+  /** Matches a [data-tour=...] element (home screen or bottom nav); null = no spotlight (centered card). */
   target: string | null;
   title: string;
   body: string;
@@ -45,52 +46,34 @@ export const TOUR_STEPS: TourStep[] = [
     body: "And a plain metronome — tap or dial in a tempo, pick your time signature, and keep time while you practise.",
   },
   {
-    id: "scales",
-    target: "card-scales",
-    title: "Scales",
-    body: "The daily ritual: any root, any mode, with the notation in front and every note graded live as you play.",
+    id: "home",
+    target: "nav-home",
+    title: "Home",
+    body: "Your feed: daily scales, the pieces you're practising, what the community is up to, and pieces picked for you.",
   },
   {
-    id: "score",
-    target: "card-score",
-    title: "Score",
-    body: "The heart of the app. Play a piece live with a count-in and a cursor that follows you, or upload a recording for a note-by-note report drawn on the sheet.",
-  },
-  {
-    id: "pro",
-    target: "card-pro",
-    title: "Pro",
-    body: "Study the masters: compare your take against a professional recording of the same piece.",
+    id: "karaoke",
+    target: "nav-karaoke",
+    title: "Karaoke",
+    body: "The heart of the app. Bring your own sheet music or find a piece, then play along with a count-in and a cursor that follows you — graded note by note.",
   },
   {
     id: "library",
-    target: "card-library",
+    target: "nav-library",
     title: "Library",
     body: "Search ~250,000 ready-to-play scores, open one, and start a play-along straight from it.",
   },
   {
-    id: "quests",
-    target: "card-quests",
-    title: "Quests",
-    body: "Daily quests, XP levels, achievements and a badge wall — Duolingo-style goals that keep practice a habit. Complete today's three to extend your streak.",
-  },
-  {
-    id: "history",
-    target: "card-history",
-    title: "History",
-    body: "Every completed run is saved on this device — watch your score trend up, piece by piece.",
-  },
-  {
     id: "community",
-    target: "card-community",
+    target: "nav-community",
     title: "Community",
     body: "Follow friends, share a graded run, and cheer each other on. Your practice stays private unless you share it.",
   },
   {
-    id: "import",
-    target: "card-omr",
-    title: "Import",
-    body: "Got paper sheet music? Turn a photo or PDF into a playable score and bring it to the Score section.",
+    id: "account",
+    target: "nav-account",
+    title: "Account",
+    body: "Your streak, XP levels, the badge wall and every saved run — watch your score trend up, piece by piece.",
   },
   {
     id: "settings",

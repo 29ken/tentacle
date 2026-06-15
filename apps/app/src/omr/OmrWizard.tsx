@@ -22,12 +22,12 @@ const STEPS: { id: Step; label: string }[] = [
 
 const ACCEPT = "image/*,.heic,.heif,application/pdf,.pdf";
 
+// Local, no-account engines only — the AI-vision / commercial-API options were
+// removed so the in-app path needs no keys. (ACE Studio stays as the suggested
+// best-quality route via the card above the dropzone.)
 const ENGINE_OPTIONS: { value: OmrEngineChoice; label: string }[] = [
-  { value: "ensemble", label: "Best — commercial API + AI vision + oemer + Audiveris" },
-  { value: "remote", label: "Commercial OMR API (most accurate; needs key)" },
-  { value: "oemer", label: "oemer only (no AI, fast)" },
-  { value: "vision", label: "AI vision only (needs API key)" },
-  { value: "audiveris", label: "Audiveris only (needs JVM install)" },
+  { value: "oemer", label: "oemer (fast, no install)" },
+  { value: "audiveris", label: "Audiveris (needs JVM install)" },
 ];
 
 function readStepFromUrl(): Step {
@@ -43,7 +43,7 @@ function writeStepToUrl(step: Step) {
 
 /**
  * PDF/image → MusicXML wizard, modeled on the ACE Studio flow:
- *   1 Upload → 2 Convert (AI vision + oemer/Audiveris ensemble) → 3 Review
+ *   1 Upload → 2 Convert (local oemer / Audiveris engine) → 3 Review
  *   (rendered notation, flagged bars highlighted) → 4 Download.
  * Steps are URL-driven (?step=N) so the flow is shareable and back/forward works.
  */
@@ -53,7 +53,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
     return s === 1 ? 1 : 1; // a deep-link past step 1 has no job yet — start fresh
   });
   const [file, setFile] = useState<File | null>(null);
-  const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
+  const [engine, setEngine] = useState<OmrEngineChoice>("oemer");
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -253,8 +253,8 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
             </div>
           )}
           <p className="hint">
-            Reading the page with AI vision + the oemer/Audiveris engines. The first run downloads
-            the OMR model and can take a few minutes.
+            Reading the page with the {engine === "audiveris" ? "Audiveris" : "oemer"} engine. The
+            first run downloads the OMR model and can take a few minutes.
           </p>
           {error && (
             <>

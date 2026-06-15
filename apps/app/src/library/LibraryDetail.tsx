@@ -89,11 +89,11 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
               disabled={previewing}
             />
           )}
-          <div className="row" style={{ justifyContent: "space-between", marginTop: 14, gap: 8 }}>
-            <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
-              Download MusicXML
-            </a>
-            <div className="row" style={{ gap: 8 }}>
+          <div className="library-actions">
+            <button className="primary library-play" onClick={() => onPractice(score, "live")}>
+              Play along live
+            </button>
+            <div className="library-actions-secondary">
               <ListenButton
                 ref={listenRef}
                 target={{ source: score.source, id: score.ext_id }}
@@ -103,12 +103,12 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
                 onBeat={setListenBeat}
                 onPlayingChange={setPreviewing}
               />
-              <button className="text-btn" onClick={() => onPractice(score, "upload")}>
+              <button className="tonal" onClick={() => onPractice(score, "upload")}>
                 Score a recording
               </button>
-              <button className="primary" onClick={() => onPractice(score, "live")}>
-                Play along live
-              </button>
+              <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
+                Download
+              </a>
             </div>
           </div>
         </>
