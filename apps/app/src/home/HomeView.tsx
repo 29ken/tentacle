@@ -10,6 +10,7 @@ import { Logo } from "../ui/Logo.tsx";
 import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import {
+  BellIcon,
   ChevronRightIcon,
   GearIcon,
   MetronomeIcon,
@@ -21,6 +22,7 @@ import {
 interface HomeViewProps {
   onOpenTuner: () => void;
   onOpenMetronome: () => void;
+  onOpenNotifications: () => void;
   onOpenSettings: () => void;
   onOpenScales: () => void;
   onOpenAccount: () => void;
@@ -61,6 +63,7 @@ function libraryScoreFromGroup(group: PieceGroup): LibraryScore | null {
 export function HomeView({
   onOpenTuner,
   onOpenMetronome,
+  onOpenNotifications,
   onOpenSettings,
   onOpenScales,
   onOpenAccount,
@@ -86,6 +89,15 @@ export function HomeView({
           onClick={onOpenMetronome}
         >
           <MetronomeIcon />
+        </button>
+        <button
+          className="corner-btn"
+          data-tour="notifications"
+          aria-label="Notifications"
+          title="Notifications"
+          onClick={onOpenNotifications}
+        >
+          <BellIcon />
         </button>
         <button className="corner-btn" data-tour="settings" aria-label="Settings" onClick={onOpenSettings}>
           <GearIcon />
