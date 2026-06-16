@@ -700,6 +700,8 @@ function ProfileView({
   onSignOut: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  // The profile shows only the 3 newest posts until "See more" expands the list.
+  const [showAllPosts, setShowAllPosts] = useState(false);
 
   // Profile + that player's posts, cached together and keyed by handle so drilling
   // between players (and reopening your own Profile tab) doesn't refetch every time.
@@ -841,18 +843,29 @@ function ProfileView({
         <section className="profile-section">
           <strong>Posts</strong>
           {posts.length > 0 ? (
-            <div className="profile-posts">
-              {posts.map((p) => (
-                <PostCard
-                  key={p.id}
-                  post={p}
-                  token={token}
-                  onChanged={patchPost}
-                  onDeleted={dropPost}
-                  onOpenUser={onOpenUser}
-                />
-              ))}
-            </div>
+            <>
+              <div className="profile-posts">
+                {(showAllPosts ? posts : posts.slice(0, 3)).map((p) => (
+                  <PostCard
+                    key={p.id}
+                    post={p}
+                    token={token}
+                    onChanged={patchPost}
+                    onDeleted={dropPost}
+                    onOpenUser={onOpenUser}
+                  />
+                ))}
+              </div>
+              {!showAllPosts && posts.length > 3 && (
+                <button
+                  className="text-btn"
+                  onClick={() => setShowAllPosts(true)}
+                  style={{ marginTop: 8 }}
+                >
+                  See more ({posts.length - 3})
+                </button>
+              )}
+            </>
           ) : (
             <p className="hint" style={{ margin: "6px 0 0" }}>
               {profile.is_me
