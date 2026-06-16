@@ -115,6 +115,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
         const data = await api.getTimeline(target);
         tl = timelineFromNotes(
           title, data.tempo_bpm, data.notes, data.beats_per_measure, data.pickup_beats,
+          data.repeats,
         );
         cacheRef.current = tl;
         onTimelineRef.current?.(tl);

@@ -51,6 +51,7 @@ from .scoring import (
     leading_silence_ms,
     fit_tempo_from_onsets,
     get_meter,
+    get_repeat_segments,
     get_tempo_bpm,
     get_title,
     parse_score,
@@ -285,6 +286,8 @@ def score_notes(score_id: str) -> dict:
         "tempo_bpm": get_tempo_bpm(str(path)),
         "beats_per_measure": beats_per_measure,
         "pickup_beats": pickup_beats,
+        # Performance order for repeats/endings (empty = play straight through).
+        "repeats": get_repeat_segments(str(path)),
         # Annotate leading tones so live play-along can grade in expressive mode.
         "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
     }
@@ -314,6 +317,7 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
             "tempo_bpm": get_tempo_bpm(tmp),
             "beats_per_measure": beats_per_measure,
             "pickup_beats": pickup_beats,
+            "repeats": get_repeat_segments(tmp),
             "title": get_title(tmp),
             "notes": [asdict(n) for n in notes],
         }

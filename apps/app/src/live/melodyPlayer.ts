@@ -15,8 +15,8 @@
  * sounding through the speakers would bleed into the mic and corrupt live scoring,
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
-import type { PlayTimeline, TimelineNote } from "./timeline.ts";
-import { soundingHzsFor } from "./timeline.ts";
+import type { PlayEvent, PlayTimeline } from "./timeline.ts";
+import { buildPlayPlan, soundingHzsFor } from "./timeline.ts";
 
 export interface MelodyHandle {
   /** Stop playback immediately and release audio resources. */
@@ -52,22 +52,23 @@ export interface ScheduledNote {
 }
 
 /**
- * Which notes sound when playback starts at ``startBeat``, and where/for how long.
- * Pure (no audio) so seeking is unit-testable: notes that already ended are
- * dropped; a note straddling the seek point starts immediately with its
- * remaining duration.
+ * Which notes sound when playback starts at ``startPlayBeat``, and where/for how
+ * long, over a performance-order play plan (see buildPlayPlan) so repeats/endings
+ * sound. ``offsetBeats`` is measured on the performance clock from the seek point;
+ * notes already finished are dropped and one straddling the seek plays its
+ * remainder immediately. Each entry carries the timeline ``index`` (which the
+ * caller maps back to its notation beat for the cursor — so a repeated note sends
+ * the cursor back). Pure (no audio) so the seek/trim maths is unit-testable.
  */
-export function scheduleFrom(notes: TimelineNote[], startBeat: number): ScheduledNote[] {
+export function scheduleEventsFrom(plan: PlayEvent[], startPlayBeat: number): ScheduledNote[] {
   const out: ScheduledNote[] = [];
-  for (let i = 0; i < notes.length; i++) {
-    const n = notes[i];
-    if (n.isRest) continue;
-    const end = n.beatStart + n.durationBeats;
-    if (end <= startBeat + 1e-6) continue;
+  for (const e of plan) {
+    const end = e.playBeat + e.durationBeats;
+    if (end <= startPlayBeat + 1e-6) continue;
     out.push({
-      index: i,
-      offsetBeats: Math.max(0, n.beatStart - startBeat),
-      durationBeats: end - Math.max(n.beatStart, startBeat),
+      index: e.index,
+      offsetBeats: Math.max(0, e.playBeat - startPlayBeat),
+      durationBeats: end - Math.max(e.playBeat, startPlayBeat),
     });
   }
   return out;
@@ -257,14 +258,28 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   const schedule = () => {
     const bpm = opts.bpm ?? timeline.bpm;
     const beatSec = 60 / bpm;
-    const startBeat = Math.max(0, opts.startBeat ?? 0);
     const lead = 0.12; // small head start so the first note isn't clipped
     const t0 = ctx.currentTime + lead;
 
     const body = buildBody(ctx);
     bus = body;
 
-    const plan = scheduleFrom(timeline.notes, startBeat);
+    // Performance order honoring repeats/endings. `opts.startBeat` is a NOTATION
+    // beat (e.g. a tap on the score); map it to the first matching point on the
+    // performance clock. Without repeats this is a 1:1 passthrough.
+    const events = buildPlayPlan(timeline);
+    const segmented = !!(timeline.segments && timeline.segments.length);
+    const startNotationBeat = Math.max(0, opts.startBeat ?? 0);
+    const startPlayBeat = !segmented
+      ? startNotationBeat
+      : startNotationBeat <= 0
+        ? 0
+        : events.find((e) => e.notationBeat >= startNotationBeat - 1e-6)?.playBeat ??
+          Number.POSITIVE_INFINITY;
+    const performanceTotal = segmented
+      ? timeline.segments!.reduce((sum, [a, b]) => sum + (b - a), 0)
+      : timeline.totalBeats;
+    const plan = scheduleEventsFrom(events, startPlayBeat);
 
     // Rolling look-ahead: only build each note's voice (2 oscillators + noise +
     // filters, ×each chord pitch) shortly before it sounds, rather than every
@@ -310,7 +325,8 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     pump(); // fill the first window now; the rest streams in
     if (next < plan.length) lookahead = setInterval(pump, 100);
 
-    const endMs = (lead + Math.max(0, timeline.totalBeats - startBeat) * beatSec) * 1000 + 250;
+    const endMs =
+      (lead + Math.max(0, performanceTotal - startPlayBeat) * beatSec) * 1000 + 250;
     timers.push(
       setTimeout(() => {
         if (stopped) return;

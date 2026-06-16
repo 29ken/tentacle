@@ -50,6 +50,13 @@ export interface PlayTimeline {
   beatsPerMeasure: number;
   /** Anacrusis length: the beat offset of the first downbeat (0 = no pickup). */
   pickupBeats: number;
+  /**
+   * Performance order for repeats/endings: `[startBeat, endBeat]` spans in this
+   * timeline's beat space, played in order. Absent/empty = play straight through.
+   * Only the listen-only melody player honors this (see buildPlayPlan); the live
+   * scorer ignores it and grades the written notes once.
+   */
+  segments?: [number, number][];
 }
 
 function withTotal(
@@ -58,9 +65,62 @@ function withTotal(
   notes: TimelineNote[],
   beatsPerMeasure = 4,
   pickupBeats = 0,
+  segments?: [number, number][],
 ): PlayTimeline {
   const totalBeats = notes.reduce((m, n) => Math.max(m, n.beatStart + n.durationBeats), 0);
-  return { title, bpm, notes, totalBeats, beatsPerMeasure, pickupBeats };
+  const tl: PlayTimeline = { title, bpm, notes, totalBeats, beatsPerMeasure, pickupBeats };
+  if (segments && segments.length > 0) tl.segments = segments;
+  return tl;
+}
+
+/** One sounded note in performance order — the unit the melody player schedules. */
+export interface PlayEvent {
+  /** Index into `PlayTimeline.notes` (for hz lookup + the UI highlight). */
+  index: number;
+  /** Position on the performance clock, beats from the start (monotonic). */
+  playBeat: number;
+  /** Original notation beat of this occurrence — where the score cursor belongs. */
+  notationBeat: number;
+  durationBeats: number;
+}
+
+/**
+ * Expand a timeline into performance order, honoring `segments` (repeats/endings).
+ *
+ * Without segments it's the notes straight through (playBeat == notationBeat). With
+ * them, each span's notes are emitted in order onto a running performance clock, so
+ * a repeated bar plays again later (`playBeat` advances) while keeping its original
+ * `notationBeat` — letting the cursor jump back to the right place on the repeat.
+ */
+export function buildPlayPlan(tl: PlayTimeline): PlayEvent[] {
+  const EPS = 1e-6;
+  const segments = tl.segments;
+  if (!segments || segments.length === 0) {
+    const plan: PlayEvent[] = [];
+    tl.notes.forEach((n, index) => {
+      if (n.isRest) return; // rests are silent; their time still shows in beatStart
+      plan.push({ index, playBeat: n.beatStart, notationBeat: n.beatStart, durationBeats: n.durationBeats });
+    });
+    return plan;
+  }
+  const plan: PlayEvent[] = [];
+  let clock = 0; // performance beat where the current span begins
+  for (const [from, to] of segments) {
+    for (let i = 0; i < tl.notes.length; i++) {
+      const n = tl.notes[i];
+      if (n.isRest) continue;
+      if (n.beatStart >= from - EPS && n.beatStart < to - EPS) {
+        plan.push({
+          index: i,
+          playBeat: clock + (n.beatStart - from),
+          notationBeat: n.beatStart,
+          durationBeats: n.durationBeats,
+        });
+      }
+    }
+    clock += to - from;
+  }
+  return plan;
 }
 
 /** Ideal frequency for a timeline note at the player's chosen A4 (0 for a rest).
@@ -175,6 +235,7 @@ export function timelineFromNotes(
   notes: ExpectedNote[],
   beatsPerMeasure = 4,
   pickupBeats = 0,
+  segments?: [number, number][],
 ): PlayTimeline {
   const mapped: TimelineNote[] = notes.map((n) => {
     // A double stop / chord: the backend sends every simultaneous pitch low→high
@@ -195,5 +256,5 @@ export function timelineFromNotes(
       expressiveBonus: n.expressive_bonus,
     };
   });
-  return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats);
+  return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments);
 }

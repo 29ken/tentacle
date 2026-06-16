@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { scheduleFrom, voiceEnvelope } from "./melodyPlayer.ts";
-import type { TimelineNote } from "./timeline.ts";
+import { scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import { buildPlayPlan, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 
 function note(beatStart: number, durationBeats: number, isRest = false): TimelineNote {
   return {
@@ -12,12 +12,41 @@ function note(beatStart: number, durationBeats: number, isRest = false): Timelin
   };
 }
 
+function timeline(notes: TimelineNote[], segments?: [number, number][]): PlayTimeline {
+  const totalBeats = notes.reduce((m, n) => Math.max(m, n.beatStart + n.durationBeats), 0);
+  return { title: "T", bpm: 120, notes, totalBeats, beatsPerMeasure: 4, pickupBeats: 0, segments };
+}
+
 // [A4 1 beat] [rest 1] [A4 2 beats] [A4 1 beat]  → totalBeats 5
 const NOTES = [note(0, 1), note(1, 1, true), note(2, 2), note(4, 1)];
 
-describe("scheduleFrom (seek scheduling)", () => {
-  it("from the top: every non-rest note at its own offset, full length", () => {
-    expect(scheduleFrom(NOTES, 0)).toEqual([
+describe("buildPlayPlan", () => {
+  it("no segments: non-rest notes straight through, playBeat == notationBeat", () => {
+    expect(buildPlayPlan(timeline(NOTES))).toEqual([
+      { index: 0, playBeat: 0, notationBeat: 0, durationBeats: 1 },
+      { index: 2, playBeat: 2, notationBeat: 2, durationBeats: 2 },
+      { index: 3, playBeat: 4, notationBeat: 4, durationBeats: 1 },
+    ]);
+  });
+
+  it("repeats: a span replays earlier notes later on the clock, keeping their notation beat", () => {
+    // Play beats [0,2) then [0,5): the first note sounds again, and the cursor
+    // (notationBeat) jumps back to 0 on the repeat.
+    const plan = buildPlayPlan(timeline(NOTES, [[0, 2], [0, 5]]));
+    expect(plan).toEqual([
+      { index: 0, playBeat: 0, notationBeat: 0, durationBeats: 1 }, // first pass
+      { index: 0, playBeat: 2, notationBeat: 0, durationBeats: 1 }, // repeat: back to beat 0
+      { index: 2, playBeat: 4, notationBeat: 2, durationBeats: 2 },
+      { index: 3, playBeat: 6, notationBeat: 4, durationBeats: 1 },
+    ]);
+  });
+});
+
+describe("scheduleEventsFrom (seek scheduling on the performance clock)", () => {
+  const plan = buildPlayPlan(timeline(NOTES));
+
+  it("from the top: every note at its own offset, full length", () => {
+    expect(scheduleEventsFrom(plan, 0)).toEqual([
       { index: 0, offsetBeats: 0, durationBeats: 1 },
       { index: 2, offsetBeats: 2, durationBeats: 2 },
       { index: 3, offsetBeats: 4, durationBeats: 1 },
@@ -25,21 +54,21 @@ describe("scheduleFrom (seek scheduling)", () => {
   });
 
   it("seeking to a note boundary drops everything already played", () => {
-    expect(scheduleFrom(NOTES, 2)).toEqual([
+    expect(scheduleEventsFrom(plan, 2)).toEqual([
       { index: 2, offsetBeats: 0, durationBeats: 2 },
       { index: 3, offsetBeats: 2, durationBeats: 1 },
     ]);
   });
 
   it("seeking mid-note plays its remainder immediately", () => {
-    expect(scheduleFrom(NOTES, 3)).toEqual([
+    expect(scheduleEventsFrom(plan, 3)).toEqual([
       { index: 2, offsetBeats: 0, durationBeats: 1 }, // half of the 2-beat note left
       { index: 3, offsetBeats: 1, durationBeats: 1 },
     ]);
   });
 
   it("seeking past the end schedules nothing", () => {
-    expect(scheduleFrom(NOTES, 5)).toEqual([]);
+    expect(scheduleEventsFrom(plan, 5)).toEqual([]);
   });
 });
 

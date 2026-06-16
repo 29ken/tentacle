@@ -326,6 +326,77 @@ def _get_meter_uncached(musicxml_path: str, file_mtime: float) -> tuple[float, f
     return beats_per_measure, pickup
 
 
+def get_repeat_segments(musicxml_path: str) -> list[list[float]]:
+    """The performance order as ``[start_beat, end_beat]`` spans (quarter-note units).
+
+    Honors repeat barlines and 1st/2nd endings: play each span in order, at the
+    NOTATION beats it lists, to perform the piece with its repeats. The spans share
+    ``ExpectedNote.beat_start``'s beat space, so a client can expand them against the
+    flat note list and send the playback cursor back to the right bar on a repeat.
+
+    Returns ``[]`` when the piece has no repeats (play the notes straight through) —
+    and on any parse/expansion failure, since malformed repeat structures are common
+    in the wild and a silent fallback to linear playback is the safe behavior.
+    """
+    path = str(musicxml_path)
+    return [list(span) for span in _repeat_segments_cached(path, _mtime(path))]
+
+
+@lru_cache(maxsize=64)
+def _repeat_segments_cached(
+    musicxml_path: str, file_mtime: float
+) -> tuple[tuple[float, float], ...]:
+    with _M21_LOCK:
+        try:
+            return _get_repeat_segments_uncached(musicxml_path, file_mtime)
+        except Exception:
+            return ()
+
+
+def _get_repeat_segments_uncached(
+    musicxml_path: str, file_mtime: float
+) -> tuple[tuple[float, float], ...]:
+    score = _parsed(musicxml_path, file_mtime)
+    solo = _select_solo_part(score)
+    measures = list(solo.recurse().getElementsByClass(stream.Measure))
+    if len(measures) < 2:
+        return ()
+
+    # Each original measure's [start, end) in the soloist's flat beat space (the
+    # same offsets parse_score gives notes). Ends come from the next bar's start so
+    # pickups / odd bars need no special-casing; first occurrence wins if a number
+    # repeats. Keyed by printed number, which music21 preserves through expansion.
+    starts = [float(m.getOffsetInHierarchy(solo)) for m in measures]
+    ranges: dict[int, tuple[float, float]] = {}
+    for i, m in enumerate(measures):
+        s = starts[i]
+        e = starts[i + 1] if i + 1 < len(measures) else s + float(m.duration.quarterLength)
+        num = int(m.number) if m.number is not None else i + 1
+        ranges.setdefault(num, (s, e))
+
+    expanded = solo.expandRepeats()
+    exp_measures = list(expanded.recurse().getElementsByClass(stream.Measure))
+    # No repeats: the expansion is the same length as written — play straight through.
+    if len(exp_measures) <= len(measures):
+        return ()
+
+    # Map the played measure order back to original beat ranges, coalescing bars
+    # that run contiguously into one span (so a plain run is a single segment).
+    segments: list[list[float]] = []
+    for m in exp_measures:
+        num = int(m.number) if m.number is not None else None
+        rng = ranges.get(num) if num is not None else None
+        if rng is None:
+            continue
+        s, e = rng
+        if segments and abs(segments[-1][1] - s) < 1e-6:
+            segments[-1][1] = e
+        else:
+            segments.append([s, e])
+
+    return tuple((s, e) for s, e in segments)
+
+
 if __name__ == "__main__":
     import sys
 

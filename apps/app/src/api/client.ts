@@ -369,6 +369,12 @@ export interface ScoreTimeline {
   pickup_beats?: number;
   /** Embedded work title, when present (uploaded-MusicXML path). */
   title?: string | null;
+  /**
+   * Performance order honoring repeats/endings, as `[start_beat, end_beat]` spans
+   * in the same beat space as `notes` — play each span in order to perform the
+   * repeats. Empty/absent = no repeats (play the notes straight through).
+   */
+  repeats?: [number, number][];
   notes: ExpectedNote[];
 }
 

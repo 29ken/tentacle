@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ..scoring.score_pipeline import get_meter, get_tempo_bpm, parse_score
+from ..scoring.score_pipeline import get_meter, get_repeat_segments, get_tempo_bpm, parse_score
 from . import catalog
 from .providers import REGISTRY, get_provider
 from .sources import SOURCES
@@ -243,6 +243,8 @@ def get_notes(source: str, ext_id: str) -> dict:
         "tempo_bpm": get_tempo_bpm(str(path)),
         "beats_per_measure": beats_per_measure,
         "pickup_beats": pickup_beats,
+        # Performance order for repeats/endings (empty = play straight through).
+        "repeats": get_repeat_segments(str(path)),
         # Annotate leading tones so live play-along can grade in expressive mode.
         "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
     }

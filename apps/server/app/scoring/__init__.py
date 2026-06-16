@@ -29,7 +29,13 @@ from .contract import (
     ReportAnalysis,
 )
 from .pitch_detectors import active_engine, selected_engine
-from .score_pipeline import get_meter, get_tempo_bpm, get_title, parse_score
+from .score_pipeline import (
+    get_meter,
+    get_repeat_segments,
+    get_tempo_bpm,
+    get_title,
+    parse_score,
+)
 from .scoring import (
     build_report,
     cents_between,
@@ -56,6 +62,7 @@ __all__ = [
     "PitchResult",
     "ReportAnalysis",
     "get_meter",
+    "get_repeat_segments",
     "get_tempo_bpm",
     "get_title",
     "parse_score",
