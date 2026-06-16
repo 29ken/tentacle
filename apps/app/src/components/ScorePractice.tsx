@@ -9,6 +9,7 @@ import {
   type PlayTimeline,
 } from "../live/timeline.ts";
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
+import { InfoButton } from "./InfoButton.tsx";
 import { usePendingPiece } from "../state/usePendingPiece.ts";
 import { RecordTakeButton } from "./RecordTakeButton.tsx";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
@@ -324,6 +325,12 @@ export function ScorePractice() {
           <input type="checkbox" checked={expressive} onChange={(e) => setExpressive(e.target.checked)} />
           Expressive
         </label>
+        <InfoButton label="What is expressive intonation?">
+          <strong>Expressive intonation</strong> grades you the way advanced
+          players actually tune: leading tones and high notes are allowed to sit
+          slightly sharp, so you won't be marked down for those musical
+          stretches. Leave it off for strict, even-tempered tuning.
+        </InfoButton>
         {/* A4 here tunes the upload grader; live mode has its own A4 in PlayAlong. */}
         {mode === "upload" && (
           <label className="a-ref">

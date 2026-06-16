@@ -7,6 +7,7 @@ import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
 import { TapTempo } from "../components/TapTempo.tsx";
+import { InfoButton } from "../components/InfoButton.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
 import {
   INSTRUMENTS,
@@ -329,15 +330,23 @@ export function ScalePractice() {
               />
             </label>
           </div>
-          <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
-            <input
-              type="checkbox"
-              checked={expressive}
-              onChange={(e) => setExpressive(e.target.checked)}
-              disabled={active}
-            />
-            Expressive intonation
-          </label>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
+              <input
+                type="checkbox"
+                checked={expressive}
+                onChange={(e) => setExpressive(e.target.checked)}
+                disabled={active}
+              />
+              Expressive intonation
+            </label>
+            <InfoButton label="What is expressive intonation?">
+              <strong>Expressive intonation</strong> grades you the way advanced
+              players actually tune: leading tones and high notes are allowed to
+              sit slightly sharp, so you won't be marked down for those musical
+              stretches. Leave it off for strict, even-tempered tuning.
+            </InfoButton>
+          </div>
           <LiveSettingsBar settings={settings} disabled={active || previewing} />
         </div>
       </div>
