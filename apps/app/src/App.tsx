@@ -320,7 +320,7 @@ export function App() {
       case "library":
         return <LibrarySearch onPractice={playScore} />;
       case "account":
-        return <AccountView onOpenSettings={() => push("settings")} />;
+        return <AccountView onSignIn={() => selectTab("community")} />;
     }
   })();
 
