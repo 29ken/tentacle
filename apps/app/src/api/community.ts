@@ -12,6 +12,8 @@ export interface CommunityUser {
   username: string;
   display_name: string;
   instrument: string;
+  /** Profile picture as a data URL (empty string = no picture, show initials). */
+  avatar: string;
 }
 
 export interface Profile extends CommunityUser {
@@ -158,7 +160,7 @@ export const community = {
 
   editProfile(
     token: string,
-    edits: { display_name?: string; bio?: string; instrument?: string },
+    edits: { display_name?: string; bio?: string; instrument?: string; avatar?: string },
   ): Promise<Profile> {
     return request<Profile>("/community/me", token, { method: "PATCH", body: edits });
   },

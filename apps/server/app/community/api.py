@@ -29,6 +29,9 @@ MAX_BIO = 240
 MAX_NAME = 40
 MAX_PER_PAGE = 50
 MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays bounded
+# Avatars are stored inline as a small (256px) JPEG data URL; the client resizes
+# before upload, so this cap mostly guards against a hand-rolled oversized request.
+MAX_AVATAR = 400_000
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -88,6 +91,8 @@ class ProfileEdit(BaseModel):
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     bio: str | None = Field(default=None, max_length=MAX_BIO)
     instrument: str | None = Field(default=None, max_length=MAX_NAME)
+    # Profile picture as an image data URL, or "" to remove it.
+    avatar: str | None = Field(default=None, max_length=MAX_AVATAR)
 
 
 class NewPost(BaseModel):
@@ -126,10 +131,12 @@ class NewRepertoireItem(BaseModel):
 # --- Row -> payload helpers ---------------------------------------------------
 
 def _mini_user(row: sqlite3.Row | dict) -> dict:
+    keys = row.keys()
     return {
         "username": row["username"],
         "display_name": row["display_name"],
         "instrument": row["instrument"],
+        "avatar": row["avatar"] if "avatar" in keys else "",
     }
 
 
@@ -210,7 +217,7 @@ def _post_payload(conn: sqlite3.Connection, row: sqlite3.Row, viewer_id: int | N
 
 
 _POST_SELECT = (
-    "SELECT p.*, u.username, u.display_name, u.instrument "
+    "SELECT p.*, u.username, u.display_name, u.instrument, u.avatar "
     "FROM posts p JOIN users u ON u.id = p.user_id"
 )
 
@@ -306,6 +313,8 @@ def edit_me(
     fields = {k: v for k, v in edit.model_dump().items() if v is not None}
     if "display_name" in fields and not fields["display_name"].strip():
         fields.pop("display_name")  # a blank name would render as nothing — keep the old one
+    if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
+        raise HTTPException(status_code=400, detail="avatar must be an image data URL")
     if fields:
         sets = ", ".join(f"{k} = ?" for k in fields)
         conn.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user["id"]))
@@ -626,7 +635,7 @@ def unlike_post(
 def list_comments(post_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
     _post_or_404(conn, post_id)
     rows = conn.execute(
-        "SELECT c.*, u.username, u.display_name, u.instrument FROM comments c "
+        "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
         "JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id",
         (post_id,),
     ).fetchall()
