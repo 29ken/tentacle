@@ -6,7 +6,7 @@ import {
   type Profile,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { useCachedResource } from "../state/resourceCache.ts";
+import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
@@ -24,12 +24,21 @@ export function CommunityView() {
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
 
-  // Validate a restored token once: a stale session must not strand the UI.
+  // Re-validate a restored session, but no more than once a minute — the tab
+  // remounts on every visit, so an unconditional call here would hit the server
+  // each time you hopped back into Community (the very refetch we're avoiding).
+  // Within the TTL the cached check short-circuits; past it, the next entry
+  // revalidates. Mirrors the 1-minute freshness used for the feed/profile data.
   useEffect(() => {
     if (!token) return;
+    const key = `community:me:${token}`;
+    if (isFresh(readCache(key), DEFAULT_TTL)) return;
     community
       .me(token)
-      .then(setUser)
+      .then((p) => {
+        writeCache(key, true); // stamp the validation time (the profile lives in the auth store)
+        setUser(p);
+      })
       .catch((e: Error) => {
         if (/sign in/i.test(e.message)) signOut();
       });
