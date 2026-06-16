@@ -5254,11 +5254,9 @@ input[type="password"]:focus {
 }
 
 /* --- Daily practice set (home preview + practice/PracticeSetView.tsx) ----- */
-.practice-open-hint {
-  color: var(--md-on-surface-variant);
-  display: inline-flex;
-}
-/* Home: one bordered box; activities are divided rows, not separate buttons. */
+/* Home: one bordered box; activities are divided rows, not separate buttons.
+   The heading sits above in a .feed-section-head, matching the other feed
+   sections (Continue practicing, Community, Recommended). */
 .practice-box {
   display: block;
   width: 100%;
@@ -5267,28 +5265,22 @@ input[type="password"]:focus {
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
   /* Inside a <button>, WebKit makes text inherit the system link color (blue);
-     pin it to the normal on-surface color so the heading reads black. */
+     pin it to the normal on-surface color so the rows read black. */
   color: var(--md-on-surface);
   cursor: pointer;
   text-align: left;
-  transition: border-color 200ms, background 200ms, transform 200ms var(--spring);
+  transition: border-color 200ms, background 200ms, transform 200ms var(--spring),
+    box-shadow 240ms var(--emph);
+}
+@media (hover: hover) {
+  .practice-box:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--elev-1);
+    border-color: var(--md-on-surface);
+  }
 }
 .practice-box:active {
   transform: scale(0.99);
-}
-/* Heading row now lives inside the box so the whole thing is one tap target. */
-.practice-box-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--md-outline-variant);
-}
-.practice-box-head h2 {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
 }
 
 .practice-list {

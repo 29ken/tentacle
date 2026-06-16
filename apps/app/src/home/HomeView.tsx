@@ -133,21 +133,21 @@ const STEP_ICON: Record<StepKind, ReactNode> = {
 const STEP_HUE: Record<StepKind, string> = { warmup: "green", scales: "pink", piece: "blue" };
 
 /**
- * Home preview of the daily routine: one bordered box listing the activities as
- * divided rows (not separate buttons). Pressing it opens the full practice-set
- * screen to start, record, and edit.
+ * Home preview of the daily routine: a standard feed section (heading + "Open"
+ * action) over one bordered box listing the activities as divided rows. Pressing
+ * the box opens the full practice-set screen to start, record, and edit.
  */
 function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   const steps = usePracticeSet((s) => s.steps);
   return (
     <section className="feed-section">
+      <div className="feed-section-head">
+        <h2>Daily practice set</h2>
+        <button className="text-btn" onClick={onOpen}>
+          Open
+        </button>
+      </div>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
-        <div className="practice-box-head">
-          <h2>Daily practice set</h2>
-          <span className="practice-open-hint" aria-hidden="true">
-            <ChevronRightIcon />
-          </span>
-        </div>
         <ol className="practice-list">
           {steps.map((step, i) => (
             <li key={step.id}>
@@ -161,6 +161,9 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
                   {step.kind === "piece" && step.pieceTitle && (
                     <span className="practice-row-sub">{step.pieceTitle}</span>
                   )}
+                </span>
+                <span className="practice-row-go" aria-hidden="true">
+                  <ChevronRightIcon />
                 </span>
               </span>
             </li>
