@@ -1,39 +1,62 @@
 import { useEffect, useRef, useState } from "react";
 import { usePitch } from "../pitch/usePitch.ts";
+import { Select } from "../ui/Select.tsx";
+import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
 
 /**
  * Open-strings / bow-control warm-up — graded on-device, no server.
  *
  * What makes a good open-string stroke is TONE QUALITY, not which note (the
- * string fixes the pitch). So we measure two things the detector already gives us
- * per frame:
+ * string fixes the pitch). So we measure three things the detector gives us per
+ * frame:
  *   • cleanliness — the clarity (periodicity ≈ harmonic-to-noise) of the tone.
  *     A controlled bow gives a clean, periodic tone (high clarity); scratch,
  *     surface noise and crushed sound drop it.
  *   • evenness — how STEADY that clarity stays across the stroke. A smooth, even
  *     bow holds a constant tone; bumps at the bow change, swells and dropouts
  *     show up as variance.
- * A rolling window of recent frames yields a live 0–100 bow score, so the player
- * can bow long open strings and watch their control. Pitch steadiness is shown
- * too (a wavering open string means the bow is disturbing the string).
+ *   • pitch steadiness — a rough bow disturbs the string, so the open-string
+ *     pitch wanders. We penalise that wobble too.
+ * The three combine MULTIPLICATIVELY, so a stroke can't coast on one good trait
+ * while another is rough — every part of the bow has to behave.
+ *
+ * A built-in metronome (same engine as the Metronome panel) runs alongside, so
+ * the player can pace long down/up bows to a click while watching their control.
  */
 
 const WINDOW = 160; // ~frames kept for the rolling read (a few seconds at ~50fps)
-// Clarity below this reads as basically unvoiced/scratch; above ~0.97 is a clean
-// sustained string tone. The score ramps between.
-const CLARITY_FLOOR = 0.6;
-const CLARITY_CLEAN = 0.97;
-// Frame-to-frame clarity spread above this reads as an uneven/bumpy bow.
-const EVENNESS_SPAN = 0.18;
+// Tone cleanliness ramp. Below the floor reads as scratch/unvoiced; an open
+// string under a controlled bow sits near "clean". The floor is deliberately
+// high so a so-so tone doesn't already read as 100%.
+const CLARITY_FLOOR = 0.8;
+const CLARITY_CLEAN = 0.985;
+// Frame-to-frame clarity spread (sd) that zeroes the evenness factor — tightened
+// so a bumpy, scratchy bow is clearly marked down.
+const EVENNESS_SPAN = 0.12;
+// Pitch wander (sd, cents) that zeroes the steadiness factor.
+const PITCH_SPAN = 35;
+
+const MIN_BPM = 30;
+const MAX_BPM = 300;
+const BEATS_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const SUBDIVISIONS = [
+  { value: "1", label: "Quarter" },
+  { value: "2", label: "Eighths" },
+  { value: "3", label: "Triplet" },
+  { value: "4", label: "Sixteenths" },
+];
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n)));
 
 interface Sample {
   clarity: number;
   cents: number;
 }
 
-function score(samples: Sample[]): { bow: number; tone: number; evenness: number; centsSd: number } | null {
+function score(
+  samples: Sample[],
+): { bow: number; tone: number; evenness: number; pitch: number; centsSd: number } | null {
   if (samples.length < 12) return null;
   const cl = samples.map((s) => s.clarity);
   const mean = cl.reduce((a, b) => a + b, 0) / cl.length;
@@ -44,8 +67,11 @@ function score(samples: Sample[]): { bow: number; tone: number; evenness: number
 
   const tone = clamp01((mean - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR)); // cleanliness
   const evenness = clamp01(1 - sd / EVENNESS_SPAN); // steadiness of the tone
-  const bow = Math.round(100 * tone * (0.5 + 0.5 * evenness)); // tone-led, evenness-weighted
-  return { bow, tone, evenness, centsSd: Math.round(centsSd) };
+  const pitch = clamp01(1 - centsSd / PITCH_SPAN); // steadiness of the pitch
+  // Multiplicative: tone leads, but an uneven bow or a wandering pitch each pull
+  // the score down hard — no single good trait can carry a rough stroke.
+  const bow = Math.round(100 * tone * (0.35 + 0.65 * evenness) * (0.8 + 0.2 * pitch));
+  return { bow, tone, evenness, pitch, centsSd: Math.round(centsSd) };
 }
 
 function verdict(bow: number): { label: string; cls: string } {
@@ -58,6 +84,13 @@ export function BowCheck() {
   const samplesRef = useRef<Sample[]>([]);
   const [metrics, setMetrics] = useState<ReturnType<typeof score>>(null);
   const [liveClarity, setLiveClarity] = useState(0);
+
+  // Built-in metronome to pace the bows.
+  const [bpm, setBpm] = useState(60);
+  const [beatsPerBar, setBeatsPerBar] = useState(4);
+  const [subdivision, setSubdivision] = useState(1);
+  const [accents, setAccents] = useState<Level[]>(() => resizeAccents([], 4));
+  const metro = useMetronome({ bpm, beatsPerBar, subdivision, sound: "click", accents });
 
   const { status, reading, error, start, stop } = usePitch({
     onReading: (r, clarity) => {
@@ -81,13 +114,28 @@ export function BowCheck() {
     samplesRef.current = [];
     setMetrics(null);
     void start();
+    void metro.start();
   };
   const end = () => {
     stop();
+    metro.stop();
     setLiveClarity(0);
   };
 
+  const changeBeats = (n: number) => {
+    setBeatsPerBar(n);
+    setAccents((prev) => resizeAccents(prev, n));
+  };
+  const cycleAccent = (i: number) =>
+    setAccents((prev) => {
+      const next = [...prev];
+      next[i] = (((next[i] ?? 1) + 2) % 3) as Level; // 2→1→0→2
+      return next;
+    });
+
   const v = metrics ? verdict(metrics.bow) : null;
+  // Show the meter through the same tone ramp the score uses, so it reads honest.
+  const toneFill = clamp01((liveClarity - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR));
 
   return (
     <div className="panel bowcheck">
@@ -99,8 +147,9 @@ export function BowCheck() {
       </div>
 
       <p className="hint">
-        Bow long, even open strings (G, D, A, E). Aim for a clean, steady tone — keep the meter high
-        and still. Scored on tone cleanliness and how even your bow stays.
+        Bow long, even open strings (G, D, A, E) to the click. Aim for a clean, steady tone — keep
+        the meter high and still. Scored on tone cleanliness, how even your bow stays, and pitch
+        steadiness.
       </p>
 
       <div className={`bow-score ${v?.cls ?? ""}`}>
@@ -108,18 +157,20 @@ export function BowCheck() {
         <span className="bow-score-unit">/ 100 bow control</span>
       </div>
 
-      {/* Live tone meter (clarity) — keep it high and steady. */}
+      {/* Live tone meter (clarity, tone-mapped) — keep it high and steady. */}
       <div className="tuner-signal" aria-label="Tone cleanliness">
-        <span className="tuner-signal-fill" style={{ width: `${Math.round(liveClarity * 100)}%` }} />
+        <span className="tuner-signal-fill" style={{ width: `${Math.round(toneFill * 100)}%` }} />
       </div>
 
       <div className="row" style={{ marginTop: 14 }}>
         <span className="hint">
           {running
             ? reading
-              ? `${reading.name}${reading.octave} · tone ${Math.round((metrics?.tone ?? 0) * 100)}% · evenness ${Math.round(
-                  (metrics?.evenness ?? 0) * 100,
-                )}% · pitch ±${metrics?.centsSd ?? 0}¢`
+              ? `${reading.name}${reading.octave} · tone ${Math.round(
+                  (metrics?.tone ?? 0) * 100,
+                )}% · evenness ${Math.round((metrics?.evenness ?? 0) * 100)}% · pitch ±${
+                  metrics?.centsSd ?? 0
+                }¢`
               : "Bow a string…"
             : "Tap Start and bow a long open string."}
         </span>
@@ -127,6 +178,75 @@ export function BowCheck() {
 
       {v && <p className={`bow-verdict ${v.cls}`}>{v.label}</p>}
       {error && <p className="status-bad mono">{error}</p>}
+
+      {/* Pacing metronome — same engine as the Metronome panel. */}
+      <div className="bow-metro">
+        <div className="metro-dots" role="group" aria-label="Beat">
+          {accents.map((lvl, i) => (
+            <button
+              key={i}
+              type="button"
+              className={[
+                "metro-dot",
+                lvl === 2 ? "accent" : lvl === 0 ? "mute" : "normal",
+                metro.beat === i ? "on" : "",
+              ].join(" ")}
+              aria-label={`Beat ${i + 1}`}
+              onClick={() => cycleAccent(i)}
+            />
+          ))}
+        </div>
+
+        <div className="metro-bpm">
+          <button
+            className="tonal metro-step"
+            onClick={() => setBpm((x) => clampBpm(x - 1))}
+            aria-label="Slower"
+          >
+            −
+          </button>
+          <div className="metro-readout">
+            <span className="metro-num mono">{bpm}</span>
+            <span className="metro-unit">BPM</span>
+          </div>
+          <button
+            className="tonal metro-step"
+            onClick={() => setBpm((x) => clampBpm(x + 1))}
+            aria-label="Faster"
+          >
+            +
+          </button>
+        </div>
+
+        <input
+          className="metro-slider"
+          type="range"
+          min={MIN_BPM}
+          max={MAX_BPM}
+          value={bpm}
+          onChange={(e) => setBpm(Number(e.target.value))}
+          aria-label="Tempo"
+        />
+
+        <div className="metro-grid">
+          <label className="a-ref">
+            Beats
+            <Select
+              value={String(beatsPerBar)}
+              onChange={(val) => changeBeats(Number(val))}
+              options={BEATS_OPTIONS.map((b) => ({ value: String(b), label: String(b) }))}
+            />
+          </label>
+          <label className="a-ref">
+            Subdivide
+            <Select
+              value={String(subdivision)}
+              onChange={(val) => setSubdivision(Number(val))}
+              options={SUBDIVISIONS}
+            />
+          </label>
+        </div>
+      </div>
     </div>
   );
 }
