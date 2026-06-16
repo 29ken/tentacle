@@ -74,6 +74,30 @@ def test_edit_profile(client):
     assert body["bio"] == "Violinist. Bach forever."
     assert body["instrument"] == "violin"
     assert body["display_name"] == "anna"  # blank display name keeps the old one
+    assert body["avatar"] == ""  # no picture set yet
+
+
+def test_set_and_clear_avatar(client):
+    auth, user = register(client, "anna")
+    assert user["avatar"] == ""
+
+    png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
+    r = client.patch("/community/me", json={"avatar": png}, headers=auth)
+    assert r.status_code == 200
+    assert r.json()["avatar"] == png
+
+    # It surfaces on the public profile and as a post author too.
+    pub = client.get("/community/users/anna").json()
+    assert pub["avatar"] == png
+    client.post("/community/posts", json={"caption": "hi"}, headers=auth)
+    feed = client.get("/community/feed", headers=auth).json()
+    assert feed["posts"][0]["author"]["avatar"] == png
+
+    # A non-image data URL is rejected; "" clears the picture.
+    bad = client.patch("/community/me", json={"avatar": "ftp://nope"}, headers=auth)
+    assert bad.status_code == 400
+    cleared = client.patch("/community/me", json={"avatar": ""}, headers=auth)
+    assert cleared.json()["avatar"] == ""
 
 
 def test_writes_require_auth(client):

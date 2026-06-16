@@ -30,7 +30,11 @@ export function AccountView({
   const identity = (
     <>
       <span className="account-avatar" aria-hidden="true">
-        <PersonIcon filled />
+        {signedIn && user.avatar ? (
+          <img src={user.avatar} alt="" className="avatar-img" />
+        ) : (
+          <PersonIcon filled />
+        )}
       </span>
       <div className="account-id">
         {signedIn ? (

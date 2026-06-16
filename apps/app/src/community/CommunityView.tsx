@@ -14,6 +14,7 @@ import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
+import { pickProfileImage, type ImageSource } from "../ui/pickImage.ts";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
 import { timeAgo } from "./timeago.ts";
 
@@ -110,12 +111,16 @@ export function CommunityView({
   );
 }
 
-/** Initial-letter avatar; the username keys a stable hue-free tonal circle. */
-function Avatar({ name, size = 40 }: { name: string; size?: number }) {
+/** Profile picture when one is set, else an initial-letter tonal circle. */
+function Avatar({ name, size = 40, url }: { name: string; size?: number; url?: string }) {
   const letter = (name.trim()[0] ?? "?").toUpperCase();
   return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.44 }}>
-      {letter}
+    <span
+      className="avatar"
+      style={{ width: size, height: size, fontSize: size * 0.44 }}
+      aria-label={url ? `${name}'s profile picture` : undefined}
+    >
+      {url ? <img src={url} alt="" className="avatar-img" /> : letter}
     </span>
   );
 }
@@ -445,7 +450,7 @@ function PostCard({
           onClick={() => onOpenUser?.(post.author.username)}
           disabled={!onOpenUser}
         >
-          <Avatar name={post.author.display_name} size={36} />
+          <Avatar name={post.author.display_name} size={36} url={post.author.avatar} />
           <span className="post-names">
             <span className="post-display">{post.author.display_name}</span>
             <span className="post-handle mono">
@@ -626,7 +631,7 @@ function PeopleView({
       {users.map((u) => (
         <div className="person-row" key={u.username}>
           <button className="post-author" onClick={() => onOpenUser(u.username)}>
-            <Avatar name={u.display_name} size={36} />
+            <Avatar name={u.display_name} size={36} url={u.avatar} />
             <span className="post-names">
               <span className="post-display">{u.display_name}</span>
               <span className="post-handle mono">
@@ -777,7 +782,7 @@ function ProfileView({
           </button>
         )}
         <div className="profile-head">
-          <Avatar name={profile.display_name} size={56} />
+          <Avatar name={profile.display_name} size={56} url={profile.avatar} />
           <div className="post-names">
             <span className="profile-name">{profile.display_name}</span>
             <span className="post-handle mono">@{profile.username}</span>
@@ -878,6 +883,7 @@ function EditProfile({
   const [displayName, setDisplayName] = useState(profile.display_name);
   const [instrument, setInstrument] = useState(profile.instrument);
   const [bio, setBio] = useState(profile.bio);
+  const [avatar, setAvatar] = useState(profile.avatar);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -889,6 +895,7 @@ function EditProfile({
         display_name: displayName,
         instrument,
         bio,
+        avatar,
       });
       onSaved(updated);
     } catch (err) {
@@ -900,6 +907,12 @@ function EditProfile({
 
   return (
     <div className="auth-form" style={{ marginTop: 14 }}>
+      <AvatarPicker
+        name={displayName || profile.display_name}
+        avatar={avatar}
+        onChange={setAvatar}
+        onError={setError}
+      />
       <label>
         Display name
         <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} />
@@ -922,6 +935,81 @@ function EditProfile({
       <button className="primary" onClick={save} disabled={busy}>
         {busy ? "Saving…" : "Save profile"}
       </button>
+    </div>
+  );
+}
+
+/**
+ * Profile-picture chooser: shows the current picture (or initials) and a menu
+ * offering the three ways to set one — take a picture, pick from the photo
+ * library, or upload a file — plus a Remove option once a picture is set.
+ */
+function AvatarPicker({
+  name,
+  avatar,
+  onChange,
+  onError,
+}: {
+  name: string;
+  avatar: string;
+  onChange: (dataUrl: string) => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const choose = async (source: ImageSource) => {
+    setOpen(false);
+    setBusy(true);
+    onError(null);
+    try {
+      const picked = await pickProfileImage(source);
+      if (picked) onChange(picked);
+    } catch (err) {
+      onError((err as Error).message || "Couldn't load that image.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="avatar-picker">
+      <Avatar name={name} size={72} url={avatar || undefined} />
+      <div className="avatar-picker-actions">
+        <button
+          type="button"
+          className="tonal"
+          onClick={() => setOpen((o) => !o)}
+          disabled={busy}
+        >
+          {busy ? "Loading…" : avatar ? "Change photo" : "Add photo"}
+        </button>
+        {open && (
+          <div className="avatar-menu" role="menu">
+            <button type="button" className="avatar-menu-item" onClick={() => choose("camera")}>
+              Take a picture
+            </button>
+            <button type="button" className="avatar-menu-item" onClick={() => choose("photos")}>
+              Choose from photos
+            </button>
+            <button type="button" className="avatar-menu-item" onClick={() => choose("file")}>
+              Upload from file
+            </button>
+            {avatar && (
+              <button
+                type="button"
+                className="avatar-menu-item avatar-menu-remove"
+                onClick={() => {
+                  setOpen(false);
+                  onChange("");
+                }}
+              >
+                Remove photo
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
