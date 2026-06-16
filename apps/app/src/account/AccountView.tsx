@@ -1,5 +1,6 @@
 import { levelFromXp } from "../state/quests.ts";
 import { useGamification } from "../state/useGamification.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
 import { PersonIcon } from "../ui/icons.tsx";
@@ -13,6 +14,9 @@ import { PersonIcon } from "../ui/icons.tsx";
 export function AccountView({ onSignIn }: { onSignIn: () => void }) {
   const xp = useGamification((s) => s.xp);
   const { level } = levelFromXp(xp);
+  const user = useCommunityAuth((s) => s.user);
+  const token = useCommunityAuth((s) => s.token);
+  const signedIn = token != null && user != null;
 
   return (
     <>
@@ -21,14 +25,23 @@ export function AccountView({ onSignIn }: { onSignIn: () => void }) {
           <PersonIcon filled />
         </span>
         <div className="account-id">
-          <strong>Your profile</strong>
+          {signedIn ? (
+            <>
+              <strong>{user.display_name}</strong>
+              <span className="post-handle mono">@{user.username}</span>
+            </>
+          ) : (
+            <strong>Your profile</strong>
+          )}
           <span className="hint" style={{ margin: 0 }}>
             Level {level} · {xp.toLocaleString()} XP
           </span>
         </div>
-        <button className="tonal" onClick={onSignIn}>
-          Sign in
-        </button>
+        {!signedIn && (
+          <button className="tonal" onClick={onSignIn}>
+            Sign in
+          </button>
+        )}
       </div>
 
       <QuestsView />
