@@ -5423,6 +5423,19 @@ input[type="password"]:focus {
 }
 
 
+/* --- Profile: one card, thin rules between sections ---------------------- */
+.profile-section {
+  display: block;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+/* Posts already carry their own row dividers; just space them off the heading. */
+.profile-posts {
+  margin-top: 4px;
+}
+
 /* --- Repertoire (profile list + Library save button) --------------------- */
 .library-repertoire-save {
   display: flex;

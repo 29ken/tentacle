@@ -769,7 +769,8 @@ function ProfileView({
 
   return (
     <PullToRefresh onRefresh={refresh}>
-      <div className="panel">
+      {/* The whole profile is one card; sections within are split by thin rules. */}
+      <div className="panel profile-card">
         {onBack && (
           <button className="text-btn" onClick={onBack} style={{ marginBottom: 10 }}>
             ← Back
@@ -827,39 +828,40 @@ function ProfileView({
             </button>
           </div>
         )}
+
+        <ProfileBadges badges={profile.badges ?? []} isMe={profile.is_me} />
+
+        <ProfileRepertoire
+          items={repertoire}
+          isMe={profile.is_me}
+          token={token}
+          onRemoved={dropRepertoire}
+        />
+
+        <section className="profile-section">
+          <strong>Posts</strong>
+          {posts.length > 0 ? (
+            <div className="profile-posts">
+              {posts.map((p) => (
+                <PostCard
+                  key={p.id}
+                  post={p}
+                  token={token}
+                  onChanged={patchPost}
+                  onDeleted={dropPost}
+                  onOpenUser={onOpenUser}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="hint" style={{ margin: "6px 0 0" }}>
+              {profile.is_me
+                ? "Nothing shared yet — post a practice run from the Feed tab."
+                : "No posts yet."}
+            </p>
+          )}
+        </section>
       </div>
-
-      <ProfileBadges badges={profile.badges ?? []} isMe={profile.is_me} />
-
-      <ProfileRepertoire
-        items={repertoire}
-        isMe={profile.is_me}
-        token={token}
-        onRemoved={dropRepertoire}
-      />
-
-      {posts.length > 0 ? (
-        <div className="panel">
-          {posts.map((p) => (
-            <PostCard
-              key={p.id}
-              post={p}
-              token={token}
-              onChanged={patchPost}
-              onDeleted={dropPost}
-              onOpenUser={onOpenUser}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="panel">
-          <p className="hint" style={{ margin: 0 }}>
-            {profile.is_me
-              ? "Nothing shared yet — post a practice run from the Feed tab."
-              : "No posts yet."}
-          </p>
-        </div>
-      )}
     </PullToRefresh>
   );
 }
@@ -938,7 +940,7 @@ function ProfileBadges({ badges, isMe }: { badges: string[]; isMe: boolean }) {
   const owned = new Set(badges);
   const earned = ACHIEVEMENTS.filter((a) => owned.has(a.id));
   return (
-    <div className="panel">
+    <section className="profile-section">
       <div className="row">
         <strong>Achievements</strong>
         <span className="hint" style={{ margin: 0 }}>
@@ -970,7 +972,7 @@ function ProfileBadges({ badges, isMe }: { badges: string[]; isMe: boolean }) {
           {isMe ? "Practice to earn badges — they'll show here." : "No badges yet."}
         </p>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -1001,7 +1003,7 @@ function ProfileRepertoire({
   };
 
   return (
-    <div className="panel">
+    <section className="profile-section">
       <strong>Repertoire</strong>
       {items.length > 0 ? (
         <ul className="repertoire-list">
@@ -1035,6 +1037,6 @@ function ProfileRepertoire({
             : "No pieces saved yet."}
         </p>
       )}
-    </div>
+    </section>
   );
 }
