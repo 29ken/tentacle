@@ -26,6 +26,7 @@ import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useGamificationEngine } from "./state/useGamification.ts";
+import { useStatsSync } from "./state/useStatsSync.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -94,7 +95,11 @@ const REPLAY_AFTER_MS = 180_000; // 3 minutes
 export function App() {
   // Keeps quests/XP/badges in step with practice history from every section.
   useGamificationEngine();
+  // Mirror XP + unlocked badges up to the community profile while signed in.
+  useStatsSync();
   const [tab, setTab] = useState<RootTab>("home");
+  // Opening tab for Community — "profile" when arriving from the Account header.
+  const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
   const [pushed, setPushed] = useState<Push | null>(null);
   // "" idle, "enter" while a pushed view springs in, "leave" while it exits.
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
@@ -156,7 +161,19 @@ export function App() {
     if (busy.current) return;
     setPushed(null);
     setPushAnim("");
+    // Community always lands on Feed unless opened via openOwnProfile.
+    if (t === "community") setCommunityTab("feed");
     setTab(t);
+    window.scrollTo(0, 0);
+  };
+
+  // Account header → your public Community profile (the followers/badges view).
+  const openOwnProfile = () => {
+    if (busy.current) return;
+    setPushed(null);
+    setPushAnim("");
+    setCommunityTab("profile");
+    setTab("community");
     window.scrollTo(0, 0);
   };
 
@@ -307,7 +324,7 @@ export function App() {
           />
         );
       case "community":
-        return <CommunityView />;
+        return <CommunityView initialTab={communityTab} />;
       case "karaoke":
         return (
           <KaraokeView
@@ -320,7 +337,7 @@ export function App() {
       case "library":
         return <LibrarySearch onPractice={playScore} />;
       case "account":
-        return <AccountView onSignIn={() => selectTab("community")} />;
+        return <AccountView onSignIn={() => selectTab("community")} onOpenProfile={openOwnProfile} />;
     }
   })();
 

@@ -6,6 +6,10 @@ import {
   type StepKind,
 } from "../state/usePracticeSet.ts";
 import { ChevronRightIcon, PlayIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
+import { RepertoirePicker } from "./RepertoirePicker.tsx";
+
+/** Where a picked repertoire piece should land: onto an existing step, or as a new one. */
+type PickTarget = { stepId: string } | "new";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   warmup: <TuneIcon />,
@@ -28,6 +32,14 @@ function stepSub(step: PracticeStep): string {
 export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeStep) => void }) {
   const steps = usePracticeSet((s) => s.steps);
   const [editing, setEditing] = useState(false);
+  const [picker, setPicker] = useState<PickTarget | null>(null);
+
+  const onPicked = (piece: { xml: string; title: string }) => {
+    const { setPiece, addPiece } = usePracticeSet.getState();
+    if (picker === "new") addPiece(piece.xml, piece.title);
+    else if (picker) setPiece(picker.stepId, piece.xml, piece.title);
+    setPicker(null);
+  };
 
   return (
     <div className="panel practice-set-screen">
@@ -38,9 +50,15 @@ export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeS
         </button>
       </div>
 
-      {editing ? <EditList steps={steps} /> : <StartList steps={steps} onStartStep={onStartStep} />}
+      {editing ? (
+        <EditList steps={steps} onOpenPicker={setPicker} />
+      ) : (
+        <StartList steps={steps} onStartStep={onStartStep} />
+      )}
 
-      {editing && <EditControls />}
+      {editing && <EditControls onOpenPicker={setPicker} />}
+
+      {picker !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPicker(null)} />}
     </div>
   );
 }
@@ -97,7 +115,13 @@ interface DragState {
   target: number; // index it would drop at
 }
 
-function EditList({ steps }: { steps: PracticeStep[] }) {
+function EditList({
+  steps,
+  onOpenPicker,
+}: {
+  steps: PracticeStep[];
+  onOpenPicker: (target: PickTarget) => void;
+}) {
   const [drag, setDrag] = useState<DragState | null>(null);
   const startYRef = useRef(0);
   const rowHRef = useRef(64); // measured row pitch at drag start
@@ -164,7 +188,7 @@ function EditList({ steps }: { steps: PracticeStep[] }) {
             >
               ⠿
             </span>
-            <EditFields step={step} />
+            <EditFields step={step} onOpenPicker={onOpenPicker} />
           </li>
         );
       })}
@@ -172,7 +196,13 @@ function EditList({ steps }: { steps: PracticeStep[] }) {
   );
 }
 
-function EditFields({ step }: { step: PracticeStep }) {
+function EditFields({
+  step,
+  onOpenPicker,
+}: {
+  step: PracticeStep;
+  onOpenPicker: (target: PickTarget) => void;
+}) {
   const { renameStep, removeStep, setPiece } = usePracticeSet.getState();
   const stepsLen = usePracticeSet((s) => s.steps.length);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -204,7 +234,14 @@ function EditFields({ step }: { step: PracticeStep }) {
               e.target.value = "";
             }}
           />
-          <button className="zoom-btn" onClick={() => fileRef.current?.click()} title="Add / replace MusicXML">
+          <button
+            className="zoom-btn"
+            onClick={() => onOpenPicker({ stepId: step.id })}
+            title="Choose from your repertoire"
+          >
+            ♫
+          </button>
+          <button className="zoom-btn" onClick={() => fileRef.current?.click()} title="Upload MusicXML">
             {step.pieceXml ? "♪✓" : "♪+"}
           </button>
         </>
@@ -221,13 +258,19 @@ function EditFields({ step }: { step: PracticeStep }) {
   );
 }
 
-function EditControls() {
+function EditControls({ onOpenPicker }: { onOpenPicker: (target: PickTarget) => void }) {
   const { addStep, resetToDefault } = usePracticeSet.getState();
   return (
     <div className="practice-add">
       <span className="hint">Add a step:</span>
       {STEP_PRESETS.map((p) => (
-        <button key={p.kind} className="tonal" onClick={() => addStep(p.kind)}>
+        <button
+          key={p.kind}
+          className="tonal"
+          // A piece comes from the repertoire — open the picker rather than adding
+          // an empty step the player would then have to fill.
+          onClick={() => (p.kind === "piece" ? onOpenPicker("new") : addStep(p.kind))}
+        >
           + {p.label}
         </button>
       ))}

@@ -234,3 +234,75 @@ def test_user_search(client):
     # empty query = newest members
     found = client.get("/community/users").json()["users"]
     assert [u["username"] for u in found] == ["ben", "anna.violin"]
+
+
+# --- Stats (XP + badges mirrored from the device) --------------------------------
+
+def test_profile_defaults_then_stats_sync(client):
+    auth, user = register(client, "anna")
+    assert user["xp"] == 0
+    assert user["badges"] == []
+
+    r = client.put(
+        "/community/me/stats",
+        json={"xp": 1250, "badges": ["first-note", "ten-runs"]},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["xp"] == 1250
+    assert body["badges"] == ["first-note", "ten-runs"]
+
+    # Visible on the public profile read (no auth).
+    pub = client.get("/community/users/anna").json()
+    assert pub["xp"] == 1250
+    assert pub["badges"] == ["first-note", "ten-runs"]
+
+
+def test_stats_requires_auth(client):
+    register(client, "anna")
+    assert client.put("/community/me/stats", json={"xp": 10, "badges": []}).status_code == 401
+
+
+# --- Repertoire ------------------------------------------------------------------
+
+def _piece(ext_id="123", title="Gavotte"):
+    return {
+        "source": "pdmx",
+        "ext_id": ext_id,
+        "title": title,
+        "composer": "Bach",
+        "instrument": "violin",
+        "kind": "musicxml",
+        "musicxml_url": f"/library/pdmx/{ext_id}/musicxml",
+    }
+
+
+def test_repertoire_add_list_remove(client):
+    auth, _ = register(client, "anna")
+    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+
+    item = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
+    assert item["title"] == "Gavotte"
+    assert item["source"] == "pdmx"
+
+    rep = client.get("/community/users/anna/repertoire").json()["repertoire"]
+    assert [r["ext_id"] for r in rep] == ["123"]
+
+    # Re-saving the same piece is a no-op (no duplicate, same id).
+    again = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
+    assert again["id"] == item["id"]
+    assert len(client.get("/community/users/anna/repertoire").json()["repertoire"]) == 1
+
+    assert client.delete(f"/community/me/repertoire/{item['id']}", headers=auth).status_code == 200
+    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+
+
+def test_repertoire_requires_auth_and_ownership(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    item = client.post("/community/me/repertoire", json=_piece(), headers=auth_a).json()
+    # Ben can't delete Anna's entry.
+    assert client.delete(f"/community/me/repertoire/{item['id']}", headers=auth_b).status_code == 404
+    # Adding needs a session.
+    assert client.post("/community/me/repertoire", json=_piece("9")).status_code == 401

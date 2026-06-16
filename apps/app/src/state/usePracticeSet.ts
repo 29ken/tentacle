@@ -85,6 +85,8 @@ interface PracticeSetState {
   /** Replace the whole routine (used by the editor's reorder). */
   setSteps: (steps: PracticeStep[]) => void;
   addStep: (kind: StepKind, label?: string) => void;
+  /** Append a ready-to-play `piece` step (e.g. chosen from the repertoire). */
+  addPiece: (xml: string, title: string) => void;
   removeStep: (id: string) => void;
   moveStep: (id: string, dir: -1 | 1) => void;
   renameStep: (id: string, label: string) => void;
@@ -103,6 +105,13 @@ export const usePracticeSet = create<PracticeSetState>((set) => {
     setSteps: (steps) => set(() => commit(steps)),
     addStep: (kind, label) =>
       set((st) => commit([...st.steps, { id: newId(), kind, label: label ?? labelFor(kind) }])),
+    addPiece: (xml, title) =>
+      set((st) =>
+        commit([
+          ...st.steps,
+          { id: newId(), kind: "piece", label: title || labelFor("piece"), pieceXml: xml, pieceTitle: title },
+        ]),
+      ),
     removeStep: (id) => set((st) => commit(st.steps.filter((s) => s.id !== id))),
     moveStep: (id, dir) =>
       set((st) => {

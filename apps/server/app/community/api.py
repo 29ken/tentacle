@@ -9,6 +9,7 @@ viewer-relative fields (``is_following``, ``liked_by_me``).
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Iterator
@@ -27,6 +28,7 @@ MAX_COMMENT = 300
 MAX_BIO = 240
 MAX_NAME = 40
 MAX_PER_PAGE = 50
+MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays bounded
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -103,6 +105,24 @@ class NewComment(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_COMMENT)
 
 
+class StatsUpdate(BaseModel):
+    """The player's gamification snapshot, mirrored from the device so badges and
+    level can show on the public profile (the source of truth stays on-device)."""
+
+    xp: int = Field(ge=0, le=100_000_000)
+    badges: list[str] = Field(default_factory=list, max_length=200)
+
+
+class NewRepertoireItem(BaseModel):
+    source: str = Field(min_length=1, max_length=40)
+    ext_id: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    composer: str | None = Field(default=None, max_length=200)
+    instrument: str | None = Field(default=None, max_length=MAX_NAME)
+    kind: str | None = Field(default=None, max_length=20)
+    musicxml_url: str = Field(min_length=1, max_length=500)
+
+
 # --- Row -> payload helpers ---------------------------------------------------
 
 def _mini_user(row: sqlite3.Row | dict) -> dict:
@@ -137,9 +157,19 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "followers": followers,
         "following": following,
         "posts": posts,
+        "xp": user["xp"] if "xp" in user.keys() else 0,
+        "badges": _parse_badges(user["badges"] if "badges" in user.keys() else "[]"),
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
+
+
+def _parse_badges(raw: str | None) -> list[str]:
+    try:
+        val = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    return [str(b) for b in val][:MAX_REPERTOIRE] if isinstance(val, list) else []
 
 
 def _post_payload(conn: sqlite3.Connection, row: sqlite3.Row, viewer_id: int | None) -> dict:
@@ -281,6 +311,101 @@ def edit_me(
         conn.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user["id"]))
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     return _profile(conn, fresh, fresh)
+
+
+@router.put("/me/stats")
+def update_stats(
+    stats: StatsUpdate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Mirror the device's XP + unlocked badge ids so the public profile can show
+    them. Keep only known-shaped ids (a defensive cap; the device owns the list)."""
+    badges = json.dumps([str(b)[:60] for b in stats.badges][:MAX_REPERTOIRE])
+    conn.execute(
+        "UPDATE users SET xp = ?, badges = ? WHERE id = ?", (stats.xp, badges, user["id"])
+    )
+    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+    return _profile(conn, fresh, fresh)
+
+
+# --- Repertoire ----------------------------------------------------------------
+# A player's saved pieces from the library — shown on their public profile and
+# offered as the picker when building the daily practice set.
+
+def _repertoire_payload(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "ext_id": row["ext_id"],
+        "title": row["title"],
+        "composer": row["composer"],
+        "instrument": row["instrument"],
+        "kind": row["kind"],
+        "musicxml_url": row["musicxml_url"],
+        "created_at": row["created_at"],
+    }
+
+
+@router.get("/users/{username}/repertoire")
+def get_repertoire(
+    username: str,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    rows = conn.execute(
+        "SELECT * FROM repertoire WHERE user_id = ? ORDER BY id DESC", (target["id"],)
+    ).fetchall()
+    return {"repertoire": [_repertoire_payload(r) for r in rows]}
+
+
+@router.post("/me/repertoire")
+def add_repertoire(
+    item: NewRepertoireItem,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    count = conn.execute(
+        "SELECT COUNT(*) FROM repertoire WHERE user_id = ?", (user["id"],)
+    ).fetchone()[0]
+    if count >= MAX_REPERTOIRE:
+        raise HTTPException(status_code=400, detail=f"your repertoire is full ({MAX_REPERTOIRE} max)")
+    # INSERT OR IGNORE: re-saving a piece already in the list is a no-op, not an error.
+    conn.execute(
+        "INSERT OR IGNORE INTO repertoire "
+        "(user_id, source, ext_id, title, composer, instrument, kind, musicxml_url, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            user["id"],
+            item.source,
+            item.ext_id,
+            item.title,
+            item.composer,
+            item.instrument,
+            item.kind,
+            item.musicxml_url,
+            cdb.utcnow_iso(),
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM repertoire WHERE user_id = ? AND source = ? AND ext_id = ?",
+        (user["id"], item.source, item.ext_id),
+    ).fetchone()
+    return _repertoire_payload(row)
+
+
+@router.delete("/me/repertoire/{item_id}")
+def remove_repertoire(
+    item_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    cur = conn.execute(
+        "DELETE FROM repertoire WHERE id = ? AND user_id = ?", (item_id, user["id"])
+    )
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="not in your repertoire")
+    return {"ok": True}
 
 
 # --- Users & follows -----------------------------------------------------------

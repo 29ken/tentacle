@@ -4,10 +4,14 @@ import {
   type Post,
   type PostComment,
   type Profile,
+  type RepertoireItem,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { ACHIEVEMENTS } from "../state/achievements.ts";
+import { levelFromXp } from "../state/quests.ts";
+import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
@@ -18,9 +22,14 @@ import { timeAgo } from "./timeago.ts";
  * profiles, follows, likes, comments. Signed out, it shows a join/sign-in
  * panel plus the public "new on Tentacle" stream so there's something to see.
  */
-export function CommunityView() {
+export function CommunityView({
+  initialTab = "feed",
+}: {
+  /** Opening tab — "profile" when arriving from the Account header. */
+  initialTab?: "feed" | "people" | "profile";
+} = {}) {
   const { token, user, signIn, setUser, signOut } = useCommunityAuth();
-  const [tab, setTab] = useState<"feed" | "people" | "profile">("feed");
+  const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
 
@@ -697,16 +706,22 @@ function ProfileView({
   const { data, error, refresh, setData } = useCachedResource<{
     profile: Profile;
     posts: Post[];
+    repertoire: RepertoireItem[];
   }>(`community:profile:${username}`, async () => {
     const profile = await community.getProfile(username, token);
     const posts = await community.userPosts(username, token).then((r) => r.posts, () => []);
-    return { profile, posts };
+    const repertoire = await community.repertoire(username).then((r) => r.repertoire, () => []);
+    return { profile, posts, repertoire };
   });
 
   const profile = data?.profile ?? null;
   const posts = data?.posts ?? [];
+  const repertoire = data?.repertoire ?? [];
 
-  const setProfile = (p: Profile) => setData((d) => ({ profile: p, posts: d?.posts ?? [] }));
+  const setProfile = (p: Profile) =>
+    setData((d) => ({ profile: p, posts: d?.posts ?? [], repertoire: d?.repertoire ?? [] }));
+  const dropRepertoire = (id: number) =>
+    setData((d) => (d ? { ...d, repertoire: d.repertoire.filter((r) => r.id !== id) } : d!));
 
   // Keep the signed-in profile (header, account view) in step when this is you.
   useEffect(() => {
@@ -791,6 +806,9 @@ function ProfileView({
             <strong>{profile.following}</strong> following
           </span>
         </div>
+        <p className="hint profile-meta" style={{ margin: "6px 0 0" }}>
+          Level {levelFromXp(profile.xp ?? 0).level} · Joined {joinedLabel(profile.created_at)}
+        </p>
         {editing && profile.is_me && (
           <EditProfile
             token={token}
@@ -810,6 +828,15 @@ function ProfileView({
           </div>
         )}
       </div>
+
+      <ProfileBadges badges={profile.badges ?? []} isMe={profile.is_me} />
+
+      <ProfileRepertoire
+        items={repertoire}
+        isMe={profile.is_me}
+        token={token}
+        onRemoved={dropRepertoire}
+      />
 
       {posts.length > 0 ? (
         <div className="panel">
@@ -893,6 +920,121 @@ function EditProfile({
       <button className="primary" onClick={save} disabled={busy}>
         {busy ? "Saving…" : "Save profile"}
       </button>
+    </div>
+  );
+}
+
+/** "June 2026" from an ISO timestamp; falls back to the raw value if unparseable. */
+function joinedLabel(createdAt: string): string {
+  const d = new Date(createdAt);
+  return isNaN(d.getTime())
+    ? createdAt
+    : d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+/** The player's unlocked achievement badges, mirrored from their device. Badge
+ *  ids map to the static ACHIEVEMENTS defs (titles/glyphs live client-side). */
+function ProfileBadges({ badges, isMe }: { badges: string[]; isMe: boolean }) {
+  const owned = new Set(badges);
+  const earned = ACHIEVEMENTS.filter((a) => owned.has(a.id));
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Achievements</strong>
+        <span className="hint" style={{ margin: 0 }}>
+          {earned.length}/{ACHIEVEMENTS.length}
+        </span>
+      </div>
+      {earned.length > 0 ? (
+        // The medal markup mirrors quests/widgets Badge, but shows the blurb (we
+        // don't sync per-badge unlock dates) and only ever the earned state.
+        <ul className="badge-grid">
+          {earned.map((a) => (
+            <li key={a.id} className="badge badge-on">
+              <span className="badge-medal" aria-hidden="true">
+                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+                  <circle cx="32" cy="32" r="29" stroke="currentColor" strokeWidth="2.4" strokeDasharray="3.8 4.3" strokeLinecap="round" />
+                  <circle cx="32" cy="32" r="23" className="badge-core" />
+                </svg>
+                <span className="badge-glyph">
+                  <GlyphIcon glyph={a.glyph} />
+                </span>
+              </span>
+              <span className="badge-title">{a.title}</span>
+              <span className="badge-blurb">{a.blurb}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="hint" style={{ margin: 0 }}>
+          {isMe ? "Practice to earn badges — they'll show here." : "No badges yet."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A player's saved repertoire; the owner can remove entries. */
+function ProfileRepertoire({
+  items,
+  isMe,
+  token,
+  onRemoved,
+}: {
+  items: RepertoireItem[];
+  isMe: boolean;
+  token: string;
+  onRemoved: (id: number) => void;
+}) {
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const remove = async (id: number) => {
+    setBusyId(id);
+    try {
+      await community.removeRepertoire(token, id);
+      onRemoved(id);
+    } catch {
+      /* leave it in place; a refresh will reconcile */
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="panel">
+      <strong>Repertoire</strong>
+      {items.length > 0 ? (
+        <ul className="repertoire-list">
+          {items.map((item) => (
+            <li key={item.id} className="repertoire-row">
+              <span className="repertoire-text">
+                <span className="repertoire-title">{item.title}</span>
+                {(item.composer || item.instrument) && (
+                  <span className="repertoire-sub">
+                    {[item.composer, item.instrument].filter(Boolean).join(" · ")}
+                  </span>
+                )}
+              </span>
+              {isMe && (
+                <button
+                  className="zoom-btn"
+                  aria-label={`Remove ${item.title}`}
+                  disabled={busyId === item.id}
+                  onClick={() => remove(item.id)}
+                >
+                  ×
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="hint" style={{ margin: "6px 0 0" }}>
+          {isMe
+            ? "Save pieces from the Library (“Add to repertoire”) to build your list."
+            : "No pieces saved yet."}
+        </p>
+      )}
     </div>
   );
 }

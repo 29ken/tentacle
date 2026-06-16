@@ -1,5 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
+import { community } from "../api/community.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { TempoSlider, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
@@ -49,6 +51,8 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
 
       <h2 className="library-title">{score.title}</h2>
       {meta && <p className="hint">{meta}</p>}
+
+      <SaveToRepertoire score={score} />
 
       {isExternal ? (
         // PDF scans (e.g. IMSLP) can't be rendered or scored in-app — link out.
@@ -113,6 +117,52 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** "Save to repertoire" — adds this library score to the signed-in player's
+ *  repertoire list (which shows on their public profile and feeds the practice
+ *  set picker). Signed out, it points the player to the Account tab to sign in. */
+function SaveToRepertoire({ score }: { score: LibraryScore }) {
+  const token = useCommunityAuth((s) => s.token);
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    if (!token) return;
+    setState("saving");
+    setError(null);
+    try {
+      await community.addRepertoire(token, {
+        source: score.source,
+        ext_id: score.ext_id,
+        title: score.title,
+        composer: score.composer ?? null,
+        instrument: score.instrument ?? null,
+        kind: score.kind ?? null,
+        musicxml_url: score.musicxml_url,
+      });
+      setState("saved");
+    } catch (e) {
+      setState("error");
+      setError((e as Error).message);
+    }
+  };
+
+  if (!token) {
+    return <p className="hint">Sign in (Account tab) to save this to your repertoire.</p>;
+  }
+  return (
+    <div className="library-repertoire-save">
+      <button
+        className="tonal"
+        onClick={save}
+        disabled={state === "saving" || state === "saved"}
+      >
+        {state === "saved" ? "★ In your repertoire" : state === "saving" ? "Saving…" : "☆ Add to repertoire"}
+      </button>
+      {error && <span className="form-error">{error}</span>}
     </div>
   );
 }

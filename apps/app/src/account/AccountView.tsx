@@ -3,46 +3,72 @@ import { useGamification } from "../state/useGamification.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
-import { PersonIcon } from "../ui/icons.tsx";
+import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
 
 /**
  * Account — the player's personal hub: a profile header, the full gamification
  * view (streak, level, today's quests, badge cabinet) and practice history, with
  * a route into the community sign-in. Composes the existing QuestsView +
  * HistoryView so the motivation loop and the trends live in one tab.
+ *
+ * Tapping the header (when signed in) opens your public Community profile — the
+ * name/username/followers view others see, with your badges and repertoire.
  */
-export function AccountView({ onSignIn }: { onSignIn: () => void }) {
+export function AccountView({
+  onSignIn,
+  onOpenProfile,
+}: {
+  onSignIn: () => void;
+  onOpenProfile: () => void;
+}) {
   const xp = useGamification((s) => s.xp);
   const { level } = levelFromXp(xp);
   const user = useCommunityAuth((s) => s.user);
   const token = useCommunityAuth((s) => s.token);
   const signedIn = token != null && user != null;
 
+  const identity = (
+    <>
+      <span className="account-avatar" aria-hidden="true">
+        <PersonIcon filled />
+      </span>
+      <div className="account-id">
+        {signedIn ? (
+          <>
+            <strong>{user.display_name}</strong>
+            <span className="post-handle mono">@{user.username}</span>
+          </>
+        ) : (
+          <strong>Your profile</strong>
+        )}
+        <span className="hint" style={{ margin: 0 }}>
+          Level {level} · {xp.toLocaleString()} XP
+        </span>
+      </div>
+    </>
+  );
+
   return (
     <>
-      <div className="panel account-head">
-        <span className="account-avatar" aria-hidden="true">
-          <PersonIcon filled />
-        </span>
-        <div className="account-id">
-          {signedIn ? (
-            <>
-              <strong>{user.display_name}</strong>
-              <span className="post-handle mono">@{user.username}</span>
-            </>
-          ) : (
-            <strong>Your profile</strong>
-          )}
-          <span className="hint" style={{ margin: 0 }}>
-            Level {level} · {xp.toLocaleString()} XP
+      {signedIn ? (
+        <button
+          className="panel account-head account-head-btn"
+          onClick={onOpenProfile}
+          aria-label="Open your public profile"
+        >
+          {identity}
+          <span className="account-head-go" aria-hidden="true">
+            <ChevronRightIcon />
           </span>
-        </div>
-        {!signedIn && (
+        </button>
+      ) : (
+        <div className="panel account-head">
+          {identity}
           <button className="tonal" onClick={onSignIn}>
             Sign in
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       <QuestsView />
       <HistoryView />

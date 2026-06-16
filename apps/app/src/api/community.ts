@@ -20,9 +20,38 @@ export interface Profile extends CommunityUser {
   followers: number;
   following: number;
   posts: number;
+  /** Lifetime XP, mirrored from the device — feeds the level shown on the profile. */
+  xp: number;
+  /** Unlocked achievement ids, mirrored from the device (mapped to defs client-side). */
+  badges: string[];
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
   is_me: boolean;
+}
+
+/** A piece saved to a player's repertoire (a reference into the sheet-music library). */
+export interface RepertoireItem {
+  id: number;
+  source: string;
+  ext_id: string;
+  title: string;
+  composer: string | null;
+  instrument: string | null;
+  kind: string | null;
+  /** Server path to the MusicXML — resolved against the API base when fetched. */
+  musicxml_url: string;
+  created_at: string;
+}
+
+/** Fields needed to save a library score to the repertoire (see addRepertoire). */
+export interface NewRepertoireItem {
+  source: string;
+  ext_id: string;
+  title: string;
+  composer?: string | null;
+  instrument?: string | null;
+  kind?: string | null;
+  musicxml_url: string;
 }
 
 export interface PostGrades {
@@ -132,6 +161,36 @@ export const community = {
     edits: { display_name?: string; bio?: string; instrument?: string },
   ): Promise<Profile> {
     return request<Profile>("/community/me", token, { method: "PATCH", body: edits });
+  },
+
+  /** Mirror the device's XP + unlocked badges so they show on the public profile. */
+  syncStats(token: string, xp: number, badges: string[]): Promise<Profile> {
+    return request<Profile>("/community/me/stats", token, {
+      method: "PUT",
+      body: { xp, badges },
+    });
+  },
+
+  /** A player's saved repertoire (public read). */
+  repertoire(username: string): Promise<{ repertoire: RepertoireItem[] }> {
+    return request<{ repertoire: RepertoireItem[] }>(
+      `/community/users/${encodeURIComponent(username)}/repertoire`,
+      null,
+    );
+  },
+
+  /** Save a library score to your repertoire (re-saving is a no-op). */
+  addRepertoire(token: string, item: NewRepertoireItem): Promise<RepertoireItem> {
+    return request<RepertoireItem>("/community/me/repertoire", token, {
+      method: "POST",
+      body: item,
+    });
+  },
+
+  removeRepertoire(token: string, id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/community/me/repertoire/${id}`, token, {
+      method: "DELETE",
+    });
   },
 
   /** Search players by name/handle; empty query = newest members. */

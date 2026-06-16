@@ -43,6 +43,7 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     init_db(conn)
+    _migrate(conn)
     return conn
 
 
@@ -55,6 +56,8 @@ def init_db(conn: sqlite3.Connection) -> None:
             display_name TEXT NOT NULL,
             bio          TEXT NOT NULL DEFAULT '',
             instrument   TEXT NOT NULL DEFAULT '',
+            xp           INTEGER NOT NULL DEFAULT 0,
+            badges       TEXT NOT NULL DEFAULT '[]',
             pass_salt    BLOB NOT NULL,
             pass_hash    BLOB NOT NULL,
             created_at   TEXT NOT NULL
@@ -97,8 +100,36 @@ def init_db(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+        CREATE TABLE IF NOT EXISTS repertoire (
+            id           INTEGER PRIMARY KEY,
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            source       TEXT NOT NULL,
+            ext_id       TEXT NOT NULL,
+            title        TEXT NOT NULL,
+            composer     TEXT,
+            instrument   TEXT,
+            kind         TEXT,
+            musicxml_url TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            UNIQUE (user_id, source, ext_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_repertoire_user ON repertoire(user_id, id DESC);
         """
     )
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the first release to an existing database.
+
+    ``init_db`` only runs ``CREATE TABLE IF NOT EXISTS``, so a users table created
+    by an older build never gains the gamification columns. Add them in place —
+    SQLite ``ALTER TABLE ... ADD COLUMN`` is cheap and idempotent once guarded.
+    """
+    have = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    if "xp" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN xp INTEGER NOT NULL DEFAULT 0")
+    if "badges" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN badges TEXT NOT NULL DEFAULT '[]'")
 
 
 def utcnow_iso() -> str:
