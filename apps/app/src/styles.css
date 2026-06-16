@@ -4580,6 +4580,23 @@ input[type="password"]:focus {
   height: 44px;
 }
 
+/* Pacing metronome embedded in the bow-control panel. */
+.bow-metro {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+.bow-metro .metro-dots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+.bow-metro .metro-bpm {
+  margin-top: 0;
+}
+
 /* --- Tuner extras: flat/sharp LEDs, signal bar, tone-pipe keys ----------- */
 .tuner-leds {
   display: flex;
