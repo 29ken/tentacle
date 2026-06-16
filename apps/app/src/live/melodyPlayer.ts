@@ -74,6 +74,13 @@ export function scheduleEventsFrom(plan: PlayEvent[], startPlayBeat: number): Sc
   return out;
 }
 
+/**
+ * How a note is attacked/connected. "staccato" = short and detached, "legato" =
+ * slurred (soft re-attack, holds full so notes connect), "normal" = an ordinary
+ * détaché note. Mirrors the score's articulation markings (see TimelineNote).
+ */
+export type Articulation = "staccato" | "legato" | "normal";
+
 export interface VoiceEnvelope {
   /** Seconds to reach speaking level — this bounds the perceived onset delay. */
   speak: number;
@@ -89,11 +96,22 @@ export interface VoiceEnvelope {
  * from near-silence over up to 90 ms, which the ear heard as every note landing
  * ~50–70 ms late against the metronome. Now the voice reaches speaking level
  * within 15 ms of its scheduled start and only the bloom is slow.
+ *
+ * The release is the tail fade, and it's what governs how connected the line
+ * sounds: a long release relative to the note reads as a gap (staccato) even when
+ * the next note follows immediately. So a normal/legato note keeps only a short
+ * tail (the note holds at full level for most of its length), while a staccato
+ * note — already kept short by the scheduler — fades quickly and crisply.
  */
-export function voiceEnvelope(dur: number): VoiceEnvelope {
+export function voiceEnvelope(dur: number, articulation: Articulation = "normal"): VoiceEnvelope {
   const speak = Math.min(0.015, dur * 0.2);
   const bloom = Math.max(speak, Math.min(0.08, dur * 0.5));
-  const release = Math.min(0.15, dur * 0.4);
+  const release =
+    articulation === "staccato"
+      ? Math.min(0.05, dur * 0.5)
+      : articulation === "legato"
+        ? Math.min(0.06, dur * 0.2)
+        : Math.min(0.1, dur * 0.2);
   return { speak, bloom, release };
 }
 
@@ -125,8 +143,9 @@ export function scheduleVoice(
   start: number,
   dur: number,
   level: number,
+  articulation: Articulation = "normal",
 ): void {
-  const { speak, bloom, release } = voiceEnvelope(dur);
+  const { speak, bloom, release } = voiceEnvelope(dur, articulation);
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
@@ -161,15 +180,18 @@ export function scheduleVoice(
   });
 
   // Bow-grip transient: a short band of noise right on the beat marks the onset
-  // the way a real attack does.
+  // the way a real attack does. A slurred (legato) note is *not* re-bowed, so its
+  // grip is much softer — that lack of a fresh attack is most of what the ear hears
+  // as notes being connected rather than detached.
   const noise = ctx.createBufferSource();
   noise.buffer = bowNoiseBuffer(ctx);
   const scratch = ctx.createBiquadFilter();
   scratch.type = "bandpass";
   scratch.frequency.value = Math.min(Math.max(hz * 2, 800), 3500);
   scratch.Q.value = 1.2;
+  const gripLevel = articulation === "legato" ? level * 0.12 : level * 0.5;
   const scratchGain = ctx.createGain();
-  scratchGain.gain.setValueAtTime(level * 0.5, start);
+  scratchGain.gain.setValueAtTime(gripLevel, start);
   scratchGain.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(speak * 3, 0.04));
   noise.connect(scratch).connect(scratchGain).connect(out);
   noise.start(start);
@@ -299,11 +321,23 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
         const n = timeline.notes[s.index];
         const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
         if (hzs.length > 0) {
-          const dur = Math.max(0.06, s.durationBeats * beatSec * 0.92);
+          const articulation: Articulation = n.articulation ?? "normal";
+          // How much of the note's slot actually sounds. Legato holds the full slot
+          // so the line connects; a normal (détaché) note leaves a hair of daylight;
+          // staccato is clipped to a short, detached blip (also capped in seconds so
+          // a staccato half/whole note still reads as a dot, not a held tone).
+          const slot = s.durationBeats * beatSec;
+          let dur =
+            articulation === "legato"
+              ? slot
+              : articulation === "staccato"
+                ? Math.min(slot * 0.5, 0.22)
+                : slot * 0.97;
+          dur = Math.max(0.06, dur);
           // A double stop shares the bow: scale each pitch down so chords sit at
           // single-note loudness instead of stacking up.
           const level = 0.16 / Math.sqrt(hzs.length);
-          for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level);
+          for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
         }
         next++;
       }

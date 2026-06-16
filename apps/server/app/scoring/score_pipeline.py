@@ -14,7 +14,7 @@ import re
 import threading
 from functools import lru_cache
 
-from music21 import chord, converter, meter, note, stream, tempo
+from music21 import articulations, chord, converter, meter, note, spanner, stream, tempo
 from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
@@ -137,6 +137,31 @@ def _parse_score_uncached(
                 break
         return num
 
+    # Slur spans, as [start_beat, end_beat] on the flat clock. A music21 Slur stores
+    # only its endpoints, so we mark every note whose onset falls inside the span as
+    # legato (slurred). The spanner references the same Note objects that flatten()
+    # re-exposes, so we map them to their flat offset by identity.
+    flat_offset = {id(el): float(el.offset) for el in flat.notesAndRests}
+    slur_ranges: list[tuple[float, float]] = []
+    try:
+        for sp in solo.recurse().getElementsByClass(spanner.Slur):
+            offs = [flat_offset[id(e)] for e in sp.getSpannedElements() if id(e) in flat_offset]
+            if offs:
+                slur_ranges.append((min(offs), max(offs)))
+    except Exception:
+        slur_ranges = []
+
+    def articulation_for(element, beat: float) -> str:
+        # Staccatissimo/Spiccato subclass Staccato in music21, so this catches them too.
+        arts = getattr(element, "articulations", [])
+        if any(isinstance(a, articulations.Staccato) for a in arts):
+            return "staccato"
+        if any(lo - 1e-6 <= beat <= hi + 1e-6 for lo, hi in slur_ranges):
+            return "legato"
+        if any(isinstance(a, articulations.Tenuto) for a in arts):
+            return "legato"
+        return ""
+
     expected: list[ExpectedNote] = []
     idx = 0
     for element in flat.notesAndRests:
@@ -154,6 +179,7 @@ def _parse_score_uncached(
                     duration_beats=duration_beats,
                     is_rest=False,
                     measure=measure,
+                    articulation=articulation_for(element, beat_start),
                 )
             )
             idx += 1
@@ -186,6 +212,7 @@ def _parse_score_uncached(
                     chord_names=names,
                     chord_hzs=hzs,
                     measure=measure,
+                    articulation=articulation_for(element, beat_start),
                 )
             )
             idx += 1

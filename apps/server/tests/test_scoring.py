@@ -428,6 +428,31 @@ def test_parse_score_reads_double_stops():
     assert chords[0].is_chord and len(chords[0].chord_hzs) == 2
 
 
+_ARTICULATION_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>
+      <notations><articulations><staccato/></articulations></notations></note>
+    <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>
+      <notations><slur number="1" type="start"/></notations></note>
+    <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>
+      <notations><slur number="1" type="stop"/></notations></note>
+    <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+  </measure></part>
+</score-partwise>"""
+
+
+def test_parse_score_reads_articulation_markings(tmp_path):
+    # The listen preview shapes note length/attack from these: a staccato note, the
+    # two notes under a slur (legato), and a plain note (no marking → "").
+    path = tmp_path / "artic.musicxml"
+    path.write_text(_ARTICULATION_XML)
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.articulation for n in notes] == ["staccato", "legato", "legato", ""]
+
+
 _TWO_PART_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
   <part-list>

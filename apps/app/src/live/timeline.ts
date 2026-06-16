@@ -38,6 +38,13 @@ export interface TimelineNote {
    * tones (from the score pipeline). Used only when live scoring in expressive mode.
    */
   expressiveBonus?: number;
+  /**
+   * How this note is attacked/connected, from the score's articulation markings:
+   * "staccato" (short/detached) or "legato" (slurred/tenuto — connected); absent =
+   * no marking, play normally. Used only by the listen-only melody preview to shape
+   * note length and attack; the live scorer ignores it.
+   */
+  articulation?: "staccato" | "legato";
 }
 
 export interface PlayTimeline {
@@ -254,6 +261,10 @@ export function timelineFromNotes(
       targetHz440: n.is_rest ? undefined : n.target_hz,
       chordHzs440: chordHzs,
       expressiveBonus: n.expressive_bonus,
+      articulation:
+        n.articulation === "staccato" || n.articulation === "legato"
+          ? n.articulation
+          : undefined,
     };
   });
   return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments);

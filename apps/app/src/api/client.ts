@@ -358,6 +358,9 @@ export interface ExpectedNote {
   expressive_bonus?: number;
   /** Label for the allowance, e.g. "leading tone" (when annotated). */
   expressive_role?: string;
+  /** Score articulation: "staccato", "legato" (slurred/tenuto), or "" (none).
+   *  The listen-only melody preview uses it to shape note length/attack. */
+  articulation?: string;
 }
 
 /** A piece's full note timeline + tempo (from `/scores/{id}/notes` or library `/notes`). */
