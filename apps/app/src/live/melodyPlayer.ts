@@ -27,9 +27,10 @@ export interface MelodyOptions {
   a4: number;
   /** Context to play through. Mobile browsers only let a context make sound when
    *  it was created/resumed during a user gesture, so callers whose tap is
-   *  consumed by an async step (e.g. fetching the timeline) must create the
-   *  context up front, inside the gesture, and pass it here. Ownership
-   *  transfers: the handle closes it on stop/end. */
+   *  consumed by an async step (e.g. fetching the timeline) must resume the
+   *  context up front, inside the gesture, and pass it here. A passed-in context
+   *  is NOT closed on stop (it's shared and reused — see audioContext.ts); only a
+   *  context this function creates itself is closed. */
   ctx?: AudioContext;
   /** Tempo override; defaults to the timeline's own bpm. */
   bpm?: number;
@@ -223,9 +224,30 @@ export function buildBody(ctx: AudioContext): GainNode {
  * timers (approximate, fine for a moving highlight).
  */
 export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyHandle {
+  // A shared context (passed in) is reused across previews and must not be closed
+  // here; only close a context we created ourselves.
+  const ownsCtx = !opts.ctx;
   const ctx = opts.ctx ?? new AudioContext();
   const timers: ReturnType<typeof setTimeout>[] = [];
+  let bus: GainNode | null = null;
   let stopped = false;
+
+  // Silence and release everything this playback owns. On a shared context,
+  // disconnecting the bus cuts all sound immediately (scheduled oscillators keep
+  // their own short stop times but feed into nothing); an owned context is closed.
+  const teardown = () => {
+    timers.forEach(clearTimeout);
+    timers.length = 0;
+    if (bus) {
+      try {
+        bus.disconnect();
+      } catch {
+        /* already torn down */
+      }
+      bus = null;
+    }
+    if (ownsCtx) void ctx.close();
+  };
 
   const schedule = () => {
     const bpm = opts.bpm ?? timeline.bpm;
@@ -234,7 +256,8 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     const lead = 0.12; // small head start so the first note isn't clipped
     const t0 = ctx.currentTime + lead;
 
-    const bus = buildBody(ctx);
+    const body = buildBody(ctx);
+    bus = body;
 
     for (const s of scheduleFrom(timeline.notes, startBeat)) {
       const n = timeline.notes[s.index];
@@ -245,7 +268,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       // A double stop shares the bow: scale each pitch down so chords sit at
       // single-note loudness instead of stacking up.
       const level = 0.16 / Math.sqrt(hzs.length);
-      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
+      for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level);
       if (opts.onIndex) {
         const i = s.index;
         timers.push(setTimeout(() => opts.onIndex!(i), (lead + s.offsetBeats * beatSec) * 1000));
@@ -258,7 +281,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
         if (stopped) return;
         stopped = true;
         opts.onEnd?.();
-        void ctx.close();
+        teardown();
       }, endMs),
     );
   };
@@ -280,8 +303,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     stop: () => {
       if (stopped) return;
       stopped = true;
-      timers.forEach(clearTimeout);
-      void ctx.close();
+      teardown();
     },
   };
 }
