@@ -5185,15 +5185,20 @@ input[type="password"]:focus {
 
 /* Edit mode: drag-to-reorder rows. */
 .practice-list.editing li {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 4px;
   border-top: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
 }
 .practice-list.editing li.dragging {
   background: var(--md-surface-container-high);
-  border-radius: var(--shape-s);
+  border-top-color: transparent;
+  border-radius: var(--shape-m);
+  box-shadow: var(--elev-2);
+  scale: 1.02;
 }
 .practice-grip {
   flex: 0 0 auto;

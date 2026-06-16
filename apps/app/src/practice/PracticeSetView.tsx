@@ -85,66 +85,89 @@ function StartList({
   );
 }
 
-/** Edit mode: finger-drag to reorder, rename, attach a piece, remove. */
+/** Edit mode: finger-drag to reorder, rename, attach a piece, remove.
+ *
+ * The dragged row LIFTS and follows the finger (translateY tracking the pointer),
+ * while the rows it passes slide out of the way; the actual array reorder is
+ * committed only on release, so there's no mid-drag "warp". */
+interface DragState {
+  id: string;
+  from: number; // original index of the dragged row
+  y: number; // pixels dragged from the start point
+  target: number; // index it would drop at
+}
+
 function EditList({ steps }: { steps: PracticeStep[] }) {
-  const listRef = useRef<HTMLOListElement>(null);
-  const dragIdRef = useRef<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const startYRef = useRef(0);
+  const rowHRef = useRef(64); // measured row pitch at drag start
 
-  // The list under the pointer's Y → the index to drop at (first row whose middle
-  // is below the pointer). Reorders the store live as the finger crosses rows.
-  const reorderTo = (clientY: number) => {
-    const id = dragIdRef.current;
-    const list = listRef.current;
-    if (!id || !list) return;
-    const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-row]"));
-    let to = rows.length - 1;
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i].getBoundingClientRect();
-      if (clientY < r.top + r.height / 2) {
-        to = i;
-        break;
-      }
-    }
-    const cur = usePracticeSet.getState().steps;
-    const from = cur.findIndex((s) => s.id === id);
-    if (from < 0 || to < 0 || from === to) return;
-    const next = [...cur];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    usePracticeSet.getState().setSteps(next);
-  };
-
-  const onGripDown = (e: ReactPointerEvent, id: string) => {
-    dragIdRef.current = id;
-    setDragId(id);
+  const onGripDown = (e: ReactPointerEvent, id: string, from: number) => {
+    const li = (e.currentTarget as HTMLElement).closest("li");
+    rowHRef.current = li?.offsetHeight || 64;
+    startYRef.current = e.clientY;
     (e.target as Element).setPointerCapture(e.pointerId);
+    setDrag({ id, from, y: 0, target: from });
   };
   const onGripMove = (e: ReactPointerEvent) => {
-    if (dragIdRef.current) reorderTo(e.clientY);
+    setDrag((d) => {
+      if (!d) return d;
+      const y = e.clientY - startYRef.current;
+      const target = Math.max(0, Math.min(steps.length - 1, d.from + Math.round(y / rowHRef.current)));
+      return { ...d, y, target };
+    });
   };
   const onGripUp = () => {
-    dragIdRef.current = null;
-    setDragId(null);
+    setDrag((d) => {
+      if (d && d.target !== d.from) {
+        const cur = [...usePracticeSet.getState().steps];
+        const [moved] = cur.splice(d.from, 1);
+        cur.splice(d.target, 0, moved);
+        usePracticeSet.getState().setSteps(cur);
+      }
+      return null;
+    });
+  };
+
+  // Where row `i` should sit visually mid-drag: the dragged row floats with the
+  // finger; rows between its start and target slide one slot to open the gap.
+  const offsetFor = (i: number): number => {
+    if (!drag) return 0;
+    if (i === drag.from) return drag.y;
+    const h = rowHRef.current;
+    if (drag.from < drag.target && i > drag.from && i <= drag.target) return -h;
+    if (drag.from > drag.target && i < drag.from && i >= drag.target) return h;
+    return 0;
   };
 
   return (
-    <ol className="practice-list editing" ref={listRef}>
-      {steps.map((step) => (
-        <li key={step.id} data-row className={dragId === step.id ? "dragging" : ""}>
-          <span
-            className="practice-grip"
-            aria-label="Drag to reorder"
-            onPointerDown={(e) => onGripDown(e, step.id)}
-            onPointerMove={onGripMove}
-            onPointerUp={onGripUp}
-            onPointerCancel={onGripUp}
+    <ol className="practice-list editing">
+      {steps.map((step, i) => {
+        const isDragged = drag?.id === step.id;
+        return (
+          <li
+            key={step.id}
+            className={isDragged ? "dragging" : ""}
+            style={{
+              transform: `translateY(${offsetFor(i)}px)`,
+              transition: isDragged ? "none" : "transform 160ms var(--emph)",
+              zIndex: isDragged ? 2 : 1,
+            }}
           >
-            ⠿
-          </span>
-          <EditFields step={step} />
-        </li>
-      ))}
+            <span
+              className="practice-grip"
+              aria-label="Drag to reorder"
+              onPointerDown={(e) => onGripDown(e, step.id, i)}
+              onPointerMove={onGripMove}
+              onPointerUp={onGripUp}
+              onPointerCancel={onGripUp}
+            >
+              ⠿
+            </span>
+            <EditFields step={step} />
+          </li>
+        );
+      })}
     </ol>
   );
 }

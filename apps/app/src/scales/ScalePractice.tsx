@@ -43,13 +43,22 @@ const AnnotatedScore = lazy(() =>
 const MIN_BPM = 40;
 const MAX_BPM = 208;
 
-// Scale types grouped for the dropdown's section headings.
+// Scales vs arpeggios are two top-level tabs. Within "Scales", types stay grouped
+// for the dropdown's section headings; "Arpeggios" is its own flat list.
+const ARP_GROUP = "Arpeggios";
 const GROUPS = [...new Set(SCALE_TYPES.map((t) => t.group))];
-const TYPE_OPTIONS = GROUPS.flatMap((g) =>
+const SCALE_OPTIONS = GROUPS.filter((g) => g !== ARP_GROUP).flatMap((g) =>
   SCALE_TYPES.filter((t) => t.group === g).map((t) => ({ value: t.id, label: t.name, group: g })),
 );
+const ARP_OPTIONS = SCALE_TYPES.filter((t) => t.group === ARP_GROUP).map((t) => ({
+  value: t.id,
+  label: t.name,
+}));
+const DEFAULT_SCALE_TYPE = "ionian";
+const DEFAULT_ARP_TYPE = ARP_OPTIONS[0]?.value ?? "major-arp";
 
 type Mode = "live" | "audio";
+type Category = "scales" | "arpeggios";
 
 /**
  * Scales practice (the dedicated scale section): pick any root + mode/scale type,
@@ -59,7 +68,8 @@ type Mode = "live" | "audio";
  */
 export function ScalePractice() {
   const [rootName, setRootName] = useState("A");
-  const [typeId, setTypeId] = useState("ionian");
+  const [category, setCategory] = useState<Category>("scales");
+  const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
   const [instrumentId, setInstrumentId] = useState("violin");
   const [startOctave, setStartOctave] = useState(4);
   const [octaves, setOctaves] = useState(1);
@@ -215,6 +225,36 @@ export function ScalePractice() {
         </button>
       </div>
 
+      {/* Scales vs arpeggios — two tabs over the same practice engine. */}
+      <div className="segmented" role="tablist" aria-label="Scales or arpeggios" style={{ marginBottom: 12 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={category === "scales"}
+          className={`segment ${category === "scales" ? "segment-active" : ""}`}
+          disabled={active}
+          onClick={() => {
+            setCategory("scales");
+            setTypeId(DEFAULT_SCALE_TYPE);
+          }}
+        >
+          Scales
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={category === "arpeggios"}
+          className={`segment ${category === "arpeggios" ? "segment-active" : ""}`}
+          disabled={active}
+          onClick={() => {
+            setCategory("arpeggios");
+            setTypeId(DEFAULT_ARP_TYPE);
+          }}
+        >
+          Arpeggios
+        </button>
+      </div>
+
       {/* The essentials: what scale, how fast. Everything else lives in Advanced. */}
       <div className="scale-controls">
         <label className="a-ref">
@@ -227,8 +267,13 @@ export function ScalePractice() {
           />
         </label>
         <label className="a-ref scale-type">
-          Scale / mode
-          <Select value={typeId} onChange={setTypeId} disabled={active} options={TYPE_OPTIONS} />
+          {category === "arpeggios" ? "Arpeggio" : "Scale / mode"}
+          <Select
+            value={typeId}
+            onChange={setTypeId}
+            disabled={active}
+            options={category === "arpeggios" ? ARP_OPTIONS : SCALE_OPTIONS}
+          />
         </label>
       </div>
 
