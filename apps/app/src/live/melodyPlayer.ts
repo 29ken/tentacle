@@ -229,6 +229,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   const ownsCtx = !opts.ctx;
   const ctx = opts.ctx ?? new AudioContext();
   const timers: ReturnType<typeof setTimeout>[] = [];
+  let lookahead: ReturnType<typeof setInterval> | null = null;
   let bus: GainNode | null = null;
   let stopped = false;
 
@@ -238,6 +239,10 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   const teardown = () => {
     timers.forEach(clearTimeout);
     timers.length = 0;
+    if (lookahead != null) {
+      clearInterval(lookahead);
+      lookahead = null;
+    }
     if (bus) {
       try {
         bus.disconnect();
@@ -259,21 +264,51 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     const body = buildBody(ctx);
     bus = body;
 
-    for (const s of scheduleFrom(timeline.notes, startBeat)) {
-      const n = timeline.notes[s.index];
-      const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
-      if (hzs.length === 0) continue;
-      const startAt = t0 + s.offsetBeats * beatSec;
-      const dur = Math.max(0.06, s.durationBeats * beatSec * 0.92);
-      // A double stop shares the bow: scale each pitch down so chords sit at
-      // single-note loudness instead of stacking up.
-      const level = 0.16 / Math.sqrt(hzs.length);
-      for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level);
-      if (opts.onIndex) {
+    const plan = scheduleFrom(timeline.notes, startBeat);
+
+    // Rolling look-ahead: only build each note's voice (2 oscillators + noise +
+    // filters, ×each chord pitch) shortly before it sounds, rather than every
+    // note up front. A dense, fast, chord-heavy piece would otherwise create
+    // thousands of audio nodes in one synchronous burst — janking the main
+    // thread and overrunning the audio graph, which is what made those pieces
+    // lag and crackle while a tiny tune like Twinkle was fine.
+    const WINDOW = 0.35; // seconds of audio kept scheduled ahead of the clock
+    let next = 0;
+    const pump = () => {
+      if (stopped || !bus) return;
+      const horizon = ctx.currentTime + WINDOW;
+      while (next < plan.length) {
+        const s = plan[next];
+        const startAt = t0 + s.offsetBeats * beatSec;
+        if (startAt > horizon) break; // notes arrive in time order — stop at the edge
+        const n = timeline.notes[s.index];
+        const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
+        if (hzs.length > 0) {
+          const dur = Math.max(0.06, s.durationBeats * beatSec * 0.92);
+          // A double stop shares the bow: scale each pitch down so chords sit at
+          // single-note loudness instead of stacking up.
+          const level = 0.16 / Math.sqrt(hzs.length);
+          for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level);
+        }
+        next++;
+      }
+      if (next >= plan.length && lookahead != null) {
+        clearInterval(lookahead);
+        lookahead = null;
+      }
+    };
+
+    // Cursor-highlight timers are cheap (no audio nodes); keep them up front so
+    // the moving highlight stays smooth independent of the audio look-ahead.
+    if (opts.onIndex) {
+      for (const s of plan) {
         const i = s.index;
         timers.push(setTimeout(() => opts.onIndex!(i), (lead + s.offsetBeats * beatSec) * 1000));
       }
     }
+
+    pump(); // fill the first window now; the rest streams in
+    if (next < plan.length) lookahead = setInterval(pump, 100);
 
     const endMs = (lead + Math.max(0, timeline.totalBeats - startBeat) * beatSec) * 1000 + 250;
     timers.push(
