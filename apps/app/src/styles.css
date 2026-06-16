@@ -1620,6 +1620,70 @@ input[type="file"]::file-selector-button {
 /* ----------------------------------------------------------------------------
    9. LIVE PLAY
    -------------------------------------------------------------------------- */
+/* On-screen metronome shown while playing (replaces the live note readout). */
+.live-metronome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 18px 0 10px;
+}
+
+.metronome-pulse {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  /* Remounted each beat (key={beat}) so this flash restarts on every click. */
+  animation: metronome-flash 320ms ease-out;
+}
+
+.metronome-pulse.accent {
+  background: var(--md-primary);
+  animation: metronome-flash-accent 360ms ease-out;
+}
+
+@keyframes metronome-flash {
+  0% { transform: scale(1); opacity: 1; }
+  100% { transform: scale(0.7); opacity: 0.35; }
+}
+
+@keyframes metronome-flash-accent {
+  0% { transform: scale(1.25); opacity: 1; }
+  100% { transform: scale(0.8); opacity: 0.45; }
+}
+
+.metronome-dots {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.metronome-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  transition: background 120ms, transform 120ms;
+}
+
+.metronome-dot.on {
+  background: var(--md-primary);
+  transform: scale(1.35);
+}
+
+.metronome-dot.accent {
+  background: var(--grade-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metronome-pulse,
+  .metronome-pulse.accent {
+    animation: none;
+  }
+}
+
 .play-strip {
   display: flex;
   flex-wrap: nowrap;

@@ -3,9 +3,9 @@ import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport } from "../
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "./liveReport.ts";
-import { COUNT_IN_BEATS, useLiveScore } from "./useLiveScore.ts";
+import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
-import { sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import { countInBeatsFor, sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
@@ -128,16 +128,16 @@ export function PlayAlong({
   // A live take is played to the metronome at the RUN tempo, so that tempo (not the
   // server's fitted average) is the exact clock for both the count-in and the piece
   // — using it keeps the cursor in sync instead of drifting. The recording starts
-  // with a short lead of silence (audio_offset_ms) then COUNT_IN_BEATS of clicks,
-  // so the piece's beat 0 sits that far in. `lo` shifts a bar-range slice back onto
-  // the full notation.
+  // with a short lead of silence (audio_offset_ms) then a one-bar count-in of
+  // clicks, so the piece's beat 0 sits that far in. `lo` shifts a bar-range slice
+  // back onto the full notation.
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
       if (!play) return null;
       const playBpm = bpm ?? play.tl.bpm; // the metronome tempo the take was played to
       if (!playBpm) return null;
       const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
-      const countInSec = (COUNT_IN_BEATS * 60) / playBpm;
+      const countInSec = (countInBeatsFor(play.tl) * 60) / playBpm;
       const beats = ((t - offsetSec - countInSec) * playBpm) / 60;
       return play.lo + Math.max(0, Math.min(beats, play.tl.totalBeats));
     },
@@ -473,7 +473,7 @@ export function PlayAlong({
         loadError ? (
           <span className="status-bad">{loadError}</span>
         ) : (
-          "Play live gives a 4-beat count-in, then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic)."
+          "Play live counts you in one bar (4 beats in 4/4, 3 in 3/4), then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic)."
         )
       }
     />

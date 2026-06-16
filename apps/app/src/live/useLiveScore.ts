@@ -11,10 +11,12 @@ import {
 import { useLatency } from "./useLatency.ts";
 import { setLiveCents } from "./liveCents.ts";
 import { summarizeCents } from "./liveMetrics.ts";
-import { targetHzFor, type PlayTimeline } from "./timeline.ts";
+import { countInBeatsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 
-/** Metronome count-in before the piece (also the lead-in present in a recorded
- *  take, so playback-cursor mapping can offset past it). */
+/** Default count-in length when a piece's bar length is unknown. The real count
+ *  is one full bar (see `countInBeatsFor`) — 4 beats in 4/4, 3 in 3/4 — and is
+ *  also the lead-in present in a recorded take, so the playback-cursor mapping
+ *  can offset past it. */
 export const COUNT_IN_BEATS = 4;
 
 export type LivePhase = "idle" | "countin" | "playing" | "done";
@@ -47,6 +49,16 @@ export interface LiveScoreState {
   overall: number | null;
   tone: LiveTone | null;
   a4: number;
+  /** Metronome click index from the top of the count-in (-1 when not running) —
+   *  drives the on-screen metronome pulse. Beats `0..countInBeats-1` are the
+   *  count-in; `countInBeats` is the top of the piece. */
+  beat: number;
+  /** Count-in length actually used for this run (one bar) — for the metronome. */
+  countInBeats: number;
+  /** Bar length in beats, so the metronome can show/accent the right beat count. */
+  beatsPerMeasure: number;
+  /** Anacrusis length (beats before the first downbeat), for metronome accents. */
+  pickupBeats: number;
 }
 
 export interface UseLiveScore extends LiveScoreState {
@@ -120,6 +132,8 @@ export function useLiveScore(): UseLiveScore {
   const displayIndexRef = useRef(-1); // note shown as active (heard clock — see tick)
   const playingSyncedRef = useRef(false); // "playing" phase pushed to the UI yet?
   const countdownRef = useRef(-1); // last countdown digit shown (dedupe per-frame sets)
+  const countInBeatsRef = useRef(COUNT_IN_BEATS); // this run's count-in (one bar)
+  const beatRef = useRef(-1); // last metronome click pushed to the UI (dedupe sets)
   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
   const bufRef = useRef<number[]>([]); // cents readings for the current note
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
@@ -145,6 +159,10 @@ export function useLiveScore(): UseLiveScore {
     overall: null,
     tone: null,
     a4: 442,
+    beat: -1,
+    countInBeats: COUNT_IN_BEATS,
+    beatsPerMeasure: 4,
+    pickupBeats: 0,
   });
   const notesRef = useRef<LiveNoteState[]>([]);
 
@@ -228,11 +246,20 @@ export function useLiveScore(): UseLiveScore {
       performance.now() - pieceStartPerfRef.current - outputDelayMs(accRef.current);
     const elapsedMs = heardMs - latencyMsRef.current - pipeMsRef.current;
 
+    // Drive the on-screen metronome: the click index from the top of the
+    // count-in (clicks 0..countIn-1 are the count-in, countIn is the downbeat).
+    // Pushed only when it changes — once per beat, never 60×/sec.
+    const click = Math.max(0, Math.floor(heardMs / beatMs) + countInBeatsRef.current);
+    if (click !== beatRef.current) {
+      beatRef.current = click;
+      sync({ beat: click });
+    }
+
     if (heardMs < 0) {
       // The 0.15 s scheduling lead pushes this past the count-in length for an
-      // instant — clamp so a 4-beat count never flashes "5". Only push state
-      // when the displayed digit actually changes — not 60×/sec.
-      const beatsLeft = Math.min(COUNT_IN_BEATS, Math.ceil(-heardMs / beatMs));
+      // instant — clamp so a one-bar count never flashes an extra beat. Only push
+      // state when the displayed digit actually changes — not 60×/sec.
+      const beatsLeft = Math.min(countInBeatsRef.current, Math.ceil(-heardMs / beatMs));
       if (countdownRef.current !== beatsLeft) {
         countdownRef.current = beatsLeft;
         sync({ phase: "countin", countdown: beatsLeft });
@@ -303,10 +330,15 @@ export function useLiveScore(): UseLiveScore {
       timelineRef.current = timeline;
       expressiveRef.current = opts?.expressive ?? false;
       beatMsRef.current = 60000 / timeline.bpm;
+      // Count the player in for one full bar, so the click matches the time
+      // signature: 4 beats in 4/4, 3 in 3/4.
+      const countInBeats = countInBeatsFor(timeline);
+      countInBeatsRef.current = countInBeats;
       indexRef.current = -1;
       displayIndexRef.current = -1;
       playingSyncedRef.current = false;
       countdownRef.current = -1;
+      beatRef.current = -1;
       targetHzRef.current = 0;
       bufRef.current = [];
       steadyRef.current = [];
@@ -320,12 +352,16 @@ export function useLiveScore(): UseLiveScore {
       setLiveCents(null);
       setState({
         phase: "countin",
-        countdown: COUNT_IN_BEATS,
+        countdown: countInBeats,
         index: -1,
         notes: [...notesRef.current],
         overall: null,
         tone: null,
         a4: pitch.a4,
+        beat: -1,
+        countInBeats,
+        beatsPerMeasure: timeline.beatsPerMeasure || 4,
+        pickupBeats: timeline.pickupBeats || 0,
       });
 
       // Create the accompaniment's context NOW, synchronously inside the user's
@@ -344,7 +380,7 @@ export function useLiveScore(): UseLiveScore {
       const acc = await startAccompaniment(timeline, {
         bpm: timeline.bpm,
         a4: pitch.a4,
-        countInBeats: COUNT_IN_BEATS,
+        countInBeats,
         options: opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT,
         ctx,
       });
@@ -371,7 +407,7 @@ export function useLiveScore(): UseLiveScore {
     accRef.current?.dispose();
     accRef.current = null;
     setLiveCents(null);
-    sync({ phase: "idle", index: -1, countdown: 0 });
+    sync({ phase: "idle", index: -1, countdown: 0, beat: -1 });
   }, [pitch, sync]);
 
   return {
