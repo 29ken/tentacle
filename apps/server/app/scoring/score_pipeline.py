@@ -353,6 +353,27 @@ def _repeat_segments_cached(
             return ()
 
 
+def _origin_number(m) -> int | None:
+    """A played measure's ORIGINAL (pre-expansion) printed number.
+
+    ``expandRepeats()`` renumbers the performance sequentially — a repeated bar 2
+    can come back as bar 6 — so the copy's own ``number`` no longer points at the
+    measure it was cloned from. But each copy keeps a derivation link to its
+    source; follow it to the root to recover the original number (and thus the
+    original beat range). Fall back to the printed number when no derivation is
+    recorded. Without this, navigation repeats (D.C. / D.S. al Fine/Coda) whose
+    expansion renumbers were dropped entirely and the piece played straight
+    through, ignoring the repeat.
+    """
+    root = None
+    cur = getattr(m.derivation, "origin", None)
+    while cur is not None:
+        root = cur
+        cur = getattr(getattr(cur, "derivation", None), "origin", None)
+    src = root if root is not None else m
+    return int(src.number) if src.number is not None else None
+
+
 def _get_repeat_segments_uncached(
     musicxml_path: str, file_mtime: float
 ) -> tuple[tuple[float, float], ...]:
@@ -365,7 +386,8 @@ def _get_repeat_segments_uncached(
     # Each original measure's [start, end) in the soloist's flat beat space (the
     # same offsets parse_score gives notes). Ends come from the next bar's start so
     # pickups / odd bars need no special-casing; first occurrence wins if a number
-    # repeats. Keyed by printed number, which music21 preserves through expansion.
+    # repeats. Keyed by printed number, which the expansion's derivation links map
+    # back to (see _origin_number).
     starts = [float(m.getOffsetInHierarchy(solo)) for m in measures]
     ranges: dict[int, tuple[float, float]] = {}
     for i, m in enumerate(measures):
@@ -384,7 +406,7 @@ def _get_repeat_segments_uncached(
     # that run contiguously into one span (so a plain run is a single segment).
     segments: list[list[float]] = []
     for m in exp_measures:
-        num = int(m.number) if m.number is not None else None
+        num = _origin_number(m)
         rng = ranges.get(num) if num is not None else None
         if rng is None:
             continue

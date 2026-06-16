@@ -20,6 +20,7 @@ from app.scoring import (
     detect_onsets,
     effective_abs_cents,
     get_meter,
+    get_repeat_segments,
     get_tempo_bpm,
     get_title,
     parse_score,
@@ -217,6 +218,76 @@ def test_builtin_minuet_in_g_is_playable():
     notes = [n for n in parse_score(str(path)) if not n.is_rest]
     assert len(notes) > 100
     assert notes[0].pitch_name == "D5"
+
+
+def _four_bar_part():
+    """A bare 4/4 part of four whole-note bars (C D E F), numbered 1-4."""
+    from music21 import meter, note, stream
+
+    part = stream.Part()
+    part.append(meter.TimeSignature("4/4"))
+    for i, name in enumerate(["C4", "D4", "E4", "F4"], start=1):
+        m = stream.Measure(number=i)
+        m.append(note.Note(name, quarterLength=4))
+        part.append(m)
+    return part
+
+
+def test_repeat_segments_honors_da_capo_al_fine(tmp_path):
+    # Regression: a "D.C. al Fine" plays 1-2-3-4 then returns to the top and stops
+    # at the Fine (bar 2) — performance order [0,16) then [0,8). music21's
+    # expandRepeats() RENUMBERS the returned bars (1,2 come back as 5,6), so the
+    # old printed-number mapping dropped them and the piece played straight through,
+    # ignoring the repeat. The derivation-origin mapping recovers them.
+    from music21 import repeat, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].append(repeat.Fine())          # Fine on bar 2
+    bars[3].append(repeat.DaCapoAlFine())  # D.C. al Fine at the end
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "dc_al_fine.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    assert get_repeat_segments(str(path)) == [[0.0, 16.0], [0.0, 8.0]]
+
+
+def test_repeat_segments_handles_a_plain_repeat_barline(tmp_path):
+    # |: 1 2 :| 3 4  ->  play 1,2 twice then 3,4: [0,8) replayed, then on to the end.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[0].leftBarline = bar.Repeat(direction="start")
+    bars[1].rightBarline = bar.Repeat(direction="end")
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "plain_repeat.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # First pass 1-2 (coalesced into the run that continues to the end on the second
+    # pass), then the replayed 1-2: [0,8) then [0,16).
+    assert get_repeat_segments(str(path)) == [[0.0, 8.0], [0.0, 16.0]]
+
+
+def test_repeat_segments_empty_when_no_repeats(tmp_path):
+    from music21 import stream
+
+    score = stream.Score()
+    score.append(_four_bar_part())
+    path = tmp_path / "no_repeats.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    assert get_repeat_segments(str(path)) == []
+
+
+def test_builtin_minuet_in_g_repeats_both_sections():
+    # |: A :| |: B :| — the two repeated sections sound as A A B B; the spans sum to
+    # the doubled length (96 written beats -> 192 played).
+    segments = get_repeat_segments(str(SCORES / "minuet_g.musicxml"))
+    assert segments  # not played straight through
+    assert sum(end - start for start, end in segments) == 192.0
 
 
 def test_get_title_prefers_embedded_but_ignores_placeholder():
