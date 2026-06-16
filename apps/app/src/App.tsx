@@ -13,6 +13,7 @@ import type { PracticeStep } from "./state/usePracticeSet.ts";
 import type { LibraryScore } from "./api/client.ts";
 import {
   ArrowLeftIcon,
+  BellIcon,
   GearIcon,
   MetronomeIcon,
   MicIcon,
@@ -32,6 +33,7 @@ import { useSwipeBack } from "./ui/useSwipeBack.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
+import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
@@ -41,6 +43,7 @@ import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 type Push =
   | "tuner"
   | "metronome"
+  | "notifications"
   | "scales"
   | "play"
   | "import"
@@ -63,6 +66,7 @@ interface PushMeta {
 const PUSH_META: Record<Push, PushMeta> = {
   tuner: { title: "Tuner", icon: <TuneIcon />, hue: "violet" },
   metronome: { title: "Metronome", icon: <MetronomeIcon />, hue: "cyan" },
+  notifications: { title: "Notifications", icon: <BellIcon />, hue: "violet" },
   scales: { title: "Scales", icon: <TargetIcon />, hue: "pink" },
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
@@ -297,6 +301,7 @@ export function App() {
           <HomeView
             onOpenTuner={() => push("tuner")}
             onOpenMetronome={() => push("metronome")}
+            onOpenNotifications={() => push("notifications")}
             onOpenSettings={() => push("settings")}
             onOpenScales={() => push("scales")}
             onOpenAccount={() => selectTab("account")}
@@ -359,6 +364,8 @@ function pushedNode(
       return <Tuner />;
     case "metronome":
       return <Metronome />;
+    case "notifications":
+      return <NotificationsView />;
     case "scales":
       return <ScalePractice />;
     case "bowcheck":

@@ -295,6 +295,26 @@ h1 {
   transform: scale(0.92);
 }
 
+/* Notifications inbox — empty state */
+.notif-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 28px 16px 12px;
+  text-align: center;
+}
+
+.notif-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
 /* The gear at the right edge of a section's app bar */
 .bar-gear {
   color: var(--md-on-surface-variant);
