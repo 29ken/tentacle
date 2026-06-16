@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { TempoSlider, useTempo } from "../components/TempoSlider.tsx";
+import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 
@@ -85,14 +85,20 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
             />
           </Suspense>
 
-          {tempo.bpm !== null && (
+          {tempo.sections?.map((s, i) => (
             <TempoSlider
-              bpm={tempo.bpm}
-              onChange={tempo.setBpm}
-              scoreBpm={tempo.scoreBpm}
+              key={s.beat}
+              bpm={s.bpm}
+              onChange={(b) => tempo.setSectionBpm(i, b)}
+              scoreBpm={s.scoreBpm}
+              label={
+                tempo.sections!.length > 1
+                  ? sectionLabel(i, s.beat, tempo.meter.beatsPerMeasure, tempo.meter.pickupBeats)
+                  : "Tempo"
+              }
               disabled={previewing}
             />
-          )}
+          ))}
           <div className="library-actions">
             <button className="primary library-play" onClick={() => onPractice(score, "live")}>
               Play along live
@@ -102,8 +108,8 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
                 ref={listenRef}
                 target={{ source: score.source, id: score.ext_id }}
                 title={score.title}
-                bpm={tempo.bpm ?? undefined}
-                onTimeline={(tl) => tempo.adopt(tl.bpm)}
+                tempoMap={tempo.tempoMap ?? undefined}
+                onTimeline={tempo.adopt}
                 onBeat={setListenBeat}
                 onPlayingChange={setPreviewing}
               />

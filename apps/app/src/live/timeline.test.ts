@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   drillToTimeline,
+  effectiveTempoMap,
+  makePerfClock,
+  normalizeTempoMap,
+  notationBeatToSeconds,
+  resolveTempoMap,
   sliceTimeline,
   snapToMeasures,
   soundingHzsFor,
   targetHzFor,
   timelineFromNotes,
+  type PlayTimeline,
+  type TempoChange,
 } from "./timeline.ts";
 import type { ExpectedNote } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
@@ -184,5 +191,128 @@ describe("soundingHzsFor", () => {
     expect(hzs).toHaveLength(2);
     expect(hzs[0]).toBeCloseTo(196 * (442 / 440), 3);
     expect(hzs[1]).toBeCloseTo(233.082 * (442 / 440), 3);
+  });
+});
+
+const tlWith = (over: Partial<PlayTimeline>): PlayTimeline => ({
+  title: "T",
+  bpm: 120,
+  notes: [],
+  totalBeats: 0,
+  beatsPerMeasure: 4,
+  pickupBeats: 0,
+  ...over,
+});
+
+describe("normalizeTempoMap", () => {
+  it("sorts, pins the first change to beat 0, and drops non-positive bpms", () => {
+    const map = normalizeTempoMap([
+      [8, 90],
+      [4, 60],
+      [0, 0], // non-positive bpm — dropped
+    ]);
+    // The earliest usable change (beat 4 @ 60) becomes the opening tempo at beat 0.
+    expect(map).toEqual([
+      [0, 60],
+      [8, 90],
+    ]);
+  });
+
+  it("coalesces consecutive no-op repeats of the same bpm", () => {
+    expect(normalizeTempoMap([[0, 120], [4, 120], [8, 80]])).toEqual([
+      [0, 120],
+      [8, 80],
+    ]);
+  });
+
+  it("a later change at the same beat wins", () => {
+    expect(normalizeTempoMap([[0, 120], [4, 60], [4, 72]])).toEqual([
+      [0, 120],
+      [4, 72],
+    ]);
+  });
+
+  it("returns [] for an empty or missing map", () => {
+    expect(normalizeTempoMap([])).toEqual([]);
+    expect(normalizeTempoMap(null)).toEqual([]);
+  });
+});
+
+describe("timelineFromNotes tempo changes", () => {
+  const notes: ExpectedNote[] = [
+    { index: 0, pitch_name: "C4", target_hz: 261.6, beat_start: 0, duration_beats: 4, is_rest: false },
+    { index: 1, pitch_name: "D4", target_hz: 293.7, beat_start: 4, duration_beats: 4, is_rest: false },
+  ];
+
+  it("carries a multi-entry tempo map but ignores a single tempo", () => {
+    const multi = timelineFromNotes("P", 120, notes, 4, 0, undefined, [[0, 120], [4, 60]]);
+    expect(multi.tempoMap).toEqual([[0, 120], [4, 60]]);
+    // One tempo (or none) → no map; playback uses `bpm`.
+    expect(timelineFromNotes("P", 120, notes, 4, 0, undefined, [[0, 120]]).tempoMap).toBeUndefined();
+    expect(timelineFromNotes("P", 120, notes).tempoMap).toBeUndefined();
+  });
+});
+
+describe("effectiveTempoMap", () => {
+  it("uses the timeline's own map when it has one", () => {
+    expect(effectiveTempoMap(tlWith({ tempoMap: [[0, 120], [4, 60]] }))).toEqual([[0, 120], [4, 60]]);
+  });
+  it("falls back to the single opening bpm pinned to beat 0", () => {
+    expect(effectiveTempoMap(tlWith({ bpm: 90 }))).toEqual([[0, 90]]);
+  });
+});
+
+describe("notationBeatToSeconds (piecewise tempo integration)", () => {
+  it("a single tempo is just beats × beat-seconds", () => {
+    // 120 bpm → 0.5 s/beat.
+    expect(notationBeatToSeconds([[0, 120]], 4)).toBeCloseTo(2, 6);
+  });
+
+  it("integrates across a mid-piece change", () => {
+    // Beats [0,4) at 120 (0.5 s each = 2 s), then 60 bpm (1 s each).
+    const map: TempoChange[] = [[0, 120], [4, 60]];
+    expect(notationBeatToSeconds(map, 4)).toBeCloseTo(2, 6);
+    expect(notationBeatToSeconds(map, 6)).toBeCloseTo(2 + 2, 6); // +2 beats × 1 s
+    expect(notationBeatToSeconds(map, 0)).toBe(0);
+  });
+});
+
+describe("makePerfClock", () => {
+  it("without segments maps performance beats straight to seconds", () => {
+    const clock = makePerfClock(tlWith({ totalBeats: 6 }), [[0, 120], [4, 60]]);
+    expect(clock(4)).toBeCloseTo(2, 6);
+    expect(clock(6)).toBeCloseTo(4, 6);
+  });
+
+  it("times a repeated span at the tempo in force at its NOTATION beats", () => {
+    // Play [4,6) (the 60-bpm tail, 2 beats × 1 s = 2 s) then [0,4) (the 120-bpm
+    // head, 4 beats × 0.5 s = 2 s). Performance beat 2 = end of the slow span.
+    const tl = tlWith({ totalBeats: 6, segments: [[4, 6], [0, 4]] });
+    const clock = makePerfClock(tl, [[0, 120], [4, 60]]);
+    expect(clock(0)).toBe(0);
+    expect(clock(2)).toBeCloseTo(2, 6); // slow span done
+    expect(clock(6)).toBeCloseTo(4, 6); // + fast span
+  });
+});
+
+describe("resolveTempoMap (override merge)", () => {
+  const tl = tlWith({ tempoMap: [[0, 120], [8, 60]] });
+
+  it("with no override uses the timeline's own map", () => {
+    expect(resolveTempoMap(tl, undefined)).toEqual([[0, 120], [8, 60]]);
+  });
+
+  it("a partial override (only the opening tempo) keeps later sections at score tempo", () => {
+    // The bug this guards: first listen, only the catalog's single tempo is known —
+    // it must NOT flatten the piece's mid-piece change.
+    expect(resolveTempoMap(tl, [[0, 100]])).toEqual([[0, 100], [8, 60]]);
+  });
+
+  it("a full per-section override swaps every section's bpm", () => {
+    expect(resolveTempoMap(tl, [[0, 100], [8, 50]])).toEqual([[0, 100], [8, 50]]);
+  });
+
+  it("a single-tempo timeline takes the override as its one bpm", () => {
+    expect(resolveTempoMap(tlWith({ bpm: 120 }), [[0, 76]])).toEqual([[0, 76]]);
   });
 });

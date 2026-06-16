@@ -15,7 +15,13 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ..scoring.score_pipeline import get_meter, get_repeat_segments, get_tempo_bpm, parse_score
+from ..scoring.score_pipeline import (
+    get_meter,
+    get_repeat_segments,
+    get_tempo_bpm,
+    get_tempo_map,
+    parse_score,
+)
 from . import catalog
 from .providers import REGISTRY, get_provider
 from .sources import SOURCES
@@ -241,6 +247,8 @@ def get_notes(source: str, ext_id: str) -> dict:
     beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
+        # Mid-piece tempo changes as [beat, bpm] (empty = single tempo throughout).
+        "tempo_changes": get_tempo_map(str(path)),
         "beats_per_measure": beats_per_measure,
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).

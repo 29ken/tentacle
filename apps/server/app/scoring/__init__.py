@@ -33,6 +33,7 @@ from .score_pipeline import (
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
+    get_tempo_map,
     get_title,
     parse_score,
 )
@@ -64,6 +65,7 @@ __all__ = [
     "get_meter",
     "get_repeat_segments",
     "get_tempo_bpm",
+    "get_tempo_map",
     "get_title",
     "parse_score",
     "build_report",

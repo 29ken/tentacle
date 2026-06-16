@@ -21,6 +21,7 @@ from app.scoring import (
     effective_abs_cents,
     get_meter,
     get_tempo_bpm,
+    get_tempo_map,
     get_title,
     parse_score,
 )
@@ -205,6 +206,45 @@ def test_get_tempo_converts_beat_unit_to_quarter_bpm(tmp_path):
     path.write_text(_TEMPO_XML.format(
         mark="<beat-unit>half</beat-unit><per-minute>60</per-minute>"))
     assert get_tempo_bpm(str(path)) == 120.0
+
+
+# A 4/4 piece with a tempo of 120 at bar 1 and a ritardando-style 60 at bar 3
+# (beat 8). One whole note per bar keeps the beat offsets obvious.
+_MULTI_TEMPO_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type></direction>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+    <measure number="3">
+      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_get_tempo_map_captures_mid_piece_change(tmp_path):
+    # The fix: every metronome mark with its beat offset, so the Listen preview can
+    # vary tempo mid-piece instead of dragging the whole thing at the opening speed.
+    path = tmp_path / "multi.musicxml"
+    path.write_text(_MULTI_TEMPO_XML)
+    assert get_tempo_map(str(path)) == [[0.0, 120.0], [8.0, 60.0]]
+
+
+def test_get_tempo_map_empty_when_single_tempo(tmp_path):
+    # A lone opening mark is coalesced to one entry; the client treats <2 as "one
+    # tempo throughout" and uses the slider's single value.
+    path = tmp_path / "one.musicxml"
+    path.write_text(_TEMPO_XML.format(
+        mark="<beat-unit>quarter</beat-unit><per-minute>96</per-minute>"))
+    assert get_tempo_map(str(path)) == [[0.0, 96.0]]
 
 
 def test_builtin_minuet_in_g_is_playable():
