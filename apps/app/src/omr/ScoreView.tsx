@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
 import { defaultZoom, hideCursor, placeCursorAtBeat, useOsmdResize } from "../ui/osmdView.ts";
+import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 
 interface Overlay {
   left: number;
@@ -45,6 +46,10 @@ const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.roun
  * zoom/navigation change) skips the network round-trip and re-download. Failed
  * fetches are evicted so a later attempt can retry. LRU-bounded: big scores are
  * multi-MB strings and a browse session would otherwise grow this forever.
+ *
+ * Backed by a durable Cache Storage tier (xmlStore) so a score the player has
+ * already viewed renders from disk on the next app launch — the server only ever
+ * parses and serves it once.
  */
 const xmlCache = new Map<string, Promise<string>>();
 const XML_CACHE_MAX = 12;
@@ -56,10 +61,15 @@ function loadMusicXml(url: string): Promise<string> {
     xmlCache.set(url, pending);
     return pending;
   }
-  pending = fetch(url).then((r) => {
+  pending = (async () => {
+    const persisted = await readPersistedXml(url);
+    if (persisted != null) return persisted;
+    const r = await fetch(url);
     if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
-    return r.text();
-  });
+    const text = await r.text();
+    void writePersistedXml(url, text); // persist for future launches (fire-and-forget)
+    return text;
+  })();
   pending.catch(() => xmlCache.delete(url));
   xmlCache.set(url, pending);
   if (xmlCache.size > XML_CACHE_MAX) {
