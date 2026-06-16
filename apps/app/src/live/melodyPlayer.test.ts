@@ -79,9 +79,9 @@ describe("voiceEnvelope (on-the-beat attack)", () => {
     }
   });
 
-  it("long notes: fast speak, then a slower bloom and release", () => {
+  it("long notes: fast speak, then a slower bloom and a short tail so the line holds", () => {
     const env = voiceEnvelope(2);
-    expect(env).toEqual({ speak: 0.015, bloom: 0.08, release: 0.15 });
+    expect(env).toEqual({ speak: 0.015, bloom: 0.08, release: 0.1 });
   });
 
   it("stages stay ordered and inside even the shortest note", () => {
@@ -89,5 +89,21 @@ describe("voiceEnvelope (on-the-beat attack)", () => {
     const env = voiceEnvelope(dur);
     expect(env.speak).toBeLessThanOrEqual(env.bloom);
     expect(env.bloom + env.release).toBeLessThanOrEqual(dur);
+  });
+
+  it("legato keeps the shortest tail so a slurred line holds fuller than a normal one", () => {
+    const dur = 1;
+    // A shorter release tail = the note stays at full level longer = more connected.
+    expect(voiceEnvelope(dur, "legato").release).toBeLessThan(
+      voiceEnvelope(dur, "normal").release,
+    );
+  });
+
+  it("every articulation's stages fit inside even the shortest note", () => {
+    const dur = 0.06;
+    for (const a of ["staccato", "legato", "normal"] as const) {
+      const env = voiceEnvelope(dur, a);
+      expect(env.bloom + env.release).toBeLessThanOrEqual(dur);
+    }
   });
 });

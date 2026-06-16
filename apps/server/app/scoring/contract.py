@@ -44,6 +44,11 @@ class ExpectedNote:
     # Printed measure number (music21 measureNumber; a pickup bar is 0). None when
     # the source had no measure info. Drives weakest-measure coaching + drills.
     measure: int | None = None
+    # How the note is attacked/connected, from the score's articulation markings:
+    # "staccato" (detached/short), "legato" (slurred or tenuto — connected), or ""
+    # (no marking — play normally). Used only by the listen-only melody preview to
+    # shape note length/attack; scoring ignores it.
+    articulation: str = ""
 
     @property
     def is_chord(self) -> bool:
