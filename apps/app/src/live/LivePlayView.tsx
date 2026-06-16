@@ -136,6 +136,7 @@ export function LivePlayView({
           <span className="big-score">{live.overall}</span>
           <span className="hint">
             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
+            {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (
               <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>
             )}

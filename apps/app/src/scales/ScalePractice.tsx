@@ -431,17 +431,30 @@ export function ScalePractice() {
                   onBeat={setListenBeat}
                   onPlayingChange={setPreviewing}
                 />
-                <button
-                  className="primary"
-                  disabled={previewing}
-                  onClick={
-                    active
-                      ? live.stop
-                      : () => void live.start(timeline, { accompaniment: settings.accompaniment, expressive })
-                  }
-                >
-                  {active ? "Stop" : "Play live"}
-                </button>
+                {active ? (
+                  <>
+                    {/* Reset abandons the take; Stop & analyze scores just the
+                        notes played so far (only once notes are sounding). */}
+                    <button className="tonal" onClick={live.stop}>
+                      Reset
+                    </button>
+                    {live.phase === "playing" && (
+                      <button className="primary" onClick={live.finishHere}>
+                        Stop &amp; analyze
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    className="primary"
+                    disabled={previewing}
+                    onClick={() =>
+                      void live.start(timeline, { accompaniment: settings.accompaniment, expressive })
+                    }
+                  >
+                    Play live
+                  </button>
+                )}
               </div>
               {live.phase === "done" && live.recordingUrl && (
                 <RecordingPlayer url={live.recordingUrl} label="Hear your take" />

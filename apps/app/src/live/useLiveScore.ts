@@ -47,6 +47,10 @@ export interface LiveScoreState {
   overall: number | null;
   tone: LiveTone | null;
   a4: number;
+  /** True when the run ended early via "Stop & analyze": the score covers only
+   *  the notes reached, and the rest of the piece is excluded (not counted as
+   *  missed). False for a natural completion or a freshly reset run. */
+  partial: boolean;
 }
 
 export interface UseLiveScore extends LiveScoreState {
@@ -61,7 +65,11 @@ export interface UseLiveScore extends LiveScoreState {
     timeline: PlayTimeline,
     opts?: { accompaniment?: AccompanimentOptions; expressive?: boolean },
   ) => Promise<void>;
+  /** Abandon the run and reset to idle — no score. */
   stop: () => void;
+  /** Stop here and grade only what was played so far (the rest of the piece is
+   *  left out of the score), landing on the "done" phase like a natural finish. */
+  finishHere: () => void;
 }
 
 function median(xs: number[]): number {
@@ -85,14 +93,21 @@ export function computeTone(notes: LiveNoteState[], steadiness: number[]): LiveT
  * Final take score: mean cents-credit across every PLAYABLE note. A missed note
  * (nothing confidently heard in its window) counts as 0 credit — a take that
  * skips half the piece must not score like one that nailed what little it played.
+ *
+ * `onlyGraded` is for "Stop & analyze": score just the notes actually reached
+ * (grade !== null) and ignore the rest of the piece, so stopping early doesn't
+ * tank the score with not-yet-played notes counted as missed.
  */
 export function liveOverall(
   notes: readonly LiveNoteState[],
   tl: PlayTimeline,
   a4: number,
   expressive: boolean,
+  onlyGraded = false,
 ): number {
-  const playable = notes.map((n, i) => ({ n, i })).filter(({ n }) => !n.isRest);
+  const playable = notes
+    .map((n, i) => ({ n, i }))
+    .filter(({ n }) => !n.isRest && (!onlyGraded || n.grade !== null));
   if (playable.length === 0) return 0;
   const sum = playable.reduce((s, { n, i }) => {
     if (n.cents == null) return s; // missed → 0 credit
@@ -145,6 +160,7 @@ export function useLiveScore(): UseLiveScore {
     overall: null,
     tone: null,
     a4: 442,
+    partial: false,
   });
   const notesRef = useRef<LiveNoteState[]>([]);
 
@@ -192,25 +208,39 @@ export function useLiveScore(): UseLiveScore {
     bufRef.current = [];
   }, []);
 
-  const finish = useCallback(() => {
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-    targetHzRef.current = 0;
-    const tl = timelineRef.current;
-    // Anything still ungraded at the end (the clock can jump clean past notes
-    // during a main-thread stall) was missed — it must show and score as such.
-    notesRef.current = notesRef.current.map((n) =>
-      n.isRest || n.grade !== null ? n : { ...n, grade: "missing" as const },
-    );
-    const overall = tl ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current) : 0;
-    const tone = computeTone(notesRef.current, steadyRef.current);
-    timelineRef.current = null;
-    stopPitch();
-    accRef.current?.dispose();
-    accRef.current = null;
-    setLiveCents(null);
-    sync({ phase: "done", overall, tone, notes: [...notesRef.current] });
-  }, [stopPitch, sync]);
+  // End the run and land on the "done" phase. `partial` is set by "Stop &
+  // analyze": grade only the notes reached and leave the rest of the piece out
+  // of the score (they stay ungraded rather than being marked missed).
+  const finish = useCallback(
+    (partial = false) => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      targetHzRef.current = 0;
+      const tl = timelineRef.current;
+      if (partial) {
+        // Stopped mid-piece: bank the note in progress (the natural-end path in
+        // `tick` finalizes it before calling finish, but a button press doesn't).
+        finalizeNote(indexRef.current);
+      } else {
+        // Anything still ungraded at the end (the clock can jump clean past notes
+        // during a main-thread stall) was missed — it must show and score as such.
+        notesRef.current = notesRef.current.map((n) =>
+          n.isRest || n.grade !== null ? n : { ...n, grade: "missing" as const },
+        );
+      }
+      const overall = tl
+        ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
+        : 0;
+      const tone = computeTone(notesRef.current, steadyRef.current);
+      timelineRef.current = null;
+      stopPitch();
+      accRef.current?.dispose();
+      accRef.current = null;
+      setLiveCents(null);
+      sync({ phase: "done", overall, tone, notes: [...notesRef.current], partial });
+    },
+    [finalizeNote, stopPitch, sync],
+  );
 
   const tick = useCallback(() => {
     const tl = timelineRef.current;
@@ -326,6 +356,7 @@ export function useLiveScore(): UseLiveScore {
         overall: null,
         tone: null,
         a4: pitch.a4,
+        partial: false,
       });
 
       // Create the accompaniment's context NOW, synchronously inside the user's
@@ -371,8 +402,15 @@ export function useLiveScore(): UseLiveScore {
     accRef.current?.dispose();
     accRef.current = null;
     setLiveCents(null);
-    sync({ phase: "idle", index: -1, countdown: 0 });
+    sync({ phase: "idle", index: -1, countdown: 0, partial: false });
   }, [pitch, sync]);
+
+  // Stop here and score what was played so far. Only meaningful once the piece
+  // is under way (something has been graded); a no-op during the count-in.
+  const finishHere = useCallback(() => {
+    if (timelineRef.current === null || indexRef.current < 0) return;
+    finish(true);
+  }, [finish]);
 
   return {
     ...state,
@@ -383,5 +421,6 @@ export function useLiveScore(): UseLiveScore {
     setA4: pitch.setA4,
     start,
     stop,
+    finishHere,
   };
 }

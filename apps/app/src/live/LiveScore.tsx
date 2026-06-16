@@ -47,12 +47,24 @@ export function LiveScore() {
               label: `${d.name} · ${d.bpm} bpm`,
             }))}
           />
-          <button
-            className="primary"
-            onClick={active ? live.stop : () => void live.start(drillToTimeline(drill))}
-          >
-            {active ? "Stop" : "Start"}
-          </button>
+          {active ? (
+            <>
+              {/* Reset abandons the take; Stop & analyze scores just the notes
+                  played so far (only once notes are sounding). */}
+              <button className="tonal" onClick={live.stop}>
+                Reset
+              </button>
+              {live.phase === "playing" && (
+                <button className="primary" onClick={live.finishHere}>
+                  Stop &amp; analyze
+                </button>
+              )}
+            </>
+          ) : (
+            <button className="primary" onClick={() => void live.start(drillToTimeline(drill))}>
+              Start
+            </button>
+          )}
         </div>
       }
       hint="A 4-beat count-in clicks you in, then play one scale note per beat. Notes color live as you play (green/yellow/red); the final score is your average intonation. All on-device."
