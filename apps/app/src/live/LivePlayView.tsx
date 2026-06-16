@@ -1,16 +1,54 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { useLiveCents } from "./liveCents.ts";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
+import { isDownbeat } from "./metronome.ts";
 import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
 
-/** The one element that updates per pitch reading (~47×/sec). Isolated in its
- *  own component + store subscription so those updates re-render ONLY this. */
-function LiveCentsReadout() {
-  const cents = useLiveCents();
+/**
+ * On-screen metronome shown while playing — one dot per beat in the bar, the
+ * current beat lit and pulsing, the downbeat accented. Driven off `live.beat`
+ * (the click index the scorer flips with the audible click), so it stays in
+ * step with the count whatever the time signature.
+ */
+function LiveMetronome({
+  beat,
+  countInBeats,
+  beatsPerMeasure,
+  pickupBeats,
+}: {
+  beat: number;
+  countInBeats: number;
+  beatsPerMeasure: number;
+  pickupBeats: number;
+}) {
+  const bar = Math.max(1, beatsPerMeasure);
+  const pieceBeat = beat - countInBeats;
+  // Position within the current bar (0-based). The count-in is one full bar, so
+  // before the piece the beat index already is the position in the bar.
+  const posInBar =
+    pieceBeat < 0
+      ? ((beat % bar) + bar) % bar
+      : ((((pieceBeat - pickupBeats) % bar) + bar) % bar);
+  const onDownbeat = isDownbeat(beat, countInBeats, bar, pickupBeats);
   return (
-    <span className="tuner-cents mono">
-      {cents === null ? "listening…" : `${cents > 0 ? "+" : ""}${cents.toFixed(0)}¢`}
-    </span>
+    <div className="live-metronome" aria-hidden="true">
+      {/* key={beat} remounts the pulse each beat so its flash animation restarts. */}
+      <span
+        key={beat}
+        className={["metronome-pulse", onDownbeat ? "accent" : ""].join(" ")}
+      />
+      <div className="metronome-dots">
+        {Array.from({ length: bar }, (_, i) => (
+          <span
+            key={i}
+            className={[
+              "metronome-dot",
+              i === posInBar ? "on" : "",
+              i === posInBar && onDownbeat ? "accent" : "",
+            ].join(" ")}
+          />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -37,8 +75,8 @@ interface LivePlayViewProps {
 
 /**
  * Presentational shell for the live play-along scorer, shared by the Play tab
- * (scale drills) and the Score tab (real pieces). It renders the count-in, the
- * current note + live cents, a horizontally-scrolling note strip that colours
+ * (scale drills) and the Score tab (real pieces). It renders the count-in, an
+ * on-screen metronome, a horizontally-scrolling note strip that colours
  * green/yellow/red in real time (SmartMusic/MakeMusic style) and follows along,
  * and the final score. All scoring lives in `useLiveScore`.
  */
@@ -52,10 +90,19 @@ export function LivePlayView({
 }: LivePlayViewProps) {
   const stripRef = useRef<HTMLDivElement>(null);
 
-  // Keep the active note scrolled into view as the piece plays.
+  // Keep the active note centred as the piece plays — but scroll ONLY the note
+  // strip, never the page. `scrollIntoView` walks every scrollable ancestor
+  // (incl. the document), so firing it each beat kept yanking the whole view
+  // back and pinned the player so they couldn't scroll up to the notation.
   useEffect(() => {
-    const el = stripRef.current?.querySelector<HTMLElement>('[data-active="true"]');
-    el?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+    const strip = stripRef.current;
+    const el = strip?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!strip || !el) return;
+    const stripRect = strip.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const delta =
+      elRect.left + elRect.width / 2 - (stripRect.left + stripRect.width / 2);
+    strip.scrollTo({ left: strip.scrollLeft + delta, behavior: "smooth" });
   }, [live.index]);
 
   // Non-rest slots only, but remember each one's real timeline index for coloring/active.
@@ -84,10 +131,12 @@ export function LivePlayView({
       )}
 
       {live.phase === "playing" && (
-        <div className="tuner-note">
-          <span className="tuner-name">{live.notes[live.index]?.note ?? ""}</span>
-          <LiveCentsReadout />
-        </div>
+        <LiveMetronome
+          beat={live.beat}
+          countInBeats={live.countInBeats}
+          beatsPerMeasure={live.beatsPerMeasure}
+          pickupBeats={live.pickupBeats}
+        />
       )}
 
       {live.phase === "playing" && combo.current >= 2 && (

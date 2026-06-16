@@ -59,6 +59,15 @@ export interface PlayTimeline {
   segments?: [number, number][];
 }
 
+/**
+ * Count-in length for a piece: one full bar, so the click counts the time
+ * signature's beats — 4 for 4/4, 3 for 3/4 — landing the player on the downbeat.
+ * Falls back to a 4-beat count when the bar length is unknown.
+ */
+export function countInBeatsFor(tl: Pick<PlayTimeline, "beatsPerMeasure">): number {
+  return tl.beatsPerMeasure > 0 ? tl.beatsPerMeasure : 4;
+}
+
 function withTotal(
   title: string,
   bpm: number,
