@@ -141,13 +141,13 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   const steps = usePracticeSet((s) => s.steps);
   return (
     <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Daily practice set</h2>
-        <span className="practice-open-hint" aria-hidden="true">
-          <ChevronRightIcon />
-        </span>
-      </div>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
+        <div className="practice-box-head">
+          <h2>Daily practice set</h2>
+          <span className="practice-open-hint" aria-hidden="true">
+            <ChevronRightIcon />
+          </span>
+        </div>
         <ol className="practice-list">
           {steps.map((step, i) => (
             <li key={step.id}>

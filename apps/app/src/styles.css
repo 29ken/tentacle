@@ -5122,6 +5122,20 @@ input[type="password"]:focus {
 .practice-box:active {
   transform: scale(0.99);
 }
+/* Heading row now lives inside the box so the whole thing is one tap target. */
+.practice-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.practice-box-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
 
 .practice-list {
   list-style: none;
