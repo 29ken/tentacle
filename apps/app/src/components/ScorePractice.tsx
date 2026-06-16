@@ -11,7 +11,6 @@ import {
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
 import { InfoButton } from "./InfoButton.tsx";
 import { usePendingPiece } from "../state/usePendingPiece.ts";
-import { RecordTakeButton } from "./RecordTakeButton.tsx";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
@@ -362,7 +361,7 @@ export function ScorePractice() {
           className={`segment ${mode === "upload" ? "segment-active" : ""}`}
           onClick={() => setMode("upload")}
         >
-          Score a recording
+          Upload a recording
         </button>
       </div>
 
@@ -432,11 +431,6 @@ export function ScorePractice() {
                 if (f) void analyze(f);
                 e.target.value = "";
               }}
-            />
-            <RecordTakeButton
-              onTake={(f) => void analyze(f)}
-              disabled={busy || !havePiece}
-              label="Record a take"
             />
             <button
               className="tonal"
