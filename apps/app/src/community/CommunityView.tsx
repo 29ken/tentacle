@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   community,
   type Post,
@@ -6,7 +6,9 @@ import {
   type Profile,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
 import { timeAgo } from "./timeago.ts";
@@ -218,6 +220,12 @@ function AuthPanel({ onSignedIn }: { onSignedIn: (token: string, user: Profile) 
 
 // --- Feed ----------------------------------------------------------------------
 
+interface Feed {
+  posts: Post[];
+  /** Everyone's newest posts, shown only when the timeline is empty. */
+  discover: Post[];
+}
+
 function FeedView({
   token,
   onOpenUser,
@@ -225,38 +233,46 @@ function FeedView({
   token: string;
   onOpenUser: (username: string) => void;
 }) {
-  const [posts, setPosts] = useState<Post[] | null>(null);
-  const [discover, setDiscover] = useState<Post[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  // Cached across tab switches (the tab remounts on every visit); a reopen within
+  // a minute paints instantly, and only refetches when stale or pulled to refresh.
+  const { data, error, loading, refresh, setData } = useCachedResource<Feed>(
+    `community:feed:${token}`,
+    async () => {
+      const r = await community.feed(token);
+      // An empty timeline still shows everyone's newest posts, so a fresh account
+      // has something to react to (and people to tap into).
+      let discover: Post[] = [];
+      if (r.posts.length === 0) {
+        const rec = await community.recentPosts(token).catch(() => null);
+        discover = rec?.posts ?? [];
+      }
+      return { posts: r.posts, discover };
+    },
+  );
 
-  const reload = useCallback(() => {
-    community
-      .feed(token)
-      .then(async (r) => {
-        setPosts(r.posts);
-        setError(null);
-        // An empty timeline still shows everyone's newest posts, so a fresh
-        // account has something to react to (and people to tap into).
-        if (r.posts.length === 0) {
-          const rec = await community.recentPosts(token).catch(() => null);
-          setDiscover(rec?.posts ?? []);
-        }
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [token]);
-
-  useEffect(reload, [reload]);
+  const posts = data?.posts ?? null;
+  const discover = data?.discover ?? [];
 
   const patchPost = (updated: Post) =>
-    setPosts((ps) => (ps ? ps.map((p) => (p.id === updated.id ? updated : p)) : ps));
-  const dropPost = (id: number) => setPosts((ps) => (ps ? ps.filter((p) => p.id !== id) : ps));
+    setData((d) =>
+      d ? { ...d, posts: d.posts.map((p) => (p.id === updated.id ? updated : p)) } : d!,
+    );
+  const dropPost = (id: number) =>
+    setData((d) => (d ? { ...d, posts: d.posts.filter((p) => p.id !== id) } : d!));
 
   return (
-    <>
-      <Composer token={token} onPosted={reload} />
+    <PullToRefresh onRefresh={refresh}>
+      <Composer token={token} onPosted={refresh} />
       {error && (
         <div className="panel">
           <p className="form-error">{error}</p>
+        </div>
+      )}
+      {loading && (
+        <div className="panel">
+          <p className="hint" style={{ margin: 0 }}>
+            <span className="spinner" /> Loading your feed…
+          </p>
         </div>
       )}
       {posts && posts.length > 0 && (
@@ -293,7 +309,7 @@ function FeedView({
           )}
         </>
       )}
-    </>
+    </PullToRefresh>
   );
 }
 
@@ -559,27 +575,27 @@ function PeopleView({
   onOpenUser: (username: string) => void;
 }) {
   const [q, setQ] = useState("");
-  const [users, setUsers] = useState<Profile[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [dq, setDq] = useState(""); // debounced query that actually keys the fetch
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      community
-        .searchUsers(q, token)
-        .then((r) => {
-          setUsers(r.users);
-          setError(null);
-        })
-        .catch((e: Error) => setError(e.message));
-    }, 250); // debounce typing
+    const t = window.setTimeout(() => setDq(q), 250); // debounce typing
     return () => window.clearTimeout(t);
-  }, [q, token]);
+  }, [q]);
+
+  // Results cached per query so reopening Players (or retyping a recent query)
+  // is instant; the empty-query "newest members" list is the common reopen.
+  const { data, error, setData, refresh } = useCachedResource<Profile[]>(
+    `community:people:${dq}`,
+    () => community.searchUsers(dq, token).then((r) => r.users),
+  );
+  const users = data ?? [];
 
   const patch = (p: Profile) =>
-    setUsers((us) => us.map((u) => (u.username === p.username ? p : u)));
+    setData((us) => (us ?? []).map((u) => (u.username === p.username ? p : u)));
 
   return (
-    <div className="panel">
+    <PullToRefresh onRefresh={refresh}>
+      <div className="panel">
       <input
         type="search"
         className="people-search"
@@ -610,7 +626,8 @@ function PeopleView({
           No players found{q ? ` for “${q}”` : " yet"}.
         </p>
       )}
-    </div>
+      </div>
+    </PullToRefresh>
   );
 }
 
@@ -664,31 +681,36 @@ function ProfileView({
   onMeChanged: (p: Profile) => void;
   onSignOut: () => void;
 }) {
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
 
-  const reload = useCallback(() => {
-    community
-      .getProfile(username, token)
-      .then((p) => {
-        setProfile(p);
-        if (p.is_me) onMeChanged(p);
-      })
-      .catch((e: Error) => setError(e.message));
-    community
-      .userPosts(username, token)
-      .then((r) => setPosts(r.posts))
-      .catch(() => setPosts([]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [username, token]);
+  // Profile + that player's posts, cached together and keyed by handle so drilling
+  // between players (and reopening your own Profile tab) doesn't refetch every time.
+  const { data, error, refresh, setData } = useCachedResource<{
+    profile: Profile;
+    posts: Post[];
+  }>(`community:profile:${username}`, async () => {
+    const profile = await community.getProfile(username, token);
+    const posts = await community.userPosts(username, token).then((r) => r.posts, () => []);
+    return { profile, posts };
+  });
 
-  useEffect(reload, [reload]);
+  const profile = data?.profile ?? null;
+  const posts = data?.posts ?? [];
+
+  const setProfile = (p: Profile) => setData((d) => ({ profile: p, posts: d?.posts ?? [] }));
+
+  // Keep the signed-in profile (header, account view) in step when this is you.
+  useEffect(() => {
+    if (profile?.is_me) onMeChanged(profile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile]);
 
   const patchPost = (updated: Post) =>
-    setPosts((ps) => ps.map((p) => (p.id === updated.id ? updated : p)));
-  const dropPost = (id: number) => setPosts((ps) => ps.filter((p) => p.id !== id));
+    setData((d) =>
+      d ? { ...d, posts: d.posts.map((p) => (p.id === updated.id ? updated : p)) } : d!,
+    );
+  const dropPost = (id: number) =>
+    setData((d) => (d ? { ...d, posts: d.posts.filter((p) => p.id !== id) } : d!));
 
   const signOutEverywhere = async () => {
     try {
@@ -722,7 +744,7 @@ function ProfileView({
   }
 
   return (
-    <>
+    <PullToRefresh onRefresh={refresh}>
       <div className="panel">
         {onBack && (
           <button className="text-btn" onClick={onBack} style={{ marginBottom: 10 }}>
@@ -802,7 +824,7 @@ function ProfileView({
           </p>
         </div>
       )}
-    </>
+    </PullToRefresh>
   );
 }
 

@@ -9,8 +9,32 @@ import {
 import type { ScoreMode } from "./useActiveScore.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
 import { Select } from "../ui/Select.tsx";
+import { PullToRefresh } from "../ui/PullToRefresh.tsx";
+import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
 
 const PER_PAGE = 20;
+
+/**
+ * The Library tab remounts on every visit (the bottom-nav shell keys `<main>` by
+ * tab), which would otherwise re-browse the catalog from the server each time. We
+ * snapshot the whole search session — filters, results, and how far it's paged —
+ * so reopening paints instantly; only a stale snapshot (untouched past the TTL) or
+ * a pull-to-refresh goes back to the server.
+ */
+const SNAPSHOT_KEY = "library:snapshot";
+interface LibrarySnapshot {
+  q: string;
+  source: string;
+  sort: LibrarySort;
+  instrument: string;
+  genre: string;
+  solo: boolean;
+  format: LibraryFormat;
+  sources: string[];
+  results: LibraryScore[];
+  total: number;
+  page: number;
+}
 
 // Curated filter values. Backend matches as a case-insensitive substring, so these
 // cover the common instrument labels (incl. the strings family) and genres.
@@ -28,17 +52,19 @@ interface LibrarySearchProps {
  * browses the catalog. Selecting a result shows LibraryDetail.
  */
 export function LibrarySearch({ onPractice }: LibrarySearchProps) {
-  const [q, setQ] = useState("");
-  const [source, setSource] = useState(""); // "" = all sources
-  const [sort, setSort] = useState<LibrarySort>("relevance");
-  const [instrument, setInstrument] = useState("");
-  const [genre, setGenre] = useState("");
-  const [solo, setSolo] = useState(false);
-  const [format, setFormat] = useState<LibraryFormat>("musicxml");
-  const [sources, setSources] = useState<string[]>([]);
-  const [results, setResults] = useState<LibraryScore[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  // Restore the last session (if any) so a reopen shows results immediately.
+  const snap = readCache<LibrarySnapshot>(SNAPSHOT_KEY)?.data;
+  const [q, setQ] = useState(snap?.q ?? "");
+  const [source, setSource] = useState(snap?.source ?? ""); // "" = all sources
+  const [sort, setSort] = useState<LibrarySort>(snap?.sort ?? "relevance");
+  const [instrument, setInstrument] = useState(snap?.instrument ?? "");
+  const [genre, setGenre] = useState(snap?.genre ?? "");
+  const [solo, setSolo] = useState(snap?.solo ?? false);
+  const [format, setFormat] = useState<LibraryFormat>(snap?.format ?? "musicxml");
+  const [sources, setSources] = useState<string[]>(snap?.sources ?? []);
+  const [results, setResults] = useState<LibraryScore[]>(snap?.results ?? []);
+  const [total, setTotal] = useState(snap?.total ?? 0);
+  const [page, setPage] = useState(snap?.page ?? 1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<LibraryScore | null>(null);
@@ -80,10 +106,31 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
     [],
   );
 
-  // Browse the catalog on first open (playable MusicXML only, the default).
+  // First open: browse the catalog (playable MusicXML, the default). Reopen with a
+  // fresh snapshot: keep the restored results, no network. Reopen with a stale one
+  // (untouched past the TTL): quietly re-run that same query so the list is current.
   useEffect(() => {
-    void runSearch("", 1, "", "relevance", { format: "musicxml" });
+    const entry = readCache<LibrarySnapshot>(SNAPSHOT_KEY);
+    if (!entry) {
+      void runSearch("", 1, "", "relevance", { format: "musicxml" });
+    } else if (!isFresh(entry, DEFAULT_TTL)) {
+      const s = entry.data;
+      void runSearch(s.q, 1, s.source, s.sort, {
+        instrument: s.instrument || undefined,
+        genre: s.genre || undefined,
+        solo: s.solo || undefined,
+        format: s.format,
+      });
+    }
   }, [runSearch]);
+
+  // Persist the session so the next reopen restores it. Writing here also refreshes
+  // the staleness clock while the user is actively browsing.
+  useEffect(() => {
+    writeCache<LibrarySnapshot>(SNAPSHOT_KEY, {
+      q, source, sort, instrument, genre, solo, format, sources, results, total, page,
+    });
+  }, [q, source, sort, instrument, genre, solo, format, sources, results, total, page]);
 
   // Build the filter payload, allowing per-control overrides (state updates are async).
   const filtersOf = (i = instrument, g = genre, s = solo, f = format): LibraryFilters => ({
@@ -92,6 +139,13 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
     solo: s || undefined,
     format: f,
   });
+
+  // Pull-to-refresh: re-run the current query from page 1.
+  const refresh = useCallback(
+    () => runSearch(q, 1, source, sort, filtersOf()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runSearch, q, source, sort, instrument, genre, solo, format],
+  );
 
   const liveSource = source === "imslp"; // live source has no sort/category metadata
 
@@ -108,6 +162,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const hasMore = results.length < total;
 
   return (
+    <PullToRefresh onRefresh={refresh}>
     <div className="panel">
       <div className="row">
         <strong>Library</strong>
@@ -284,5 +339,6 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         ingested catalog (<code>python -m app.library.ingest</code>).
       </p>
     </div>
+    </PullToRefresh>
   );
 }

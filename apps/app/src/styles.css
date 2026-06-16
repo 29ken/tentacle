@@ -5370,3 +5370,33 @@ input[type="password"]:focus {
 .bow-verdict.off-tune {
   color: var(--grade-red);
 }
+
+/* --------------------------------------------------------------------------
+   PULL-TO-REFRESH  (Community / Library swipe-down)
+   -------------------------------------------------------------------------- */
+.ptr {
+  position: relative;
+}
+
+/* The spinner sits in the gap revealed as the content slides down. Absolute so it
+   adds no layout height of its own — the content's translateY is the only travel. */
+.ptr-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* While pulling, the spinner just rotates to track the drag (handled inline); on
+   release it spins on its own via the shared .spinner keyframes. */
+.ptr-indicator:not(.ptr-spinning) .spinner {
+  animation: none;
+  border-radius: 38%;
+}
+
