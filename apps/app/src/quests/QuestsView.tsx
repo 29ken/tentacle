@@ -37,7 +37,7 @@ export function QuestsView() {
       <div className="panel quests-stats">
         <LevelRing xp={xp} />
         <div className="quests-stat">
-          <strong>Level {level}</strong>
+          <strong style={{ display: "block" }}>Level {level}</strong>
           <span className="hint" style={{ margin: 0 }}>
             {into}/{toNext} XP to level {level + 1} · {xp} XP total
           </span>
