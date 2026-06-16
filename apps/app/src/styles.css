@@ -5163,6 +5163,9 @@ input[type="password"]:focus {
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
+  /* Inside a <button>, WebKit makes text inherit the system link color (blue);
+     pin it to the normal on-surface color so the heading reads black. */
+  color: var(--md-on-surface);
   cursor: pointer;
   text-align: left;
   transition: border-color 200ms, background 200ms, transform 200ms var(--spring);
