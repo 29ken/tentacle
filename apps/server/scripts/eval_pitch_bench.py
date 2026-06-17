@@ -4,7 +4,8 @@ Unlike ``eval_engines.py`` (real takes scored against the *score*), this knows t
 exact f0 at every frame, so it reports true accuracy: RPA (raw pitch accuracy),
 octave-error rate, voicing recall/false-alarm, intonation tightness, and runtime.
 
-    python scripts/eval_pitch_bench.py                      # all available engines
+    python scripts/eval_pitch_bench.py                      # shipped engines (yin, swiftf0)
+    python scripts/eval_pitch_bench.py --include-dropped    # + reference baselines pyin, crepe
     python scripts/eval_pitch_bench.py --engines yin,pyin,swiftf0,crepe
     python scripts/eval_pitch_bench.py --matrix             # per-condition RPA50 grid
 
@@ -28,11 +29,14 @@ from tests.synth import all_benches  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Frame-level pitch engine comparison.")
-    ap.add_argument("--engines", default=None, help="comma list (default: all available)")
+    ap.add_argument("--engines", default=None, help="comma list (default: shipped — yin, swiftf0)")
+    ap.add_argument("--include-dropped", action="store_true",
+                    help="also run the dropped reference baselines (pyin, crepe)")
     ap.add_argument("--matrix", action="store_true", help="print per-condition RPA50 grid")
     args = ap.parse_args()
 
-    engines = [e.strip() for e in args.engines.split(",")] if args.engines else available_engines()
+    engines = ([e.strip() for e in args.engines.split(",")]
+               if args.engines else available_engines(include_dropped=args.include_dropped))
     benches = all_benches()
     print(f"Bench: {len(benches)} conditions · Engines: {', '.join(engines)}\n")
 

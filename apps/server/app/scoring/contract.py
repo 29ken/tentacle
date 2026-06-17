@@ -130,7 +130,7 @@ class ReportAnalysis:
     from the per-note results + metrics; surfaced as plain-language feedback.
     """
 
-    detector_engine: str = "pyin"          # which f0 engine produced the grades
+    detector_engine: str = "yin"           # which f0 engine produced the grades
     # Intonation tendency: signed mean cents bias (+ you play sharp, - you play flat).
     pitch_tendency_cents: float | None = None
     sharp_note_count: int = 0

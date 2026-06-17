@@ -7,9 +7,16 @@ same footing. Imported by both ``scripts/eval_pitch_bench.py`` (the CLI table) a
 
 We grade the RAW detector (``pitch_detectors.detect_f0``), not the full pipeline,
 so a number reflects the engine itself — octave-fixing / smoothing / gating are
-measured separately. The CREPE column is provided via ``torchcrepe`` (the CREPE
-model in PyTorch) because the original TF ``crepe`` package will not build on
-modern Python; it's a faithful proxy for the algorithm's accuracy/speed.
+measured separately.
+
+Only the SHIPPED engines (yin, swiftf0) go through ``detect_f0``. The two DROPPED
+engines are kept here as REFERENCE BASELINES so the keep/drop decision stays
+reproducible — they are wired directly to their libraries, decoupled from the
+production code, and are never returned by ``available_engines()`` unless asked for
+explicitly (``--engines yin,pyin,swiftf0,crepe``):
+  * **pYIN** via ``librosa.pyin`` directly.
+  * **CREPE** via ``torchcrepe`` (the CREPE model in PyTorch) because the original
+    TF ``crepe`` package will not build on modern Python; a faithful accuracy proxy.
 """
 
 from __future__ import annotations
@@ -35,6 +42,17 @@ def _torchcrepe_available() -> bool:
     return importlib.util.find_spec("torchcrepe") is not None
 
 
+def _detect_pyin_ref(y: np.ndarray, sr: int, hop_length: int):
+    """pYIN via librosa directly — a dropped engine kept only as a reference
+    baseline for the bench (the production pitch_detectors no longer ships it)."""
+    import librosa
+
+    f0, _voiced_flag, voiced_prob = librosa.pyin(
+        y, sr=sr, fmin=FMIN_HZ, fmax=FMAX_HZ, hop_length=hop_length, resolution=0.05,
+    )
+    return np.nan_to_num(f0, nan=0.0), np.nan_to_num(voiced_prob, nan=0.0)
+
+
 def _detect_torchcrepe(y: np.ndarray, sr: int, hop_length: int):
     """CREPE (full model) via torchcrepe -> (freqs, confs) on our hop grid."""
     import torch
@@ -58,10 +76,13 @@ def run_engine(y: np.ndarray, sr: int, engine: str):
     """(freqs, confs, floor, ms) for an engine over raw audio (no trim/smoothing)."""
     hop_length = int(sr * HOP_MS / 1000)
     t0 = time.perf_counter()
-    if engine == "crepe":
+    if engine == "crepe":           # dropped — reference baseline only
         freqs, confs = _detect_torchcrepe(y, sr, hop_length)
         floor = 0.5
-    else:
+    elif engine == "pyin":          # dropped — reference baseline only
+        freqs, confs = _detect_pyin_ref(y, sr, hop_length)
+        floor = 0.5
+    else:                            # shipped engines: yin, swiftf0
         freqs, confs = detect_f0(y, sr, hop_length, engine)
         floor = active_floor(engine)
     ms = (time.perf_counter() - t0) * 1000.0
@@ -115,10 +136,15 @@ def evaluate(
     }
 
 
-def available_engines(extra_crepe: bool = True) -> list[str]:
-    eng = ["yin", "pyin"]
+def available_engines(include_dropped: bool = False) -> list[str]:
+    """The engines to benchmark by default: the SHIPPED set (yin + swiftf0 when
+    installed). Pass ``include_dropped=True`` (or name them via ``--engines``) to
+    also run the reference baselines pyin/crepe."""
+    eng = ["yin"]
     if importlib.util.find_spec("swift_f0") is not None:
         eng.append("swiftf0")
-    if extra_crepe and _torchcrepe_available():
-        eng.append("crepe")
+    if include_dropped:
+        eng.insert(1, "pyin")
+        if _torchcrepe_available():
+            eng.append("crepe")
     return eng
