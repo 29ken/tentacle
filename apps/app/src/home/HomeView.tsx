@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type LibraryScore } from "../api/client.ts";
+import { type LibraryScore } from "../api/client.ts";
 import { usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -58,9 +58,10 @@ function libraryScoreFromGroup(group: PieceGroup): LibraryScore | null {
 
 /**
  * Home — the app's landing feed (Instagram / Tonic style): a streak + quests
- * hero, a daily-scales prompt, a "continue practicing" rail, a peek at the
- * community, and a recommended-pieces spotlight. Tuner / Metronome / Settings
- * live as small buttons in the top-right corner, persistent across the app.
+ * hero, a daily-scales prompt, a peek at the community, and a "resume a piece"
+ * rail (or, for new players with no history, a prompt to play something).
+ * Tuner / Metronome / Settings live as small buttons in the top-right corner,
+ * persistent across the app.
  */
 export function HomeView({
   onOpenTuner,
@@ -121,21 +122,18 @@ export function HomeView({
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
 
-      {recent.length > 0 && (
-        <ContinueRow
-          groups={recent}
-          onResume={(g) => {
-            const score = libraryScoreFromGroup(g);
-            if (score) return onPlayScore(score, "live");
-            if (g.key.startsWith("scale:")) return onOpenScales();
-            return onOpenKaraoke();
-          }}
-        />
-      )}
-
       <CommunityPeek onOpenCommunity={onOpenCommunity} />
 
-      <Spotlight onPlay={(s) => onPlayScore(s, "live")} onOpenKaraoke={onOpenKaraoke} />
+      <ResumePiece
+        groups={recent}
+        onOpenKaraoke={onOpenKaraoke}
+        onResume={(g) => {
+          const score = libraryScoreFromGroup(g);
+          if (score) return onPlayScore(score, "live");
+          if (g.key.startsWith("scale:")) return onOpenScales();
+          return onOpenKaraoke();
+        }}
+      />
     </div>
   );
 }
@@ -189,29 +187,52 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-function ContinueRow({
+/**
+ * "Resume a piece" — a rail of the player's recent pieces, tapped to jump back
+ * into them. New players with no history instead see a prompt to start playing,
+ * which sends them to the Karaoke screen ("Let's play something").
+ */
+function ResumePiece({
   groups,
   onResume,
+  onOpenKaraoke,
 }: {
   groups: PieceGroup[];
   onResume: (group: PieceGroup) => void;
+  onOpenKaraoke: () => void;
 }) {
   return (
     <section className="feed-section">
       <div className="feed-section-head">
-        <h2>Continue practicing</h2>
-      </div>
-      <div className="feed-rail">
-        {groups.map((g) => (
-          <button key={g.key} className="continue-card" onClick={() => onResume(g)}>
-            <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
-            <span className="continue-title">{g.title}</span>
-            <span className="continue-sub">
-              {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
-            </span>
+        <h2>Resume a piece</h2>
+        {groups.length > 0 && (
+          <button className="text-btn" onClick={onOpenKaraoke}>
+            Find more
           </button>
-        ))}
+        )}
       </div>
+      {groups.length === 0 ? (
+        <div className="panel feed-empty">
+          <p className="hint" style={{ margin: 0 }}>
+            Nothing to resume yet — start by playing something.
+          </p>
+          <button className="primary" onClick={onOpenKaraoke}>
+            Let's play something
+          </button>
+        </div>
+      ) : (
+        <div className="feed-rail">
+          {groups.map((g) => (
+            <button key={g.key} className="continue-card" onClick={() => onResume(g)}>
+              <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
+              <span className="continue-title">{g.title}</span>
+              <span className="continue-sub">
+                {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -263,57 +284,6 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
               {p.score != null && (
                 <span className={`chip grade-${scoreBand(p.score)}`}>{Math.round(p.score)}</span>
               )}
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function Spotlight({
-  onPlay,
-  onOpenKaraoke,
-}: {
-  onPlay: (score: LibraryScore) => void;
-  onOpenKaraoke: () => void;
-}) {
-  const [picks, setPicks] = useState<LibraryScore[] | null>(null);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    api
-      .searchLibrary("", 1, 6, undefined, "relevance", { instrument: "Violin", solo: true, format: "musicxml" }, ac.signal)
-      .then((r) => setPicks(r.results.slice(0, 6)))
-      .catch(() => {
-        if (!ac.signal.aborted) setPicks([]);
-      });
-    return () => ac.abort();
-  }, []);
-
-  if (picks && picks.length === 0) return null;
-
-  return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Recommended for you</h2>
-        <button className="text-btn" onClick={onOpenKaraoke}>
-          Find more
-        </button>
-      </div>
-      {picks == null ? (
-        <p className="hint" style={{ margin: 0 }}>
-          Loading…
-        </p>
-      ) : (
-        <div className="feed-rail">
-          {picks.map((s) => (
-            <button key={s.uid} className="spotlight-card" onClick={() => onPlay(s)}>
-              <span className="spotlight-art" aria-hidden="true">
-                <PlayIcon />
-              </span>
-              <span className="spotlight-title">{s.title}</span>
-              {s.composer && <span className="spotlight-sub">{s.composer}</span>}
             </button>
           ))}
         </div>
