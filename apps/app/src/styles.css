@@ -5471,20 +5471,6 @@ input[type="password"]:focus {
 .practice-box:active {
   transform: scale(0.99);
 }
-/* Heading row now lives inside the box so the whole thing is one tap target. */
-.practice-box-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--md-outline-variant);
-}
-.practice-box-head h2 {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-}
 
 .practice-list {
   list-style: none;
@@ -5508,8 +5494,11 @@ input[type="password"]:focus {
   text-align: left;
   cursor: pointer;
 }
+/* The preview box is one tap target, so its rows drop the per-row chevron and
+   the column that held it. */
 .practice-row.preview {
   cursor: inherit;
+  grid-template-columns: 20px 40px 1fr;
 }
 .practice-row:disabled {
   opacity: 0.55;
@@ -5520,14 +5509,16 @@ input[type="password"]:focus {
   font-size: 0.82rem;
   color: var(--md-on-surface-variant);
 }
+/* Mint accent tile, matching the brand pop used elsewhere (e.g. .spotlight-art)
+   rather than a flat grey square. */
 .practice-row-icon {
   width: 40px;
   height: 40px;
   display: grid;
   place-items: center;
   border-radius: var(--shape-s);
-  background: var(--md-surface-container-high);
-  color: var(--md-on-surface);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
 }
 .practice-row-text {
   display: flex;

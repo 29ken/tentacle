@@ -11,7 +11,6 @@ import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import {
   BellIcon,
-  ChevronRightIcon,
   GearIcon,
   MetronomeIcon,
   PlayIcon,
@@ -146,21 +145,22 @@ const STEP_ICON: Record<StepKind, ReactNode> = {
 const STEP_HUE: Record<StepKind, string> = { warmup: "green", scales: "pink", piece: "blue" };
 
 /**
- * Home preview of the daily routine: one bordered box whose heading row lives
- * inside the button so the whole preview is a single tap target. Lists the
- * activities as divided rows; pressing it opens the full practice-set screen.
+ * Home preview of the daily routine. Mirrors the other feed sections (Community,
+ * Resume a piece): an <h2> + text action sit above in a .feed-section-head, and
+ * the activities live in one bordered box below that is a single tap target —
+ * pressing the box (or "Open") opens the full practice-set screen.
  */
 function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   const steps = usePracticeSet((s) => s.steps);
   return (
     <section className="feed-section">
+      <div className="feed-section-head">
+        <h2>Daily practice set</h2>
+        <button className="text-btn" onClick={onOpen}>
+          Open
+        </button>
+      </div>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
-        <div className="practice-box-head">
-          <h2>Daily practice set</h2>
-          <span className="practice-open-hint" aria-hidden="true">
-            <ChevronRightIcon />
-          </span>
-        </div>
         <ol className="practice-list">
           {steps.map((step, i) => (
             <li key={step.id}>
@@ -174,9 +174,6 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
                   {step.kind === "piece" && step.pieceTitle && (
                     <span className="practice-row-sub">{step.pieceTitle}</span>
                   )}
-                </span>
-                <span className="practice-row-go" aria-hidden="true">
-                  <ChevronRightIcon />
                 </span>
               </span>
             </li>
