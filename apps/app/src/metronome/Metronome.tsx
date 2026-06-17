@@ -26,6 +26,7 @@ const SOUNDS = [
   { value: "click", label: "Click" },
   { value: "beep", label: "Beep" },
   { value: "wood", label: "Woodblock" },
+  { value: "count", label: "Count (1-2-3-4)" },
 ];
 
 /** Italian tempo marking for a BPM (rough conservatory boundaries). */

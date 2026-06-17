@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
  */
 
 export type Level = 0 | 1 | 2; // 0 = mute, 1 = normal, 2 = accent
-export type SoundId = "click" | "beep" | "wood";
+export type SoundId = "click" | "beep" | "wood" | "count";
 
 export interface MetronomeSettings {
   bpm: number;
@@ -72,6 +72,26 @@ function woodClick(ctx: AudioContext, when: number, gain: number, freq: number):
   src.stop(when + dur);
 }
 
+const COUNT_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+/**
+ * Speak the beat number ("one", "two", …) for the counting voice.
+ *
+ * Speech can't be scheduled on the AudioContext clock, so the caller times the
+ * call with setTimeout; here we just say it. We `cancel()` first so a number
+ * still finishing at a fast tempo is dropped rather than queued behind the beat,
+ * and quicken the rate slightly so the word lands on the beat, not after it.
+ */
+function speakCount(n: number, volume: number): void {
+  const synth = window.speechSynthesis;
+  if (!synth) return;
+  synth.cancel();
+  const u = new SpeechSynthesisUtterance(COUNT_WORDS[n - 1] ?? String(n));
+  u.rate = 1.25;
+  u.volume = volume;
+  synth.speak(u);
+}
+
 /** Play one tick for `sound` at `level` ("sub" for subdivision ticks). */
 function playTick(ctx: AudioContext, when: number, sound: SoundId, level: Level | "sub"): void {
   if (level === 0) return;
@@ -113,6 +133,21 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const tickRef = useRef(0); // running tick index (counts subdivisions)
   // {beat, time} for main beats only, so the lit dot + pendulum flip on the beat.
   const queueRef = useRef<{ beat: number; time: number }[]>([]);
+  // Pending setTimeout ids for spoken counts (cleared on stop/unmount).
+  const speechTimersRef = useRef<number[]>([]);
+
+  // Speak `n` at the beat's audio time. Speech can't ride the AudioContext clock,
+  // so align it with a setTimeout off the lead the scheduler ran ahead by.
+  const scheduleCount = (n: number, level: Level, when: number) => {
+    const ctx = ctxRef.current;
+    if (!ctx || typeof window.speechSynthesis === "undefined") return;
+    const delayMs = Math.max(0, (when - ctx.currentTime) * 1000);
+    const id = window.setTimeout(() => {
+      speechTimersRef.current = speechTimersRef.current.filter((x) => x !== id);
+      speakCount(n, level === 2 ? 1 : 0.85);
+    }, delayMs);
+    speechTimersRef.current.push(id);
+  };
 
   const drawLoop = () => {
     const ctx = ctxRef.current;
@@ -135,11 +170,18 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       const t = tickRef.current;
       const subIndex = t % subdivision;
       const beatIndex = Math.floor(t / subdivision) % beatsPerBar;
+      const when = nextTickRef.current;
       if (subIndex === 0) {
-        playTick(ctx, nextTickRef.current, sound, accents[beatIndex] ?? 1);
-        queueRef.current.push({ beat: beatIndex, time: nextTickRef.current });
+        const level = accents[beatIndex] ?? 1;
+        if (sound === "count") {
+          if (level !== 0) scheduleCount(beatIndex + 1, level, when);
+        } else {
+          playTick(ctx, when, sound, level);
+        }
+        queueRef.current.push({ beat: beatIndex, time: when });
       } else {
-        playTick(ctx, nextTickRef.current, sound, "sub");
+        // Subdivisions keep a soft tick under the spoken numbers so they stay useful.
+        playTick(ctx, when, sound === "count" ? "click" : sound, "sub");
       }
       nextTickRef.current += 60 / bpm / subdivision;
       tickRef.current = t + 1;
@@ -151,12 +193,24 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
     cancelAnimationFrame(rafRef.current);
+    for (const id of speechTimersRef.current) window.clearTimeout(id);
+    speechTimersRef.current = [];
+    window.speechSynthesis?.cancel();
     queueRef.current = [];
     setRunning(false);
     setBeat(-1);
   };
 
   const start = async () => {
+    // iOS only lets speech synthesis run after a user gesture, and start() is
+    // called straight from the Start tap — prime it here (before the first await)
+    // so the opening count isn't swallowed.
+    if (settingsRef.current.sound === "count" && typeof window.speechSynthesis !== "undefined") {
+      window.speechSynthesis.cancel();
+      const warm = new SpeechSynthesisUtterance(" ");
+      warm.volume = 0;
+      window.speechSynthesis.speak(warm);
+    }
     let ctx = ctxRef.current;
     if (!ctx) {
       ctx = new AudioContext();
@@ -181,6 +235,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     () => () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       cancelAnimationFrame(rafRef.current);
+      for (const id of speechTimersRef.current) window.clearTimeout(id);
+      window.speechSynthesis?.cancel();
       void ctxRef.current?.close();
     },
     [],
