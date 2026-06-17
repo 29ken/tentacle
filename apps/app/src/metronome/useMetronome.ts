@@ -24,9 +24,11 @@ export interface MetronomeSettings {
 }
 
 const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
-// The count voice starts each word up to ~150ms before its beat (so the vowel
-// lands on the beat), which needs a longer horizon than the clicks.
-const COUNT_SCHEDULE_AHEAD = 0.25;
+// Count words start this far before the beat so the syllable lands on the beat,
+// not behind it. Uniform across words to keep the pulse even; the scheduler
+// horizon below must stay comfortably larger so the early start is never clamped.
+const COUNT_LEAD = 0.06;
+const COUNT_SCHEDULE_AHEAD = 0.15;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
 
 const LEVEL_GAIN: Record<Exclude<Level, 0>, number> & { sub: number } = {
@@ -92,91 +94,69 @@ const SUB_SYLLABLES: Record<number, readonly string[]> = {
   4: ["e", "and", "a"],
 };
 
-/**
- * A decoded count word, aligned by its perceptual centre (the stressed vowel)
- * rather than its raw onset. Ear-timing follows the vowel, not the first sound —
- * so "six"/"seven" (long "s" lead-in) or "one" (soft "w") must start *before* the
- * beat so their vowel lands *on* it, or they drag.
- */
+/** A decoded count word, with its leading silence measured so we can skip it. */
 interface CountSample {
   buffer: AudioBuffer;
-  /** Seconds of leading silence to skip when playback begins. */
+  /** Seconds of leading silence to skip so the word starts promptly on the beat. */
   offset: number;
-  /** Seconds of audible audio before the vowel — how far ahead of the beat to start. */
-  lead: number;
 }
 
 /**
- * Find a word's audible onset and its perceptual centre. The onset is the first
- * non-silent sample; the centre is where a short-window RMS envelope first rises
- * past half its peak — i.e. the vowel kicking in after any consonant/glide.
+ * Seconds of leading silence in a clip — the first sample above a low floor.
+ *
+ * This is the only per-word alignment we apply. Trying to detect each word's
+ * vowel (perceptual centre) and start it early made the count jittery, because
+ * the detection wobbled between similar words; trimming dead air is unambiguous,
+ * so every word starts the same way and the pulse stays steady. A small uniform
+ * COUNT_LEAD then nudges them all a touch ahead of the beat.
  */
-function analyzeClip(buffer: AudioBuffer): { offset: number; lead: number } {
+function leadingSilence(buffer: AudioBuffer): number {
   const data = buffer.getChannelData(0);
-  const sr = buffer.sampleRate;
-  const n = data.length;
-  const win = Math.max(1, Math.floor(sr * 0.005)); // 5 ms RMS window
-
-  let onset = 0;
-  for (let i = 0; i < n; i++) {
-    if (Math.abs(data[i]) > 0.01) {
-      onset = i;
-      break;
-    }
+  for (let i = 0; i < data.length; i++) {
+    if (Math.abs(data[i]) > 0.006) return i / buffer.sampleRate;
   }
-
-  const rmsAt = (i: number) => {
-    let sum = 0;
-    const end = Math.min(i + win, n);
-    for (let j = i; j < end; j++) sum += data[j] * data[j];
-    return Math.sqrt(sum / Math.max(1, end - i));
-  };
-
-  let peak = 0;
-  for (let i = onset; i < n; i += win) peak = Math.max(peak, rmsAt(i));
-
-  let centre = onset;
-  const threshold = peak * 0.5;
-  for (let i = onset; i < n; i += win) {
-    if (rmsAt(i) >= threshold) {
-      centre = i;
-      break;
-    }
-  }
-  return { offset: onset / sr, lead: Math.max(0, (centre - onset) / sr) };
+  return 0;
 }
 
 type CountBank = Record<string, CountSample | undefined>;
 
-/** Fetch + decode every count word/syllable, keyed by name. Missing = failed to load. */
+/**
+ * Fetch + decode every count word/syllable, keyed by name. Missing = failed.
+ *
+ * Loaded one at a time on purpose: iOS WebKit silently drops the tail of a burst
+ * of concurrent `decodeAudioData` calls, which left the last clips (the "e/and/a"
+ * syllables) decoding to nothing. We also can't trust `res.ok` — Capacitor's
+ * local scheme handler reports it false for these assets even though the bytes
+ * are valid — so we just decode whatever bytes come back.
+ */
 async function loadCountSamples(ctx: AudioContext): Promise<CountBank> {
   const bank: CountBank = {};
-  await Promise.all(
-    COUNT_FILES.map(async (word) => {
-      try {
-        const res = await fetch(`/sounds/count/${word}.m4a`);
-        const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
-        bank[word] = { buffer, ...analyzeClip(buffer) };
-      } catch {
-        /* leave it missing — the scheduler falls back to a click */
-      }
-    }),
-  );
+  for (const word of COUNT_FILES) {
+    try {
+      const res = await fetch(`/sounds/count/${word}.m4a`);
+      const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+      bank[word] = { buffer, offset: leadingSilence(buffer) };
+    } catch {
+      /* leave it missing — the scheduler falls back to a click */
+    }
+  }
   return bank;
 }
 
-/** Schedule a count word so its vowel (perceptual centre) sounds at `when`. */
+/**
+ * Schedule a count word, its (trimmed) start landing COUNT_LEAD before `when` so
+ * the syllable sits on the beat rather than just after it. Same lead for every
+ * word, so the pulse stays even. Near the very first beat the lead may not fit;
+ * we start as early as we can and skip the same amount into the clip to match.
+ */
 function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: number): void {
   const src = ctx.createBufferSource();
   src.buffer = sample.buffer;
   const g = ctx.createGain();
   g.gain.value = gain;
   src.connect(g).connect(ctx.destination);
-  // Start `lead` before the beat so the vowel lands on it. If that moment has
-  // already passed (the very first beat), start now and skip further in so the
-  // centre still aligns to `when`.
-  const startAt = Math.max(ctx.currentTime, when - sample.lead);
-  const skip = startAt - (when - sample.lead);
+  const startAt = Math.max(ctx.currentTime, when - COUNT_LEAD);
+  const skip = startAt - (when - COUNT_LEAD);
   src.start(startAt, sample.offset + skip);
 }
 
@@ -326,9 +306,9 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     tickRef.current = 0;
     queueRef.current = [];
-    // The count voice starts each word a touch before its beat, so give the first
-    // beat extra lead-in to stay in the future rather than clamping to "now".
-    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
+    // The count voice starts each word COUNT_LEAD before its beat, so give the
+    // first beat enough lead-in to stay in the future rather than clamping to "now".
+    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.12 : 0.06);
     setRunning(true);
     scheduler();
     rafRef.current = requestAnimationFrame(drawLoop);
