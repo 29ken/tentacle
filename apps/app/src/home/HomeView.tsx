@@ -26,6 +26,8 @@ interface HomeViewProps {
   onOpenSettings: () => void;
   onOpenScales: () => void;
   onOpenAccount: () => void;
+  /** Open the Welcome (join/sign-in) screen from the signed-out widget CTA. */
+  onSignIn: () => void;
   onOpenCommunity: () => void;
   onOpenKaraoke: () => void;
   /** Resume / launch a library piece in the play-along session. */
@@ -67,6 +69,7 @@ export function HomeView({
   onOpenSettings,
   onOpenScales,
   onOpenAccount,
+  onSignIn,
   onOpenCommunity,
   onOpenKaraoke,
   onPlayScore,
@@ -113,7 +116,7 @@ export function HomeView({
       </header>
 
       <div data-tour="widgets">
-        <HomeWidgets onOpen={onOpenAccount} />
+        <HomeWidgets onOpen={onOpenAccount} onSignIn={onSignIn} />
       </div>
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
