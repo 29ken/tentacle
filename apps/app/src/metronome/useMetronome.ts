@@ -24,11 +24,10 @@ export interface MetronomeSettings {
 }
 
 const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
-// Count words start this far before the beat so the syllable lands on the beat,
-// not behind it. Uniform across words to keep the pulse even; the scheduler
-// horizon below must stay comfortably larger so the early start is never clamped.
-const COUNT_LEAD = 0.06;
-const COUNT_SCHEDULE_AHEAD = 0.15;
+// Count words start a per-word lead before the beat (see COUNT_LEAD_MS) so the
+// stressed vowel lands on the beat; the longest lead is ~150ms, so the count
+// scheduler horizon is wider than the clicks' to never clamp that early start.
+const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
 
 const LEVEL_GAIN: Record<Exclude<Level, 0>, number> & { sub: number } = {
@@ -94,11 +93,33 @@ const SUB_SYLLABLES: Record<number, readonly string[]> = {
   4: ["e", "and", "a"],
 };
 
-/** A decoded count word, with its leading silence measured so we can skip it. */
+// Per-word lead in ms: audible audio between each clip's onset and its stressed
+// vowel, measured offline from the recordings. The vowel is what the ear hears
+// as "the beat", so we start each word this far ahead of the beat to land the
+// vowel on it. Hardcoded (not detected at runtime, which wobbled and made the
+// count jittery) — to retune one word that sits early/late, change its number.
+const COUNT_LEAD_MS: Record<string, number> = {
+  one: 135,
+  two: 5,
+  three: 17,
+  four: 110,
+  five: 42,
+  six: 149,
+  seven: 111,
+  eight: 0,
+  nine: 101,
+  e: 9,
+  and: 0,
+  a: 3,
+};
+
+/** A decoded count word: where its audio starts, and how far ahead of the beat to play it. */
 interface CountSample {
   buffer: AudioBuffer;
-  /** Seconds of leading silence to skip so the word starts promptly on the beat. */
+  /** Seconds of leading silence to skip so playback begins at the word's onset. */
   offset: number;
+  /** Seconds before the beat to start, so the stressed vowel lands on the beat. */
+  lead: number;
 }
 
 /**
@@ -135,7 +156,11 @@ async function loadCountSamples(ctx: AudioContext): Promise<CountBank> {
     try {
       const res = await fetch(`/sounds/count/${word}.m4a`);
       const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
-      bank[word] = { buffer, offset: leadingSilence(buffer) };
+      bank[word] = {
+        buffer,
+        offset: leadingSilence(buffer),
+        lead: (COUNT_LEAD_MS[word] ?? 0) / 1000,
+      };
     } catch {
       /* leave it missing — the scheduler falls back to a click */
     }
@@ -144,10 +169,10 @@ async function loadCountSamples(ctx: AudioContext): Promise<CountBank> {
 }
 
 /**
- * Schedule a count word, its (trimmed) start landing COUNT_LEAD before `when` so
- * the syllable sits on the beat rather than just after it. Same lead for every
- * word, so the pulse stays even. Near the very first beat the lead may not fit;
- * we start as early as we can and skip the same amount into the clip to match.
+ * Schedule a count word so its stressed vowel sounds at `when`: start its
+ * (silence-trimmed) audio `sample.lead` before the beat. Near the very first
+ * beat the lead may not fit; start as early as we can and skip the same amount
+ * into the clip so the vowel still lands on `when`.
  */
 function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: number): void {
   const src = ctx.createBufferSource();
@@ -155,8 +180,8 @@ function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: n
   const g = ctx.createGain();
   g.gain.value = gain;
   src.connect(g).connect(ctx.destination);
-  const startAt = Math.max(ctx.currentTime, when - COUNT_LEAD);
-  const skip = startAt - (when - COUNT_LEAD);
+  const startAt = Math.max(ctx.currentTime, when - sample.lead);
+  const skip = startAt - (when - sample.lead);
   src.start(startAt, sample.offset + skip);
 }
 
@@ -306,9 +331,9 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     tickRef.current = 0;
     queueRef.current = [];
-    // The count voice starts each word COUNT_LEAD before its beat, so give the
-    // first beat enough lead-in to stay in the future rather than clamping to "now".
-    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.12 : 0.06);
+    // Count words start up to ~150ms before their beat, so give the first beat
+    // enough lead-in to stay in the future rather than clamping to "now".
+    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
     setRunning(true);
     scheduler();
     rafRef.current = requestAnimationFrame(drawLoop);
