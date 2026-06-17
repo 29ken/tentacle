@@ -28,6 +28,7 @@ import { AccountView } from "./account/AccountView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
+import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -101,6 +102,9 @@ export function App() {
   useGamificationEngine();
   // Mirror XP + unlocked badges up to the community profile while signed in.
   useStatsSync();
+  // Back up + restore practice history/streaks/badges to the account, so signing
+  // in (after a reinstall or on a new device) brings everything back.
+  usePracticeSync();
   const [tab, setTab] = useState<RootTab>("home");
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");

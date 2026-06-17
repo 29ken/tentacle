@@ -6,6 +6,8 @@ import {
   groupByPiece,
   MAX_DETAILED,
   MAX_RUNS,
+  mergeRuns,
+  mergeSheets,
   missedDays,
   monthOf,
   planFreezes,
@@ -71,6 +73,65 @@ describe("addRun", () => {
     expect(runs[MAX_DETAILED - 1].detail?.notes).toHaveLength(1); // window edge keeps it
     expect(runs[MAX_DETAILED].detail).toBeUndefined(); // past the window: aggregates only
     expect(runs[MAX_DETAILED].overall).toBe(4);
+  });
+});
+
+describe("mergeRuns", () => {
+  it("unions by id, newest first, with no duplicates", () => {
+    const a = [run({ date: "2026-01-03T00:00:00Z" }), run({ date: "2026-01-01T00:00:00Z" })];
+    const b = [run({ date: "2026-01-02T00:00:00Z" }), run({ date: "2026-01-01T00:00:00Z" })];
+    const merged = mergeRuns(a, b);
+    expect(merged.map((r) => r.date)).toEqual([
+      "2026-01-03T00:00:00Z",
+      "2026-01-02T00:00:00Z",
+      "2026-01-01T00:00:00Z", // shared run kept once
+    ]);
+  });
+
+  it("keeps the copy that still has per-note detail for a shared run", () => {
+    const bare = run({ date: "2026-01-01T00:00:00Z" });
+    const detailed = run({ date: "2026-01-01T00:00:00Z", detail: { notes: [note()] } });
+    expect(mergeRuns([bare], [detailed])[0].detail?.notes).toHaveLength(1);
+    expect(mergeRuns([detailed], [bare])[0].detail?.notes).toHaveLength(1);
+  });
+
+  it("enforces the cap and the detail window", () => {
+    const many: PracticeRun[] = [];
+    for (let i = 0; i < MAX_RUNS + 10; i++) {
+      many.push(
+        run({
+          overall: i,
+          date: `2026-02-01T00:00:${String(i % 60).padStart(2, "0")}.${i}Z`,
+          detail: { notes: [note()] },
+        }),
+      );
+    }
+    const merged = mergeRuns(many, []);
+    expect(merged).toHaveLength(MAX_RUNS);
+    expect(merged[0].detail?.notes).toHaveLength(1); // newest keeps detail
+    expect(merged[MAX_DETAILED].detail).toBeUndefined(); // past the window
+  });
+});
+
+describe("mergeSheets", () => {
+  it("unions by key, newest save winning per key", () => {
+    const a: SheetMap = { x: { xml: "<old/>", at: "2026-01-01T00:00:00Z" } };
+    const b: SheetMap = {
+      x: { xml: "<new/>", at: "2026-01-02T00:00:00Z" },
+      y: { xml: "<y/>", at: "2026-01-02T00:00:00Z" },
+    };
+    const merged = mergeSheets(a, b);
+    expect(merged.x.xml).toBe("<new/>");
+    expect(Object.keys(merged).sort()).toEqual(["x", "y"]);
+  });
+
+  it("evicts the oldest until the union fits the budget", () => {
+    const a: SheetMap = { a: { xml: "x".repeat(40), at: "2026-01-01T00:00:00Z" } };
+    const b: SheetMap = {
+      b: { xml: "x".repeat(40), at: "2026-01-02T00:00:00Z" },
+      c: { xml: "x".repeat(40), at: "2026-01-03T00:00:00Z" },
+    };
+    expect(Object.keys(mergeSheets(a, b, 100)).sort()).toEqual(["b", "c"]); // oldest "a" dropped
   });
 });
 

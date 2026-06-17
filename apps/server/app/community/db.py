@@ -115,6 +115,11 @@ def init_db(conn: sqlite3.Connection) -> None:
             UNIQUE (user_id, source, ext_id)
         );
         CREATE INDEX IF NOT EXISTS idx_repertoire_user ON repertoire(user_id, id DESC);
+        CREATE TABLE IF NOT EXISTS practice_state (
+            user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            data       TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """
     )
 

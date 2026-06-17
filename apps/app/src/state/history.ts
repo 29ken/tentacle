@@ -66,6 +66,24 @@ export function addRun(runs: PracticeRun[], run: PracticeRun): PracticeRun[] {
     .map((r, i) => (i < MAX_DETAILED || r.detail == null ? r : { ...r, detail: undefined }));
 }
 
+/**
+ * Union two run lists by id (newest first), enforcing the same cap + detail
+ * window as addRun. Used when merging a device's history with the account's
+ * backup on sign-in: nothing is lost, and a run kept on both sides keeps the
+ * copy that still has its per-note detail.
+ */
+export function mergeRuns(a: PracticeRun[], b: PracticeRun[]): PracticeRun[] {
+  const byId = new Map<string, PracticeRun>();
+  for (const r of [...a, ...b]) {
+    const seen = byId.get(r.id);
+    if (!seen || (!seen.detail && r.detail)) byId.set(r.id, r);
+  }
+  return [...byId.values()]
+    .sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0))
+    .slice(0, MAX_RUNS)
+    .map((r, i) => (i < MAX_DETAILED || r.detail == null ? r : { ...r, detail: undefined }));
+}
+
 /** Strip a report's notes to what the history detail view renders (the
  *  per-note `metrics` blob is by far the heaviest field and is never shown). */
 export function slimNotes(notes: NoteResult[]): NoteResult[] {
@@ -115,6 +133,27 @@ export function pruneSheets(runs: PracticeRun[], sheets: SheetMap): SheetMap {
   const keys = Object.keys(sheets);
   if (keys.every((k) => used.has(k))) return sheets;
   return Object.fromEntries(keys.filter((k) => used.has(k)).map((k) => [k, sheets[k]]));
+}
+
+/**
+ * Union two sheet maps (newest save wins per key), then evict the oldest until
+ * the total fits the budget — the merge counterpart to putSheet, used when
+ * combining a device's stored sheets with the account's backup on sign-in.
+ */
+export function mergeSheets(a: SheetMap, b: SheetMap, budget = SHEET_BUDGET): SheetMap {
+  const merged: SheetMap = { ...a };
+  for (const [k, s] of Object.entries(b)) {
+    const cur = merged[k];
+    if (!cur || s.at > cur.at) merged[k] = s;
+  }
+  let total = Object.values(merged).reduce((sum, s) => sum + s.xml.length, 0);
+  if (total <= budget) return merged;
+  for (const [k, s] of Object.entries(merged).sort((x, y) => x[1].at.localeCompare(y[1].at))) {
+    if (total <= budget) break;
+    delete merged[k];
+    total -= s.xml.length;
+  }
+  return merged;
 }
 
 export interface PieceGroup {

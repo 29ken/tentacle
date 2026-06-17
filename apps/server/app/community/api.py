@@ -118,6 +118,21 @@ class StatsUpdate(BaseModel):
     badges: list[str] = Field(default_factory=list, max_length=200)
 
 
+class StateUpdate(BaseModel):
+    """The player's full practice backup — history runs, stored sheets and the
+    gamification snapshot — serialized by the device. The server treats ``data``
+    as an opaque blob (the client owns every field and all the logic); it only
+    enforces a size ceiling so one account can't store an unbounded payload."""
+
+    data: dict = Field(default_factory=dict)
+
+
+# localStorage on the device is ~5 MB per origin, so a single account's backup
+# can't legitimately exceed that. Cap a little above it to leave headroom for
+# JSON overhead while still rejecting a hand-rolled oversized request.
+MAX_STATE_BYTES = 6_000_000
+
+
 class NewRepertoireItem(BaseModel):
     source: str = Field(min_length=1, max_length=40)
     ext_id: str = Field(min_length=1, max_length=200)
@@ -336,6 +351,50 @@ def update_stats(
     )
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     return _profile(conn, fresh, fresh)
+
+
+# --- Practice state backup -----------------------------------------------------
+# The device keeps practice history, stored sheets and gamification in its own
+# localStorage, which a reinstall wipes. We mirror the whole blob to the account
+# so signing in (on a fresh install or a new device) restores everything. The
+# client pulls + merges this on sign-in and pushes it on every change; the server
+# just stores and returns the opaque JSON.
+
+@router.get("/me/state")
+def get_state(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The player's practice backup, or ``data: null`` when nothing's saved yet."""
+    row = conn.execute(
+        "SELECT data, updated_at FROM practice_state WHERE user_id = ?", (user["id"],)
+    ).fetchone()
+    if row is None:
+        return {"data": None, "updated_at": None}
+    try:
+        data = json.loads(row["data"])
+    except (ValueError, TypeError):
+        data = None  # corrupt row — treat as empty so the device falls back to local
+    return {"data": data, "updated_at": row["updated_at"]}
+
+
+@router.put("/me/state")
+def put_state(
+    state: StateUpdate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Replace the player's practice backup with the device's merged snapshot."""
+    blob = json.dumps(state.data, separators=(",", ":"))
+    if len(blob.encode("utf-8")) > MAX_STATE_BYTES:
+        raise HTTPException(status_code=413, detail="practice backup is too large to store")
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO practice_state (user_id, data, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+        (user["id"], blob, now),
+    )
+    return {"updated_at": now}
 
 
 # --- Repertoire ----------------------------------------------------------------

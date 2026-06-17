@@ -173,6 +173,20 @@ export const community = {
     });
   },
 
+  /** The account's practice backup (history + sheets + gamification), or
+   *  `data: null` when nothing's been saved yet. Pulled + merged on sign-in. */
+  getState(token: string): Promise<{ data: unknown; updated_at: string | null }> {
+    return request<{ data: unknown; updated_at: string | null }>("/community/me/state", token);
+  },
+
+  /** Replace the account's practice backup with the device's merged snapshot. */
+  putState(token: string, data: unknown): Promise<{ updated_at: string }> {
+    return request<{ updated_at: string }>("/community/me/state", token, {
+      method: "PUT",
+      body: { data },
+    });
+  },
+
   /** A player's saved repertoire (public read). */
   repertoire(username: string): Promise<{ repertoire: RepertoireItem[] }> {
     return request<{ repertoire: RepertoireItem[] }>(
