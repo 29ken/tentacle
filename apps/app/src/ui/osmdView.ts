@@ -76,13 +76,25 @@ export function useOsmdResize(
   }, [hostRef, renderedWidthRef, relayout, onAnySizeChange]);
 }
 
-/** rAF as a promise: yields one frame so a paint (the spinner, the measures drawn
- * so far) lands and any queued tap/scroll is serviced before we seize the thread
- * again. setTimeout fallback for the rare environment without requestAnimationFrame. */
+/** Yields a full frame so a paint (the spinner, the measures drawn so far) lands
+ * and any queued tap/scroll is serviced before we seize the thread again.
+ *
+ * The subtlety: an rAF callback fires right BEFORE the browser paints, and a
+ * promise that resolves inside it continues as a MICROTASK — which the event loop
+ * drains immediately after the callback, still before paint and before input is
+ * serviced. So `requestAnimationFrame(resolve)` alone does NOT yield: the next
+ * synchronous render runs ahead of the very paint/tap-handling this exists to
+ * allow, and the UI stays frozen for the whole progressive render. Bouncing
+ * through a macrotask (setTimeout) scheduled from inside the rAF resumes us only
+ * AFTER this frame has painted and the browser has processed pending input — the
+ * actual breather. setTimeout fallback for environments without rAF. */
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
-    else setTimeout(resolve, 16);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 16);
+    }
   });
 }
 
