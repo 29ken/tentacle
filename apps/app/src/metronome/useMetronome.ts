@@ -100,7 +100,7 @@ const SUB_SYLLABLES: Record<number, readonly string[]> = {
 // count jittery) — to retune one word that sits early/late, change its number.
 const COUNT_LEAD_MS: Record<string, number> = {
   one: 135,
-  two: 45, // measured vowel is 5ms, but the hard "t" reads late — nudged earlier by ear
+  two: 55, // measured vowel is 5ms, but the hard "t" reads late — nudged earlier by ear
   three: 17,
   four: 110,
   five: 42,
@@ -285,8 +285,9 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
         const level = accents[beatIndex] ?? 1;
         if (sound === "count") {
           // Speak the beat number; beat 1 (accent) is louder so it reads as "1".
+          // Loudness ranks accent (beat 1) > other numbers > "e and a" syllables.
           if (level !== 0)
-            playCountWord(ctx, when, COUNT_NUMBERS[beatIndex], level === 2 ? 1 : 0.65, level);
+            playCountWord(ctx, when, COUNT_NUMBERS[beatIndex], level === 2 ? 1 : 0.6, level);
         } else {
           playTick(ctx, when, sound, level);
         }
@@ -294,7 +295,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       } else if (sound === "count") {
         // Off-beats speak the "1 e and a" syllable instead of a bare tick.
         const syllable = SUB_SYLLABLES[subdivision]?.[subIndex - 1];
-        if (syllable) playCountWord(ctx, when, syllable, 0.5, "sub");
+        if (syllable) playCountWord(ctx, when, syllable, 0.32, "sub");
         else playTick(ctx, when, "click", "sub");
       } else {
         playTick(ctx, when, sound, "sub");
