@@ -146,12 +146,13 @@ export function PlayAlong({
 
   // Record every COMPLETED live run into practice history (once per completion).
   // Bar-range runs record under their own key so a 2-bar loop can never pose as
-  // a full-piece score in the trends.
+  // a full-piece score in the trends. A "Stop & analyze" take is an in-the-moment
+  // check of the part just played, not a finished run, so it is never logged.
   const recordRun = useHistory((s) => s.record);
   const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (live.phase !== "done" || live.overall == null) return;
+    if (live.phase !== "done" || live.overall == null || live.partial) return;
     const date = new Date().toISOString();
     const sliceTag = play?.sliceTag ?? null;
     const id = runId(date, `live:${targetKey}:${sliceTag ?? "full"}`, live.overall);
@@ -385,22 +386,35 @@ export function PlayAlong({
                     ? "Could not load this piece"
                     : ""}
             </span>
-            <button
-              className="primary"
-              disabled={!timeline}
-              onClick={
-                active
-                  ? live.stop
-                  : () =>
-                      play &&
-                      void live.start(
-                        { ...play.tl, bpm: bpm ?? play.tl.bpm },
-                        { accompaniment: settings.accompaniment, expressive },
-                      )
-              }
-            >
-              {active ? "Stop" : "Play live"}
-            </button>
+            {active ? (
+              <div className="row" style={{ gap: 8 }}>
+                {/* Reset abandons the take; Stop & analyze keeps what was played
+                    and scores just up to here. The latter only makes sense once
+                    notes are actually sounding (not during the count-in). */}
+                <button className="tonal" onClick={live.stop}>
+                  Reset
+                </button>
+                {live.phase === "playing" && (
+                  <button className="primary" onClick={live.finishHere}>
+                    Stop &amp; analyze
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                className="primary"
+                disabled={!timeline}
+                onClick={() =>
+                  play &&
+                  void live.start(
+                    { ...play.tl, bpm: bpm ?? play.tl.bpm },
+                    { accompaniment: settings.accompaniment, expressive },
+                  )
+                }
+              >
+                Play live
+              </button>
+            )}
           </div>
           {/* Before the report: a quick "hear yourself" player. Once the report
               loads, the player moves down to sit just above the annotated sheet
@@ -408,7 +422,11 @@ export function PlayAlong({
           {live.phase === "done" && live.recordingUrl && !fullReport && (
             <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
           )}
+          {/* The server engine grades against the WHOLE piece, so it only makes
+              sense for a full take — a stopped-early one would score the unplayed
+              tail as missing. Partial takes stay on the on-device score above. */}
           {live.phase === "done" &&
+            !live.partial &&
             live.recordingUrl &&
             (target || analyzeScoreFile) &&
             !fullReport && (

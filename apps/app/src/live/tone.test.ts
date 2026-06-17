@@ -70,4 +70,19 @@ describe("liveOverall", () => {
     const notes = [played(null), played(null), REST, played(null)];
     expect(liveOverall(notes, TL, 440, false)).toBe(0);
   });
+
+  it("onlyGraded scores just the notes reached (Stop & analyze)", () => {
+    // Played one note perfectly, then stopped — the two not-yet-reached notes
+    // (grade null) must be left out, not counted as missed.
+    const NOT_REACHED: LiveNoteState = {
+      note: "A4",
+      isRest: false,
+      grade: null,
+      cents: null,
+      extentCents: null,
+    };
+    const notes = [played(0), NOT_REACHED, REST, NOT_REACHED];
+    expect(liveOverall(notes, TL, 440, false, true)).toBe(100); // only the played note
+    expect(liveOverall(notes, TL, 440, false, false)).toBe(33.3); // not-reached → missed
+  });
 });
