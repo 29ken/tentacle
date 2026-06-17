@@ -3985,7 +3985,10 @@ input[type="password"]:focus {
   font-size: 1.15rem;
 }
 
-.profile-instrument {
+.profile-instruments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   align-self: flex-start;
   margin-top: 4px;
 }
