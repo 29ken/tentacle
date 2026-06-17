@@ -14,7 +14,8 @@ import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
-import { pickProfileImage, type ImageSource } from "../ui/pickImage.ts";
+import { acquireImage, type ImageSource } from "../ui/pickImage.ts";
+import { ImageCropper } from "../ui/ImageCropper.tsx";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
 import { timeAgo } from "./timeago.ts";
 
@@ -819,6 +820,15 @@ function EditProfile({
         bio,
         avatar,
       });
+      // If we sent a picture but it didn't come back, the practice server is too
+      // old to store avatars — say so plainly instead of silently reverting to
+      // the initials. (Keep the editor open so the message stays visible.)
+      if (avatar && !updated.avatar) {
+        setError(
+          "Saved, but the profile picture didn't stick — your practice server may be out of date.",
+        );
+        return;
+      }
       onSaved(updated);
     } catch (err) {
       setError((err as Error).message);
@@ -863,8 +873,9 @@ function EditProfile({
 
 /**
  * Profile-picture chooser: shows the current picture (or initials) and a menu
- * offering the three ways to set one — take a picture, pick from the photo
- * library, or upload a file — plus a Remove option once a picture is set.
+ * offering ways to set one — take a picture, pick from the photo library, or
+ * (on the web) upload a file — plus a Remove option once a picture is set. The
+ * chosen image goes through a circular cropper before it's applied.
  */
 function AvatarPicker({
   name,
@@ -879,16 +890,18 @@ function AvatarPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Raw image awaiting crop; non-null while the cropper is open.
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
 
   const choose = async (source: ImageSource) => {
     setOpen(false);
     setBusy(true);
     onError(null);
     try {
-      const picked = await pickProfileImage(source);
-      if (picked) onChange(picked);
+      const raw = await acquireImage(source);
+      if (raw) setCropSrc(raw); // hand off to the cropper
     } catch (err) {
-      onError((err as Error).message || "Couldn't load that image.");
+      onError((err as Error).message || "Couldn't open that source.");
     } finally {
       setBusy(false);
     }
@@ -904,7 +917,7 @@ function AvatarPicker({
           onClick={() => setOpen((o) => !o)}
           disabled={busy}
         >
-          {busy ? "Loading…" : avatar ? "Change photo" : "Add photo"}
+          {busy ? "Loading…" : avatar ? "Change profile picture" : "Add profile picture"}
         </button>
         {open && (
           <div className="avatar-menu" role="menu">
@@ -932,6 +945,16 @@ function AvatarPicker({
           </div>
         )}
       </div>
+      {cropSrc && (
+        <ImageCropper
+          src={cropSrc}
+          onCancel={() => setCropSrc(null)}
+          onConfirm={(dataUrl) => {
+            setCropSrc(null);
+            onChange(dataUrl);
+          }}
+        />
+      )}
     </div>
   );
 }
