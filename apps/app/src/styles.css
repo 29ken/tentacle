@@ -5341,7 +5341,7 @@ input[type="password"]:focus {
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
   /* Inside a <button>, WebKit makes text inherit the system link color (blue);
-     pin it to the normal on-surface color so the rows read black. */
+     pin it to the normal on-surface color so the heading reads black. */
   color: var(--md-on-surface);
   cursor: pointer;
   text-align: left;
@@ -5357,6 +5357,20 @@ input[type="password"]:focus {
 }
 .practice-box:active {
   transform: scale(0.99);
+}
+/* Heading row now lives inside the box so the whole thing is one tap target. */
+.practice-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.practice-box-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
 }
 
 .practice-list {
