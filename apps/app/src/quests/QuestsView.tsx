@@ -105,7 +105,7 @@ export function QuestsView() {
  * The home-screen widget strip: a compact streak tile (mini mascot + dots) and
  * a today tile (quest count + level ring). One tap opens the Quests section.
  */
-export function HomeWidgets({ onOpen }: { onOpen: () => void }) {
+export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
   const user = useCommunityAuth((s) => s.user);
   const signedIn = token != null && user != null;
@@ -114,12 +114,12 @@ export function HomeWidgets({ onOpen }: { onOpen: () => void }) {
   const frozenDays = useGamification((s) => s.frozenDays);
 
   // Streak, quests and level belong to the account — signed out (including after
-  // skipping Welcome) the slot becomes a sign-in invite instead of stale numbers.
+  // skipping Welcome) the slot becomes a sign-in invite that opens Welcome.
   if (!signedIn) {
     return (
       <button
         className="home-widgets home-widgets-cta"
-        onClick={onOpen}
+        onClick={onSignIn ?? onOpen}
         aria-label="Sign in to track your streak, XP and quests"
       >
         <span className="widget">

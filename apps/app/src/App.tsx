@@ -252,6 +252,11 @@ export function App() {
     setWelcomeOpen(true);
   };
 
+  // Every "Sign in" affordance (Account tab, Home widget) opens the Welcome
+  // screen — the full join/login surface — rather than the bare Community
+  // sign-in panel, so signing in always looks the same as first run.
+  const openWelcome = () => setWelcomeOpen(true);
+
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
@@ -333,6 +338,7 @@ export function App() {
             onOpenSettings={() => push("settings")}
             onOpenScales={() => push("scales")}
             onOpenAccount={() => selectTab("account")}
+            onSignIn={openWelcome}
             onOpenCommunity={() => selectTab("community")}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
@@ -353,7 +359,7 @@ export function App() {
       case "library":
         return <LibrarySearch onPractice={playScore} />;
       case "account":
-        return <AccountView onSignIn={() => selectTab("community")} onOpenProfile={openOwnProfile} />;
+        return <AccountView onSignIn={openWelcome} onOpenProfile={openOwnProfile} />;
     }
   })();
 
