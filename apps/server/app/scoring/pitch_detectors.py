@@ -5,22 +5,36 @@ be swapped without touching anything downstream (vibrato smoothing, octave fixin
 alignment, chord analysis all consume the same ``(freqs, confs, hop_seconds)``
 shape).
 
-Two engines:
+Two engines ship, chosen by a rigorous A/B over synthetic frame-level ground truth
+and real takes (``scripts/eval_pitch_bench.py`` / ``scripts/eval_engines.py``):
 
-* **pYIN** (librosa) — the default. Installs everywhere, runs on CPU, no model
-  download. Primary engine per ROADMAP.
-* **CREPE** — a neural (deep-learning) f0 estimator that is markedly more accurate
-  on noisy / breathy / vibrato-heavy violin tone. It is **optional and
-  self-disabling**: it needs the ``crepe`` package (which pulls in TensorFlow), so
-  if it is not installed it silently degrades to pYIN. Matches the OMR optional-
-  engine pattern (``app/omr/vision.py`` etc.): availability is probed with
-  ``importlib.util.find_spec`` and a missing engine never raises at import time.
+* **YIN** (librosa) — the default. Resampled to 16 kHz and run with a SHORT
+  analysis frame, it tracks within ~1.5¢ median at ~1 ms per second of audio and is
+  the most accurate engine on the synthetic bench (RPA50 ~98%, octave errors ~0%)
+  while needing no model download — it installs everywhere and runs on CPU. It only
+  needs the ROUGH note: sub-cent precision is recovered downstream by
+  ``ChordAnalyzer.refine()``.
+* **SwiftF0** — a small neural (ONNX) f0 estimator. A cross-check that can
+  generalise better to unusual real timbres; comparable accuracy at ~20x YIN's cost
+  but still far under realtime. **Optional and self-disabling**: it needs the
+  ``swift_f0`` package, so if it is absent it silently degrades to YIN. Availability
+  is probed with ``importlib.util.find_spec`` and a missing engine never raises at
+  import time (mirrors the OMR optional-engine pattern in ``app/omr/vision.py``).
+
+Two engines were evaluated and DROPPED — they survive only as reference baselines
+in the research bench (``tests/bench_eval.py``), never shipped:
+  * **pYIN** — ~1000x slower than tuned YIN and collapses to ~0% accuracy on noisy
+    takes (its voicing gate never fires); its tight cents are moot here because
+    ``refine()`` recovers cents from the FFT regardless.
+  * **CREPE** — accurate on weak-fundamental tone but thousands of times slower
+    (unusable on CPU), fails outright on staccato, and its package will not build
+    on modern Python.
 
 Selection:
-    TENTACLE_PITCH_ENGINE = "pyin" (default) | "crepe" | "auto"
-      - "pyin"  : always pYIN.
-      - "crepe" : CREPE if available, else pYIN (with a warning).
-      - "auto"  : CREPE if available, else pYIN (no warning — best-effort upgrade).
+    TENTACLE_PITCH_ENGINE = "yin" (default) | "swiftf0" | "auto"
+      - "yin"     : always YIN.
+      - "swiftf0" : SwiftF0 if available, else YIN (with a warning).
+      - "auto"    : SwiftF0 if available, else YIN (no warning — best-effort upgrade).
 """
 
 from __future__ import annotations
@@ -39,23 +53,25 @@ log = logging.getLogger("tentacle.scoring")
 FMIN_HZ = 65.41   # C2
 FMAX_HZ = 2093.0  # C7
 
-# Fast path (default): plain YIN is ~100x faster than pYIN. It only needs to find
-# the ROUGH note — sub-cent precision is recovered downstream by ChordAnalyzer.refine()
-# — so we can resample down and search a violin-sized range to go even faster.
-# (Adapted from 29ken/main-tentacles' "instant" scoring update.)
+# Pitch tracking needs no more than ~16 kHz, and resampling down is most of YIN's
+# speed win (the violin's top note, C7≈2093 Hz, is well under the 8 kHz Nyquist).
 PITCH_SR = 16000       # resample to this for pitch tracking (from e.g. 44.1/48 kHz)
 YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
 
+# YIN analysis frame, in samples at PITCH_SR. librosa's default (2048 = 128 ms) is
+# far longer than a fast note: it averages the autocorrelation across note
+# boundaries, which both smears pitch (≈30¢ error and octave slips on 60 ms notes)
+# AND is slow. A short frame is DRAMATICALLY more accurate AND ~20x faster — on the
+# synthetic bench, 2048→512 lifts RPA50 92→98%, RPA10 79→96%, halves the median
+# error, and drops octave errors 2.6→0.1% at a fraction of the runtime. 512 samples
+# (32 ms) still spans >6 periods of the violin's open G (196 Hz), so low notes stay
+# solid. (Chosen empirically; see scripts/eval_pitch_bench.py.)
+YIN_FRAME = 512
+
 # Per-engine voicing floor. YIN has no voicing probability, so we gate on frame
-# energy (RMS relative to the loudest frame); pYIN/CREPE/SwiftF0 give a real 0..1
-# confidence.
-_FLOORS = {"yin": 0.12, "pyin": 0.5, "crepe": 0.5, "swiftf0": 0.5}
-_VALID = {"yin", "pyin", "crepe", "swiftf0", "auto"}
-
-
-def _crepe_available() -> bool:
-    """Whether CREPE can run here (package present). Cheap, import-free probe."""
-    return importlib.util.find_spec("crepe") is not None
+# energy (RMS relative to the loudest frame); SwiftF0 gives a real 0..1 confidence.
+_FLOORS = {"yin": 0.12, "swiftf0": 0.5}
+_VALID = {"yin", "swiftf0", "auto"}
 
 
 def _swiftf0_available() -> bool:
@@ -66,7 +82,7 @@ def _swiftf0_available() -> bool:
 def selected_engine(requested: str | None = None) -> str:
     """The chosen engine name, normalised.
 
-    A per-request ``requested`` (e.g. the client's dropdown choice) wins; otherwise
+    A per-request ``requested`` (e.g. the client's quality setting) wins; otherwise
     the ``TENTACLE_PITCH_ENGINE`` env var; otherwise fast YIN (instant scoring).
     Anything unrecognised falls back to YIN so a bad value never breaks grading.
     """
@@ -78,19 +94,13 @@ def active_engine(requested: str | None = None) -> str:
     """The engine that will actually run, after availability resolution.
 
     Surfaced in the report so a user knows which detector produced their grade —
-    crucial because CREPE silently degrades to YIN when its package is absent, so
-    the *requested* engine and the *actual* one can differ.
+    SwiftF0 silently degrades to YIN when its package is absent, so the *requested*
+    engine and the *actual* one can differ.
     """
     choice = selected_engine(requested)
-    # SwiftF0 degrades to pYIN (not all the way to fast YIN): a request for the
-    # accurate engine should keep as much accuracy as possible when SwiftF0 is absent.
-    if choice == "swiftf0":
-        return "swiftf0" if _swiftf0_available() else "pyin"
-    if choice in {"crepe", "auto"} and _crepe_available():
-        return "crepe"
-    if choice == "auto":
-        return "yin"
-    return choice if choice in {"yin", "pyin"} else "yin"
+    if choice in {"swiftf0", "auto"}:
+        return "swiftf0" if _swiftf0_available() else "yin"
+    return "yin"
 
 
 def active_floor(requested: str | None = None) -> float:
@@ -101,9 +111,11 @@ def active_floor(requested: str | None = None) -> float:
 def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     """Fast monophonic f0 via librosa.yin + an RMS voicing proxy.
 
-    Resamples to PITCH_SR first (pitch tracking needs no more than ~16 kHz), which
-    is most of the speed win. YIN always returns a pitch (even in silence), so we
-    gate "is a note sounding" on per-frame energy normalised to the loudest frame.
+    Resamples to PITCH_SR first (most of the speed win), then runs YIN with a short
+    analysis frame (YIN_FRAME) — short frames track fast notes without smearing and
+    are far faster than the librosa default. YIN always returns a pitch (even in
+    silence), so we gate "is a note sounding" on per-frame energy normalised to the
+    loudest frame.
     """
     import librosa
 
@@ -111,8 +123,11 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
         y = librosa.resample(y, orig_sr=sr, target_sr=PITCH_SR)
         sr = PITCH_SR
     hop = int(sr * 10 / 1000)  # 10 ms frames (matches HOP_MS)
+    # Frame must still bracket the lowest searched period; clamp for safety on
+    # pathologically short clips.
+    frame = max(YIN_FRAME, 2 * hop)
     f0 = librosa.yin(
-        y, sr=sr, fmin=YIN_FMIN_HZ, fmax=FMAX_HZ, hop_length=hop,
+        y, sr=sr, fmin=YIN_FMIN_HZ, fmax=FMAX_HZ, hop_length=hop, frame_length=frame,
     )
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
     n = min(len(f0), len(rms))
@@ -122,60 +137,12 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     return freqs, confs
 
 
-def _detect_pyin(y: np.ndarray, sr: int, hop_length: int):
-    import librosa
-
-    f0, _voiced_flag, voiced_prob = librosa.pyin(
-        y,
-        sr=sr,
-        fmin=FMIN_HZ,
-        fmax=FMAX_HZ,
-        hop_length=hop_length,
-        resolution=0.05,  # ~5-cent pitch resolution
-    )
-    freqs = np.nan_to_num(f0, nan=0.0)            # pYIN returns NaN where unvoiced
-    confs = np.nan_to_num(voiced_prob, nan=0.0)
-    return freqs, confs
-
-
-def _detect_crepe(y: np.ndarray, sr: int, hop_length: int):
-    """Neural f0 via CREPE. Returns the same shape as pYIN.
-
-    CREPE works at a fixed 10 ms step internally; we resample its output onto the
-    pipeline's hop grid so the timestamps line up with everything else. Raises if
-    CREPE cannot run, so the caller can fall back.
-    """
-    import crepe  # type: ignore  # optional dependency
-
-    step_ms = max(1, int(round(1000.0 * hop_length / sr)))
-    # model_capacity="full" is the most accurate; "tiny"/"small" trade accuracy for
-    # speed and let constrained boxes still use the neural path.
-    capacity = os.environ.get("TENTACLE_CREPE_CAPACITY", "full").strip() or "full"
-    time, frequency, confidence, _activation = crepe.predict(
-        y,
-        sr,
-        model_capacity=capacity,
-        step_size=step_ms,
-        viterbi=True,            # smooth f0 path; reduces octave hops
-        center=True,
-        verbose=0,
-    )
-    freqs = np.asarray(frequency, dtype=float)
-    confs = np.asarray(confidence, dtype=float)
-    # CREPE has no notion of our fmin/fmax — zero out anything out of range so the
-    # downstream confidence/Hz gates behave identically to pYIN.
-    out_of_range = (freqs < FMIN_HZ) | (freqs > FMAX_HZ)
-    freqs = np.where(out_of_range, 0.0, freqs)
-    confs = np.where(out_of_range, 0.0, confs)
-    return freqs, confs
-
-
 _SWIFTF0_DETECTOR = None  # lazy singleton — the ONNX model load is the cost
 
 
 def _swiftf0_detector():
     """Cached SwiftF0 instance (loads the ONNX model once). Range matches the
-    pipeline so its outputs are comparable to the other engines."""
+    pipeline so its outputs are comparable to YIN."""
     global _SWIFTF0_DETECTOR
     if _SWIFTF0_DETECTOR is None:
         from swift_f0 import SwiftF0  # type: ignore  # optional dependency
@@ -185,7 +152,7 @@ def _swiftf0_detector():
 
 
 def _detect_swiftf0(y: np.ndarray, sr: int, hop_length: int):
-    """Neural f0 via SwiftF0 (ONNX). Same shape as pYIN: (frequencies, confidences)
+    """Neural f0 via SwiftF0 (ONNX). Same shape as YIN: (frequencies, confidences)
     on the pipeline's hop grid.
 
     SwiftF0 runs at its own fixed internal frame rate, so we resample its per-frame
@@ -217,39 +184,24 @@ def _detect_swiftf0(y: np.ndarray, sr: int, hop_length: int):
 def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None):
     """Return ``(frequencies_hz, confidences)`` for the chosen engine.
 
-    ``engine`` is an optional per-request override (e.g. the client's dropdown);
-    when None the env-configured engine is used. Default is fast YIN (instant).
-    Never raises for a missing optional engine: an unavailable or failing CREPE
-    degrades to fast YIN so scoring always produces a result. The confidence scale
+    ``engine`` is an optional per-request override (e.g. the client's quality
+    setting); when None the env-configured engine is used. Default is fast YIN.
+    Never raises for a missing optional engine: an unavailable or failing SwiftF0
+    degrades to YIN so scoring always produces a result. The confidence scale
     differs per engine — use ``active_floor()`` to gate.
     """
     choice = selected_engine(engine)
-    # SwiftF0 (neural, no TensorFlow). Degrades to pYIN — a request for the accurate
-    # engine keeps as much accuracy as possible when SwiftF0 is unavailable/failing.
-    if choice == "swiftf0":
+    if choice in {"swiftf0", "auto"}:
         if _swiftf0_available():
             try:
                 return _detect_swiftf0(y, sr, hop_length)
             except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
-                log.warning("SwiftF0 pitch detection failed (%s); falling back to pYIN", e)
-                return _detect_pyin(y, sr, hop_length)
-        log.warning(
-            "pitch engine 'swiftf0' requested but the 'swift-f0' package is not "
-            "installed; falling back to pYIN. Install with: pip install swift-f0"
-        )
-        return _detect_pyin(y, sr, hop_length)
-    if choice in {"crepe", "auto"} and _crepe_available():
-        try:
-            return _detect_crepe(y, sr, hop_length)
-        except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
-            log.warning("CREPE pitch detection failed (%s); falling back to fast YIN", e)
-            return _detect_yin(y, sr, hop_length)
-    if choice == "crepe" and not _crepe_available():
-        log.warning(
-            "TENTACLE_PITCH_ENGINE=crepe but the 'crepe' package is not installed; "
-            "falling back to fast YIN. Install with: pip install crepe"
-        )
+                log.warning("SwiftF0 pitch detection failed (%s); falling back to YIN", e)
+                return _detect_yin(y, sr, hop_length)
+        if choice == "swiftf0":
+            log.warning(
+                "pitch engine 'swiftf0' requested but the 'swift-f0' package is not "
+                "installed; falling back to YIN. Install with: pip install swift-f0"
+            )
         return _detect_yin(y, sr, hop_length)
-    if choice == "pyin":
-        return _detect_pyin(y, sr, hop_length)
     return _detect_yin(y, sr, hop_length)

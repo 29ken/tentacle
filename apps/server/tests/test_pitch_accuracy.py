@@ -1,0 +1,115 @@
+"""Regression thresholds for the SHIPPED pitch engines (frame-level ground truth).
+
+The synthetic bench (``tests/synth.py``) knows the exact f0 at every frame, so this
+locks in the accuracy/speed the engines were tuned to — a future change that slows
+a detector down or loosens its tracking (e.g. re-introducing the long YIN frame, or
+breaking the SwiftF0 hop resampling) fails here instead of silently degrading every
+grade. Thresholds sit a margin below the measured numbers so they catch real
+regressions without being flaky.
+
+Measured at tuning time (see scripts/eval_pitch_bench.py):
+    yin     RPA50 98.0  RPA10 96.1  oct 0.1%  Vrec 98.6  med 1.5¢
+    swiftf0 RPA50 93.4  RPA10 70.4  oct 0.4%  Vrec 95.2  med 6.8¢
+
+Only yin + swiftf0 ship; the dropped baselines (pyin, crepe) are graded separately
+by scripts/eval_pitch_bench.py --include-dropped, not here.
+"""
+
+from __future__ import annotations
+
+import statistics
+
+import pytest
+
+from app.scoring.pitch_detectors import _swiftf0_available
+from tests.bench_eval import evaluate, run_engine
+from tests.synth import all_benches, double_stop_cases
+
+
+def _aggregate(engine: str) -> dict:
+    """Mean metrics + ms/s for one engine across the whole synthetic bench."""
+    benches = all_benches()
+    rows, total_ms, total_s = [], 0.0, 0.0
+    for b in benches:
+        freqs, confs, floor, ms = run_engine(b.y, b.sr, engine)
+        rows.append(evaluate(b.truth_hz, b.voiced, freqs, confs, floor))
+        total_ms += ms
+        total_s += len(b.y) / b.sr
+
+    def mean(key):
+        vals = [r[key] for r in rows if r[key] == r[key]]  # drop NaN
+        return statistics.mean(vals) if vals else float("nan")
+
+    return {
+        "rpa50": mean("rpa50"), "rpa25": mean("rpa25"), "rpa10": mean("rpa10"),
+        "med_cents": mean("med_cents"), "octave_rate": mean("octave_rate"),
+        "v_recall": mean("v_recall"), "v_fa": mean("v_fa"),
+        "ms_per_s": total_ms / total_s,
+        "per_cond": {b.name: r for b, r in zip(benches, rows)},
+    }
+
+
+# --- YIN: the fast default --------------------------------------------------
+
+def test_yin_overall_accuracy():
+    m = _aggregate("yin")
+    assert m["rpa50"] >= 0.95, f"YIN RPA50 regressed: {m['rpa50']:.3f}"
+    assert m["rpa10"] >= 0.90, f"YIN RPA10 regressed: {m['rpa10']:.3f}"
+    assert m["octave_rate"] <= 0.02, f"YIN octave errors up: {m['octave_rate']:.3f}"
+    assert m["med_cents"] <= 3.0, f"YIN median cents loosened: {m['med_cents']:.2f}"
+    assert m["v_recall"] >= 0.95, f"YIN voicing recall dropped: {m['v_recall']:.3f}"
+
+
+def test_yin_handles_the_hard_conditions():
+    """The short-frame tune specifically fixed fast notes and heavy noise (both
+    were ~70-78% RPA50 with the old 2048-sample frame)."""
+    cond = _aggregate("yin")["per_cond"]
+    assert cond["very_fast_60ms"]["rpa50"] >= 0.85
+    assert cond["noise_snr5"]["rpa50"] >= 0.85
+    assert cond["weak_fundamental"]["rpa50"] >= 0.90
+
+
+def test_yin_is_fast():
+    # Guards against re-introducing a slow configuration (pYIN was ~2000 ms/s).
+    assert _aggregate("yin")["ms_per_s"] < 200.0
+
+
+# --- SwiftF0: the neural cross-check (optional package) ---------------------
+
+@pytest.mark.skipif(not _swiftf0_available(), reason="swift_f0 not installed")
+def test_swiftf0_overall_accuracy():
+    m = _aggregate("swiftf0")
+    assert m["rpa50"] >= 0.88, f"SwiftF0 RPA50 regressed: {m['rpa50']:.3f}"
+    assert m["octave_rate"] <= 0.03, f"SwiftF0 octave errors up: {m['octave_rate']:.3f}"
+    assert m["v_recall"] >= 0.90, f"SwiftF0 voicing recall dropped: {m['v_recall']:.3f}"
+    assert m["ms_per_s"] < 200.0
+
+
+# --- Polyphony: score-informed double-stop / chord measurement -------------
+
+def test_double_stops_measured_accurately():
+    """ChordAnalyzer reads every expected pitch of a double stop / rolled chord
+    straight from the spectrum, independent of the f0 engine. On clean synthetic
+    chords every stop should land within a few cents."""
+    import math
+    import os
+    import tempfile
+
+    import soundfile as sf
+
+    from app.scoring.audio_pipeline import ChordAnalyzer, clear_decoded_audio_cache
+
+    worst = 0.0
+    for case in double_stop_cases():
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            sf.write(f.name, case["y"], case["sr"])
+            path = f.name
+        try:
+            clear_decoded_audio_cache()
+            got = ChordAnalyzer(path).measure(case["start_ms"], case["end_ms"], case["true_hzs"])
+            for true_hz, det in zip(case["true_hzs"], got):
+                assert det is not None, f"{case['name']}: missed a stop ({true_hz:.0f} Hz)"
+                worst = max(worst, abs(1200.0 * math.log2(det / true_hz)))
+        finally:
+            os.unlink(path)
+    assert worst <= 20.0, f"double-stop intonation error too large: {worst:.1f}¢"

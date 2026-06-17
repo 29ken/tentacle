@@ -25,7 +25,7 @@ from app.scoring import (
     get_tempo_bpm,
     parse_score,
 )
-from app.scoring.pitch_detectors import _crepe_available, selected_engine
+from app.scoring.pitch_detectors import _swiftf0_available, selected_engine
 
 SCORES = Path(__file__).resolve().parent.parent / "scores"
 SR = 22050
@@ -82,10 +82,11 @@ def test_default_engine_is_fast_yin(monkeypatch):
     assert active_engine() == "yin"  # the fast, instant-scoring default
 
 
-def test_can_select_pyin(monkeypatch):
-    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "pyin")
-    assert selected_engine() == "pyin"
-    assert active_engine() == "pyin"
+def test_can_select_swiftf0(monkeypatch):
+    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "swiftf0")
+    assert selected_engine() == "swiftf0"
+    # active resolves to swiftf0 when its package is present, else YIN.
+    assert active_engine() == ("swiftf0" if _swiftf0_available() else "yin")
 
 
 def test_unknown_engine_falls_back_to_yin(monkeypatch):
@@ -93,16 +94,17 @@ def test_unknown_engine_falls_back_to_yin(monkeypatch):
     assert selected_engine() == "yin"
 
 
-def test_crepe_self_disables_when_unavailable(monkeypatch):
-    """Requesting crepe without the package present resolves to fast YIN, never errors."""
-    monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "crepe")
-    assert selected_engine() == "crepe"
-    if not _crepe_available():
+def test_dropped_engines_resolve_to_yin(monkeypatch):
+    """pYIN and CREPE were dropped (too slow / undeployable); requesting either is
+    treated as an unknown value and resolves to fast YIN, never errors."""
+    for dropped in ("pyin", "crepe"):
+        monkeypatch.setenv("TENTACLE_PITCH_ENGINE", dropped)
+        assert selected_engine() == "yin"
         assert active_engine() == "yin"
 
 
 def test_pitch_detection_still_works_through_delegation(minuet):
-    """detect_pitch now delegates; the pYIN path must still produce real pitch."""
+    """detect_pitch now delegates; the YIN path must still produce real pitch."""
     _, expected, bpm = minuet
     import tempfile
 
@@ -117,20 +119,29 @@ def test_pitch_detection_still_works_through_delegation(minuet):
         os.remove(f)
 
 
-def test_swiftf0_self_disables_to_pyin(monkeypatch):
-    """Requesting SwiftF0 without the package present resolves to pYIN (not all the
-    way to fast YIN) — an 'accurate' request keeps as much accuracy as possible."""
-    from app.scoring.pitch_detectors import _swiftf0_available, active_engine
+def test_swiftf0_self_disables_to_yin(monkeypatch):
+    """Requesting SwiftF0 without the package present resolves to YIN (now the sole
+    fallback, since pYIN was dropped) — never errors for the missing optional pkg."""
+    from app.scoring.pitch_detectors import active_engine
 
     monkeypatch.delenv("TENTACLE_PITCH_ENGINE", raising=False)
     assert selected_engine("swiftf0") == "swiftf0"
     if not _swiftf0_available():
-        assert active_engine("swiftf0") == "pyin"
+        assert active_engine("swiftf0") == "yin"
+
+
+def test_auto_engine_prefers_swiftf0_then_yin(monkeypatch):
+    """'auto' upgrades to SwiftF0 when available, else degrades to YIN silently."""
+    from app.scoring.pitch_detectors import active_engine
+
+    monkeypatch.delenv("TENTACLE_PITCH_ENGINE", raising=False)
+    assert selected_engine("auto") == "auto"
+    assert active_engine("auto") == ("swiftf0" if _swiftf0_available() else "yin")
 
 
 def test_analyze_audio_swiftf0_engine_runs(minuet):
     """analyze_audio(engine='swiftf0') always yields pitch — via SwiftF0 if present,
-    else the pYIN fallback — never raising for the missing optional package."""
+    else the YIN fallback — never raising for the missing optional package."""
     _, expected, bpm = minuet
     import tempfile
 
@@ -146,11 +157,10 @@ def test_analyze_audio_swiftf0_engine_runs(minuet):
 def test_per_request_engine_overrides_env(monkeypatch):
     """A per-request engine (the client dropdown) wins over the env default."""
     monkeypatch.setenv("TENTACLE_PITCH_ENGINE", "yin")
-    assert selected_engine("pyin") == "pyin"
+    assert selected_engine("swiftf0") == "swiftf0"
     assert selected_engine("banana") == "yin"  # invalid request -> safe fallback
-    # Requesting crepe per-request still self-disables to YIN when unavailable.
-    if not _crepe_available():
-        assert active_engine("crepe") == "yin"
+    # A dropped engine requested per-request also resolves to YIN.
+    assert active_engine("crepe") == "yin"
 
 
 def test_analyze_audio_accepts_engine_override(minuet):

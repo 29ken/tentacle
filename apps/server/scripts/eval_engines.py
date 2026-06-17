@@ -1,8 +1,9 @@
 """Compare pitch-detection engines on real recordings — the A/B harness.
 
 Runs the exact `/analyze` grading pipeline with each engine over a folder of
-(score, take) pairs and prints hard numbers, so the choice between YIN / pYIN /
-SwiftF0 / CREPE is measured on YOUR audio instead of a paper's benchmark.
+(score, take) pairs and prints hard numbers, so the choice between the shipped
+engines (YIN / SwiftF0) is measured on YOUR audio instead of a paper's benchmark.
+(The dropped baselines pyin/crepe can still be named explicitly via --engines.)
 
 Layout: drop matching pairs in a folder (default ``samples/``), same basename:
     samples/twinkle.musicxml   (or .xml / .mxl)
@@ -43,7 +44,6 @@ from app.scoring import (  # noqa: E402
     parse_score,
 )
 from app.scoring.pitch_detectors import (  # noqa: E402
-    _crepe_available,
     _swiftf0_available,
     active_engine,
 )
@@ -93,7 +93,7 @@ def _eval(score_path: Path, take_path: Path, engine: str, a4: float, expressive:
 def main() -> int:
     ap = argparse.ArgumentParser(description="A/B pitch-detection engines on real takes.")
     ap.add_argument("folder", nargs="?", default="samples", help="dir of <name>.musicxml + <name>.wav pairs")
-    ap.add_argument("--engines", default=None, help="comma list (default: yin,pyin + swiftf0/crepe if installed)")
+    ap.add_argument("--engines", default=None, help="comma list (default: yin + swiftf0 if installed; pyin/crepe selectable)")
     ap.add_argument("--a4", type=float, default=440.0)
     ap.add_argument("--expressive", action="store_true")
     args = ap.parse_args()
@@ -111,11 +111,9 @@ def main() -> int:
     if args.engines:
         engines = [e.strip() for e in args.engines.split(",") if e.strip()]
     else:
-        engines = ["yin", "pyin"]
+        engines = ["yin"]
         if _swiftf0_available():
             engines.append("swiftf0")
-        if _crepe_available():
-            engines.append("crepe")
 
     print(f"Samples: {len(pairs)} · Engines: {', '.join(engines)}\n")
     agg: dict[str, list[dict]] = {e: [] for e in engines}

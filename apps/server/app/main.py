@@ -388,10 +388,11 @@ def analyze(
     tuning_a: float = Form(440.0, ge=415.0, le=466.0),
     expressive: bool = Form(False),
     auto_tempo: bool = Form(False),
-    # Pitch detector for this take: "yin" (fast), "pyin" (more accurate), or
-    # "crepe" (neural, most accurate — degrades to YIN if not installed). None =
-    # the server's configured default. Uploads can afford a heavier engine than
-    # the on-device live path, so the client exposes this as a quality setting.
+    # Pitch detector for this take: "yin" (fast default), "swiftf0" (neural ONNX
+    # cross-check — degrades to YIN if not installed), or "auto" (SwiftF0 when
+    # available, else YIN). None = the server's configured default. Uploads can
+    # afford a heavier engine than the on-device live path, so the client may
+    # expose this as a quality setting.
     pitch_engine: str | None = Form(None),
 ) -> dict:
     """Score a recording against a score from any source.
