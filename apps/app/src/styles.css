@@ -5073,7 +5073,7 @@ input[type="password"]:focus {
   border-radius: var(--shape-l);
 }
 
-/* Horizontal rails (Continue practicing, Recommended). */
+/* Horizontal rails (Resume a piece). */
 .feed-rail {
   display: flex;
   gap: 12px;
@@ -5148,6 +5148,15 @@ input[type="password"]:focus {
   background: var(--mint-container);
   color: var(--on-mint-container);
   margin-bottom: 2px;
+}
+
+/* Resume-a-piece empty state (new players with no history). */
+.feed-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 0;
 }
 
 /* Community peek rows. */
@@ -5354,7 +5363,7 @@ input[type="password"]:focus {
 /* --- Daily practice set (home preview + practice/PracticeSetView.tsx) ----- */
 /* Home: one bordered box; activities are divided rows, not separate buttons.
    The heading sits above in a .feed-section-head, matching the other feed
-   sections (Continue practicing, Community, Recommended). */
+   sections (Community, Resume a piece). */
 .practice-box {
   display: block;
   width: 100%;
