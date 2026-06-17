@@ -4,6 +4,27 @@ Karaoke for violin & string instruments — play along to backing tracks with sc
 live cents-accurate intonation/rhythm scoring, a tuner, practice drills, sheet-music (image/PDF)
 → MusicXML conversion, and scoring against a professional recording.
 
+## Git workflow
+
+Work is organized into **one long-lived git branch per app section**. Make small, concisely-messaged
+commits on the relevant section branch — never straight to `main` — and at day's end push each
+changed branch so it can be reviewed and merged via PR. Claude follows the full process (start-of-day
+branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
+
+| Section | Branch | Code area (under `apps/app/src/` unless noted) |
+|---------|--------|------------------------------------------------|
+| Library | `library` | `library/` |
+| Profile | `profile` | `account/` |
+| Community | `community` | `community/`, `apps/server/_community/` |
+| Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/` |
+| UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, skins |
+| Tuner | `tuner` | `tuner/`, `pitch/` |
+| Metronome | `metronome` | `metronome/` |
+| Practice | `practice` | `practice/`, `scales/`, `quests/`, `history/` |
+| Home | `home` | `home/` |
+| Settings | `settings` | `settings/` |
+| Infra | `infra` | native/Capacitor build config (`android/**`, `ios/**`), tooling |
+
 ## Monorepo layout
 
 ```

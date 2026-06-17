@@ -1,0 +1,106 @@
+# CLAUDE.md — Tentacle working agreement
+
+**Read this before any code work.** Tentacle organizes work into one long-lived git branch
+per app section. Follow this process every session.
+
+## How work reaches `main`
+
+- Each section has its own branch (see map). Do feature work **on that branch** — never commit
+  features straight to `main`.
+- Make **small commits**, each with a **concise imperative message**.
+- At the end of the day, **push** every section branch that received new commits. **Do not merge
+  to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.
+- `gh` is not authenticated in this environment, so use plain `git push` (not `gh pr create`).
+  Opening PRs automatically would require `gh auth login` or a `GH_TOKEN`.
+
+## Section → branch map
+
+| Section    | Branch      | Code area (under `apps/app/src/` unless noted)                   |
+|------------|-------------|------------------------------------------------------------------|
+| Library    | `library`   | `library/`                                                       |
+| Profile    | `profile`   | `account/` (profile picture, account/data sync)                  |
+| Community  | `community` | `community/`, `apps/server/_community/`                          |
+| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`                      |
+| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, skins/appearance       |
+| Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
+| Metronome  | `metronome` | `metronome/`                                                     |
+| Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
+| Home       | `home`      | `home/`                                                          |
+| Settings   | `settings`  | `settings/`                                                      |
+| Infra      | `infra`     | native/Capacitor build config (`android/**`, `ios/**`), tooling, deps |
+
+- Branch names are the **bare section name**; branches are **long-lived** — reused next time that
+  section changes, not deleted after a merge.
+- `infra` is the catch-all for non-feature native/build/tooling changes.
+- The list is a starting set, not a ceiling — a new section gets a new bare-named branch.
+- **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
+  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) because the remote
+  already has a `ui/…` namespace (`ui/bottom-nav-redesign`), and git can't create a `ui` ref
+  alongside `ui/*`.
+
+## Daily routine
+
+**Start** — decide which section you're touching, then:
+
+```bash
+git fetch --all --prune
+git switch <section>                  # if the branch already exists (local or origin)
+# …or, if it does not exist yet:
+git switch -c <section> origin/main
+```
+
+Before adding to an **existing** branch, check what's already applied so you build on it (the user
+asked for this explicitly):
+
+```bash
+git log --oneline main..<section>             # commits on the branch not yet on main
+git log --oneline origin/<section>..<section> # local commits not yet pushed
+```
+
+**While working** — commit in small steps; concise, imperative messages, optionally section-scoped:
+
+```bash
+git commit -m "ui: add gradient skin"
+git commit -m "community: fix feed pagination"
+```
+
+**Push** — `git push -u origin <section>` (never force-push a shared branch).
+
+**End of day** — for **every** section branch that received commits not yet on `main`, push it so
+the user can merge the PR:
+
+```bash
+for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+  [ "$b" = main ] && continue
+  if [ -n "$(git log --oneline main..$b)" ]; then git push -u origin "$b"; fi
+done
+```
+
+Then report each pushed branch and its commit summaries so the user can open the PRs.
+**Never merge to `main` yourself.**
+
+## Rules
+
+- **One section per branch.** Never mix two sections in a single commit. If a change spans sections,
+  split it into per-branch commits.
+- **Concise commit messages** — imperative, ~50 chars, optional `section:` scope.
+- **Don't commit runtime/generated artifacts** — root `*.patch` files, build output, and
+  `apps/server/_community/community.db` (commit the db only when you intend to reseed it).
+- **Native/Capacitor build config** (`apps/app/android/**`, `apps/app/ios/**`) → `infra`.
+
+## Worktrees
+
+Isolated feature development may still happen in `.claude/worktrees/` on `worktree-*` branches (see
+the "Getting parallel worktree work into the build" note in `README.md`). But anything meant to be
+**committed** now lands on a named section branch above — this supersedes patch-only /
+uncommitted-WIP delivery for committed work.
+
+## Quick reference
+
+```bash
+git fetch --all --prune
+git switch -c <section> origin/main          # new section branch
+git switch <section>                         # existing section branch
+git add <paths> && git commit -m "<section>: <concise change>"
+git push -u origin <section>                 # push; the user merges the PR
+```
