@@ -13,6 +13,7 @@ import { ACHIEVEMENTS } from "../state/achievements.ts";
 import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
+import { Select, type SelectOption } from "../ui/Select.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { acquireImage, type ImageSource } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
@@ -794,6 +795,34 @@ function ProfileView({
   );
 }
 
+// Instruments offered in the profile editor, grouped by family so the dropdown
+// stays scannable. Labels double as the stored value (the profile keeps a plain
+// string), so a legacy free-text instrument still shows — see EditProfile.
+const PROFILE_INSTRUMENTS: SelectOption[] = [
+  { group: "Strings", value: "Violin", label: "Violin" },
+  { group: "Strings", value: "Viola", label: "Viola" },
+  { group: "Strings", value: "Cello", label: "Cello" },
+  { group: "Strings", value: "Double bass", label: "Double bass" },
+  { group: "Strings", value: "Harp", label: "Harp" },
+  { group: "Strings", value: "Guitar", label: "Guitar" },
+  { group: "Woodwinds", value: "Flute", label: "Flute" },
+  { group: "Woodwinds", value: "Oboe", label: "Oboe" },
+  { group: "Woodwinds", value: "Clarinet", label: "Clarinet" },
+  { group: "Woodwinds", value: "Bassoon", label: "Bassoon" },
+  { group: "Woodwinds", value: "Saxophone", label: "Saxophone" },
+  { group: "Woodwinds", value: "Recorder", label: "Recorder" },
+  { group: "Brass", value: "Trumpet", label: "Trumpet" },
+  { group: "Brass", value: "French horn", label: "French horn" },
+  { group: "Brass", value: "Trombone", label: "Trombone" },
+  { group: "Brass", value: "Tuba", label: "Tuba" },
+  { group: "Keyboard", value: "Piano", label: "Piano" },
+  { group: "Keyboard", value: "Organ", label: "Organ" },
+  { group: "Keyboard", value: "Harpsichord", label: "Harpsichord" },
+  { group: "Percussion", value: "Percussion", label: "Percussion" },
+  { group: "Percussion", value: "Drums", label: "Drums" },
+  { group: "Voice", value: "Voice", label: "Voice" },
+];
+
 function EditProfile({
   token,
   profile,
@@ -809,6 +838,17 @@ function EditProfile({
   const [avatar, setAvatar] = useState(profile.avatar);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Empty lead-in (so a new profile starts unset) plus the standard list. A
+  // legacy value typed before this was a dropdown is kept as its own option so
+  // it stays selected until the player picks from the list.
+  const instrumentOptions: SelectOption[] = [
+    { value: "", label: "Select instrument…" },
+    ...(instrument && !PROFILE_INSTRUMENTS.some((o) => o.value === instrument)
+      ? [{ value: instrument, label: instrument }]
+      : []),
+    ...PROFILE_INSTRUMENTS,
+  ];
 
   const save = async () => {
     setBusy(true);
@@ -851,12 +891,11 @@ function EditProfile({
       </label>
       <label>
         Instrument
-        <input
-          type="text"
+        <Select
           value={instrument}
-          onChange={(e) => setInstrument(e.target.value)}
-          placeholder="violin, viola, cello…"
-          maxLength={40}
+          onChange={setInstrument}
+          options={instrumentOptions}
+          aria-label="Instrument"
         />
       </label>
       <label>
