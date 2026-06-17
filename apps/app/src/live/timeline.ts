@@ -47,10 +47,21 @@ export interface TimelineNote {
   articulation?: "staccato" | "legato";
 }
 
+/** A tempo change: `[notationBeat, quarterBPM]` — the bpm in force from that beat
+ *  until the next change. By convention the first entry sits at beat 0. */
+export type TempoChange = [number, number];
+
 export interface PlayTimeline {
   title: string;
+  /** The opening tempo (quarter-note bpm); also `tempoMap[0]`'s bpm when present. */
   bpm: number;
   notes: TimelineNote[];
+  /**
+   * Mid-piece tempo changes as `[beat, bpm]` in this timeline's beat space, sorted,
+   * first entry at beat 0. Absent or single-entry = one tempo throughout (use `bpm`).
+   * Only the listen-only melody player honors this; the live scorer grades at one bpm.
+   */
+  tempoMap?: TempoChange[];
   /** Beats from the top to the end of the last note (drives the metronome length). */
   totalBeats: number;
   /** Bar length in beats (4 for 4/4, 3 for 3/4…) — the metronome accents beat one. */
@@ -82,11 +93,113 @@ function withTotal(
   beatsPerMeasure = 4,
   pickupBeats = 0,
   segments?: [number, number][],
+  tempoMap?: TempoChange[],
 ): PlayTimeline {
   const totalBeats = notes.reduce((m, n) => Math.max(m, n.beatStart + n.durationBeats), 0);
   const tl: PlayTimeline = { title, bpm, notes, totalBeats, beatsPerMeasure, pickupBeats };
   if (segments && segments.length > 0) tl.segments = segments;
+  const map = normalizeTempoMap(tempoMap);
+  if (map.length > 1) tl.tempoMap = map; // a single tempo needs no map (use bpm)
   return tl;
+}
+
+/**
+ * Tidy a raw tempo map (from the server, or built from slider overrides) into the
+ * invariant the player relies on: sorted by beat, the first change pinned to beat 0
+ * (the opening tempo is in force from the top even if printed a beat in), at most
+ * one change per beat, and no consecutive no-op repeats of the same bpm. Drops
+ * non-positive bpms. Returns `[]` when nothing usable is left.
+ */
+export function normalizeTempoMap(map?: TempoChange[] | null): TempoChange[] {
+  if (!map || map.length === 0) return [];
+  const sorted = map
+    .filter(([, bpm]) => bpm > 0)
+    .map(([beat, bpm]): TempoChange => [beat, bpm])
+    .sort((a, b) => a[0] - b[0]);
+  const out: TempoChange[] = [];
+  for (const [beat, bpm] of sorted) {
+    if (out.length === 0) {
+      out.push([0, bpm]); // pin the opening tempo to the start
+    } else if (Math.abs(out[out.length - 1][0] - beat) < 1e-6) {
+      out[out.length - 1][1] = bpm; // a later change at the same beat wins
+    } else if (Math.abs(out[out.length - 1][1] - bpm) >= 1e-6) {
+      out.push([beat, bpm]);
+    }
+  }
+  return out;
+}
+
+/** The tempo map a timeline actually plays at: its own `tempoMap` when it has one,
+ *  otherwise the single opening `bpm` pinned to beat 0. Always ≥1 entry. */
+export function effectiveTempoMap(tl: PlayTimeline): TempoChange[] {
+  if (tl.tempoMap && tl.tempoMap.length > 1) return tl.tempoMap;
+  return [[0, tl.bpm]];
+}
+
+/**
+ * The tempo map to actually play, given an optional user override. Starts from the
+ * timeline's own map (so its mid-piece tempo changes are honored even before any
+ * slider is touched) and, for each of its change points, swaps in the override's
+ * bpm when the override carries a value at that beat. An override is thus a set of
+ * per-section adjustments, never a flattening: a partial override (e.g. only the
+ * opening tempo known on first listen) keeps every other section at the score tempo.
+ */
+export function resolveTempoMap(tl: PlayTimeline, override?: TempoChange[] | null): TempoChange[] {
+  const base = effectiveTempoMap(tl);
+  const ov = normalizeTempoMap(override);
+  if (ov.length === 0) return base;
+  return base.map(([beat, bpm]): TempoChange => {
+    const match = ov.find(([b]) => Math.abs(b - beat) < 1e-6);
+    return match ? [beat, match[1]] : [beat, bpm];
+  });
+}
+
+/**
+ * Elapsed seconds from notation beat 0 to ``beat``, integrating a piecewise-constant
+ * tempo map (each segment runs at its own bpm). Pure, so the tempo-change timing is
+ * unit-testable. Assumes a normalized map (sorted, first entry at beat 0).
+ */
+export function notationBeatToSeconds(map: TempoChange[], beat: number): number {
+  let sec = 0;
+  for (let i = 0; i < map.length; i++) {
+    const from = map[i][0];
+    if (from >= beat) break;
+    const to = i + 1 < map.length ? map[i + 1][0] : Number.POSITIVE_INFINITY;
+    sec += (Math.min(to, beat) - from) * (60 / map[i][1]);
+  }
+  return sec;
+}
+
+/**
+ * A clock mapping a PERFORMANCE-clock beat (post-repeat-expansion) to elapsed
+ * seconds, honoring both per-section tempo (``map``, in notation beats) and
+ * repeats/endings (``segments``). Without segments the performance beat *is* the
+ * notation beat; with them, each span's notation beats are laid end-to-end on the
+ * performance clock and timed at the tempo in force at those notation beats — so a
+ * repeated slow bar replays slow. Pure (returns a closure over precomputed spans).
+ */
+export function makePerfClock(tl: PlayTimeline, map: TempoChange[]): (perfBeat: number) => number {
+  const segs = tl.segments && tl.segments.length ? tl.segments : null;
+  if (!segs) return (perfBeat) => notationBeatToSeconds(map, perfBeat);
+
+  // Per span: its start on the performance clock and the elapsed seconds before it.
+  const perfStarts: number[] = [];
+  const secBefore: number[] = [];
+  let perf = 0;
+  let sec = 0;
+  for (const [from, to] of segs) {
+    perfStarts.push(perf);
+    secBefore.push(sec);
+    perf += to - from;
+    sec += notationBeatToSeconds(map, to) - notationBeatToSeconds(map, from);
+  }
+  return (perfBeat) => {
+    let k = 0;
+    while (k + 1 < segs.length && perfStarts[k + 1] <= perfBeat + 1e-6) k++;
+    const [from] = segs[k];
+    const notationBeat = from + (perfBeat - perfStarts[k]);
+    return secBefore[k] + notationBeatToSeconds(map, notationBeat) - notationBeatToSeconds(map, from);
+  };
 }
 
 /** One sounded note in performance order — the unit the melody player schedules. */
@@ -252,6 +365,7 @@ export function timelineFromNotes(
   beatsPerMeasure = 4,
   pickupBeats = 0,
   segments?: [number, number][],
+  tempoChanges?: TempoChange[],
 ): PlayTimeline {
   const mapped: TimelineNote[] = notes.map((n) => {
     // A double stop / chord: the backend sends every simultaneous pitch low→high
@@ -276,5 +390,5 @@ export function timelineFromNotes(
           : undefined,
     };
   });
-  return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments);
+  return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments, tempoChanges);
 }

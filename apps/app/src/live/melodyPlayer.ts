@@ -15,8 +15,8 @@
  * sounding through the speakers would bleed into the mic and corrupt live scoring,
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
-import type { PlayEvent, PlayTimeline } from "./timeline.ts";
-import { buildPlayPlan, soundingHzsFor } from "./timeline.ts";
+import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
+import { buildPlayPlan, makePerfClock, resolveTempoMap, soundingHzsFor } from "./timeline.ts";
 
 export interface MelodyHandle {
   /** Stop playback immediately and release audio resources. */
@@ -32,8 +32,16 @@ export interface MelodyOptions {
    *  is NOT closed on stop (it's shared and reused — see audioContext.ts); only a
    *  context this function creates itself is closed. */
   ctx?: AudioContext;
-  /** Tempo override; defaults to the timeline's own bpm. */
+  /** Single-tempo override; defaults to the timeline's own bpm. Ignored when
+   *  `tempoMap` is given. */
   bpm?: number;
+  /**
+   * Per-section tempo override as `[beat, bpm]` (notation beats), for a piece with
+   * mid-piece tempo changes: the user's slider values, one entry per change point.
+   * Takes precedence over both `bpm` and the timeline's own map. When absent, the
+   * timeline's `tempoMap` (or single `bpm`) is used, so playback still varies tempo.
+   */
+  tempoMap?: TempoChange[];
   /** Start playing from this beat (a seek); notes already past are skipped. */
   startBeat?: number;
   /** Called as each non-rest note begins, with its timeline index (for UI highlight). */
@@ -278,8 +286,15 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   };
 
   const schedule = () => {
-    const bpm = opts.bpm ?? timeline.bpm;
-    const beatSec = 60 / bpm;
+    // Tempo: the timeline's own (possibly varying) map, with any per-section user
+    // override merged in by beat — a single-bpm override is just a one-entry map at
+    // beat 0. `clock` turns a performance-clock beat into elapsed seconds, integrating
+    // each section's tempo, so a mid-piece tempo change actually speeds up / slows
+    // down playback instead of being ignored.
+    const override: TempoChange[] | undefined =
+      opts.tempoMap && opts.tempoMap.length ? opts.tempoMap : opts.bpm != null ? [[0, opts.bpm]] : undefined;
+    const map = resolveTempoMap(timeline, override);
+    const clock = makePerfClock(timeline, map);
     const lead = 0.12; // small head start so the first note isn't clipped
     const t0 = ctx.currentTime + lead;
 
@@ -303,6 +318,10 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       : timeline.totalBeats;
     const plan = scheduleEventsFrom(events, startPlayBeat);
 
+    // Seconds from the seek point (startPlayBeat) to a performance-clock beat.
+    const startSec = clock(startPlayBeat);
+    const secFrom = (perfBeat: number) => clock(perfBeat) - startSec;
+
     // Rolling look-ahead: only build each note's voice (2 oscillators + noise +
     // filters, ×each chord pitch) shortly before it sounds, rather than every
     // note up front. A dense, fast, chord-heavy piece would otherwise create
@@ -316,17 +335,20 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       const horizon = ctx.currentTime + WINDOW;
       while (next < plan.length) {
         const s = plan[next];
-        const startAt = t0 + s.offsetBeats * beatSec;
+        const perfBeat = startPlayBeat + s.offsetBeats;
+        const startAt = t0 + secFrom(perfBeat);
         if (startAt > horizon) break; // notes arrive in time order — stop at the edge
         const n = timeline.notes[s.index];
         const hzs = soundingHzsFor(n, opts.a4); // every pitch of a double stop / chord
         if (hzs.length > 0) {
           const articulation: Articulation = n.articulation ?? "normal";
-          // How much of the note's slot actually sounds. Legato holds the full slot
-          // so the line connects; a normal (détaché) note leaves a hair of daylight;
+          // The note's full slot in seconds spans its beats at whatever tempo(s)
+          // cover them — tempo changes mid-note are honored via the perf clock.
+          const slot = clock(perfBeat + s.durationBeats) - clock(perfBeat);
+          // How much of that slot actually sounds. Legato holds the full slot so the
+          // line connects; a normal (détaché) note leaves a hair of daylight;
           // staccato is clipped to a short, detached blip (also capped in seconds so
           // a staccato half/whole note still reads as a dot, not a held tone).
-          const slot = s.durationBeats * beatSec;
           let dur =
             articulation === "legato"
               ? slot
@@ -352,15 +374,15 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     if (opts.onIndex) {
       for (const s of plan) {
         const i = s.index;
-        timers.push(setTimeout(() => opts.onIndex!(i), (lead + s.offsetBeats * beatSec) * 1000));
+        const delayMs = (lead + secFrom(startPlayBeat + s.offsetBeats)) * 1000;
+        timers.push(setTimeout(() => opts.onIndex!(i), delayMs));
       }
     }
 
     pump(); // fill the first window now; the rest streams in
     if (next < plan.length) lookahead = setInterval(pump, 100);
 
-    const endMs =
-      (lead + Math.max(0, performanceTotal - startPlayBeat) * beatSec) * 1000 + 250;
+    const endMs = (lead + Math.max(0, secFrom(performanceTotal))) * 1000 + 250;
     timers.push(
       setTimeout(() => {
         if (stopped) return;

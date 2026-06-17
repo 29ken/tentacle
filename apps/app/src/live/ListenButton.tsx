@@ -19,8 +19,12 @@ interface ListenButtonProps {
   target?: AnalyzeTarget | null;
   /** Title for a fetched timeline (display only). */
   title?: string;
-  /** Tempo override; defaults to the timeline's own bpm. */
+  /** Single-tempo override; defaults to the timeline's own bpm. Ignored when
+   *  `tempoMap` is set. */
   bpm?: number;
+  /** Per-section tempo override `[beat, bpm]` for a piece with mid-piece tempo
+   *  changes (the host's slider values). Takes precedence over `bpm`. */
+  tempoMap?: [number, number][];
   /** Tuning override; defaults to the shared persisted A4 (state/useA4), so
    *  previews sound at the same reference the player is graded against. */
   a4?: number;
@@ -42,7 +46,7 @@ interface ListenButtonProps {
  * `playFrom(beat)` so a notation cursor can seek playback.
  */
 export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
-  { timeline, target, title = "", bpm, a4, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
+  { timeline, target, title = "", bpm, tempoMap, a4, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
   ref,
 ) {
   const sharedA4 = useA4((s) => s.a4);
@@ -115,7 +119,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
         const data = await api.getTimeline(target);
         tl = timelineFromNotes(
           title, data.tempo_bpm, data.notes, data.beats_per_measure, data.pickup_beats,
-          data.repeats,
+          data.repeats, data.tempo_changes,
         );
         cacheRef.current = tl;
         onTimelineRef.current?.(tl);
@@ -140,6 +144,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       ctx,
       a4: effectiveA4,
       bpm,
+      tempoMap,
       startBeat: fromBeat,
       onIndex: (i) => {
         onIndexRef.current?.(i);

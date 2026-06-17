@@ -284,6 +284,70 @@ def _tempo_cached(musicxml_path: str, file_mtime: float) -> float | None:
     return None
 
 
+def get_tempo_map(musicxml_path: str) -> list[list[float]]:
+    """Every tempo mark as ``[beat, quarter_bpm]`` pairs, in the soloist's beat space.
+
+    Where ``get_tempo_bpm`` returns only the opening tempo, this keeps EVERY
+    metronome mark with the beat it takes effect at, so a client can vary playback
+    tempo mid-piece instead of dragging the whole piece at one speed. Quarter-note
+    bpm (so a ``half = 60`` mark comes back as 120), matching ``ExpectedNote.beat_start``.
+
+    The first usable mark is pinned to beat 0 (its tempo is in force from the top
+    even if the marking is printed a beat in); consecutive marks with the same
+    effective tempo are coalesced. Returns ``[]`` when no mark carries a usable
+    number — and, like the repeats, on any parse failure (a silent fallback to a
+    single tempo is the safe behavior).
+    """
+    path = str(musicxml_path)
+    return [list(pair) for pair in _tempo_map_cached(path, _mtime(path))]
+
+
+@lru_cache(maxsize=64)
+def _tempo_map_cached(
+    musicxml_path: str, file_mtime: float
+) -> tuple[tuple[float, float], ...]:
+    with _M21_LOCK:
+        try:
+            return _get_tempo_map_uncached(musicxml_path, file_mtime)
+        except Exception:
+            return ()
+
+
+def _get_tempo_map_uncached(
+    musicxml_path: str, file_mtime: float
+) -> tuple[tuple[float, float], ...]:
+    score = _parsed(musicxml_path, file_mtime)
+    solo = _select_solo_part(score)
+    # Marks usually live on the graded part; fall back to the whole score (offsets
+    # are global in both flattened streams, so they share the note beat space).
+    marks = list(solo.flatten().getElementsByClass(tempo.MetronomeMark))
+    if not marks:
+        marks = list(score.flatten().getElementsByClass(tempo.MetronomeMark))
+
+    pairs: list[tuple[float, float]] = []
+    for mark in marks:
+        bpm = mark.getQuarterBPM()  # beat-unit-corrected; None if no usable number
+        if bpm is None:
+            bpm = mark.number
+        if bpm is None or bpm <= 0:
+            continue
+        pairs.append((round(float(mark.offset), 6), float(bpm)))
+    pairs.sort(key=lambda p: p[0])
+
+    out: list[tuple[float, float]] = []
+    for beat, bpm in pairs:
+        if not out:
+            out.append((0.0, bpm))  # pin the opening tempo to the very start
+            continue
+        if abs(out[-1][0] - beat) < 1e-6:
+            out[-1] = (out[-1][0], bpm)  # a later mark at the same beat wins
+        elif abs(out[-1][1] - bpm) < 1e-6:
+            continue  # same tempo continuing — no change point
+        else:
+            out.append((beat, bpm))
+    return tuple(out)
+
+
 # music21 stamps this placeholder on scores built in-memory with no real title;
 # treat it as "no title" so we fall back to a filename-derived name instead.
 _PLACEHOLDER_TITLES = {"music21 fragment", "music21fragment", "untitled"}

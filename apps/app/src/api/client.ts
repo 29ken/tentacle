@@ -366,6 +366,12 @@ export interface ExpectedNote {
 /** A piece's full note timeline + tempo (from `/scores/{id}/notes` or library `/notes`). */
 export interface ScoreTimeline {
   tempo_bpm: number;
+  /**
+   * Mid-piece tempo changes as `[beat, bpm]` pairs in the same beat space as
+   * `notes` — the bpm in force from each beat. Empty/absent = a single tempo
+   * (`tempo_bpm`) throughout. The Listen preview varies its playback over these.
+   */
+  tempo_changes?: [number, number][];
   /** Bar length in quarter-note beats (4 for 4/4, 3 for 3/4…); for metronome accents. */
   beats_per_measure?: number;
   /** Anacrusis length in beats — the offset of the first downbeat (0 = no pickup). */
