@@ -2889,6 +2889,28 @@ html.dark .score-wrap {
   animation-delay: 90ms;
 }
 
+/* Signed-out: one full-width "sign in" card stands in for the streak/quest pair. */
+.home-widgets-cta {
+  grid-template-columns: 1fr;
+}
+
+.widget-cta-icon {
+  display: inline-flex;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
+.widget-cta-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
 .widget {
   display: flex;
   align-items: center;

@@ -242,6 +242,16 @@ export function App() {
     setTourOpen(true);
   };
 
+  // After signing out (from Settings): close the pushed view, land back on Home
+  // and re-open the Welcome screen — the same join/sign-in surface as first run —
+  // so signing out returns you to the front door, not a half-empty profile.
+  const signOutToWelcome = () => {
+    setPushed(null);
+    setPushAnim("");
+    setTab("home");
+    setWelcomeOpen(true);
+  };
+
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
@@ -279,6 +289,7 @@ export function App() {
         pop();
       },
       onStartStep: startStep,
+      onSignedOut: signOutToWelcome,
     });
     return (
       <>
@@ -374,6 +385,7 @@ function pushedNode(
     onReplayTour: () => void;
     onSoundCheckDone: () => void;
     onStartStep: (step: PracticeStep) => void;
+    onSignedOut: () => void;
   },
 ): ReactNode {
   switch (p) {
@@ -394,7 +406,13 @@ function pushedNode(
     case "import":
       return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":
-      return <SettingsView onRunSoundCheck={cb.onRunSoundCheck} onReplayTour={cb.onReplayTour} />;
+      return (
+        <SettingsView
+          onRunSoundCheck={cb.onRunSoundCheck}
+          onReplayTour={cb.onReplayTour}
+          onSignedOut={cb.onSignedOut}
+        />
+      );
     case "soundcheck":
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
   }
