@@ -295,7 +295,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       } else if (sound === "count") {
         // Off-beats speak the "1 e and a" syllable instead of a bare tick.
         const syllable = SUB_SYLLABLES[subdivision]?.[subIndex - 1];
-        if (syllable) playCountWord(ctx, when, syllable, 0.32, "sub");
+        if (syllable) playCountWord(ctx, when, syllable, 0.22, "sub");
         else playTick(ctx, when, "click", "sub");
       } else {
         playTick(ctx, when, sound, "sub");
