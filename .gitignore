@@ -10,8 +10,11 @@ build/
 *.log
 .DS_Store
 
-# Claude Code (worktrees, local job state)
-.claude/
+# Claude Code — share team config (skills/hooks/settings.json); keep worktrees + local job state local
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+!.claude/hooks/
 
 # Xcode / CocoaPods build artifacts
 DerivedData/
