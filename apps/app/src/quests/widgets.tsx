@@ -261,7 +261,12 @@ export function LevelRing({ xp, size = 76 }: { xp: number; size?: number }) {
   const { level, into, toNext } = levelFromXp(xp);
   const r = 30;
   const c = 2 * Math.PI * r;
-  const frac = Math.min(1, into / toNext);
+  // Guard a non-finite ratio (e.g. xp loaded as NaN, or toNext 0): a NaN here
+  // becomes a NaN SVG stroke-dasharray below, which WebKit forwards to
+  // CoreGraphics ("invalid numeric value (NaN) ... is being ignored"). Clamp
+  // to a finite [0,1] -- identical for every valid xp, just never NaN.
+  const ratio = into / toNext;
+  const frac = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
   return (
     <div className="level-ring" style={{ width: size, height: size }}>
       <svg width={size} height={size} viewBox="0 0 76 76" aria-hidden="true">
