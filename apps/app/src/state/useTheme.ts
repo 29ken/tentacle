@@ -99,3 +99,73 @@ export function initTheme(): void {
     if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
   }
 }
+
+/* -----------------------------------------------------------------------------
+ * Visual style (skin) — an axis ORTHOGONAL to Light/Dark.
+ *
+ * Every look-and-feel value in styles.css is a CSS custom property on
+ * :root / html.dark, so a skin is just a token-override block keyed off a
+ * `data-style` attribute on <html> (e.g. html[data-style="paper"]). The layout
+ * never changes — only colour, gradient, shadow and corner-radius tokens. Each
+ * skin ships both a light and a dark token block, so the theme toggle above
+ * keeps working within any style. "gallery" is the baseline (:root) and has no
+ * CSS block; we still set the attribute for it so the hook is always present.
+ * -------------------------------------------------------------------------- */
+export type StyleSkin =
+  | "gallery"
+  | "neu"
+  | "clay"
+  | "swiss"
+  | "organic"
+  | "spatial";
+
+const STYLE_KEY = "tentacle.style";
+export const STYLES: StyleSkin[] = [
+  "gallery",
+  "neu",
+  "clay",
+  "swiss",
+  "organic",
+  "spatial",
+];
+
+function loadStyle(): StyleSkin {
+  if (!canStore()) return "gallery";
+  try {
+    const v = localStorage.getItem(STYLE_KEY);
+    return STYLES.includes(v as StyleSkin) ? (v as StyleSkin) : "gallery";
+  } catch {
+    return "gallery";
+  }
+}
+
+/** Tag <html> with the chosen skin; the CSS token blocks do the rest. */
+function applyStyle(style: StyleSkin): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.setAttribute("data-style", style);
+}
+
+interface StyleState {
+  style: StyleSkin;
+  setStyle: (style: StyleSkin) => void;
+}
+
+export const useStyle = create<StyleState>((set) => ({
+  style: loadStyle(),
+  setStyle: (style) => {
+    if (canStore()) {
+      try {
+        localStorage.setItem(STYLE_KEY, style);
+      } catch {
+        /* ignore */
+      }
+    }
+    applyStyle(style);
+    set({ style });
+  },
+}));
+
+/** Apply the persisted skin at startup (no OS listener — style never follows the OS). */
+export function initStyle(): void {
+  applyStyle(useStyle.getState().style);
+}

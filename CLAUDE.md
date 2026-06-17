@@ -27,11 +27,12 @@ per app section. Follow this process every session.
 | Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
-| Infra      | `infra`     | native/Capacitor build config (`android/**`, `ios/**`), tooling, deps |
+| Infra      | `infra`     | *intentional* native source (Info.plist/manifest/icons), tooling, deps — **not** per-machine Xcode/`cap sync` churn (see below) |
 
 - Branch names are the **bare section name**; branches are **long-lived** — reused next time that
   section changes, not deleted after a merge.
-- `infra` is the catch-all for non-feature native/build/tooling changes.
+- `infra` is the catch-all for *intentional* native source + tooling/deps changes; per-machine
+  Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
 - The list is a starting set, not a ceiling — a new section gets a new bare-named branch.
 - **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
   branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) because the remote
@@ -94,7 +95,37 @@ Then report each pushed branch and its commit summaries so the user can open the
 - **Concise commit messages** — imperative, ~50 chars, optional `section:` scope.
 - **Don't commit runtime/generated artifacts** — root `*.patch` files, build output, and
   `apps/server/_community/community.db` (commit the db only when you intend to reseed it).
-- **Native/Capacitor build config** (`apps/app/android/**`, `apps/app/ios/**`) → `infra`.
+- **Native source you intend to share** (Info.plist keys, `AndroidManifest.xml`, icons,
+  `capacitor.config.ts`) → `infra`. **Per-machine Xcode signing and `cap sync` churn stay local —
+  never commit them** (see "Native iOS / Xcode — keep your own per clone").
+
+## Native iOS / Xcode — keep your own per clone
+
+The Xcode/native project is **per-machine**, so each clone (yours or Claude's) keeps and manages its
+own copy instead of sharing it across clones. Treat these as **local-only — do not commit them to
+shared branches**:
+
+- **Signing & Xcode state** — development team, provisioning profile, scheme/run settings, and
+  everything under `ios/DerivedData/` (already git-ignored).
+- **`npx cap sync` regenerated churn** — `ios/App/App.xcodeproj/project.pbxproj`,
+  `android/app/capacitor.build.gradle`, `android/capacitor.settings.gradle`,
+  `android/app/src/main/assets/capacitor.plugins.json`, and the
+  `android/capacitor-cordova-android-plugins/` folder. These are derived from `package.json` +
+  installed plugins, not hand-authored, and differ per machine/plugin-version.
+
+**After cloning**, regenerate native state locally rather than expecting a teammate's to match, then
+set your own signing team in Xcode:
+
+```bash
+npm install
+npm run build && npx cap sync ios        # and: npx cap sync android
+# open apps/app/ios/App/App.xcodeproj → set YOUR signing team → Run
+```
+
+Leave the resulting file changes **uncommitted** — they're yours. Only *intentional, shared* native
+source (the `infra` items above) gets committed, and never sweep the per-machine churn in alongside
+it. If this churn is noisy, add the regenerated paths to `.gitignore` (keep `Info.plist`, the
+manifest, and icons tracked).
 
 ## Worktrees
 

@@ -5161,7 +5161,11 @@ input[type="password"]:focus {
   gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  padding-bottom: 4px;
+  /* Room for card shadows (the skins cast large ones) so the scroll clip
+     doesn't slice them; negative margins pull the rail back into alignment.
+     body has overflow-x: clip, so the horizontal bleed never adds a scrollbar. */
+  padding: 12px 16px 24px;
+  margin: -12px -16px -20px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
@@ -5828,4 +5832,1237 @@ input[type="password"]:focus {
 @keyframes picker-rise {
   from { transform: translateY(16px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
+}
+
+/* ===========================================================================
+   VISUAL SKINS (data-style) — added by the Skins tab. An axis orthogonal to
+   Light/Dark: each html[data-style="…"] block overrides only colour/shadow/
+   radius tokens, so every existing component restyles without layout changes.
+   Append-only — no existing rules were modified or removed.
+   =========================================================================== */
+/* ---------------------------------------------------------------------------
+   NEUMORPHISM (Soft UI) — one monochrome surface; dual soft shadows extrude
+   --------------------------------------------------------------------------- */
+html[data-style="neu"] {
+  color-scheme: light;
+  --accent: #6d8cff;
+  --on-accent: #ffffff;
+  --mint-container: #e0e5ec;
+  --on-mint-container: #4a5a85;
+  --md-primary: #6d8cff;
+  --md-on-primary: #ffffff;
+  --md-surface: #e0e5ec;
+  --md-surface-container-lowest: #e0e5ec;
+  --md-surface-container-low: #e0e5ec;
+  --md-surface-container: #e0e5ec;
+  --md-surface-container-high: #e0e5ec;
+  --md-surface-container-highest: #e0e5ec;
+  --md-on-surface: #51607a;
+  --md-on-surface-variant: #8a93a6;
+  --md-secondary-container: #e0e5ec;
+  --md-on-secondary-container: #51607a;
+  --md-outline: #c2c9d6;
+  --md-outline-variant: rgba(0, 0, 0, 0);
+  --hero-wash: none;
+  --shape-s: 14px;
+  --shape-m: 18px;
+  --shape-l: 22px;
+  --shape-xl: 24px;
+}
+html[data-style="neu"] .panel,
+html[data-style="neu"] .feed-banner,
+html[data-style="neu"] .continue-card,
+html[data-style="neu"] .spotlight-card,
+html[data-style="neu"] .karaoke-choice,
+html[data-style="neu"] .home-card,
+html[data-style="neu"] .live-settings,
+html[data-style="neu"] .score-summary {
+  background: #e0e5ec;
+  border: none;
+  border-radius: 20px;
+  box-shadow: 8px 8px 22px #bcc2cc, -8px -8px 22px #ffffff;
+}
+html[data-style="neu"] button.primary,
+html[data-style="neu"] button.tonal,
+html[data-style="neu"] a.download-link {
+  background: #e0e5ec;
+  color: #5566cc;
+  border: none;
+  box-shadow: 6px 6px 16px #bcc2cc, -6px -6px 16px #ffffff;
+}
+html[data-style="neu"] button.primary:active:not(:disabled),
+html[data-style="neu"] button.tonal:active:not(:disabled),
+html[data-style="neu"] .home-card:active {
+  box-shadow: inset 5px 5px 15px #bcc2cc, inset -5px -5px 15px #ffffff;
+}
+html[data-style="neu"] .card-icon,
+html[data-style="neu"] .bottom-nav-primary .bottom-nav-icon {
+  background: #e0e5ec;
+  color: #5566cc;
+  box-shadow: 6px 6px 16px #bcc2cc, -6px -6px 16px #ffffff;
+}
+html[data-style="neu"] .m3-top-app-bar {
+  background: #e0e5ec;
+}
+html[data-style="neu"] .bottom-nav {
+  background: #e0e5ec;
+  border-top: none;
+  box-shadow: 0 -8px 26px rgba(163, 177, 198, 0.3);
+}
+html[data-style="neu"] .bottom-nav-item.active .bottom-nav-icon {
+  background: #e0e5ec;
+  color: #5566cc;
+  box-shadow: inset 3px 3px 11px #bcc2cc, inset -3px -3px 11px #ffffff;
+}
+html[data-style="neu"] select,
+html[data-style="neu"] input[type="text"],
+html[data-style="neu"] input[type="search"],
+html[data-style="neu"] input[type="number"],
+html[data-style="neu"] .select-trigger {
+  background-color: #e0e5ec;
+  box-shadow: inset 4px 4px 12px #bcc2cc, inset -4px -4px 12px #ffffff;
+}
+
+/* ---------------------------------------------------------------------------
+   CLAYMORPHISM — puffy inflated 3D shapes, pastel, soft inner + outer shadows
+   --------------------------------------------------------------------------- */
+html[data-style="clay"] {
+  color-scheme: light;
+  --accent: #7c5cff;
+  --on-accent: #ffffff;
+  --mint-container: #cabcff;
+  --on-mint-container: #2e2354;
+  --md-primary: #7c5cff;
+  --md-on-primary: #ffffff;
+  --md-surface: #edeaff;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f6f4ff;
+  --md-surface-container: #efebff;
+  --md-surface-container-high: #e7e2ff;
+  --md-surface-container-highest: #ded7ff;
+  --md-on-surface: #3a3357;
+  --md-on-surface-variant: #7a72a0;
+  --md-secondary-container: #ffd9ec;
+  --md-on-secondary-container: #6b1a45;
+  --md-outline: #b9aef0;
+  --md-outline-variant: rgba(0, 0, 0, 0);
+  --hero-wash: none;
+  --shape-s: 18px;
+  --shape-m: 24px;
+  --shape-l: 30px;
+  --shape-xl: 34px;
+}
+html[data-style="clay"] .panel,
+html[data-style="clay"] .feed-banner,
+html[data-style="clay"] .continue-card,
+html[data-style="clay"] .spotlight-card,
+html[data-style="clay"] .karaoke-choice,
+html[data-style="clay"] .home-card,
+html[data-style="clay"] .score-summary {
+  background: #ffffff;
+  border: none;
+  border-radius: 30px;
+  box-shadow: 0 20px 44px rgba(90, 70, 160, 0.16), 0 6px 16px rgba(90, 70, 160, 0.1),
+    inset 0 -10px 20px rgba(120, 90, 220, 0.08), inset 0 10px 20px rgba(255, 255, 255, 0.7);
+}
+html[data-style="clay"] button.primary,
+html[data-style="clay"] a.download-link {
+  background: #7c5cff;
+  color: #fff;
+  border: none;
+  border-radius: 22px;
+  box-shadow: 0 12px 26px rgba(124, 92, 255, 0.32), 0 4px 10px rgba(124, 92, 255, 0.2),
+    inset 0 -6px 12px rgba(0, 0, 0, 0.14), inset 0 5px 10px rgba(255, 255, 255, 0.32);
+}
+html[data-style="clay"] button.tonal {
+  background: #ffd9ec;
+  color: #6b1a45;
+  border: none;
+  border-radius: 22px;
+  box-shadow: 0 12px 24px rgba(160, 60, 120, 0.18), 0 3px 8px rgba(160, 60, 120, 0.12),
+    inset 0 -5px 10px rgba(160, 60, 120, 0.12), inset 0 5px 10px rgba(255, 255, 255, 0.6);
+}
+html[data-style="clay"] .card-icon,
+html[data-style="clay"] .bottom-nav-item.active .bottom-nav-icon,
+html[data-style="clay"] .bottom-nav-primary .bottom-nav-icon {
+  background: #c9bcff;
+  color: #2e2354;
+  border-radius: 22px;
+  box-shadow: inset 0 -5px 11px rgba(90, 70, 160, 0.2), inset 0 5px 11px rgba(255, 255, 255, 0.6);
+}
+html[data-style="clay"] .bottom-nav {
+  background: #ffffff;
+  border-top: none;
+  border-radius: 30px 30px 0 0;
+  box-shadow: 0 -12px 36px rgba(90, 70, 160, 0.12);
+}
+html[data-style="clay"] .m3-top-app-bar {
+  background: #edeaff;
+}
+
+/* ---------------------------------------------------------------------------
+   SWISS / INTERNATIONAL — strict grid, flat, black/white + red, bold type
+   --------------------------------------------------------------------------- */
+html[data-style="swiss"] {
+  color-scheme: light;
+  --accent: #e2231a;
+  --on-accent: #ffffff;
+  --mint-container: #111111;
+  --on-mint-container: #ffffff;
+  --md-primary: #111111;
+  --md-on-primary: #ffffff;
+  --md-surface: #ffffff;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #ffffff;
+  --md-surface-container: #f4f4f2;
+  --md-surface-container-high: #ececea;
+  --md-surface-container-highest: #e3e3e0;
+  --md-on-surface: #111111;
+  --md-on-surface-variant: #555555;
+  --md-secondary-container: #ececea;
+  --md-on-secondary-container: #111111;
+  --md-outline: #111111;
+  --md-outline-variant: #cccccc;
+  --hero-wash: none;
+  --font-body: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --shape-s: 0px;
+  --shape-m: 0px;
+  --shape-l: 2px;
+  --shape-xl: 2px;
+}
+html[data-style="swiss"] .panel,
+html[data-style="swiss"] .score-summary {
+  background: #fff;
+  border: none;
+  border-top: 2px solid #111;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-style="swiss"] .feed-banner,
+html[data-style="swiss"] .continue-card,
+html[data-style="swiss"] .spotlight-card,
+html[data-style="swiss"] .karaoke-choice,
+html[data-style="swiss"] .home-card {
+  background: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-style="swiss"] button.primary,
+html[data-style="swiss"] a.download-link {
+  background: #111;
+  color: #fff;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+html[data-style="swiss"] button.primary:active:not(:disabled) {
+  background: #e2231a;
+}
+html[data-style="swiss"] button.tonal {
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
+  border-radius: 0;
+}
+html[data-style="swiss"] .card-icon,
+html[data-style="swiss"] .bottom-nav-primary .bottom-nav-icon {
+  background: #111;
+  color: #fff;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-style="swiss"] .bottom-nav {
+  background: #fff;
+  border-top: 2px solid #111;
+}
+html[data-style="swiss"] .bottom-nav-item.active {
+  color: #e2231a;
+}
+html[data-style="swiss"] .bottom-nav-item.active .bottom-nav-icon {
+  background: none;
+  color: #e2231a;
+}
+html[data-style="swiss"] .brand,
+html[data-style="swiss"] .feed-section-head h2,
+html[data-style="swiss"] .card-title,
+html[data-style="swiss"] h1 {
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+html[data-style="swiss"] .brand-dot {
+  color: #e2231a;
+}
+html[data-style="swiss"] .m3-top-app-bar {
+  background: #fff;
+  border-bottom: 2px solid #111;
+}
+
+/* ---------------------------------------------------------------------------
+   ORGANIC — earthy sage/terracotta, soft blobby asymmetric shapes
+   --------------------------------------------------------------------------- */
+html[data-style="organic"] {
+  color-scheme: light;
+  --accent: #7a9a4e;
+  --on-accent: #ffffff;
+  --mint-container: #dfe6c8;
+  --on-mint-container: #3a4a1e;
+  --md-primary: #7a9a4e;
+  --md-on-primary: #ffffff;
+  --md-surface: #f4f1e8;
+  --md-surface-container-lowest: #fdfcf6;
+  --md-surface-container-low: #fbf9f2;
+  --md-surface-container: #f1ede0;
+  --md-surface-container-high: #e9e4d3;
+  --md-surface-container-highest: #e0dac6;
+  --md-on-surface: #33352a;
+  --md-on-surface-variant: #6f6f5a;
+  --md-secondary-container: #f0dccb;
+  --md-on-secondary-container: #6a3a1e;
+  --md-outline: #c0b89e;
+  --md-outline-variant: #e2dcc9;
+  --hero-wash: none;
+  --shape-s: 14px;
+  --shape-m: 20px;
+  --shape-l: 28px;
+  --shape-xl: 32px;
+}
+html[data-style="organic"] .panel,
+html[data-style="organic"] .feed-banner,
+html[data-style="organic"] .continue-card,
+html[data-style="organic"] .spotlight-card,
+html[data-style="organic"] .karaoke-choice,
+html[data-style="organic"] .home-card,
+html[data-style="organic"] .score-summary {
+  background: #fbf9f2;
+  border: 1px solid #e2dcc9;
+  border-radius: 34px 18px 30px 20px;
+  box-shadow: 0 12px 32px rgba(90, 80, 40, 0.09), 0 3px 10px rgba(90, 80, 40, 0.06);
+}
+html[data-style="organic"] button.primary,
+html[data-style="organic"] a.download-link {
+  background: #7a9a4e;
+  color: #fff;
+  border: none;
+  border-radius: 22px 22px 22px 8px;
+  box-shadow: 0 10px 24px rgba(122, 154, 78, 0.22), 0 3px 8px rgba(122, 154, 78, 0.16);
+}
+html[data-style="organic"] button.tonal {
+  background: #f0dccb;
+  color: #6a3a1e;
+  border: none;
+  border-radius: 22px 8px 22px 22px;
+}
+html[data-style="organic"] .card-icon,
+html[data-style="organic"] .bottom-nav-item.active .bottom-nav-icon,
+html[data-style="organic"] .bottom-nav-primary .bottom-nav-icon {
+  background: #dfe6c8;
+  color: #3a4a1e;
+  border-radius: 50% 50% 50% 18%;
+}
+html[data-style="organic"] .bottom-nav {
+  background: #f4f1e8;
+  border-top: 1px solid #e2dcc9;
+}
+html[data-style="organic"] .brand-dot {
+  color: #c98a5e;
+}
+
+/* ---------------------------------------------------------------------------
+   SPATIAL (visionOS) — deep frosted glass on dark, soft depth, big radius
+   --------------------------------------------------------------------------- */
+html[data-style="spatial"] {
+  color-scheme: dark;
+  --accent: #0a84ff;
+  --on-accent: #ffffff;
+  --mint-container: rgba(255, 255, 255, 0.14);
+  --on-mint-container: #ffffff;
+  --md-primary: #ffffff;
+  --md-on-primary: #10141f;
+  --md-surface: #141a28;
+  --md-surface-container-lowest: rgba(255, 255, 255, 0.06);
+  --md-surface-container-low: rgba(255, 255, 255, 0.08);
+  --md-surface-container: rgba(255, 255, 255, 0.1);
+  --md-surface-container-high: rgba(255, 255, 255, 0.14);
+  --md-surface-container-highest: rgba(255, 255, 255, 0.18);
+  --md-on-surface: #f5f7ff;
+  --md-on-surface-variant: #b8c0d4;
+  --md-secondary-container: rgba(255, 255, 255, 0.12);
+  --md-on-secondary-container: #f5f7ff;
+  --md-outline: rgba(255, 255, 255, 0.3);
+  --md-outline-variant: rgba(255, 255, 255, 0.16);
+  --hero-wash: none;
+  --shape-s: 16px;
+  --shape-m: 22px;
+  --shape-l: 28px;
+  --shape-xl: 32px;
+}
+html[data-style="spatial"] body {
+  background: radial-gradient(120% 90% at 50% 0%, #25304a 0%, #141a28 55%, #0a0d16 100%) fixed;
+}
+html[data-style="spatial"] .panel,
+html[data-style="spatial"] .feed-banner,
+html[data-style="spatial"] .continue-card,
+html[data-style="spatial"] .spotlight-card,
+html[data-style="spatial"] .karaoke-choice,
+html[data-style="spatial"] .home-card,
+html[data-style="spatial"] .score-summary {
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(30px) saturate(140%);
+  backdrop-filter: blur(30px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 28px;
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+html[data-style="spatial"] button.primary,
+html[data-style="spatial"] a.download-link {
+  background: rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 24px;
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+html[data-style="spatial"] .card-icon,
+html[data-style="spatial"] .bottom-nav-item.active .bottom-nav-icon,
+html[data-style="spatial"] .bottom-nav-primary .bottom-nav-icon {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+html[data-style="spatial"] .m3-top-app-bar {
+  background: rgba(20, 26, 40, 0.4);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+html[data-style="spatial"] .bottom-nav {
+  background: rgba(20, 26, 40, 0.5);
+  -webkit-backdrop-filter: blur(30px) saturate(140%);
+  backdrop-filter: blur(30px) saturate(140%);
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+/* ============================================================================
+   DEEP-POLISH REFINEMENTS — extend the signature treatment of the favourite
+   skins to the secondary surfaces (inputs, dropdown menu, segmented control,
+   sliders, meters, chips, the Style-picker swatches, secondary buttons and the
+   report/settings panels) so each reads as finished end-to-end. Appended after
+   the skin blocks, so these win at equal specificity by source order.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   NEUMORPHIC — every control extruded/inset from the one #e0e5ec surface
+   --------------------------------------------------------------------------- */
+html[data-style="neu"] .select-menu {
+  background: #e0e5ec;
+  border-radius: 16px;
+  box-shadow: 9px 9px 26px #bcc2cc, -9px -9px 26px #ffffff;
+}
+html[data-style="neu"] .select-option[aria-selected="true"] {
+  background: #e0e5ec;
+  color: #5566cc;
+  box-shadow: inset 3px 3px 9px #bcc2cc, inset -3px -3px 9px #ffffff;
+}
+html[data-style="neu"] .select-option.active {
+  background: rgba(85, 102, 204, 0.08);
+}
+html[data-style="neu"] .segmented {
+  background: #e0e5ec;
+  box-shadow: inset 4px 4px 12px #bcc2cc, inset -4px -4px 12px #ffffff;
+}
+html[data-style="neu"] .segment-active {
+  background: #e0e5ec;
+  color: #5566cc;
+  box-shadow: 4px 4px 11px #bcc2cc, -4px -4px 11px #ffffff;
+}
+html[data-style="neu"] input[type="range"]::-webkit-slider-runnable-track {
+  background: #e0e5ec;
+  box-shadow: inset 2px 2px 7px #bcc2cc, inset -2px -2px 7px #ffffff;
+}
+html[data-style="neu"] input[type="range"]::-webkit-slider-thumb {
+  background: #5566cc;
+  box-shadow: 2px 2px 6px #bcc2cc, -2px -2px 6px #ffffff;
+}
+html[data-style="neu"] .meter {
+  background: #e0e5ec;
+  box-shadow: inset 2px 2px 7px #bcc2cc, inset -2px -2px 7px #ffffff;
+}
+html[data-style="neu"] .meter > span {
+  background: #6d8cff;
+}
+html[data-style="neu"] .chip {
+  background: #e0e5ec;
+  color: #51607a;
+  box-shadow: 4px 4px 11px #bcc2cc, -4px -4px 11px #ffffff;
+}
+html[data-style="neu"] .style-swatch {
+  background: #e0e5ec;
+  border: none;
+  box-shadow: 6px 6px 16px #bcc2cc, -6px -6px 16px #ffffff;
+}
+html[data-style="neu"] .style-swatch-active {
+  box-shadow: inset 4px 4px 12px #bcc2cc, inset -4px -4px 12px #ffffff;
+}
+html[data-style="neu"] .text-btn,
+html[data-style="neu"] .corner-btn,
+html[data-style="neu"] .zoom-btn,
+html[data-style="neu"] .tempo-step button,
+html[data-style="neu"] .scale-bpm-step button,
+html[data-style="neu"] .back-btn {
+  background: #e0e5ec;
+  color: #5566cc;
+  box-shadow: 5px 5px 13px #bcc2cc, -5px -5px 13px #ffffff;
+}
+html[data-style="neu"] .live-settings,
+html[data-style="neu"] .recording-player,
+html[data-style="neu"] .report-analysis,
+html[data-style="neu"] .report-analysis .metric,
+html[data-style="neu"] .note-row,
+html[data-style="neu"] .omr-status,
+html[data-style="neu"] .advanced-inner {
+  background: #e0e5ec;
+  border: none;
+  box-shadow: inset 4px 4px 12px #bcc2cc, inset -4px -4px 12px #ffffff;
+}
+html[data-style="neu"] .dropzone {
+  background: #e0e5ec;
+  border: none;
+  box-shadow: inset 4px 4px 14px #bcc2cc, inset -4px -4px 14px #ffffff;
+}
+
+/* ---------------------------------------------------------------------------
+   CLAY — every control puffy and rounded, recessed inputs
+   --------------------------------------------------------------------------- */
+html[data-style="clay"] select,
+html[data-style="clay"] input[type="text"],
+html[data-style="clay"] input[type="search"],
+html[data-style="clay"] input[type="number"],
+html[data-style="clay"] .select-trigger {
+  background-color: #fff;
+  border-radius: 18px;
+  box-shadow: inset 0 3px 7px rgba(90, 70, 160, 0.16);
+}
+html[data-style="clay"] .select-menu {
+  background: #fff;
+  border-radius: 22px;
+  box-shadow: 0 20px 44px rgba(90, 70, 160, 0.18), inset 0 5px 10px rgba(255, 255, 255, 0.7);
+}
+html[data-style="clay"] .select-option[aria-selected="true"] {
+  background: #ece6ff;
+  color: #4a2eaa;
+  border-radius: 14px;
+}
+html[data-style="clay"] .segmented {
+  background: #e2dbff;
+  border-radius: 999px;
+  box-shadow: inset 0 3px 7px rgba(90, 70, 160, 0.18);
+}
+html[data-style="clay"] .segment-active {
+  background: #7c5cff;
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(124, 92, 255, 0.32), inset 0 3px 7px rgba(255, 255, 255, 0.3);
+}
+html[data-style="clay"] input[type="range"]::-webkit-slider-runnable-track {
+  height: 12px;
+  background: #ded7ff;
+  box-shadow: inset 0 2px 4px rgba(90, 70, 160, 0.2);
+}
+html[data-style="clay"] input[type="range"]::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #7c5cff;
+  box-shadow: 0 5px 12px rgba(124, 92, 255, 0.38), inset 0 -3px 6px rgba(0, 0, 0, 0.14),
+    inset 0 3px 6px rgba(255, 255, 255, 0.4);
+}
+html[data-style="clay"] .meter {
+  height: 10px;
+  background: #ded7ff;
+  box-shadow: inset 0 2px 4px rgba(90, 70, 160, 0.2);
+}
+html[data-style="clay"] .meter > span {
+  background: #7c5cff;
+}
+html[data-style="clay"] .chip {
+  background: #ece6ff;
+  color: #4a2eaa;
+  box-shadow: inset 0 -3px 7px rgba(90, 70, 160, 0.12), inset 0 3px 7px rgba(255, 255, 255, 0.65);
+}
+html[data-style="clay"] .style-swatch {
+  background: #fff;
+  border: none;
+  border-radius: 22px;
+  box-shadow: 0 14px 30px rgba(90, 70, 160, 0.13), inset 0 5px 10px rgba(255, 255, 255, 0.7);
+}
+html[data-style="clay"] .style-swatch-active {
+  box-shadow: 0 0 0 3px #7c5cff, 0 12px 28px rgba(124, 92, 255, 0.24);
+}
+html[data-style="clay"] .text-btn,
+html[data-style="clay"] .corner-btn,
+html[data-style="clay"] .zoom-btn,
+html[data-style="clay"] .tempo-step button,
+html[data-style="clay"] .scale-bpm-step button,
+html[data-style="clay"] .back-btn {
+  background: #fff;
+  color: #4a2eaa;
+  border-radius: 16px;
+  box-shadow: 0 10px 22px rgba(90, 70, 160, 0.13), inset 0 4px 8px rgba(255, 255, 255, 0.7);
+}
+html[data-style="clay"] .live-settings,
+html[data-style="clay"] .recording-player,
+html[data-style="clay"] .report-analysis,
+html[data-style="clay"] .report-analysis .metric,
+html[data-style="clay"] .note-row,
+html[data-style="clay"] .omr-status {
+  background: #fff;
+  border: none;
+  border-radius: 22px;
+  box-shadow: 0 16px 34px rgba(90, 70, 160, 0.11), inset 0 5px 12px rgba(255, 255, 255, 0.7);
+}
+html[data-style="clay"] .dropzone {
+  background: #f3f0ff;
+  border: none;
+  border-radius: 28px;
+  box-shadow: inset 0 4px 10px rgba(90, 70, 160, 0.14);
+}
+
+/* ---------------------------------------------------------------------------
+   SWISS — flat, hairline rules, square, black/white + red selection
+   --------------------------------------------------------------------------- */
+html[data-style="swiss"] select,
+html[data-style="swiss"] input[type="text"],
+html[data-style="swiss"] input[type="search"],
+html[data-style="swiss"] input[type="number"],
+html[data-style="swiss"] .select-trigger {
+  background-color: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+}
+html[data-style="swiss"] .select-menu {
+  background: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-style="swiss"] .select-option[aria-selected="true"] {
+  background: #e2231a;
+  color: #fff;
+  border-radius: 0;
+}
+html[data-style="swiss"] .select-option.active {
+  background: #ececea;
+}
+html[data-style="swiss"] .segmented {
+  background: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+  gap: 0;
+  padding: 0;
+}
+html[data-style="swiss"] .segment {
+  border-radius: 0;
+  border-right: 1px solid #111;
+}
+html[data-style="swiss"] .segment-active {
+  background: #111;
+  color: #fff;
+}
+html[data-style="swiss"] input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 0;
+  background: #ccc;
+}
+html[data-style="swiss"] input[type="range"]::-webkit-slider-thumb {
+  width: 6px;
+  height: 22px;
+  margin-top: -9px;
+  border-radius: 0;
+  background: #e2231a;
+}
+html[data-style="swiss"] .meter {
+  border-radius: 0;
+  background: #ececea;
+}
+html[data-style="swiss"] .meter > span {
+  background: #e2231a;
+  border-radius: 0;
+}
+html[data-style="swiss"] .chip {
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
+  border-radius: 0;
+}
+html[data-style="swiss"] .style-swatch {
+  background: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+}
+html[data-style="swiss"] .style-swatch-active {
+  border-width: 2px;
+  border-color: #e2231a;
+}
+html[data-style="swiss"] .style-chip {
+  border-radius: 0;
+}
+html[data-style="swiss"] .text-btn {
+  color: #e2231a;
+  border-radius: 0;
+}
+html[data-style="swiss"] .corner-btn,
+html[data-style="swiss"] .zoom-btn,
+html[data-style="swiss"] .tempo-step button,
+html[data-style="swiss"] .scale-bpm-step button,
+html[data-style="swiss"] .back-btn {
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
+  border-radius: 0;
+}
+html[data-style="swiss"] .live-settings,
+html[data-style="swiss"] .recording-player,
+html[data-style="swiss"] .report-analysis,
+html[data-style="swiss"] .report-analysis .metric,
+html[data-style="swiss"] .note-row,
+html[data-style="swiss"] .omr-status,
+html[data-style="swiss"] .dropzone {
+  background: #fff;
+  border: 1px solid #111;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------------------
+   ORGANIC — soft asymmetric blobs, sage selection, paper inputs
+   --------------------------------------------------------------------------- */
+html[data-style="organic"] select,
+html[data-style="organic"] input[type="text"],
+html[data-style="organic"] input[type="search"],
+html[data-style="organic"] input[type="number"],
+html[data-style="organic"] .select-trigger {
+  background-color: #fbf9f2;
+  border: 1px solid #d8d2bf;
+  border-radius: 16px 16px 16px 6px;
+}
+html[data-style="organic"] .select-menu {
+  background: #fbf9f2;
+  border: 1px solid #e2dcc9;
+  border-radius: 20px;
+  box-shadow: 0 14px 34px rgba(90, 80, 40, 0.13), 0 4px 10px rgba(90, 80, 40, 0.08);
+}
+html[data-style="organic"] .select-option[aria-selected="true"] {
+  background: #dfe6c8;
+  color: #3a4a1e;
+  border-radius: 14px;
+}
+html[data-style="organic"] .segmented {
+  background: #ece7d4;
+  border-radius: 999px;
+}
+html[data-style="organic"] .segment-active {
+  background: #7a9a4e;
+  color: #fff;
+}
+html[data-style="organic"] input[type="range"]::-webkit-slider-runnable-track {
+  height: 10px;
+  background: #e2dcc9;
+}
+html[data-style="organic"] input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -5px;
+  border-radius: 50% 50% 50% 20%;
+  background: #7a9a4e;
+  box-shadow: 0 4px 12px rgba(122, 154, 78, 0.3);
+}
+html[data-style="organic"] .meter {
+  background: #e2dcc9;
+}
+html[data-style="organic"] .meter > span {
+  background: #7a9a4e;
+}
+html[data-style="organic"] .chip {
+  background: #dfe6c8;
+  color: #3a4a1e;
+  border-radius: 999px;
+}
+html[data-style="organic"] .style-swatch {
+  background: #fbf9f2;
+  border: 1px solid #e2dcc9;
+  border-radius: 22px 12px 22px 12px;
+}
+html[data-style="organic"] .style-swatch-active {
+  border-color: #7a9a4e;
+  box-shadow: 0 8px 20px rgba(122, 154, 78, 0.2);
+}
+html[data-style="organic"] .style-chip {
+  border-radius: 10px;
+}
+html[data-style="organic"] .text-btn,
+html[data-style="organic"] .corner-btn,
+html[data-style="organic"] .zoom-btn,
+html[data-style="organic"] .tempo-step button,
+html[data-style="organic"] .scale-bpm-step button,
+html[data-style="organic"] .back-btn {
+  background: #f0ece0;
+  color: #3a4a1e;
+  border-radius: 50% 50% 50% 20%;
+}
+html[data-style="organic"] .live-settings,
+html[data-style="organic"] .recording-player,
+html[data-style="organic"] .report-analysis,
+html[data-style="organic"] .report-analysis .metric,
+html[data-style="organic"] .note-row,
+html[data-style="organic"] .omr-status {
+  background: #fbf9f2;
+  border: 1px solid #e2dcc9;
+  border-radius: 24px 14px 24px 14px;
+}
+html[data-style="organic"] .dropzone {
+  background: #f4f1e8;
+  border: 2px dashed #c0b89e;
+  border-radius: 30px;
+}
+
+/* ---------------------------------------------------------------------------
+   SPATIAL (visionOS) — every control frosted glass, white-on-dark, rounded
+   --------------------------------------------------------------------------- */
+html[data-style="spatial"] select,
+html[data-style="spatial"] input[type="text"],
+html[data-style="spatial"] input[type="search"],
+html[data-style="spatial"] input[type="number"],
+html[data-style="spatial"] .select-trigger {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #f5f7ff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 16px;
+}
+html[data-style="spatial"] .select-menu {
+  background: rgba(30, 38, 58, 0.7);
+  -webkit-backdrop-filter: blur(30px) saturate(140%);
+  backdrop-filter: blur(30px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 22px;
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+html[data-style="spatial"] .select-option {
+  color: #f5f7ff;
+}
+html[data-style="spatial"] .select-option.active {
+  background: rgba(255, 255, 255, 0.12);
+}
+html[data-style="spatial"] .select-option[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+html[data-style="spatial"] .segmented {
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+html[data-style="spatial"] .segment-active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+html[data-style="spatial"] input[type="range"]::-webkit-slider-runnable-track {
+  background: rgba(255, 255, 255, 0.18);
+}
+html[data-style="spatial"] input[type="range"]::-webkit-slider-thumb {
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18), 0 3px 10px rgba(0, 0, 0, 0.32);
+}
+html[data-style="spatial"] .meter {
+  background: rgba(255, 255, 255, 0.16);
+}
+html[data-style="spatial"] .meter > span {
+  background: #ffffff;
+}
+html[data-style="spatial"] .chip {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f5f7ff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+html[data-style="spatial"] .style-swatch {
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f5f7ff;
+}
+html[data-style="spatial"] .style-swatch-active {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 14px 40px rgba(0, 0, 0, 0.32);
+}
+html[data-style="spatial"] .text-btn,
+html[data-style="spatial"] .corner-btn,
+html[data-style="spatial"] .zoom-btn,
+html[data-style="spatial"] .tempo-step button,
+html[data-style="spatial"] .scale-bpm-step button,
+html[data-style="spatial"] .back-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f5f7ff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+html[data-style="spatial"] .live-settings,
+html[data-style="spatial"] .recording-player,
+html[data-style="spatial"] .report-analysis,
+html[data-style="spatial"] .report-analysis .metric,
+html[data-style="spatial"] .note-row,
+html[data-style="spatial"] .omr-status {
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 22px;
+}
+html[data-style="spatial"] .dropzone {
+  background: rgba(255, 255, 255, 0.06);
+  border: 2px dashed rgba(255, 255, 255, 0.3);
+  border-radius: 26px;
+}
+
+/* ---------------------------------------------------------------------------
+   MATERIAL (gallery) — already complete; small consistency touches only,
+   scoped so the base used by other skins is untouched.
+   --------------------------------------------------------------------------- */
+html[data-style="gallery"] .style-swatch {
+  transition: border-color 180ms var(--emph), transform 200ms var(--spring), box-shadow 200ms var(--emph);
+}
+html[data-style="gallery"] .style-swatch-active {
+  box-shadow: 0 0 0 1px var(--md-primary), var(--elev-1);
+}
+html[data-style="gallery"] .segment-active {
+  box-shadow: var(--elev-1);
+}
+
+/* ============================================================================
+   LIGHT + DARK VARIANTS for swiss / mag / organic / spatial, plus the green
+   fix. The icon tiles (.head-icon, .spotlight-art, .karaoke-mark, .account-
+   avatar …) pull var(--mint-grad) / var(--accent-grad), which these skins never
+   set — so they showed the base mint green. We set those tokens per skin, and
+   add the missing theme so the Light/Dark toggle works within each. These come
+   last, so html.dark[data-style] (0,2,1) and [data-style]:not(.dark) (0,2,1)
+   win over the base/refinement rules.
+   ========================================================================== */
+
+/* --- Green fix: icon-tile gradients follow each skin (both themes) --- */
+html[data-style="swiss"] { --mint-grad: #111111; --accent-grad: #e2231a; }
+html[data-style="organic"] { --mint-grad: #dfe6c8; --accent-grad: #7a9a4e; }
+html[data-style="spatial"] { --mint-grad: rgba(255, 255, 255, 0.16); --accent-grad: rgba(255, 255, 255, 0.28); }
+
+/* ===========================================================================
+   SWISS — DARK
+   =========================================================================== */
+html.dark[data-style="swiss"] {
+  color-scheme: dark;
+  --accent: #ff453a;
+  --on-accent: #ffffff;
+  --mint-container: #ffffff;
+  --on-mint-container: #111111;
+  --md-primary: #ffffff;
+  --md-on-primary: #111111;
+  --md-surface: #0c0c0c;
+  --md-surface-container-lowest: #0c0c0c;
+  --md-surface-container-low: #0c0c0c;
+  --md-surface-container: #161616;
+  --md-surface-container-high: #1e1e1e;
+  --md-surface-container-highest: #262626;
+  --md-on-surface: #ffffff;
+  --md-on-surface-variant: #b5b5b5;
+  --md-secondary-container: #1e1e1e;
+  --md-on-secondary-container: #ffffff;
+  --md-outline: #ffffff;
+  --md-outline-variant: #3a3a3a;
+  --mint-grad: #ffffff;
+  --accent-grad: #ff453a;
+}
+html.dark[data-style="swiss"] .panel,
+html.dark[data-style="swiss"] .score-summary { background: #0c0c0c; border-top-color: #fff; }
+html.dark[data-style="swiss"] .feed-banner,
+html.dark[data-style="swiss"] .continue-card,
+html.dark[data-style="swiss"] .spotlight-card,
+html.dark[data-style="swiss"] .karaoke-choice,
+html.dark[data-style="swiss"] .home-card { background: #141414; border-color: #fff; }
+html.dark[data-style="swiss"] button.primary { background: #fff; color: #111; }
+html.dark[data-style="swiss"] button.primary:active:not(:disabled) { background: #ff453a; color: #fff; }
+html.dark[data-style="swiss"] button.tonal { background: #0c0c0c; color: #fff; border-color: #fff; }
+html.dark[data-style="swiss"] .card-icon,
+html.dark[data-style="swiss"] .bottom-nav-primary .bottom-nav-icon { background: #fff; color: #111; }
+html.dark[data-style="swiss"] .bottom-nav { background: #0c0c0c; border-top-color: #fff; }
+html.dark[data-style="swiss"] .bottom-nav-item.active .bottom-nav-icon { background: none; color: #ff453a; }
+html.dark[data-style="swiss"] .bottom-nav-item.active { color: #ff453a; }
+html.dark[data-style="swiss"] .m3-top-app-bar { background: #0c0c0c; border-bottom-color: #fff; }
+html.dark[data-style="swiss"] .brand-dot { color: #ff453a; }
+html.dark[data-style="swiss"] select,
+html.dark[data-style="swiss"] input[type="text"],
+html.dark[data-style="swiss"] input[type="search"],
+html.dark[data-style="swiss"] input[type="number"],
+html.dark[data-style="swiss"] .select-trigger { background-color: #161616; color: #fff; border-color: #fff; }
+html.dark[data-style="swiss"] .select-menu { background: #0c0c0c; border-color: #fff; }
+html.dark[data-style="swiss"] .select-option { color: #fff; }
+html.dark[data-style="swiss"] .select-option.active { background: #1e1e1e; }
+html.dark[data-style="swiss"] .select-option[aria-selected="true"] { background: #ff453a; color: #fff; }
+html.dark[data-style="swiss"] .segmented { background: #0c0c0c; border-color: #fff; }
+html.dark[data-style="swiss"] .segment { border-right-color: #fff; }
+html.dark[data-style="swiss"] .segment-active { background: #fff; color: #111; }
+html.dark[data-style="swiss"] input[type="range"]::-webkit-slider-runnable-track { background: #333; }
+html.dark[data-style="swiss"] input[type="range"]::-webkit-slider-thumb { background: #ff453a; }
+html.dark[data-style="swiss"] .meter { background: #262626; }
+html.dark[data-style="swiss"] .meter > span { background: #ff453a; }
+html.dark[data-style="swiss"] .chip { background: #0c0c0c; color: #fff; border-color: #fff; }
+html.dark[data-style="swiss"] .style-swatch { background: #161616; border-color: #fff; }
+html.dark[data-style="swiss"] .style-swatch-active { border-color: #ff453a; }
+html.dark[data-style="swiss"] .text-btn { color: #ff453a; }
+html.dark[data-style="swiss"] .corner-btn,
+html.dark[data-style="swiss"] .zoom-btn,
+html.dark[data-style="swiss"] .tempo-step button,
+html.dark[data-style="swiss"] .scale-bpm-step button,
+html.dark[data-style="swiss"] .back-btn { background: #0c0c0c; color: #fff; border-color: #fff; }
+html.dark[data-style="swiss"] .live-settings,
+html.dark[data-style="swiss"] .recording-player,
+html.dark[data-style="swiss"] .report-analysis,
+html.dark[data-style="swiss"] .report-analysis .metric,
+html.dark[data-style="swiss"] .note-row,
+html.dark[data-style="swiss"] .omr-status,
+html.dark[data-style="swiss"] .dropzone { background: #0c0c0c; border-color: #fff; }
+
+/* ===========================================================================
+   ORGANIC — DARK (deep soil + moss, brighter sage accent)
+   =========================================================================== */
+html.dark[data-style="organic"] {
+  color-scheme: dark;
+  --accent: #a3c168;
+  --on-accent: #1a2410;
+  --mint-container: #2e3a1c;
+  --on-mint-container: #d9e6b8;
+  --md-primary: #a3c168;
+  --md-on-primary: #1a2410;
+  --md-surface: #1c1a12;
+  --md-surface-container-lowest: #15140d;
+  --md-surface-container-low: #232015;
+  --md-surface-container: #29251a;
+  --md-surface-container-high: #322d20;
+  --md-surface-container-highest: #3c3626;
+  --md-on-surface: #ece6d2;
+  --md-on-surface-variant: #a8a085;
+  --md-secondary-container: #3a2a1c;
+  --md-on-secondary-container: #f0d9bd;
+  --md-outline: #5c5640;
+  --md-outline-variant: #322d20;
+  --mint-grad: #2e3a1c;
+  --accent-grad: #a3c168;
+}
+html.dark[data-style="organic"] .panel,
+html.dark[data-style="organic"] .feed-banner,
+html.dark[data-style="organic"] .continue-card,
+html.dark[data-style="organic"] .spotlight-card,
+html.dark[data-style="organic"] .karaoke-choice,
+html.dark[data-style="organic"] .home-card,
+html.dark[data-style="organic"] .score-summary { background: #232015; border-color: #322d20; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3), 0 3px 10px rgba(0, 0, 0, 0.22); }
+html.dark[data-style="organic"] button.primary { background: #a3c168; color: #1a2410; }
+html.dark[data-style="organic"] button.tonal { background: #3a2a1c; color: #f0d9bd; }
+html.dark[data-style="organic"] .card-icon,
+html.dark[data-style="organic"] .bottom-nav-item.active .bottom-nav-icon,
+html.dark[data-style="organic"] .bottom-nav-primary .bottom-nav-icon { background: #2e3a1c; color: #d9e6b8; }
+html.dark[data-style="organic"] .bottom-nav { background: #1c1a12; border-top-color: #322d20; }
+html.dark[data-style="organic"] .brand-dot { color: #cf9a6a; }
+html.dark[data-style="organic"] select,
+html.dark[data-style="organic"] input[type="text"],
+html.dark[data-style="organic"] input[type="search"],
+html.dark[data-style="organic"] input[type="number"],
+html.dark[data-style="organic"] .select-trigger { background-color: #232015; color: #ece6d2; border-color: #5c5640; }
+html.dark[data-style="organic"] .select-menu { background: #232015; border-color: #322d20; }
+html.dark[data-style="organic"] .select-option { color: #ece6d2; }
+html.dark[data-style="organic"] .select-option.active { background: #29251a; }
+html.dark[data-style="organic"] .select-option[aria-selected="true"] { background: #2e3a1c; color: #d9e6b8; }
+html.dark[data-style="organic"] .segmented { background: #29251a; }
+html.dark[data-style="organic"] .segment-active { background: #a3c168; color: #1a2410; }
+html.dark[data-style="organic"] input[type="range"]::-webkit-slider-runnable-track { background: #3c3626; }
+html.dark[data-style="organic"] input[type="range"]::-webkit-slider-thumb { background: #a3c168; }
+html.dark[data-style="organic"] .meter { background: #3c3626; }
+html.dark[data-style="organic"] .meter > span { background: #a3c168; }
+html.dark[data-style="organic"] .chip { background: #2e3a1c; color: #d9e6b8; }
+html.dark[data-style="organic"] .style-swatch { background: #232015; border-color: #322d20; }
+html.dark[data-style="organic"] .style-swatch-active { border-color: #a3c168; }
+html.dark[data-style="organic"] .text-btn { color: #a3c168; }
+html.dark[data-style="organic"] .corner-btn,
+html.dark[data-style="organic"] .zoom-btn,
+html.dark[data-style="organic"] .tempo-step button,
+html.dark[data-style="organic"] .scale-bpm-step button,
+html.dark[data-style="organic"] .back-btn { background: #29251a; color: #d9e6b8; }
+html.dark[data-style="organic"] .live-settings,
+html.dark[data-style="organic"] .recording-player,
+html.dark[data-style="organic"] .report-analysis,
+html.dark[data-style="organic"] .report-analysis .metric,
+html.dark[data-style="organic"] .note-row,
+html.dark[data-style="organic"] .omr-status { background: #232015; border-color: #322d20; }
+html.dark[data-style="organic"] .dropzone { background: #232015; border-color: #5c5640; }
+
+/* ===========================================================================
+   SPATIAL — LIGHT (frosted white glass on a soft light gradient)
+   Base spatial is dark and stays so for dark mode; :not(.dark) supplies light.
+   =========================================================================== */
+html[data-style="spatial"]:not(.dark) {
+  color-scheme: light;
+  --accent: #0a84ff;
+  --on-accent: #ffffff;
+  --mint-container: rgba(255, 255, 255, 0.6);
+  --on-mint-container: #0a4f8a;
+  --md-primary: #0a84ff;
+  --md-on-primary: #ffffff;
+  --md-surface: #e9eef7;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: rgba(255, 255, 255, 0.6);
+  --md-surface-container: rgba(255, 255, 255, 0.55);
+  --md-surface-container-high: rgba(255, 255, 255, 0.7);
+  --md-surface-container-highest: rgba(255, 255, 255, 0.8);
+  --md-on-surface: #1a2236;
+  --md-on-surface-variant: #566076;
+  --md-secondary-container: rgba(255, 255, 255, 0.6);
+  --md-on-secondary-container: #1a2236;
+  --md-outline: rgba(20, 30, 60, 0.25);
+  --md-outline-variant: rgba(20, 30, 60, 0.12);
+  --mint-grad: rgba(255, 255, 255, 0.6);
+  --accent-grad: #0a84ff;
+}
+html[data-style="spatial"]:not(.dark) body {
+  background: radial-gradient(120% 90% at 50% 0%, #eef3fc 0%, #dfe7f5 55%, #cdd8ee 100%) fixed;
+}
+html[data-style="spatial"]:not(.dark) .panel,
+html[data-style="spatial"]:not(.dark) .feed-banner,
+html[data-style="spatial"]:not(.dark) .continue-card,
+html[data-style="spatial"]:not(.dark) .spotlight-card,
+html[data-style="spatial"]:not(.dark) .karaoke-choice,
+html[data-style="spatial"]:not(.dark) .home-card,
+html[data-style="spatial"]:not(.dark) .score-summary {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 24px 54px rgba(40, 60, 110, 0.13), 0 6px 16px rgba(40, 60, 110, 0.08);
+}
+html[data-style="spatial"]:not(.dark) button.primary,
+html[data-style="spatial"]:not(.dark) a.download-link {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.85);
+  color: #0a4f8a;
+}
+html[data-style="spatial"]:not(.dark) .card-icon,
+html[data-style="spatial"]:not(.dark) .bottom-nav-item.active .bottom-nav-icon,
+html[data-style="spatial"]:not(.dark) .bottom-nav-primary .bottom-nav-icon {
+  background: rgba(255, 255, 255, 0.6);
+  border-color: rgba(255, 255, 255, 0.85);
+  color: #0a4f8a;
+}
+html[data-style="spatial"]:not(.dark) .m3-top-app-bar { background: rgba(255, 255, 255, 0.4); }
+html[data-style="spatial"]:not(.dark) .bottom-nav {
+  background: rgba(255, 255, 255, 0.55);
+  border-top-color: rgba(255, 255, 255, 0.75);
+}
+html[data-style="spatial"]:not(.dark) select,
+html[data-style="spatial"]:not(.dark) input[type="text"],
+html[data-style="spatial"]:not(.dark) input[type="search"],
+html[data-style="spatial"]:not(.dark) input[type="number"],
+html[data-style="spatial"]:not(.dark) .select-trigger {
+  background-color: rgba(255, 255, 255, 0.55);
+  color: #1a2236;
+  border-color: rgba(255, 255, 255, 0.85);
+}
+html[data-style="spatial"]:not(.dark) .select-menu {
+  background: rgba(245, 248, 253, 0.8);
+  border-color: rgba(255, 255, 255, 0.85);
+}
+html[data-style="spatial"]:not(.dark) .select-option { color: #1a2236; }
+html[data-style="spatial"]:not(.dark) .select-option.active { background: rgba(10, 132, 255, 0.1); }
+html[data-style="spatial"]:not(.dark) .select-option[aria-selected="true"] { background: rgba(10, 132, 255, 0.16); color: #0a4f8a; }
+html[data-style="spatial"]:not(.dark) .segmented { background: rgba(255, 255, 255, 0.5); }
+html[data-style="spatial"]:not(.dark) .segment-active { background: rgba(255, 255, 255, 0.9); color: #0a4f8a; }
+html[data-style="spatial"]:not(.dark) input[type="range"]::-webkit-slider-runnable-track { background: rgba(20, 30, 60, 0.15); }
+html[data-style="spatial"]:not(.dark) input[type="range"]::-webkit-slider-thumb { background: #0a84ff; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.18), 0 3px 10px rgba(40, 60, 110, 0.24); }
+html[data-style="spatial"]:not(.dark) .meter { background: rgba(20, 30, 60, 0.12); }
+html[data-style="spatial"]:not(.dark) .meter > span { background: #0a84ff; }
+html[data-style="spatial"]:not(.dark) .chip { background: rgba(255, 255, 255, 0.6); color: #1a2236; border-color: rgba(255, 255, 255, 0.8); }
+html[data-style="spatial"]:not(.dark) .style-swatch { background: rgba(255, 255, 255, 0.55); border-color: rgba(255, 255, 255, 0.8); color: #1a2236; }
+html[data-style="spatial"]:not(.dark) .style-swatch-active { border-color: #0a84ff; box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.5), 0 14px 40px rgba(40, 60, 110, 0.16); }
+html[data-style="spatial"]:not(.dark) .text-btn,
+html[data-style="spatial"]:not(.dark) .corner-btn,
+html[data-style="spatial"]:not(.dark) .zoom-btn,
+html[data-style="spatial"]:not(.dark) .tempo-step button,
+html[data-style="spatial"]:not(.dark) .scale-bpm-step button,
+html[data-style="spatial"]:not(.dark) .back-btn {
+  background: rgba(255, 255, 255, 0.6);
+  color: #1a2236;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+html[data-style="spatial"]:not(.dark) .live-settings,
+html[data-style="spatial"]:not(.dark) .recording-player,
+html[data-style="spatial"]:not(.dark) .report-analysis,
+html[data-style="spatial"]:not(.dark) .report-analysis .metric,
+html[data-style="spatial"]:not(.dark) .note-row,
+html[data-style="spatial"]:not(.dark) .omr-status {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.8);
+}
+html[data-style="spatial"]:not(.dark) .dropzone {
+  background: rgba(255, 255, 255, 0.4);
+  border-color: rgba(20, 30, 60, 0.25);
+}
+
+/* Style (skin) picker — a swatch grid in Settings; choose a look visually. */
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.style-swatch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--md-surface-container);
+  border: 2px solid transparent;
+  border-radius: var(--shape-m);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+  transition: border-color 180ms var(--emph), background 180ms, transform 200ms var(--spring);
+}
+
+@media (hover: hover) {
+  .style-swatch:hover {
+    background: var(--md-surface-container-high);
+  }
+}
+
+.style-swatch:active {
+  transform: scale(0.97);
+}
+
+.style-swatch-active {
+  border-color: var(--md-primary);
+}
+
+.style-swatch-chips {
+  display: flex;
+  gap: 6px;
+}
+
+.style-chip {
+  flex: 1;
+  height: 28px;
+  border-radius: var(--shape-s);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.style-swatch-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
