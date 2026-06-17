@@ -292,6 +292,13 @@ export function ScoreView({
         await osmd.load(xml);
         if (cancelled) return;
         loadedRef.current = true;
+        // Apply the current zoom BEFORE the first render. OSMD defaults to zoom 1.0,
+        // and its line width in engraving units is containerPx / zoom / 10 — at 1.0 on
+        // a phone that's a ~40-unit line, far too narrow, so measures overflow and
+        // noteheads clump. Setting the real zoom here (what renderSheet does for
+        // zoom/resize) makes the initial render lay out correctly instead of only
+        // snapping into place on the first manual zoom.
+        osmd.zoom = zoomRef.current;
         // Draw in widening measure windows, yielding between them, so a score with
         // thousands of notes doesn't freeze taps/scrolling during its initial draw.
         const prog = renderProgressively(osmd);
