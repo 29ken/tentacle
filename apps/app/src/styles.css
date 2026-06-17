@@ -5161,7 +5161,11 @@ input[type="password"]:focus {
   gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  padding-bottom: 4px;
+  /* Room for card shadows (the skins cast large ones) so the scroll clip
+     doesn't slice them; negative margins pull the rail back into alignment.
+     body has overflow-x: clip, so the horizontal bleed never adds a scrollbar. */
+  padding: 12px 16px 24px;
+  margin: -12px -16px -20px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
