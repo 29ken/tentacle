@@ -24,6 +24,9 @@ export interface MetronomeSettings {
 }
 
 const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
+// The count voice starts each word up to ~150ms before its beat (so the vowel
+// lands on the beat), which needs a longer horizon than the clicks.
+const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
 
 const LEVEL_GAIN: Record<Exclude<Level, 0>, number> & { sub: number } = {
@@ -76,47 +79,105 @@ function woodClick(ctx: AudioContext, when: number, gain: number, freq: number):
 // decoded once and scheduled on the AudioContext clock like every other tick —
 // so the counts stay sample-accurate instead of drifting the way live speech
 // synthesis does (it can't be scheduled and its onset latency wobbles).
-const COUNT_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const COUNT_NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+// Subdivision syllables of the "1 e and a" counting system.
+const COUNT_SUBS = ["e", "and", "a"];
+const COUNT_FILES = [...COUNT_NUMBERS, ...COUNT_SUBS];
 
-/** A decoded count word plus where the audible onset sits, so it lands on the beat. */
+// Which syllable falls on each off-beat subdivision (indexed by subdivision tick
+// 1..n-1): eighths count "1 and", triplets "1 and a", sixteenths "1 e and a".
+const SUB_SYLLABLES: Record<number, readonly string[]> = {
+  2: ["and"],
+  3: ["and", "a"],
+  4: ["e", "and", "a"],
+};
+
+/**
+ * A decoded count word, aligned by its perceptual centre (the stressed vowel)
+ * rather than its raw onset. Ear-timing follows the vowel, not the first sound —
+ * so "six"/"seven" (long "s" lead-in) or "one" (soft "w") must start *before* the
+ * beat so their vowel lands *on* it, or they drag.
+ */
 interface CountSample {
   buffer: AudioBuffer;
-  /** Seconds of leading silence to skip so the word starts exactly on the beat. */
+  /** Seconds of leading silence to skip when playback begins. */
   offset: number;
+  /** Seconds of audible audio before the vowel — how far ahead of the beat to start. */
+  lead: number;
 }
 
-/** First audibly-loud sample, minus a hair of pre-roll — the word's true onset. */
-function onsetOffset(buffer: AudioBuffer): number {
+/**
+ * Find a word's audible onset and its perceptual centre. The onset is the first
+ * non-silent sample; the centre is where a short-window RMS envelope first rises
+ * past half its peak — i.e. the vowel kicking in after any consonant/glide.
+ */
+function analyzeClip(buffer: AudioBuffer): { offset: number; lead: number } {
   const data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++) {
-    if (Math.abs(data[i]) > 0.02) return Math.max(0, i / buffer.sampleRate - 0.005);
+  const sr = buffer.sampleRate;
+  const n = data.length;
+  const win = Math.max(1, Math.floor(sr * 0.005)); // 5 ms RMS window
+
+  let onset = 0;
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(data[i]) > 0.01) {
+      onset = i;
+      break;
+    }
   }
-  return 0;
+
+  const rmsAt = (i: number) => {
+    let sum = 0;
+    const end = Math.min(i + win, n);
+    for (let j = i; j < end; j++) sum += data[j] * data[j];
+    return Math.sqrt(sum / Math.max(1, end - i));
+  };
+
+  let peak = 0;
+  for (let i = onset; i < n; i += win) peak = Math.max(peak, rmsAt(i));
+
+  let centre = onset;
+  const threshold = peak * 0.5;
+  for (let i = onset; i < n; i += win) {
+    if (rmsAt(i) >= threshold) {
+      centre = i;
+      break;
+    }
+  }
+  return { offset: onset / sr, lead: Math.max(0, (centre - onset) / sr) };
 }
 
-/** Fetch + decode every count word, trimming each to its onset. Null entries = failed. */
-async function loadCountSamples(ctx: AudioContext): Promise<(CountSample | null)[]> {
-  return Promise.all(
-    COUNT_WORDS.map(async (word) => {
+type CountBank = Record<string, CountSample | undefined>;
+
+/** Fetch + decode every count word/syllable, keyed by name. Missing = failed to load. */
+async function loadCountSamples(ctx: AudioContext): Promise<CountBank> {
+  const bank: CountBank = {};
+  await Promise.all(
+    COUNT_FILES.map(async (word) => {
       try {
         const res = await fetch(`/sounds/count/${word}.m4a`);
         const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
-        return { buffer, offset: onsetOffset(buffer) };
+        bank[word] = { buffer, ...analyzeClip(buffer) };
       } catch {
-        return null;
+        /* leave it missing — the scheduler falls back to a click */
       }
     }),
   );
+  return bank;
 }
 
-/** Schedule a count word so its onset sounds at `when`. */
+/** Schedule a count word so its vowel (perceptual centre) sounds at `when`. */
 function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: number): void {
   const src = ctx.createBufferSource();
   src.buffer = sample.buffer;
   const g = ctx.createGain();
   g.gain.value = gain;
   src.connect(g).connect(ctx.destination);
-  src.start(when, sample.offset);
+  // Start `lead` before the beat so the vowel lands on it. If that moment has
+  // already passed (the very first beat), start now and skip further in so the
+  // centre still aligns to `when`.
+  const startAt = Math.max(ctx.currentTime, when - sample.lead);
+  const skip = startAt - (when - sample.lead);
+  src.start(startAt, sample.offset + skip);
 }
 
 /** Play one tick for `sound` at `level` ("sub" for subdivision ticks). */
@@ -160,11 +221,11 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const tickRef = useRef(0); // running tick index (counts subdivisions)
   // {beat, time} for main beats only, so the lit dot + pendulum flip on the beat.
   const queueRef = useRef<{ beat: number; time: number }[]>([]);
-  // Decoded count words (index 0 = "one"); null until the voice is first used.
-  const countSamplesRef = useRef<(CountSample | null)[] | null>(null);
+  // Decoded count words + syllables, keyed by name; null until the voice is used.
+  const countSamplesRef = useRef<CountBank | null>(null);
   const countLoadingRef = useRef<Promise<void> | null>(null);
 
-  // Decode the count words once, on demand. Cached so later starts are instant.
+  // Decode the count clips once, on demand. Cached so later starts are instant.
   const ensureCountSamples = (ctx: AudioContext): Promise<void> => {
     if (countSamplesRef.current) return Promise.resolve();
     if (!countLoadingRef.current) {
@@ -173,6 +234,23 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       });
     }
     return countLoadingRef.current;
+  };
+
+  // Speak count clip `name` at `gain`, or fall back to a click (and kick off a
+  // load) if the clip isn't decoded yet — e.g. the voice was picked mid-bar.
+  const playCountWord = (
+    ctx: AudioContext,
+    when: number,
+    name: string,
+    gain: number,
+    fallback: Level | "sub",
+  ) => {
+    const sample = countSamplesRef.current?.[name];
+    if (sample) playCount(ctx, when, sample, gain);
+    else {
+      playTick(ctx, when, "click", fallback);
+      void ensureCountSamples(ctx);
+    }
   };
 
   const drawLoop = () => {
@@ -191,7 +269,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const scheduler = () => {
     const ctx = ctxRef.current;
     if (!ctx) return;
-    while (nextTickRef.current < ctx.currentTime + SCHEDULE_AHEAD) {
+    const ahead = settingsRef.current.sound === "count" ? COUNT_SCHEDULE_AHEAD : SCHEDULE_AHEAD;
+    while (nextTickRef.current < ctx.currentTime + ahead) {
       const { bpm, beatsPerBar, subdivision, sound, accents } = settingsRef.current;
       const t = tickRef.current;
       const subIndex = t % subdivision;
@@ -200,20 +279,20 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       if (subIndex === 0) {
         const level = accents[beatIndex] ?? 1;
         if (sound === "count") {
-          const sample = level !== 0 ? countSamplesRef.current?.[beatIndex] : null;
-          if (sample) playCount(ctx, when, sample, level === 2 ? 1 : 0.85);
-          else if (level !== 0) {
-            // Samples not ready yet (voice picked mid-run) — keep a click and load.
-            playTick(ctx, when, "click", level);
-            void ensureCountSamples(ctx);
-          }
+          // Speak the beat number; beat 1 (accent) is louder so it reads as "1".
+          if (level !== 0)
+            playCountWord(ctx, when, COUNT_NUMBERS[beatIndex], level === 2 ? 1 : 0.65, level);
         } else {
           playTick(ctx, when, sound, level);
         }
         queueRef.current.push({ beat: beatIndex, time: when });
+      } else if (sound === "count") {
+        // Off-beats speak the "1 e and a" syllable instead of a bare tick.
+        const syllable = SUB_SYLLABLES[subdivision]?.[subIndex - 1];
+        if (syllable) playCountWord(ctx, when, syllable, 0.5, "sub");
+        else playTick(ctx, when, "click", "sub");
       } else {
-        // Subdivisions keep a soft tick under the spoken numbers so they stay useful.
-        playTick(ctx, when, sound === "count" ? "click" : sound, "sub");
+        playTick(ctx, when, sound, "sub");
       }
       nextTickRef.current += 60 / bpm / subdivision;
       tickRef.current = t + 1;
@@ -247,7 +326,9 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     tickRef.current = 0;
     queueRef.current = [];
-    nextTickRef.current = ctx.currentTime + 0.06;
+    // The count voice starts each word a touch before its beat, so give the first
+    // beat extra lead-in to stay in the future rather than clamping to "now".
+    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
     setRunning(true);
     scheduler();
     rafRef.current = requestAnimationFrame(drawLoop);
