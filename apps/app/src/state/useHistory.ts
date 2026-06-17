@@ -79,6 +79,8 @@ interface HistoryState {
   /** Keep a piece's MusicXML so history can re-render its annotated sheet. */
   saveSheet: (key: string, xml: string) => void;
   remove: (id: string) => void;
+  /** Replace runs + sheets wholesale (used by account sync after a merge). */
+  hydrate: (runs: PracticeRun[], sheets: SheetMap) => void;
   clear: () => void;
 }
 
@@ -107,6 +109,13 @@ export const useHistory = create<HistoryState>((set) => ({
       save(runs);
       if (sheets !== s.sheets) saveSheets(sheets);
       return { runs, sheets };
+    }),
+  hydrate: (runs, sheets) =>
+    set(() => {
+      const trimmed = pruneSheets(runs, sheets);
+      save(runs);
+      saveSheets(trimmed);
+      return { runs, sheets: trimmed };
     }),
   clear: () =>
     set(() => {

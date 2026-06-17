@@ -1,0 +1,171 @@
+/**
+ * Two-way sync of the device's practice data with the signed-in account, so
+ * everything (history, stored sheets, XP/streaks/badges/quests) survives a
+ * reinstall or follows the player to a new device.
+ *
+ * The device stays the source of truth and owns all the logic; the server just
+ * holds an opaque snapshot per account (see /community/me/state). On sign-in we
+ * PULL the backup and MERGE it with whatever is on the device — nothing on
+ * either side is lost — then apply the union locally and PUSH it back. While
+ * signed in, any change to history or gamification debounce-pushes a fresh
+ * snapshot. Mounted once, in App, alongside useStatsSync.
+ *
+ * Merge (not last-write-wins) is deliberate: a fresh install merges its empty
+ * state with the account and gets everything back, and a device that practiced
+ * offline before signing in keeps those runs too.
+ */
+import { useEffect, useRef } from "react";
+import { community } from "../api/community.ts";
+import { useCommunityAuth } from "./useCommunityAuth.ts";
+import {
+  mergeRuns,
+  mergeSheets,
+  type PracticeRun,
+  type SheetMap,
+} from "./history.ts";
+import { useHistory } from "./useHistory.ts";
+import {
+  gamifySnapshot,
+  mergePersisted,
+  normalizePersisted,
+  useGamification,
+  type Persisted,
+} from "./useGamification.ts";
+
+const SNAPSHOT_VERSION = 1;
+const PUSH_DEBOUNCE_MS = 2500; // coalesce a burst of changes into one upload
+const RESTORE_RETRY_MS = 8000; // re-attempt the pull when the server is unreachable
+
+/** Everything the account backs up for a player. */
+export interface PracticeSnapshot {
+  runs: PracticeRun[];
+  sheets: SheetMap;
+  gamify: Persisted;
+}
+
+/** The current on-device state, as a snapshot. */
+function localSnapshot(): PracticeSnapshot {
+  const h = useHistory.getState();
+  return { runs: h.runs, sheets: h.sheets, gamify: gamifySnapshot(useGamification.getState()) };
+}
+
+/** Coerce the server's opaque blob into a snapshot, or null if there's nothing
+ *  usable saved yet (a brand-new account, or a corrupt row). */
+export function normalizeSnapshot(data: unknown): PracticeSnapshot | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  return {
+    runs: Array.isArray(d.runs) ? (d.runs as PracticeRun[]) : [],
+    sheets:
+      d.sheets && typeof d.sheets === "object" && !Array.isArray(d.sheets)
+        ? (d.sheets as SheetMap)
+        : {},
+    gamify: normalizePersisted(d.gamify as Partial<Persisted> | null | undefined),
+  };
+}
+
+/** Union two snapshots, losing nothing. The restored runs are marked as already
+ *  counted (lastSync bumped past the newest run) so the gamification engine,
+ *  which re-runs when history changes, won't re-award XP for loaded-back history
+ *  — the merged totals are authoritative. */
+export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot): PracticeSnapshot {
+  const runs = mergeRuns(a.runs, b.runs);
+  const gamify = mergePersisted(a.gamify, b.gamify);
+  const lastSync = runs.reduce((m, r) => (r.date > m ? r.date : m), gamify.lastSync);
+  return { runs, sheets: mergeSheets(a.sheets, b.sheets), gamify: { ...gamify, lastSync } };
+}
+
+/** A cheap content signature, so we only upload on a real change (sheet bodies
+ *  are summarized by length, not hashed — a length change is change enough). */
+export function snapshotSignature(s: PracticeSnapshot): string {
+  return JSON.stringify({
+    r: s.runs.map((x) => x.id),
+    s: Object.fromEntries(Object.entries(s.sheets).map(([k, v]) => [k, v.xml.length])),
+    g: s.gamify,
+  });
+}
+
+function toBlob(s: PracticeSnapshot): Record<string, unknown> {
+  return { v: SNAPSHOT_VERSION, runs: s.runs, sheets: s.sheets, gamify: s.gamify };
+}
+
+/** Write a merged snapshot into both stores (gamify first, so the engine sees
+ *  the restored lastSync before it reacts to the restored runs). */
+function applySnapshot(s: PracticeSnapshot): void {
+  useGamification.getState().hydrate(s.gamify);
+  useHistory.getState().hydrate(s.runs, s.sheets);
+}
+
+export function usePracticeSync(): void {
+  const token = useCommunityAuth((s) => s.token);
+  // The token we've finished restoring for; pushing is gated on this so we never
+  // overwrite the account's backup with stale-empty local state before the pull.
+  const restoredFor = useRef<string | null>(null);
+  const lastSig = useRef<string | null>(null);
+
+  // Restore: pull + merge + push, once per signed-in token (retrying the pull
+  // while the server is unreachable rather than enabling pushes prematurely).
+  useEffect(() => {
+    if (!token) {
+      restoredFor.current = null;
+      lastSig.current = null;
+      return;
+    }
+    if (restoredFor.current === token) return;
+    let cancelled = false;
+    let retry: number | undefined;
+    const attempt = async (): Promise<void> => {
+      const local = localSnapshot();
+      let res: { data: unknown };
+      try {
+        res = await community.getState(token);
+      } catch {
+        if (!cancelled) retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
+        return;
+      }
+      if (cancelled || useCommunityAuth.getState().token !== token) return;
+      const server = normalizeSnapshot(res.data);
+      const merged = server ? mergeSnapshots(local, server) : local;
+      applySnapshot(merged);
+      lastSig.current = snapshotSignature(merged);
+      restoredFor.current = token; // pushes may flow now
+      try {
+        await community.putState(token, toBlob(merged));
+      } catch {
+        lastSig.current = null; // seeding failed — let the next change retry
+      }
+    };
+    void attempt();
+    return () => {
+      cancelled = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
+  }, [token]);
+
+  // Push: any history/gamification change uploads a fresh snapshot (debounced,
+  // de-duplicated by signature), but only after the restore for this token.
+  useEffect(() => {
+    if (!token) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (restoredFor.current !== token) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const snap = localSnapshot();
+        const sig = snapshotSignature(snap);
+        if (sig === lastSig.current) return;
+        lastSig.current = sig;
+        community.putState(token, toBlob(snap)).catch(() => {
+          lastSig.current = null; // upload failed — retry on the next change
+        });
+      }, PUSH_DEBOUNCE_MS);
+    };
+    const unsubHistory = useHistory.subscribe(schedule);
+    const unsubGamify = useGamification.subscribe(schedule);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsubHistory();
+      unsubGamify();
+    };
+  }, [token]);
+}

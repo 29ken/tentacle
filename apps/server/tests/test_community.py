@@ -288,6 +288,59 @@ def test_stats_requires_auth(client):
     assert client.put("/community/me/stats", json={"xp": 10, "badges": []}).status_code == 401
 
 
+# --- Practice state backup (history + sheets + gamification) ----------------------
+
+def test_state_starts_empty_then_round_trips(client):
+    auth, _ = register(client, "anna")
+    assert client.get("/community/me/state", headers=auth).json() == {
+        "data": None,
+        "updated_at": None,
+    }
+
+    snapshot = {
+        "v": 1,
+        "runs": [{"id": "r1", "overall": 88}],
+        "sheets": {"own:etude": {"xml": "<score/>", "at": "2026-06-10T00:00:00Z"}},
+        "gamify": {"xp": 1500, "bestStreak": 12},
+    }
+    put = client.put("/community/me/state", json={"data": snapshot}, headers=auth)
+    assert put.status_code == 200, put.text
+    assert put.json()["updated_at"]
+
+    got = client.get("/community/me/state", headers=auth).json()
+    assert got["data"] == snapshot
+    assert got["updated_at"]
+
+
+def test_state_is_per_account(client):
+    anna, _ = register(client, "anna")
+    bob, _ = register(client, "bob")
+    client.put("/community/me/state", json={"data": {"xp": 5}}, headers=anna)
+
+    # Bob signing in sees his own (empty) backup, never Anna's.
+    assert client.get("/community/me/state", headers=bob).json()["data"] is None
+    assert client.get("/community/me/state", headers=anna).json()["data"] == {"xp": 5}
+
+
+def test_state_put_replaces_previous(client):
+    auth, _ = register(client, "anna")
+    client.put("/community/me/state", json={"data": {"runs": [1, 2]}}, headers=auth)
+    client.put("/community/me/state", json={"data": {"runs": [3]}}, headers=auth)
+    assert client.get("/community/me/state", headers=auth).json()["data"] == {"runs": [3]}
+
+
+def test_state_rejects_oversized_blob(client):
+    auth, _ = register(client, "anna")
+    huge = {"data": {"blob": "x" * 6_500_000}}
+    assert client.put("/community/me/state", json=huge, headers=auth).status_code == 413
+
+
+def test_state_requires_auth(client):
+    register(client, "anna")
+    assert client.get("/community/me/state").status_code == 401
+    assert client.put("/community/me/state", json={"data": {}}).status_code == 401
+
+
 # --- Repertoire ------------------------------------------------------------------
 
 def _piece(ext_id="123", title="Gavotte"):

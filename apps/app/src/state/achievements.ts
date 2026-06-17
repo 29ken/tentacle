@@ -61,6 +61,25 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
   return t;
 }
 
+/**
+ * Merge two lifetime-totals snapshots (device + account backup). Every counter
+ * is monotonic, so the larger/either-true value is the right reconciliation; the
+ * distinct-key lists union (bounded). Used by account sync on sign-in.
+ */
+export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotals {
+  const union = (x: string[], y: string[]) => [...new Set([...x, ...y])].slice(0, MAX_KEYS);
+  return {
+    runs: Math.max(a.runs, b.runs),
+    greens: Math.max(a.greens, b.greens),
+    pieceKeys: union(a.pieceKeys, b.pieceKeys),
+    scaleKeys: union(a.scaleKeys, b.scaleKeys),
+    bestScore: Math.max(a.bestScore, b.bestScore),
+    perfects: Math.max(a.perfects, b.perfects),
+    nightOwl: a.nightOwl || b.nightOwl,
+    earlyBird: a.earlyBird || b.earlyBird,
+  };
+}
+
 /** Everything a badge condition may look at. */
 export interface AchievementCtx {
   totals: LifetimeTotals;

@@ -23,6 +23,7 @@ import {
 import {
   applyRunToTotals,
   emptyTotals,
+  mergeTotals,
   newlyUnlocked,
   ACHIEVEMENTS,
   type LifetimeTotals,
@@ -44,7 +45,7 @@ export interface Celebration {
   xp?: number;
 }
 
-interface Persisted {
+export interface Persisted {
   xp: number;
   awarded: string[]; // quest award keys ("YYYY-MM-DD:quest-id")
   unlocked: Record<string, string>; // achievement id → ISO unlock date
@@ -70,6 +71,43 @@ function emptyPersisted(): Persisted {
     freezes: 0,
     freezeMonth: "",
     frozenDays: [],
+  };
+}
+
+/**
+ * Reconcile two gamification snapshots (the device and the account backup) on
+ * sign-in. XP and the lifetime counters are monotonic, so the larger wins;
+ * unlocked badges union keeping the earliest unlock date; freeze bookkeeping
+ * takes the most-advanced values. Nothing earned on either side is lost.
+ */
+export function mergePersisted(a: Persisted, b: Persisted): Persisted {
+  const unlocked: Record<string, string> = { ...a.unlocked };
+  for (const [id, date] of Object.entries(b.unlocked)) {
+    if (!unlocked[id] || date < unlocked[id]) unlocked[id] = date;
+  }
+  return {
+    xp: Math.max(a.xp, b.xp),
+    awarded: [...new Set([...a.awarded, ...b.awarded])].sort().slice(-MAX_AWARD_KEYS),
+    unlocked,
+    totals: mergeTotals(a.totals, b.totals),
+    bestStreak: Math.max(a.bestStreak, b.bestStreak),
+    lastSync: a.lastSync > b.lastSync ? a.lastSync : b.lastSync,
+    freezes: Math.max(a.freezes, b.freezes),
+    freezeMonth: a.freezeMonth > b.freezeMonth ? a.freezeMonth : b.freezeMonth,
+    frozenDays: [...new Set([...a.frozenDays, ...b.frozenDays])]
+      .sort((x, y) => (x < y ? 1 : -1))
+      .slice(0, MAX_FROZEN_DAYS),
+  };
+}
+
+/** Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
+ *  Persisted, filling any missing field with its empty default — same posture as
+ *  load(): trust our own serialized shape, defend only against missing keys. */
+export function normalizePersisted(p: Partial<Persisted> | null | undefined): Persisted {
+  return {
+    ...emptyPersisted(),
+    ...(p ?? {}),
+    totals: { ...emptyTotals(), ...(p?.totals ?? {}) },
   };
 }
 
@@ -110,7 +148,24 @@ interface GamifyState extends Persisted {
   /** Pending celebration toasts, oldest first (not persisted). */
   celebrations: Celebration[];
   sync: (runs: PracticeRun[], now?: Date) => void;
+  /** Replace the persisted snapshot wholesale (account sync, after a merge). */
+  hydrate: (p: Persisted) => void;
   dismissCelebration: () => void;
+}
+
+/** The persisted slice of the store (drops the transient celebration queue). */
+export function gamifySnapshot(s: Persisted): Persisted {
+  return {
+    xp: s.xp,
+    awarded: s.awarded,
+    unlocked: s.unlocked,
+    totals: s.totals,
+    bestStreak: s.bestStreak,
+    lastSync: s.lastSync,
+    freezes: s.freezes,
+    freezeMonth: s.freezeMonth,
+    frozenDays: s.frozenDays,
+  };
 }
 
 export const useGamification = create<GamifyState>((set, get) => ({
@@ -228,6 +283,12 @@ export const useGamification = create<GamifyState>((set, get) => ({
     save(next);
     set({ ...next, celebrations: [...s.celebrations, ...fresh] });
   },
+
+  hydrate: (p) =>
+    set(() => {
+      save(p);
+      return gamifySnapshot(p);
+    }),
 
   dismissCelebration: () => set((s) => ({ celebrations: s.celebrations.slice(1) })),
 }));
