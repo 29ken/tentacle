@@ -100,7 +100,7 @@ const SUB_SYLLABLES: Record<number, readonly string[]> = {
 // count jittery) — to retune one word that sits early/late, change its number.
 const COUNT_LEAD_MS: Record<string, number> = {
   one: 135,
-  two: 5,
+  two: 45, // measured vowel is 5ms, but the hard "t" reads late — nudged earlier by ear
   three: 17,
   four: 110,
   five: 42,
