@@ -10,7 +10,14 @@ import {
   PITCH_COLOR,
   RUSHED_COLOR,
 } from "./annotate.ts";
-import { defaultZoom, hideCursor, placeCursorAtBeat, useOsmdResize } from "../ui/osmdView.ts";
+import {
+  defaultZoom,
+  hideCursor,
+  placeCursorAtBeat,
+  renderProgressively,
+  useOsmdResize,
+  type ProgressiveRender,
+} from "../ui/osmdView.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -60,6 +67,9 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
   // Host width the sheet was last laid out for — lets the resize handler skip
   // re-renders when the width is back unchanged (rotate → rotate back).
   const renderedWidthRef = useRef(-1);
+  // In-flight progressive (chunked) render of the initial load, so a zoom/resize
+  // render or an unmount can supersede it instead of racing it.
+  const progressiveRef = useRef<ProgressiveRender | null>(null);
 
   const refreshArrows = useCallback(() => {
     const osmd = osmdRef.current;
@@ -72,11 +82,15 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
     }
   }, []);
 
-  /** The single OSMD render path: layout at the current zoom, then re-place arrows. */
+  /** The single synchronous OSMD render path (zoom, resize): layout at the current
+   * zoom, then re-place arrows. Supersedes any in-flight progressive load render
+   * so the two don't fight over the canvas. */
   const renderSheet = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host || !loadedRef.current) return;
+    progressiveRef.current?.cancel();
+    progressiveRef.current = null;
     try {
       osmd.zoom = zoomRef.current;
       osmd.render();
@@ -130,7 +144,15 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
         if (cancelled) return;
         colorNotes(osmd, notes); // must precede render — OSMD reads source colours then
         loadedRef.current = true;
-        renderSheet();
+        // Draw in widening measure windows, yielding between them, so a score with
+        // thousands of notes doesn't freeze taps/scrolling during its initial draw.
+        const prog = renderProgressively(osmd);
+        progressiveRef.current = prog;
+        await prog.done;
+        if (cancelled) return;
+        progressiveRef.current = null;
+        renderedWidthRef.current = host.clientWidth;
+        refreshArrows();
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -140,10 +162,12 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
 
     return () => {
       cancelled = true;
+      progressiveRef.current?.cancel();
+      progressiveRef.current = null;
     };
     // zoom excluded — handled by changeZoom without a reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicXmlUrl, musicXml, notes, renderSheet]);
+  }, [musicXmlUrl, musicXml, notes, refreshArrows]);
 
   // Re-layout once per settled width change (rotation, split-screen); on every
   // other size change (font loads, late layout shifts) just re-place the arrows

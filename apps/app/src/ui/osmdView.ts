@@ -76,6 +76,115 @@ export function useOsmdResize(
   }, [hostRef, renderedWidthRef, relayout, onAnySizeChange]);
 }
 
+/** rAF as a promise: yields one frame so a paint (the spinner, the measures drawn
+ * so far) lands and any queued tap/scroll is serviced before we seize the thread
+ * again. setTimeout fallback for the rare environment without requestAnimationFrame. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 16);
+  });
+}
+
+/** OSMD's default "no upper limit" — draw every measure. Matches its own default
+ * (EngravingRules.MaxMeasureToDrawNumber = Number.MAX_VALUE); any value past the
+ * measure count is clamped to the last measure. */
+const DRAW_ALL_MEASURES = Number.MAX_SAFE_INTEGER;
+/** Below this many measures a score renders in one fast pass; chunking it would
+ * only add the ~2x redraw overhead for no perceptible responsiveness win. */
+const PROGRESSIVE_MIN_MEASURES = 24;
+/** First measure window; each subsequent window doubles, so the extra redraws sum
+ * to ~2x a single render (8 + 16 + … + N ≈ 2N) rather than growing quadratically. */
+const PROGRESSIVE_FIRST_WINDOW = 8;
+
+export interface ProgressiveRender {
+  /** Resolves once the FULL score has been drawn (or the render was cancelled). */
+  done: Promise<void>;
+  /** Abort an in-flight render and restore OSMD to draw the whole score next time. */
+  cancel: () => void;
+}
+
+/**
+ * Render `osmd` without freezing the UI for seconds on large scores.
+ *
+ * OSMD's `render()` lays out and builds the entire score's SVG in one synchronous
+ * pass — for a piece with thousands of notes that's a multi-second frame during
+ * which NOTHING responds (taps, button presses, scrolling), because the page's
+ * single thread is busy the whole time. A single `render()` can't be made async,
+ * but the score CAN be drawn in widening measure windows: draw the first few bars
+ * (fast — the user sees notation and can already scroll), yield a frame so queued
+ * input and scrolling are serviced, widen the window, draw again, until the whole
+ * score is up. Windows double each step so the redraw overhead stays ~2x one
+ * render, not O(N²). Small scores (< PROGRESSIVE_MIN_MEASURES) skip all this.
+ *
+ * `onChunk` runs after each window — for decoration the caller keeps roughly in
+ * sync as the score grows; the final, geometry-exact decoration belongs after
+ * `done` resolves. Cancel (on unmount / a new load / a zoom or resize render) is
+ * synchronous and restores OSMD's draw-everything default, so the superseding
+ * render isn't accidentally clipped to a partial window.
+ */
+export function renderProgressively(
+  osmd: OpenSheetMusicDisplay,
+  onChunk?: () => void,
+): ProgressiveRender {
+  let cancelled = false;
+  const drawAll = () => {
+    try {
+      osmd.setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
+    } catch {
+      /* options set during teardown — ignore */
+    }
+  };
+  // SourceMeasures is the positional measure list; drawUpToMeasureNumber is 1-based
+  // positional (it maps to MaxMeasureToDrawIndex = n - 1), so the count lines up.
+  const total: number = (osmd as any).Sheet?.SourceMeasures?.length ?? 0;
+
+  const run = async (): Promise<void> => {
+    if (total <= PROGRESSIVE_MIN_MEASURES) {
+      osmd.render();
+      return;
+    }
+    // Yield up front so the "Rendering…" spinner paints and any pending tap is
+    // serviced before we start seizing frames.
+    await nextFrame();
+    try {
+      for (let upTo = PROGRESSIVE_FIRST_WINDOW; upTo < total; upTo *= 2) {
+        if (cancelled) return;
+        osmd.setOptions({ drawUpToMeasureNumber: upTo });
+        osmd.render();
+        onChunk?.();
+        await nextFrame();
+      }
+      if (cancelled) return;
+      drawAll();
+      osmd.render();
+    } finally {
+      // Never leave a partial window set for the next render (zoom/resize/reload).
+      drawAll();
+    }
+  };
+
+  const done = run().catch(() => {
+    if (cancelled) return;
+    // Anything unexpected mid-chunk: fall back to one full render so the score
+    // still shows rather than getting stuck at a partial window.
+    try {
+      drawAll();
+      osmd.render();
+    } catch {
+      /* teardown — harmless */
+    }
+  });
+
+  return {
+    done,
+    cancel: () => {
+      cancelled = true;
+      drawAll(); // synchronous, so a render right after this is full, not a window
+    },
+  };
+}
+
 /**
  * Warm the notation engine while the user is still on the home screen: the
  * OSMD bundle (~1 MB) lives in a lazy chunk that otherwise downloads + parses

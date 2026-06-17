@@ -58,3 +58,64 @@ Android Studio + SDK installed; `npm run android` opens `apps/app/android/`.
   rebuild, or use Capacitor live-reload by setting `server.url` in `capacitor.config.ts`.
 - The `ios/` and `android/` projects are committed (they hold the Info.plist / manifest / icons);
   their build outputs are git-ignored.
+
+## Deploy to a physical iPhone (from the command line)
+
+Reproducible device install without the Xcode UI. Bundle id is `com.kenk.tentacles`;
+signing is already configured (automatic, team `WLV4NK3M9A`).
+
+```bash
+cd apps/app
+
+# 1. Find the connected device's IDs
+xcrun xctrace list devices     # "== Devices ==" → e.g. Ken (18.7.9) (00008020-000454C90202002E)
+xcrun devicectl list devices   # the coredevice "Identifier" used for install/launch
+
+# 2. Build the web app and sync it into the native iOS project
+npm run build
+npx cap sync ios               # copies dist/ AND wires up native plugins (camera/haptics/…)
+
+# 3. Build + sign for the device (Debug)
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+  -destination 'platform=iOS,id=<UDID-from-xctrace>' \
+  -derivedDataPath ios/DerivedData -allowProvisioningUpdates build
+
+# 4. Install + launch (use the devicectl identifier, not the UDID)
+APP=ios/DerivedData/Build/Products/Debug-iphoneos/App.app
+xcrun devicectl device install app   --device <coredevice-id> "$APP"
+xcrun devicectl device process launch --device <coredevice-id> com.kenk.tentacles
+```
+
+Notes:
+- Phone must be unlocked, paired ("trust this computer"), with Developer Mode on.
+- Always `npm run build` **then** `npx cap sync ios` — skipping sync ships a stale UI.
+- A Debug build runs standalone once installed; re-sign/reinstall when the dev profile expires.
+- After adding a Capacitor plugin (e.g. `@capacitor/camera`), `cap sync` registers it and you
+  must add the matching `NS…UsageDescription` keys to `ios/App/App/Info.plist`.
+
+## Getting parallel worktree work into the build
+
+Feature work often lives in separate git worktrees (`.claude/worktrees/<name>` on
+`worktree-<name>` branches), frequently as **uncommitted** edits. **Xcode only builds the main
+checkout**, so anything sitting in a worktree never reaches the device until it's merged onto a
+branch the build sees. To consolidate everything onto `main`:
+
+```bash
+# 1. Commit each worktree's WIP to its own branch
+for wt in .claude/worktrees/*/; do
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "WIP: $(basename "$wt")" || true
+done
+
+# 2. Merge the feature branches into main (resolve conflicts as they come)
+git checkout -B integration main
+git merge --no-edit worktree-<name>   # repeat per branch; `git add -A && git commit` after resolving
+git checkout -B main integration      # move main onto the merged result
+
+# 3. Prove it still builds before deploying
+cd apps/app && npm install && npm run build && npm test
+```
+
+Then run the device-deploy steps above. Conflict hotspots: `styles.css`, `live/*`,
+`home/HomeView.tsx`, `live/timeline.ts` — usually additive (keep both sides), but logic files
+(`live/useLiveScore.ts`, `live/melodyPlayer.ts`) need their two features genuinely combined,
+not just concatenated.

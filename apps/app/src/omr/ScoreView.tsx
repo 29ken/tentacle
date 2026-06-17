@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
-import { defaultZoom, hideCursor, placeCursorAtBeat, useOsmdResize } from "../ui/osmdView.ts";
+import {
+  defaultZoom,
+  hideCursor,
+  placeCursorAtBeat,
+  renderProgressively,
+  useOsmdResize,
+  type ProgressiveRender,
+} from "../ui/osmdView.ts";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 
 interface Overlay {
@@ -139,23 +146,38 @@ export function ScoreView({
   // Host width the sheet was last laid out for — lets the resize handler skip
   // re-renders when the width is back unchanged (rotate → rotate back).
   const renderedWidthRef = useRef(-1);
+  // In-flight progressive (chunked) render of the initial load, so a zoom/resize
+  // render or an unmount can supersede it instead of racing it.
+  const progressiveRef = useRef<ProgressiveRender | null>(null);
 
-  /** The single OSMD render path: layout at the current zoom, then re-derive
-   * everything that depends on geometry (overlays, the cursor line). */
+  /** Geometry-dependent decoration applied after any render: flag overlays + the
+   * cursor line. Both read OSMD's laid-out geometry, so they must run post-render. */
+  const decorate = useCallback(() => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !host) return;
+    renderedWidthRef.current = host.clientWidth;
+    setOverlays(computeOverlays(osmd, flaggedRef.current));
+    if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+  }, []);
+
+  /** The single synchronous OSMD render path (zoom, resize): layout at the current
+   * zoom, then re-derive everything that depends on geometry. Supersedes any
+   * in-flight progressive load render so the two don't fight over the canvas. */
   const renderSheet = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host || !loadedRef.current) return;
+    progressiveRef.current?.cancel();
+    progressiveRef.current = null;
     try {
       osmd.zoom = zoomRef.current;
       osmd.render();
     } catch {
       return; // a render during teardown is harmless
     }
-    renderedWidthRef.current = host.clientWidth;
-    setOverlays(computeOverlays(osmd, flaggedRef.current));
-    if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, []);
+    decorate();
+  }, [decorate]);
 
   // Re-layout once per settled width change (rotation, split-screen) instead of
   // OSMD's autoResize, which re-rendered the whole score per resize burst and
@@ -270,7 +292,14 @@ export function ScoreView({
         await osmd.load(xml);
         if (cancelled) return;
         loadedRef.current = true;
-        renderSheet();
+        // Draw in widening measure windows, yielding between them, so a score with
+        // thousands of notes doesn't freeze taps/scrolling during its initial draw.
+        const prog = renderProgressively(osmd);
+        progressiveRef.current = prog;
+        await prog.done;
+        if (cancelled) return;
+        progressiveRef.current = null;
+        decorate();
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -280,6 +309,8 @@ export function ScoreView({
 
     return () => {
       cancelled = true;
+      progressiveRef.current?.cancel();
+      progressiveRef.current = null;
     };
     // zoom intentionally excluded — zoom changes go through changeZoom (no reload).
     // flaggedKey (content) instead of the array identity avoids reload-per-frame.
