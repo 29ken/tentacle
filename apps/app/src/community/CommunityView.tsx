@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import {
   community,
   type Post,
@@ -25,11 +25,14 @@ import { timeAgo } from "./timeago.ts";
  */
 export function CommunityView({
   initialTab = "feed",
+  onSignIn,
 }: {
   /** Opening tab — "profile" when arriving from the Account header. */
   initialTab?: "feed" | "people" | "profile";
-} = {}) {
-  const { token, user, signIn, setUser, signOut } = useCommunityAuth();
+  /** Open the Welcome screen — the single join/sign-in surface for the app. */
+  onSignIn: () => void;
+}) {
+  const { token, user, setUser, signOut } = useCommunityAuth();
   const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
@@ -55,7 +58,7 @@ export function CommunityView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  if (!token || !user) return <AuthPanel onSignedIn={signIn} />;
+  if (!token || !user) return <AuthPanel onSignIn={onSignIn} />;
 
   const openUser = (username: string) => setViewing(username);
 
@@ -123,16 +126,15 @@ function Avatar({ name, size = 40, url }: { name: string; size?: number; url?: s
 
 // --- Auth ---------------------------------------------------------------------
 
-function AuthPanel({ onSignedIn }: { onSignedIn: (token: string, user: Profile) => void }) {
-  const [mode, setMode] = useState<"login" | "join">("join");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/**
+ * Signed-out Community: a short invite plus a "Sign in" button that opens the
+ * Welcome screen — the app's single join/login surface. (We no longer duplicate
+ * the account form here.) Below it, a taste of the public feed so there's
+ * something to see, like Instagram's logged-out pages.
+ */
+function AuthPanel({ onSignIn }: { onSignIn: () => void }) {
   const [preview, setPreview] = useState<Post[] | null>(null);
 
-  // A taste of the feed while signed out, like Instagram's logged-out pages.
   useEffect(() => {
     community
       .recentPosts(null)
@@ -140,87 +142,19 @@ function AuthPanel({ onSignedIn }: { onSignedIn: (token: string, user: Profile) 
       .catch(() => setPreview(null));
   }, []);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const res =
-        mode === "join"
-          ? await community.register(username.trim(), password, displayName.trim() || undefined)
-          : await community.login(username.trim(), password);
-      onSignedIn(res.token, res.user);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
       <div className="panel">
         <div className="row">
-          <strong>{mode === "join" ? "Join the community" : "Welcome back"}</strong>
+          <strong>Join the community</strong>
         </div>
         <p className="hint">
           Follow other players, share what you're practicing, and cheer each other on. Your
           practice history stays on this device unless you share a run.
         </p>
-        <div className="segmented" style={{ marginBottom: 14 }}>
-          <button
-            className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
-            onClick={() => setMode("join")}
-          >
-            Create account
-          </button>
-          <button
-            className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
-            onClick={() => setMode("login")}
-          >
-            Sign in
-          </button>
-        </div>
-        <form className="auth-form" onSubmit={submit}>
-          <label>
-            Username
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. anna.violin"
-              autoCapitalize="none"
-              autoCorrect="off"
-              required
-            />
-          </label>
-          {mode === "join" && (
-            <label>
-              Display name <span className="hint-inline">(optional)</span>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Anna K"
-                maxLength={40}
-              />
-            </label>
-          )}
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              minLength={6}
-              required
-            />
-          </label>
-          {error && <p className="form-error">{error}</p>}
-          <button className="primary" disabled={busy || !username || password.length < 6}>
-            {busy ? "One moment…" : mode === "join" ? "Create account" : "Sign in"}
-          </button>
-        </form>
+        <button className="primary" onClick={onSignIn}>
+          Sign in
+        </button>
       </div>
 
       {preview && preview.length > 0 && (
