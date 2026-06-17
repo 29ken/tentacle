@@ -57,6 +57,14 @@ git log --oneline main..<section>             # commits on the branch not yet on
 git log --oneline origin/<section>..<section> # local commits not yet pushed
 ```
 
+**Pull / stay in sync** — after the user merges PRs on GitHub, refresh local `main` and replay your
+section branch on top so you keep building on the latest:
+
+```bash
+git switch main && git pull --ff-only         # fast-forward local main to the merged origin/main
+git switch <section> && git rebase main        # replay your section work on top (or: git merge main)
+```
+
 **While working** — commit in small steps; concise, imperative messages, optionally section-scoped:
 
 ```bash
