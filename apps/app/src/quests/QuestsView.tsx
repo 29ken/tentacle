@@ -9,6 +9,8 @@ import { ACHIEVEMENTS, closestAchievement } from "../state/achievements.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { PersonIcon } from "../ui/icons.tsx";
 import { Badge, GlyphIcon, LevelRing, Mascot, QuestCard, StreakWidget, WeekDots } from "./widgets.tsx";
 
 export function QuestsView() {
@@ -104,9 +106,34 @@ export function QuestsView() {
  * a today tile (quest count + level ring). One tap opens the Quests section.
  */
 export function HomeWidgets({ onOpen }: { onOpen: () => void }) {
+  const token = useCommunityAuth((s) => s.token);
+  const user = useCommunityAuth((s) => s.user);
+  const signedIn = token != null && user != null;
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const frozenDays = useGamification((s) => s.frozenDays);
+
+  // Streak, quests and level belong to the account — signed out (including after
+  // skipping Welcome) the slot becomes a sign-in invite instead of stale numbers.
+  if (!signedIn) {
+    return (
+      <button
+        className="home-widgets home-widgets-cta"
+        onClick={onOpen}
+        aria-label="Sign in to track your streak, XP and quests"
+      >
+        <span className="widget">
+          <span className="widget-cta-icon" aria-hidden="true">
+            <PersonIcon filled />
+          </span>
+          <span className="widget-figures">
+            <span className="widget-big">Sign in</span>
+            <span className="widget-sub">Track your streak, XP &amp; quests</span>
+          </span>
+        </span>
+      </button>
+    );
+  }
 
   const now = new Date();
   const today = dayOf(now.toISOString());

@@ -64,11 +64,9 @@ export function CommunityView({
       <ProfileView
         username={viewing}
         token={token}
-        me={user}
         onBack={() => setViewing(null)}
         onOpenUser={openUser}
         onMeChanged={setUser}
-        onSignOut={signOut}
       />
     );
   }
@@ -101,10 +99,8 @@ export function CommunityView({
         <ProfileView
           username={user.username}
           token={token}
-          me={user}
           onOpenUser={openUser}
           onMeChanged={setUser}
-          onSignOut={signOut}
         />
       )}
     </>
@@ -689,20 +685,16 @@ function FollowButton({
 function ProfileView({
   username,
   token,
-  me,
   onBack,
   onOpenUser,
   onMeChanged,
-  onSignOut,
 }: {
   username: string;
   token: string;
-  me: Profile;
   /** Present when drilled in from elsewhere (shows a back row). */
   onBack?: () => void;
   onOpenUser: (username: string) => void;
   onMeChanged: (p: Profile) => void;
-  onSignOut: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   // The profile shows only the 3 newest posts until "See more" expands the list.
@@ -742,15 +734,6 @@ function ProfileView({
     );
   const dropPost = (id: number) =>
     setData((d) => (d ? { ...d, posts: d.posts.filter((p) => p.id !== id) } : d!));
-
-  const signOutEverywhere = async () => {
-    try {
-      await community.logout(token);
-    } catch {
-      /* the local session goes regardless */
-    }
-    onSignOut();
-  };
 
   if (error) {
     return (
@@ -828,14 +811,6 @@ function ProfileView({
             }}
           />
         )}
-        {profile.is_me && me.username === username && (
-          <div className="row" style={{ justifyContent: "flex-end", marginTop: 8 }}>
-            <button className="text-btn" onClick={signOutEverywhere}>
-              Sign out
-            </button>
-          </div>
-        )}
-
         <ProfileBadges badges={profile.badges ?? []} isMe={profile.is_me} />
 
         <ProfileRepertoire

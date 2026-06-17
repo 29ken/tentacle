@@ -13,6 +13,10 @@ import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
  *
  * Tapping the header (when signed in) opens your public Community profile — the
  * name/username/followers view others see, with your badges and repertoire.
+ *
+ * Level, XP, quests and history belong to the account: they show only while
+ * signed in. Signed out, the tab is a clean sign-in prompt — no stale numbers
+ * from a session that's no longer yours.
  */
 export function AccountView({
   onSignIn,
@@ -27,52 +31,51 @@ export function AccountView({
   const token = useCommunityAuth((s) => s.token);
   const signedIn = token != null && user != null;
 
-  const identity = (
-    <>
-      <span className="account-avatar" aria-hidden="true">
-        {signedIn && user.avatar ? (
-          <img src={user.avatar} alt="" className="avatar-img" />
-        ) : (
+  // Signed out: no personal data — just an invitation to sign in.
+  if (!signedIn) {
+    return (
+      <div className="panel account-head">
+        <span className="account-avatar" aria-hidden="true">
           <PersonIcon filled />
-        )}
-      </span>
-      <div className="account-id">
-        {signedIn ? (
-          <>
-            <strong>{user.display_name}</strong>
-            <span className="post-handle mono">@{user.username}</span>
-          </>
-        ) : (
-          <strong>Your profile</strong>
-        )}
-        <span className="hint" style={{ margin: 0 }}>
-          Level {level} · {xp.toLocaleString()} XP
         </span>
+        <div className="account-id">
+          <strong>Your profile</strong>
+          <span className="hint" style={{ margin: 0 }}>
+            Sign in to see your level, XP, quests and history.
+          </span>
+        </div>
+        <button className="tonal" onClick={onSignIn}>
+          Sign in
+        </button>
       </div>
-    </>
-  );
+    );
+  }
 
   return (
     <>
-      {signedIn ? (
-        <button
-          className="panel account-head account-head-btn"
-          onClick={onOpenProfile}
-          aria-label="Open your public profile"
-        >
-          {identity}
-          <span className="account-head-go" aria-hidden="true">
-            <ChevronRightIcon />
+      <button
+        className="panel account-head account-head-btn"
+        onClick={onOpenProfile}
+        aria-label="Open your public profile"
+      >
+        <span className="account-avatar" aria-hidden="true">
+          {user.avatar ? (
+            <img src={user.avatar} alt="" className="avatar-img" />
+          ) : (
+            <PersonIcon filled />
+          )}
+        </span>
+        <div className="account-id">
+          <strong>{user.display_name}</strong>
+          <span className="post-handle mono">@{user.username}</span>
+          <span className="hint" style={{ margin: 0 }}>
+            Level {level} · {xp.toLocaleString()} XP
           </span>
-        </button>
-      ) : (
-        <div className="panel account-head">
-          {identity}
-          <button className="tonal" onClick={onSignIn}>
-            Sign in
-          </button>
         </div>
-      )}
+        <span className="account-head-go" aria-hidden="true">
+          <ChevronRightIcon />
+        </span>
+      </button>
 
       <QuestsView />
       <HistoryView />

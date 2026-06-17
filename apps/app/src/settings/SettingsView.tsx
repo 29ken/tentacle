@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
+import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { Select } from "../ui/Select.tsx";
 
 const MODES: { id: ThemeMode; label: string }[] = [
@@ -94,17 +96,64 @@ function ServerRow() {
 }
 
 /**
+ * Account section — the signed-in identity plus the Sign out control (moved here
+ * from the Community profile so it lives with the rest of the app's settings).
+ * Signing out drops the local session, tells the server to revoke the token, and
+ * hands control back to the shell via onSignedOut (which returns to Welcome).
+ * Renders nothing when signed out — there's no account to act on.
+ */
+function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
+  const token = useCommunityAuth((s) => s.token);
+  const user = useCommunityAuth((s) => s.user);
+  const signOut = useCommunityAuth((s) => s.signOut);
+  const [busy, setBusy] = useState(false);
+
+  if (token == null || user == null) return null;
+
+  const handleSignOut = async () => {
+    setBusy(true);
+    try {
+      await community.logout(token);
+    } catch {
+      /* the local session goes regardless */
+    }
+    signOut();
+    onSignedOut?.();
+  };
+
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Account</strong>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">{user.display_name}</span>
+          <span className="settings-row-sub">@{user.username}</span>
+        </div>
+        <button className="tonal" onClick={handleSignOut} disabled={busy}>
+          {busy ? "Signing out…" : "Sign out"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
  * App settings. Today: appearance (System/Light/Dark), Sound Check, the
- * per-device latency calibration, the practice-server address, and replaying
- * the guided tour. The Notifications and Account rows are the planned surface
- * for push notifications and login — "soon" until they exist.
+ * per-device latency calibration, the practice-server address, replaying the
+ * guided tour, and the account (sign out). The Notifications row is the planned
+ * surface for push notifications — "soon" until it exists.
  */
 export function SettingsView({
   onRunSoundCheck,
   onReplayTour,
+  onSignedOut,
 }: {
   onRunSoundCheck?: () => void;
   onReplayTour?: () => void;
+  /** Called after a successful sign-out so the shell can return to Welcome. */
+  onSignedOut?: () => void;
 }) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
@@ -182,6 +231,8 @@ export function SettingsView({
         </div>
       )}
 
+      <AccountRow onSignedOut={onSignedOut} />
+
       <div className="panel">
         <div className="row">
           <strong>Coming soon</strong>
@@ -190,13 +241,6 @@ export function SettingsView({
           <div className="settings-row-text">
             <span className="settings-row-title">Notifications</span>
             <span className="settings-row-sub">Practice reminders and streaks.</span>
-          </div>
-          <span className="soon-badge">Soon</span>
-        </div>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <span className="settings-row-title">Account</span>
-            <span className="settings-row-sub">Sign in to sync practice history across devices.</span>
           </div>
           <span className="soon-badge">Soon</span>
         </div>
