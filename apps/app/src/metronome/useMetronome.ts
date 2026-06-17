@@ -72,24 +72,51 @@ function woodClick(ctx: AudioContext, when: number, gain: number, freq: number):
   src.stop(when + dur);
 }
 
+// Spoken-number voice. The words are pre-rendered audio (public/sounds/count),
+// decoded once and scheduled on the AudioContext clock like every other tick —
+// so the counts stay sample-accurate instead of drifting the way live speech
+// synthesis does (it can't be scheduled and its onset latency wobbles).
 const COUNT_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
-/**
- * Speak the beat number ("one", "two", …) for the counting voice.
- *
- * Speech can't be scheduled on the AudioContext clock, so the caller times the
- * call with setTimeout; here we just say it. We `cancel()` first so a number
- * still finishing at a fast tempo is dropped rather than queued behind the beat,
- * and quicken the rate slightly so the word lands on the beat, not after it.
- */
-function speakCount(n: number, volume: number): void {
-  const synth = window.speechSynthesis;
-  if (!synth) return;
-  synth.cancel();
-  const u = new SpeechSynthesisUtterance(COUNT_WORDS[n - 1] ?? String(n));
-  u.rate = 1.25;
-  u.volume = volume;
-  synth.speak(u);
+/** A decoded count word plus where the audible onset sits, so it lands on the beat. */
+interface CountSample {
+  buffer: AudioBuffer;
+  /** Seconds of leading silence to skip so the word starts exactly on the beat. */
+  offset: number;
+}
+
+/** First audibly-loud sample, minus a hair of pre-roll — the word's true onset. */
+function onsetOffset(buffer: AudioBuffer): number {
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    if (Math.abs(data[i]) > 0.02) return Math.max(0, i / buffer.sampleRate - 0.005);
+  }
+  return 0;
+}
+
+/** Fetch + decode every count word, trimming each to its onset. Null entries = failed. */
+async function loadCountSamples(ctx: AudioContext): Promise<(CountSample | null)[]> {
+  return Promise.all(
+    COUNT_WORDS.map(async (word) => {
+      try {
+        const res = await fetch(`/sounds/count/${word}.m4a`);
+        const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+        return { buffer, offset: onsetOffset(buffer) };
+      } catch {
+        return null;
+      }
+    }),
+  );
+}
+
+/** Schedule a count word so its onset sounds at `when`. */
+function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: number): void {
+  const src = ctx.createBufferSource();
+  src.buffer = sample.buffer;
+  const g = ctx.createGain();
+  g.gain.value = gain;
+  src.connect(g).connect(ctx.destination);
+  src.start(when, sample.offset);
 }
 
 /** Play one tick for `sound` at `level` ("sub" for subdivision ticks). */
@@ -133,20 +160,19 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const tickRef = useRef(0); // running tick index (counts subdivisions)
   // {beat, time} for main beats only, so the lit dot + pendulum flip on the beat.
   const queueRef = useRef<{ beat: number; time: number }[]>([]);
-  // Pending setTimeout ids for spoken counts (cleared on stop/unmount).
-  const speechTimersRef = useRef<number[]>([]);
+  // Decoded count words (index 0 = "one"); null until the voice is first used.
+  const countSamplesRef = useRef<(CountSample | null)[] | null>(null);
+  const countLoadingRef = useRef<Promise<void> | null>(null);
 
-  // Speak `n` at the beat's audio time. Speech can't ride the AudioContext clock,
-  // so align it with a setTimeout off the lead the scheduler ran ahead by.
-  const scheduleCount = (n: number, level: Level, when: number) => {
-    const ctx = ctxRef.current;
-    if (!ctx || typeof window.speechSynthesis === "undefined") return;
-    const delayMs = Math.max(0, (when - ctx.currentTime) * 1000);
-    const id = window.setTimeout(() => {
-      speechTimersRef.current = speechTimersRef.current.filter((x) => x !== id);
-      speakCount(n, level === 2 ? 1 : 0.85);
-    }, delayMs);
-    speechTimersRef.current.push(id);
+  // Decode the count words once, on demand. Cached so later starts are instant.
+  const ensureCountSamples = (ctx: AudioContext): Promise<void> => {
+    if (countSamplesRef.current) return Promise.resolve();
+    if (!countLoadingRef.current) {
+      countLoadingRef.current = loadCountSamples(ctx).then((s) => {
+        countSamplesRef.current = s;
+      });
+    }
+    return countLoadingRef.current;
   };
 
   const drawLoop = () => {
@@ -174,7 +200,13 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       if (subIndex === 0) {
         const level = accents[beatIndex] ?? 1;
         if (sound === "count") {
-          if (level !== 0) scheduleCount(beatIndex + 1, level, when);
+          const sample = level !== 0 ? countSamplesRef.current?.[beatIndex] : null;
+          if (sample) playCount(ctx, when, sample, level === 2 ? 1 : 0.85);
+          else if (level !== 0) {
+            // Samples not ready yet (voice picked mid-run) — keep a click and load.
+            playTick(ctx, when, "click", level);
+            void ensureCountSamples(ctx);
+          }
         } else {
           playTick(ctx, when, sound, level);
         }
@@ -193,24 +225,12 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
     cancelAnimationFrame(rafRef.current);
-    for (const id of speechTimersRef.current) window.clearTimeout(id);
-    speechTimersRef.current = [];
-    window.speechSynthesis?.cancel();
     queueRef.current = [];
     setRunning(false);
     setBeat(-1);
   };
 
   const start = async () => {
-    // iOS only lets speech synthesis run after a user gesture, and start() is
-    // called straight from the Start tap — prime it here (before the first await)
-    // so the opening count isn't swallowed.
-    if (settingsRef.current.sound === "count" && typeof window.speechSynthesis !== "undefined") {
-      window.speechSynthesis.cancel();
-      const warm = new SpeechSynthesisUtterance(" ");
-      warm.volume = 0;
-      window.speechSynthesis.speak(warm);
-    }
     let ctx = ctxRef.current;
     if (!ctx) {
       ctx = new AudioContext();
@@ -223,6 +243,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
         /* scheduling still works once it starts */
       }
     }
+    // Decode the count words before the first beat so the opening "one" is on time.
+    if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     tickRef.current = 0;
     queueRef.current = [];
     nextTickRef.current = ctx.currentTime + 0.06;
@@ -235,8 +257,6 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     () => () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       cancelAnimationFrame(rafRef.current);
-      for (const id of speechTimersRef.current) window.clearTimeout(id);
-      window.speechSynthesis?.cancel();
       void ctxRef.current?.close();
     },
     [],
