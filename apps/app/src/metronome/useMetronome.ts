@@ -221,6 +221,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
 
   const ctxRef = useRef<AudioContext | null>(null);
   const timerRef = useRef<number | null>(null);
+  // Guards start() against re-entry during its async warm-up (see start).
+  const startingRef = useRef(false);
   const rafRef = useRef(0);
   const nextTickRef = useRef(0); // audio-clock time of the next (sub)tick
   const tickRef = useRef(0); // running tick index (counts subdivisions)
@@ -316,28 +318,40 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   };
 
   const start = async () => {
-    let ctx = ctxRef.current;
-    if (!ctx) {
-      ctx = new AudioContext();
-      ctxRef.current = ctx;
-    }
-    if (ctx.state !== "running") {
-      try {
-        await ctx.resume();
-      } catch {
-        /* scheduling still works once it starts */
+    // Re-entrancy guard. The Start button toggles on `running`, which only flips
+    // true after the awaits below (context resume + count-clip decode — the
+    // latter fetches/decodes a dozen files). A fast double tap in that window
+    // would otherwise launch a SECOND scheduler + draw loop; stop() only clears
+    // the one timer in timerRef, leaving the other running as an unstoppable
+    // double-time click. Bail if a start is in flight or the engine is running.
+    if (startingRef.current || timerRef.current !== null) return;
+    startingRef.current = true;
+    try {
+      let ctx = ctxRef.current;
+      if (!ctx) {
+        ctx = new AudioContext();
+        ctxRef.current = ctx;
       }
+      if (ctx.state !== "running") {
+        try {
+          await ctx.resume();
+        } catch {
+          /* scheduling still works once it starts */
+        }
+      }
+      // Decode the count words before the first beat so the opening "one" is on time.
+      if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
+      tickRef.current = 0;
+      queueRef.current = [];
+      // Count words start up to ~150ms before their beat, so give the first beat
+      // enough lead-in to stay in the future rather than clamping to "now".
+      nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
+      setRunning(true);
+      scheduler();
+      rafRef.current = requestAnimationFrame(drawLoop);
+    } finally {
+      startingRef.current = false;
     }
-    // Decode the count words before the first beat so the opening "one" is on time.
-    if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
-    tickRef.current = 0;
-    queueRef.current = [];
-    // Count words start up to ~150ms before their beat, so give the first beat
-    // enough lead-in to stay in the future rather than clamping to "now".
-    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
-    setRunning(true);
-    scheduler();
-    rafRef.current = requestAnimationFrame(drawLoop);
   };
 
   useEffect(

@@ -416,9 +416,12 @@ export function useLiveScore(): UseLiveScore {
         ctx,
       });
       // Stopped while we awaited (mic prompt, context resume)? Don't start a
-      // zombie metronome for a run that no longer exists.
+      // zombie metronome for a run that no longer exists — and release the mic
+      // pitch.start() opened above, which would otherwise stay live (recording
+      // indicator + battery drain) until a later run replaces it.
       if (timelineRef.current !== timeline) {
         acc.dispose();
+        stopPitch();
         return;
       }
       accRef.current = acc;

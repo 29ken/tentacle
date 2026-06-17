@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "./mic.ts";
 
 export type MicStatus = "idle" | "requesting" | "running" | "error";
@@ -72,6 +72,11 @@ export function useMicRms(): UseMicRms {
       stop();
     }
   }, [stop]);
+
+  // Release the mic if the component unmounts mid-capture — e.g. backing out of
+  // Sound Check (step 1) while the level meter is live. Without this the mic
+  // stays open after the view is gone. Mirrors usePitch's unmount cleanup.
+  useEffect(() => stop, [stop]);
 
   return { status, rms, error, start, stop };
 }
