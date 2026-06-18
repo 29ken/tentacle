@@ -113,6 +113,16 @@ const COUNT_LEAD_MS: Record<string, number> = {
   a: 3,
 };
 
+// Per-word loudness trim multiplied onto the beat-level gain, so individual
+// words can be balanced by ear without touching the clips. "one" is pushed (it
+// has ~3 dB of headroom and a soft "w" onset, so it needs help to read as the
+// downbeat accent); "two" is pulled back (its hard "t" still reads punchy).
+// Anything not listed plays at its plain beat-level gain.
+const COUNT_GAIN: Record<string, number> = {
+  one: 1.25,
+  two: 0.8,
+};
+
 /** A decoded count word: where its audio starts, and how far ahead of the beat to play it. */
 interface CountSample {
   buffer: AudioBuffer;
@@ -253,7 +263,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     fallback: Level | "sub",
   ) => {
     const sample = countSamplesRef.current?.[name];
-    if (sample) playCount(ctx, when, sample, gain);
+    if (sample) playCount(ctx, when, sample, gain * (COUNT_GAIN[name] ?? 1));
     else {
       playTick(ctx, when, "click", fallback);
       void ensureCountSamples(ctx);
