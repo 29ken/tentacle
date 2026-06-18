@@ -61,8 +61,8 @@ Android Studio + SDK installed; `npm run android` opens `apps/app/android/`.
 
 ## Deploy to a physical iPhone (from the command line)
 
-Reproducible device install without the Xcode UI. Bundle id is `com.kenk.tentacles`;
-signing is already configured (automatic, team `WLV4NK3M9A`).
+Reproducible device install without the Xcode UI. Bundle id is `com.tentacle.app`;
+signing is already configured (automatic, team `7T7GZ787C8`).
 
 ```bash
 cd apps/app
@@ -83,7 +83,7 @@ xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
 # 4. Install + launch (use the devicectl identifier, not the UDID)
 APP=ios/DerivedData/Build/Products/Debug-iphoneos/App.app
 xcrun devicectl device install app   --device <coredevice-id> "$APP"
-xcrun devicectl device process launch --device <coredevice-id> com.kenk.tentacles
+xcrun devicectl device process launch --device <coredevice-id> com.tentacle.app
 ```
 
 Notes:
