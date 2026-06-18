@@ -134,9 +134,18 @@ function SaveToRepertoire({ score }: { score: LibraryScore }) {
   const token = useCommunityAuth((s) => s.token);
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  // Transient flag that drives the firework + "Added" flourish on a fresh save.
+  const [celebrate, setCelebrate] = useState(false);
+
+  // Clear the flourish a few seconds after it fires so it doesn't linger.
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = window.setTimeout(() => setCelebrate(false), 2600);
+    return () => window.clearTimeout(t);
+  }, [celebrate]);
 
   const save = async () => {
-    if (!token) return;
+    if (!token || state === "saving" || state === "saved") return;
     setState("saving");
     setError(null);
     try {
@@ -150,6 +159,7 @@ function SaveToRepertoire({ score }: { score: LibraryScore }) {
         musicxml_url: score.musicxml_url,
       });
       setState("saved");
+      setCelebrate(true);
     } catch (e) {
       setState("error");
       setError((e as Error).message);
@@ -161,13 +171,39 @@ function SaveToRepertoire({ score }: { score: LibraryScore }) {
   }
   return (
     <div className="library-repertoire-save">
-      <button
-        className="tonal"
-        onClick={save}
-        disabled={state === "saving" || state === "saved"}
-      >
-        {state === "saved" ? "★ In your repertoire" : state === "saving" ? "Saving…" : "☆ Add to repertoire"}
-      </button>
+      <span className="repertoire-btn-wrap">
+        <button
+          className="tonal"
+          onClick={save}
+          disabled={state === "saving" || state === "saved"}
+        >
+          {state === "saved" ? "★ In your repertoire" : state === "saving" ? "Saving…" : "☆ Add to repertoire"}
+        </button>
+        {celebrate && (
+          <span className="repertoire-firework" aria-hidden="true">
+            {Array.from({ length: 12 }, (_, i) => {
+              const angle = (i / 12) * Math.PI * 2;
+              return (
+                <i
+                  key={i}
+                  style={
+                    {
+                      "--dx": `${Math.cos(angle) * 38}px`,
+                      "--dy": `${Math.sin(angle) * 38}px`,
+                      "--ci": i,
+                    } as React.CSSProperties
+                  }
+                />
+              );
+            })}
+          </span>
+        )}
+      </span>
+      {celebrate && (
+        <span className="repertoire-added" role="status">
+          Added to repertoire list
+        </span>
+      )}
       {error && <span className="form-error">{error}</span>}
     </div>
   );
