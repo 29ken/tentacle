@@ -270,7 +270,11 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
           {posts.map((p) => (
             <button key={p.id} className="feed-post" onClick={onOpenCommunity}>
               <span className="avatar" aria-hidden="true">
-                {(p.author.display_name.trim()[0] ?? "?").toUpperCase()}
+                {p.author.avatar ? (
+                  <img src={p.author.avatar} alt="" className="avatar-img" />
+                ) : (
+                  (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+                )}
               </span>
               <span className="feed-post-body">
                 <span className="feed-post-top">
