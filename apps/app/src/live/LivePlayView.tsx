@@ -71,6 +71,15 @@ interface LivePlayViewProps {
   hint?: ReactNode;
   /** Outer wrapper class. "panel" (default) when standalone; "" when embedded. */
   wrapperClass?: string;
+  /**
+   * Take over the whole screen while a run is under way (count-in + playing):
+   * the notation fills the top and the metronome marking sits right under it,
+   * so the sheet + count appear hands-free without scrolling past the setup
+   * controls. Used by the piece play-along (which has notation); the bare
+   * scale-drill surface leaves it off. Collapses back to the inline view when
+   * the run ends so the score + report read in normal flow.
+   */
+  stageOnPlay?: boolean;
 }
 
 /**
@@ -87,8 +96,25 @@ export function LivePlayView({
   title,
   hint,
   wrapperClass = "panel",
+  stageOnPlay = false,
 }: LivePlayViewProps) {
   const stripRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  // While a run is under way, the player takes over the screen (see `.live-stage`
+  // in styles.css) so the sheet music + metronome are right there. The notation
+  // already follows the cursor (placeCursorAtBeat scrolls block:"nearest"), so
+  // no extra scrolling is needed.
+  const onStage = stageOnPlay && (live.phase === "countin" || live.phase === "playing");
+
+  // When the run ends the stage collapses back to the inline view; bring the
+  // score into view so the result isn't left below an unscrolled page.
+  useEffect(() => {
+    if (!stageOnPlay || live.phase !== "done") return;
+    wrapRef.current
+      ?.querySelector(".score-summary")
+      ?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [stageOnPlay, live.phase]);
 
   // Keep the active note centred as the piece plays — but scroll ONLY the note
   // strip, never the page. `scrollIntoView` walks every scrollable ancestor
@@ -115,8 +141,8 @@ export function LivePlayView({
   const cleanRun = live.phase === "done" && isCleanRun(live.notes);
 
   return (
-    <div className={wrapperClass}>
-      <div className="row">
+    <div ref={wrapRef} className={[wrapperClass, onStage ? "live-stage" : ""].join(" ").trim()}>
+      <div className="row live-head">
         <strong>{title ?? "Play along (live)"}</strong>
         {headerRight}
       </div>
