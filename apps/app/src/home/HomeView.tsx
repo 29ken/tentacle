@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
-import { usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
+import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -198,8 +198,8 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
                     {STEP_ICON[step.kind]}
                   </span>
                   <span className="practice-row-text">
-                    <span className="practice-row-title">{step.label}</span>
-                    {step.kind === "piece" && step.pieceTitle && (
+                    <span className="practice-row-title">{stepTitle(step)}</span>
+                    {step.kind === "piece" && step.pieceTitle && stepTitle(step) !== step.pieceTitle && (
                       <span className="practice-row-sub">{step.pieceTitle}</span>
                     )}
                   </span>

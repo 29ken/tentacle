@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   STEP_PRESETS,
+  stepTitle,
   usePracticeSet,
   type PracticeStep,
   type StepKind,
