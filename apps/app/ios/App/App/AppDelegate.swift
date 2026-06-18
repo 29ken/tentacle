@@ -18,7 +18,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                                     options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try session.setActive(true)
         } catch {
-            NSLog("AVAudioSession setup failed: \(error)")
+            // .playAndRecord needs microphone permission to activate; on a fresh
+            // install (before the mic prompt) setActive can throw, which would
+            // otherwise leave the app on the default .soloAmbient session — that
+            // obeys the silent switch and can route oddly, silencing ALL playback
+            // (metronome included). Fall back to a playback-only session so audio
+            // still sounds: .playback ignores the silent switch and needs no mic.
+            // The full .playAndRecord routing returns on the next launch, once
+            // microphone permission has been granted.
+            NSLog("AVAudioSession .playAndRecord setup failed, falling back to .playback: \(error)")
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default)
+                try session.setActive(true)
+            } catch {
+                NSLog("AVAudioSession .playback fallback also failed: \(error)")
+            }
         }
         return true
     }
