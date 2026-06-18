@@ -5931,11 +5931,22 @@ input[type="password"]:focus {
   border-top: none;
 }
 
+/* A button (taps through to the piece's sheet music) styled as plain stacked
+   text — reset the native chrome so only the title/sub spans show. */
 .repertoire-text {
   flex: 1;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
 }
 
 .repertoire-title {

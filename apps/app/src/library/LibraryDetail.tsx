@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
-import { community } from "../api/community.ts";
+import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
@@ -11,13 +11,35 @@ const ScoreView = lazy(() =>
   import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
 );
 
+/** The result of toggling a piece's repertoire membership from the detail view —
+ *  lets a caller showing a repertoire list keep it in sync. */
+export type RepertoireChange =
+  | { type: "added"; item: RepertoireItem }
+  | { type: "removed"; id: number };
+
 interface LibraryDetailProps {
   score: LibraryScore;
   onBack: () => void;
   onPractice: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Back-link label — defaults to "← Library"; set when opened from elsewhere
+   *  (e.g. a profile's repertoire) so it points back where the user came from. */
+  backLabel?: string;
+  /** Repertoire row id when the caller already knows this piece is in the viewer's
+   *  repertoire (e.g. opened from their own profile) — shows it as saved and lets
+   *  them remove it from here, instead of inviting a duplicate add. */
+  savedRepertoireId?: number;
+  /** Fired after the viewer adds or removes this piece from their repertoire. */
+  onRepertoireChange?: (change: RepertoireChange) => void;
 }
 
-export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps) {
+export function LibraryDetail({
+  score,
+  onBack,
+  onPractice,
+  backLabel = "← Library",
+  savedRepertoireId,
+  onRepertoireChange,
+}: LibraryDetailProps) {
   // Listen-preview tempo: seeded from the catalog's tempo when it has one,
   // otherwise adopted from the timeline the ListenButton fetches on first press.
   const tempo = useTempo();
@@ -44,7 +66,7 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
     <div className="panel">
       <div className="row">
         <button className="text-btn" onClick={onBack}>
-          ← Library
+          {backLabel}
         </button>
         {score.license && <span className="hint">{score.license}</span>}
       </div>
@@ -52,7 +74,11 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
       <h2 className="library-title">{score.title}</h2>
       {meta && <p className="hint">{meta}</p>}
 
-      <SaveToRepertoire score={score} />
+      <SaveToRepertoire
+        score={score}
+        savedId={savedRepertoireId}
+        onChange={onRepertoireChange}
+      />
 
       {isExternal ? (
         // PDF scans (e.g. IMSLP) can't be rendered or scored in-app — link out.
@@ -127,20 +153,33 @@ export function LibraryDetail({ score, onBack, onPractice }: LibraryDetailProps)
   );
 }
 
-/** "Save to repertoire" — adds this library score to the signed-in player's
- *  repertoire list (which shows on their public profile and feeds the practice
- *  set picker). Signed out, it points the player to the Account tab to sign in. */
-function SaveToRepertoire({ score }: { score: LibraryScore }) {
+/** "Save to repertoire" — a toggle that adds this library score to the signed-in
+ *  player's repertoire (shown on their public profile, feeds the practice-set
+ *  picker), or removes it again once saved. Signed out, it points the player to
+ *  the Account tab to sign in. */
+function SaveToRepertoire({
+  score,
+  savedId,
+  onChange,
+}: {
+  score: LibraryScore;
+  /** Repertoire row id if this piece is already saved (enables removing it). */
+  savedId?: number;
+  onChange?: (change: RepertoireChange) => void;
+}) {
   const token = useCommunityAuth((s) => s.token);
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  // The repertoire row id once known — seeded by the caller, or returned from an
+  // add. null = not in the repertoire, so the button adds rather than removes.
+  const [id, setId] = useState<number | null>(savedId ?? null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const save = async () => {
+  const add = async () => {
     if (!token) return;
-    setState("saving");
+    setBusy(true);
     setError(null);
     try {
-      await community.addRepertoire(token, {
+      const item = await community.addRepertoire(token, {
         source: score.source,
         ext_id: score.ext_id,
         title: score.title,
@@ -149,24 +188,44 @@ function SaveToRepertoire({ score }: { score: LibraryScore }) {
         kind: score.kind ?? null,
         musicxml_url: score.musicxml_url,
       });
-      setState("saved");
+      setId(item.id);
+      onChange?.({ type: "added", item });
     } catch (e) {
-      setState("error");
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!token || id == null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await community.removeRepertoire(token, id);
+      onChange?.({ type: "removed", id });
+      setId(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
   if (!token) {
     return <p className="hint">Sign in (Account tab) to save this to your repertoire.</p>;
   }
+  const saved = id != null;
   return (
     <div className="library-repertoire-save">
-      <button
-        className="tonal"
-        onClick={save}
-        disabled={state === "saving" || state === "saved"}
-      >
-        {state === "saved" ? "★ In your repertoire" : state === "saving" ? "Saving…" : "☆ Add to repertoire"}
+      <button className="tonal" onClick={saved ? remove : add} disabled={busy}>
+        {busy
+          ? saved
+            ? "Removing…"
+            : "Saving…"
+          : saved
+            ? "★ In your repertoire — tap to remove"
+            : "☆ Add to repertoire"}
       </button>
       {error && <span className="form-error">{error}</span>}
     </div>

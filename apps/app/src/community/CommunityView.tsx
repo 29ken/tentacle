@@ -18,6 +18,9 @@ import { MultiSelect } from "../ui/MultiSelect.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { acquireImage, type ImageSource } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
+import { LibraryDetail, type RepertoireChange } from "../library/LibraryDetail.tsx";
+import type { LibraryScore } from "../api/client.ts";
+import type { ScoreMode } from "../library/useActiveScore.ts";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
 import { timeAgo } from "./timeago.ts";
 
@@ -29,11 +32,15 @@ import { timeAgo } from "./timeago.ts";
 export function CommunityView({
   initialTab = "feed",
   onSignIn,
+  onPlayScore,
 }: {
   /** Opening tab — "profile" when arriving from the Account header. */
   initialTab?: "feed" | "people" | "profile";
   /** Open the Welcome screen — the single join/sign-in surface for the app. */
   onSignIn: () => void;
+  /** Open a library score in the play view — used when a repertoire piece is
+   *  tapped through into its sheet music (Play along live / Score a recording). */
+  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
   const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
@@ -73,6 +80,7 @@ export function CommunityView({
         onBack={() => setViewing(null)}
         onOpenUser={openUser}
         onMeChanged={setUser}
+        onPlayScore={onPlayScore}
       />
     );
   }
@@ -107,6 +115,7 @@ export function CommunityView({
           token={token}
           onOpenUser={openUser}
           onMeChanged={setUser}
+          onPlayScore={onPlayScore}
         />
       )}
     </>
@@ -625,6 +634,7 @@ function ProfileView({
   onBack,
   onOpenUser,
   onMeChanged,
+  onPlayScore,
 }: {
   username: string;
   token: string;
@@ -632,10 +642,15 @@ function ProfileView({
   onBack?: () => void;
   onOpenUser: (username: string) => void;
   onMeChanged: (p: Profile) => void;
+  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [editing, setEditing] = useState(false);
   // The profile shows only the 3 newest posts until "See more" expands the list.
   const [showAllPosts, setShowAllPosts] = useState(false);
+  // A repertoire piece tapped through to its sheet music; null = the profile. We
+  // keep the whole item (not just the derived score) so its id is on hand for
+  // removing it again from the detail view.
+  const [viewingItem, setViewingItem] = useState<RepertoireItem | null>(null);
 
   // Profile + that player's posts, cached together and keyed by handle so drilling
   // between players (and reopening your own Profile tab) doesn't refetch every time.
@@ -658,6 +673,14 @@ function ProfileView({
     setData((d) => ({ profile: p, posts: d?.posts ?? [], repertoire: d?.repertoire ?? [] }));
   const dropRepertoire = (id: number) =>
     setData((d) => (d ? { ...d, repertoire: d.repertoire.filter((r) => r.id !== id) } : d!));
+  const addRepertoireItem = (item: RepertoireItem) =>
+    setData((d) =>
+      d ? { ...d, repertoire: [item, ...d.repertoire.filter((r) => r.id !== item.id)] } : d!,
+    );
+  // Keep the profile's repertoire list in step when a piece is added/removed from
+  // its sheet-music view (the toggle in LibraryDetail).
+  const onRepertoireChange = (change: RepertoireChange) =>
+    change.type === "removed" ? dropRepertoire(change.id) : addRepertoireItem(change.item);
 
   // Keep the signed-in profile (header, account view) in step when this is you.
   useEffect(() => {
@@ -671,6 +694,24 @@ function ProfileView({
     );
   const dropPost = (id: number) =>
     setData((d) => (d ? { ...d, posts: d.posts.filter((p) => p.id !== id) } : d!));
+
+  // Tapping a repertoire piece opens its sheet music in the same notation view as
+  // the Library tab, with a back control returning to the profile. A piece on your
+  // own profile is already saved, so it shows as such and can be removed from here;
+  // a piece on someone else's profile may not be in yours, so it offers to add it.
+  if (viewingItem) {
+    const mine = profile?.is_me ?? false;
+    return (
+      <LibraryDetail
+        score={repertoireToScore(viewingItem)}
+        onBack={() => setViewingItem(null)}
+        onPractice={onPlayScore}
+        backLabel="← Profile"
+        savedRepertoireId={mine ? viewingItem.id : undefined}
+        onRepertoireChange={mine ? onRepertoireChange : undefined}
+      />
+    );
+  }
 
   if (error) {
     return (
@@ -759,6 +800,7 @@ function ProfileView({
           isMe={profile.is_me}
           token={token}
           onRemoved={dropRepertoire}
+          onOpen={(item) => setViewingItem(item)}
         />
 
         <section className="profile-section">
@@ -1058,17 +1100,36 @@ function ProfileBadges({ badges, isMe }: { badges: string[]; isMe: boolean }) {
   );
 }
 
-/** A player's saved repertoire; the owner can remove entries. */
+/** Rebuild the LibraryScore a repertoire entry references, so tapping it opens
+ *  the same notation view as the Library tab. external_url isn't persisted in
+ *  the repertoire, so external (PDF) pieces fall back to the library link-out. */
+function repertoireToScore(item: RepertoireItem): LibraryScore {
+  return {
+    uid: `${item.source}:${item.ext_id}`,
+    source: item.source,
+    ext_id: item.ext_id,
+    title: item.title,
+    composer: item.composer,
+    instrument: item.instrument,
+    kind: item.kind === "external" ? "external" : "musicxml",
+    musicxml_url: item.musicxml_url,
+  };
+}
+
+/** A player's saved repertoire. Tapping a piece opens its sheet music; the owner
+ *  can remove entries. */
 function ProfileRepertoire({
   items,
   isMe,
   token,
   onRemoved,
+  onOpen,
 }: {
   items: RepertoireItem[];
   isMe: boolean;
   token: string;
   onRemoved: (id: number) => void;
+  onOpen: (item: RepertoireItem) => void;
 }) {
   const [busyId, setBusyId] = useState<number | null>(null);
 
@@ -1091,14 +1152,18 @@ function ProfileRepertoire({
         <ul className="repertoire-list">
           {items.map((item) => (
             <li key={item.id} className="repertoire-row">
-              <span className="repertoire-text">
+              <button
+                className="repertoire-text"
+                onClick={() => onOpen(item)}
+                aria-label={`Open sheet music for ${item.title}`}
+              >
                 <span className="repertoire-title">{item.title}</span>
                 {(item.composer || item.instrument) && (
                   <span className="repertoire-sub">
                     {[item.composer, item.instrument].filter(Boolean).join(" · ")}
                   </span>
                 )}
-              </span>
+              </button>
               {isMe && (
                 <button
                   className="zoom-btn"
