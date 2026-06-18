@@ -1722,6 +1722,85 @@ input[type="file"]::file-selector-button {
   flex: 0 0 auto;
 }
 
+/* ----------------------------------------------------------------------------
+   Live performance stage — the moment you press Play live, the player takes
+   over the whole screen so the sheet music + metronome marking are right there,
+   hands-free, with no scrolling past the setup controls. A CSS-only takeover of
+   the existing tree (the notation never remounts, so OSMD doesn't re-parse).
+   PlayAlong marks its regions: .play-notation / .play-setup / .play-transport /
+   .play-results; LivePlayView adds `.live-stage` for the duration of the run.
+   -------------------------------------------------------------------------- */
+.live-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  background: var(--bg);
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px
+    calc(12px + env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  animation: stage-in 220ms var(--emph-decel) both;
+}
+
+@keyframes stage-in {
+  from { opacity: 0; transform: scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-stage { animation: none; }
+}
+
+/* The setup ("conditions"), the idle title and the post-run report have no place
+   on stage — they reappear inline when the run ends and the stage collapses. */
+.live-stage .live-head,
+.live-stage .play-setup,
+.live-stage .play-results,
+.live-stage > .hint {
+  display: none;
+}
+
+/* Notation fills the space above the metronome and scrolls internally to keep
+   the cursor in view (placeCursorAtBeat scrolls block:"nearest"). */
+.live-stage .play-notation {
+  order: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-stage .play-notation .score-viewer {
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-stage .play-notation .score-wrap {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+/* The metronome marking + count-in sit right beneath the sheet, then the strip. */
+.live-stage .tuner-note,
+.live-stage .live-metronome {
+  order: 2;
+}
+.live-stage .live-metronome { margin-top: 10px; }
+.live-stage .live-combo { order: 3; }
+.live-stage .play-strip { order: 4; }
+.live-stage > .status-bad { order: 5; }
+
+/* Transport (Play live / Reset / Stop & analyze) pinned to the bottom. The
+   !important beats PlayAlong's inline marginTop so the auto-margin can push it
+   down. */
+.live-stage .play-transport {
+  order: 9;
+  margin-top: auto !important;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
