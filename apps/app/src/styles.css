@@ -176,6 +176,14 @@ html.dark {
    -------------------------------------------------------------------------- */
 * {
   box-sizing: border-box;
+  /* Long-press shouldn't select or show the iOS callout on UI text (chrome,
+     labels, scores, rendered notation) — it stutters and opens the selection
+     loop. Forced per-element via the universal selector: inheriting
+     user-select:none from <body> does NOT reliably suppress iOS's long-press
+     selection gesture. Re-enabled below for real text entry. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 html,
@@ -194,7 +202,6 @@ body {
   background: var(--md-surface);
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  -webkit-touch-callout: none;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -222,7 +229,8 @@ button {
 }
 
 input,
-textarea {
+textarea,
+[contenteditable] {
   -webkit-user-select: text;
   user-select: text;
 }
