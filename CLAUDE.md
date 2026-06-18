@@ -122,10 +122,18 @@ npm run build && npx cap sync ios        # and: npx cap sync android
 # open apps/app/ios/App/App.xcodeproj → set YOUR signing team → Run
 ```
 
-Leave the resulting file changes **uncommitted** — they're yours. Only *intentional, shared* native
-source (the `infra` items above) gets committed, and never sweep the per-machine churn in alongside
-it. If this churn is noisy, add the regenerated paths to `.gitignore` (keep `Info.plist`, the
-manifest, and icons tracked).
+Leave the resulting file changes **uncommitted** — they're yours. These regenerated paths are
+**git-ignored** (in `.gitignore`), so they never show up to commit:
+`ios/App/App.xcodeproj/project.pbxproj`, `android/app/capacitor.build.gradle`,
+`android/capacitor.settings.gradle`, `android/app/src/main/assets/capacitor.plugins.json`,
+`android/app/src/main/res/xml/config.xml`, and `android/capacitor-cordova-android-plugins/`.
+
+What **stays tracked** (intentional, shared native source) is `App/Info.plist`,
+`AndroidManifest.xml`, app icons, and `capacitor.config.ts` — which is also the **single source of
+truth for the app/bundle id (`com.tentacle.app`)**; never hardcode the id elsewhere. Because the
+Xcode project (`project.pbxproj`) is git-ignored, a **fresh clone has no Xcode project until it's
+regenerated** — run `npx cap sync ios` (and if the project is absent, `npx cap add ios`) before
+opening Xcode.
 
 ## Worktrees
 
