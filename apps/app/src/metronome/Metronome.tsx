@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/Select.tsx";
+import { isSilentMode } from "../audio/silentMode.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
 
 /**
@@ -60,6 +61,15 @@ export function Metronome() {
     accents,
   });
 
+  // The silent-switch reminder shows only when the device is actually on silent.
+  // Re-checked on mount and on every Start tap (so toggling silent then retrying
+  // updates it), since iOS exposes no event for the switch.
+  const [onSilent, setOnSilent] = useState(false);
+  const refreshSilent = () => void isSilentMode().then(setOnSilent);
+  useEffect(() => {
+    void isSilentMode().then(setOnSilent);
+  }, []);
+
   // Tap tempo: average the last few taps; restart the set after a long pause.
   const tapsRef = useRef<number[]>([]);
   const tap = () => {
@@ -94,10 +104,27 @@ export function Metronome() {
     <div className="panel metronome">
       <div className="row">
         <strong>Metronome</strong>
-        <button className="primary" onClick={running ? stop : () => void start()}>
+        <button
+          className="primary"
+          onClick={
+            running
+              ? stop
+              : () => {
+                  refreshSilent();
+                  void start();
+                }
+          }
+        >
           {running ? "Stop" : "Start"}
         </button>
       </div>
+
+      {onSilent && (
+        <p className="hint metro-silent-note">
+          🔇 Your phone is on silent, so the metronome is muted — flip the ring/silent switch to
+          hear it.
+        </p>
+      )}
 
       {/* Pendulum: the arm swings one beat per side while running. */}
       <div className="metro-pendulum" aria-hidden="true">
