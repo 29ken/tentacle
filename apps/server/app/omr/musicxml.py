@@ -28,14 +28,17 @@ class NoteEvent:
     """A single flattened note (or rest) with absolute timing.
 
     ``onset_ql`` / ``duration_ql`` are in quarterLengths from the start of the
-    piece. ``midi`` is None for a rest. For a chord we keep the highest pitch
-    (the melody line in single-staff string music).
+    piece. ``midi`` is None for a rest and the highest pitch for a chord (the
+    melody line in single-staff string music). ``pitches`` carries the *full*
+    chord low->high (length 1 for a single note, empty for a rest) so a double
+    stop can be scored at the pitch level instead of collapsing to its top note.
     """
 
     measure: int
     onset_ql: float
     duration_ql: float
-    midi: int | None  # None => rest
+    midi: int | None  # None => rest; top pitch of a chord
+    pitches: tuple[int, ...] = ()  # full chord low->high; () for a rest
 
     @property
     def is_rest(self) -> bool:
@@ -90,6 +93,13 @@ def _midi_of(el: Note | Chord) -> int:
     return el.pitch.midi
 
 
+def _pitches_of(el: Note | Chord) -> tuple[int, ...]:
+    """All MIDI pitches of a note/chord, low->high (a double stop -> two pitches)."""
+    if isinstance(el, Chord):
+        return tuple(sorted(p.midi for p in el.pitches))
+    return (el.pitch.midi,)
+
+
 def extract_notes(score: stream.Score) -> list[NoteEvent]:
     """Flatten a score to absolute-timed NoteEvents (top line, with rests)."""
     part = _first_part(score)
@@ -103,7 +113,8 @@ def extract_notes(score: stream.Score) -> list[NoteEvent]:
             if isinstance(el, Rest):
                 events.append(NoteEvent(m_number, onset, dur, None))
             elif isinstance(el, (Note, Chord)):
-                events.append(NoteEvent(m_number, onset, dur, _midi_of(el)))
+                ps = _pitches_of(el)
+                events.append(NoteEvent(m_number, onset, dur, ps[-1], ps))
     events.sort(key=lambda e: (e.onset_ql, -1 if e.is_rest else 0))
     return events
 

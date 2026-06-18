@@ -30,6 +30,7 @@ import logging
 import os
 
 from music21 import clef, key, meter
+from music21.chord import Chord
 from music21.note import Note, Rest
 from music21.stream import Measure, Part, Score
 
@@ -41,7 +42,8 @@ log = logging.getLogger("tentacle.omr")
 DEFAULT_VISION_MODEL = os.environ.get("TENTACLE_OMR_VISION_MODEL", "claude-opus-4-8")
 
 # Schema the model's structured output must satisfy: the score as parts → measures
-# → notes. midi=null means a rest; durations are quarterLengths (quarter=1.0).
+# → notes. Each note is a list of MIDI ``pitches`` (one = single note, two+ = a
+# double stop/chord, empty = a rest) plus a ``duration_ql`` (quarter = 1.0).
 _VISION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -58,10 +60,12 @@ _VISION_SCHEMA = {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "midi": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                                # MIDI pitches sounding together: [] = rest, one =
+                                # single note, two+ = double stop / chord.
+                                "pitches": {"type": "array", "items": {"type": "integer"}},
                                 "duration_ql": {"type": "number"},
                             },
-                            "required": ["midi", "duration_ql"],
+                            "required": ["pitches", "duration_ql"],
                             "additionalProperties": False,
                         },
                     }
@@ -77,15 +81,18 @@ _VISION_SCHEMA = {
 }
 
 _SYSTEM = (
-    "You are a precise optical music recognition (OMR) engine for monophonic, "
-    "single-staff string-instrument sheet music. Read the score in the image and "
-    "transcribe EVERY measure exactly as printed. For each note give its MIDI pitch "
-    "number (middle C = 60; account for the clef, key signature, and any accidentals) "
-    "and its duration in quarterLengths (whole=4.0, half=2.0, quarter=1.0, eighth=0.5, "
-    "sixteenth=0.25; a dot adds half, so a dotted quarter=1.5). Use midi=null for a rest. "
-    "Each measure's durations must sum to the time signature's beat capacity (except a "
-    "pickup/anacrusis). Transcribe the top line only; ignore lyrics, dynamics, fingerings, "
-    "and bowings. Do not invent or omit notes — accuracy to the page is the only goal."
+    "You are a precise optical music recognition (OMR) engine for single-staff "
+    "string-instrument sheet music, which may include double stops (two notes played "
+    "together). Read the score in the image and transcribe EVERY measure exactly as "
+    "printed. For each event give `pitches` — the list of MIDI numbers sounding together "
+    "(middle C = 60; account for the clef, key signature, and any accidentals, which "
+    "persist to the end of the measure they appear in) — and `duration_ql` in "
+    "quarterLengths (whole=4.0, half=2.0, quarter=1.0, eighth=0.5, sixteenth=0.25; a dot "
+    "adds half, so a dotted quarter=1.5). Use ONE pitch for a normal note, TWO OR MORE "
+    "(low to high) for a double stop or chord, and an EMPTY list for a rest. Each "
+    "measure's durations must sum to the time signature's beat capacity (except a "
+    "pickup/anacrusis). Ignore lyrics, dynamics, fingerings, and bowings. Do not invent "
+    "or omit notes — accuracy to the page is the only goal."
 )
 
 _INSTRUCTION = (
@@ -103,8 +110,23 @@ def _media_type(path: str) -> str:
     }.get(ext, "image/png")
 
 
+def _note_pitches(n: dict) -> list[int]:
+    """MIDI pitches of a transcribed event: new ``pitches`` list, or legacy ``midi``.
+
+    Empty list => rest. Accepting the old single-``midi`` shape keeps any cached
+    transcription / older prompt working.
+    """
+    if n.get("pitches") is not None and "pitches" in n:
+        return [int(p) for p in n["pitches"]]
+    midi = n.get("midi")
+    return [] if midi is None else [int(midi)]
+
+
 def build_musicxml(transcription: dict) -> str:
-    """Turn a validated vision transcription into canonical MusicXML (music21)."""
+    """Turn a validated vision transcription into canonical MusicXML (music21).
+
+    Single pitch => Note, two or more => Chord (double stop), none => Rest.
+    """
     score = Score()
     part = Part()
     part.partName = "Violin"
@@ -123,14 +145,18 @@ def build_musicxml(transcription: dict) -> str:
             dur = float(n.get("duration_ql", 0) or 0)
             if dur <= 0:
                 continue
-            midi = n.get("midi")
-            if midi is None:
+            pitches = _note_pitches(n)
+            if not pitches:
                 measure.append(Rest(quarterLength=dur))
-            else:
+            elif len(pitches) == 1:
                 note = Note()
-                note.pitch.midi = int(midi)
+                note.pitch.midi = pitches[0]
                 note.quarterLength = dur
                 measure.append(note)
+            else:
+                ch = Chord(sorted(pitches))
+                ch.quarterLength = dur
+                measure.append(ch)
         part.append(measure)
 
     score.append(part)

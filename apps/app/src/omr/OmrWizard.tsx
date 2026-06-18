@@ -22,11 +22,14 @@ const STEPS: { id: Step; label: string }[] = [
 
 const ACCEPT = "image/*,.heic,.heif,application/pdf,.pdf";
 
-// Local, no-account engines only — the AI-vision / commercial-API options were
-// removed so the in-app path needs no keys. (ACE Studio stays as the suggested
-// best-quality route via the card above the dropzone.)
+// "AI — best" is the ensemble: Claude vision reads the page (the high-accuracy
+// path, incl. double stops) when the server has an ANTHROPIC_API_KEY, and falls
+// back to the local oemer engine when it doesn't — so it's safe with or without a
+// key. The pure-local engines stay selectable for offline / no-key servers.
 const ENGINE_OPTIONS: { value: OmrEngineChoice; label: string }[] = [
-  { value: "oemer", label: "oemer (fast, no install)" },
+  { value: "ensemble", label: "AI — best accuracy (reads the page)" },
+  { value: "vision", label: "AI vision only" },
+  { value: "oemer", label: "oemer (local, no key)" },
   { value: "audiveris", label: "Audiveris (needs JVM install)" },
 ];
 
@@ -53,7 +56,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
     return s === 1 ? 1 : 1; // a deep-link past step 1 has no job yet — start fresh
   });
   const [file, setFile] = useState<File | null>(null);
-  const [engine, setEngine] = useState<OmrEngineChoice>("oemer");
+  const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -253,8 +256,9 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
             </div>
           )}
           <p className="hint">
-            Reading the page with the {engine === "audiveris" ? "Audiveris" : "oemer"} engine. The
-            first run downloads the OMR model and can take a few minutes.
+            {engine === "ensemble" || engine === "vision"
+              ? "Reading the page with AI vision for the most accurate transcription (including double stops). The server falls back to a local engine if no AI key is configured."
+              : `Reading the page with the ${engine === "audiveris" ? "Audiveris" : "oemer"} engine. The first run downloads the OMR model and can take a few minutes.`}
           </p>
           {error && (
             <>
