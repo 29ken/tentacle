@@ -103,6 +103,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  */
 const timelineCache = new Map<string, Promise<ScoreTimeline>>();
 const TIMELINE_CACHE_MAX = 20;
+
+/** `?part=N` for a chosen instrument part, or "" for the default soloist. */
+function partQuery(part?: number): string {
+  return part == null ? "" : `?part=${part}`;
+}
 function cachedTimeline(key: string, fetcher: () => Promise<ScoreTimeline>): Promise<ScoreTimeline> {
   const hit = timelineCache.get(key);
   if (hit) {
@@ -186,27 +191,30 @@ export const api = {
   /**
    * The note timeline + tempo for a built-in piece — feeds on-device live
    * play-along (SmartMusic-style real-time scoring), not the upload-and-grade path.
+   * `part` picks an instrument part for the Listen preview (omit for the soloist).
    */
-  getScoreNotes(id: string): Promise<ScoreTimeline> {
-    return cachedTimeline(`builtin:${id}`, () =>
-      request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes`),
+  getScoreNotes(id: string, part?: number): Promise<ScoreTimeline> {
+    return cachedTimeline(`builtin:${id}:${part ?? ""}`, () =>
+      request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes${partQuery(part)}`),
     );
   },
 
   /** The note timeline + tempo for a library score (PDMX etc.) — for live play-along. */
-  getLibraryNotes(source: string, id: string): Promise<ScoreTimeline> {
-    return cachedTimeline(`${source}:${id}`, () =>
+  getLibraryNotes(source: string, id: string, part?: number): Promise<ScoreTimeline> {
+    return cachedTimeline(`${source}:${id}:${part ?? ""}`, () =>
       request<ScoreTimeline>(
-        `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes`,
+        `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes${partQuery(part)}`,
       ),
     );
   },
 
-  /** Fetch the timeline for either a built-in id or a library reference. */
-  getTimeline(target: AnalyzeTarget): Promise<ScoreTimeline> {
+  /** Fetch the timeline for either a built-in id or a library reference. `part`
+   *  selects an instrument part (the Listen preview's part picker); omit for the
+   *  default soloist. */
+  getTimeline(target: AnalyzeTarget, part?: number): Promise<ScoreTimeline> {
     return typeof target === "string"
-      ? api.getScoreNotes(target)
-      : api.getLibraryNotes(target.source, target.id);
+      ? api.getScoreNotes(target, part)
+      : api.getLibraryNotes(target.source, target.id, part);
   },
 
   /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
@@ -363,6 +371,14 @@ export interface ExpectedNote {
   articulation?: string;
 }
 
+/** One selectable instrument part of a score (the Listen preview's part picker). */
+export interface ScorePart {
+  /** Index into the score's parts — pass as `?part=` to fetch this part's notes. */
+  index: number;
+  /** Display name: the part's name/instrument, else "Part N". */
+  name: string;
+}
+
 /** A piece's full note timeline + tempo (from `/scores/{id}/notes` or library `/notes`). */
 export interface ScoreTimeline {
   tempo_bpm: number;
@@ -384,6 +400,11 @@ export interface ScoreTimeline {
    * repeats. Empty/absent = no repeats (play the notes straight through).
    */
   repeats?: [number, number][];
+  /** Every instrument part of the score, in score order — for the Listen part picker.
+   *  Absent on older servers; a single-part piece has one entry. */
+  parts?: ScorePart[];
+  /** Which part `notes` was read from (index into `parts`). Absent on older servers. */
+  part_index?: number;
   notes: ExpectedNote[];
 }
 

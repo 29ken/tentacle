@@ -7,7 +7,7 @@
  * library — SmartMusic/MakeMusic style. Both a `Drill` and the backend's
  * `ExpectedNote[]` convert into this shared shape; the scorer only knows this.
  */
-import type { ExpectedNote } from "../api/client.ts";
+import type { ExpectedNote, ScoreTimeline } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
 import type { ScaleNote } from "../scales/scales.ts";
 import { hzFromMidi, hzFromName } from "../pitch/notes.ts";
@@ -391,4 +391,19 @@ export function timelineFromNotes(
     };
   });
   return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments, tempoChanges);
+}
+
+/** A fetched score timeline (the server's `/notes` payload) → the play timeline the
+ *  melody player consumes. One place for the field mapping the Listen preview needs,
+ *  whether the timeline is fetched up front (LibraryDetail) or lazily (ListenButton). */
+export function playTimelineFromResponse(title: string, data: ScoreTimeline): PlayTimeline {
+  return timelineFromNotes(
+    title,
+    data.tempo_bpm,
+    data.notes,
+    data.beats_per_measure,
+    data.pickup_beats,
+    data.repeats,
+    data.tempo_changes,
+  );
 }

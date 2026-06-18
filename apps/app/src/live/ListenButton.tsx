@@ -3,7 +3,7 @@ import { api, type AnalyzeTarget } from "../api/client.ts";
 import { useA4 } from "../state/useA4.ts";
 import { resumeSharedAudio } from "./audioContext.ts";
 import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
-import { timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import { playTimelineFromResponse, type PlayTimeline } from "./timeline.ts";
 
 /** Imperative control — lets a host seek ("drag the line, start where it landed"). */
 export interface ListenHandle {
@@ -28,6 +28,9 @@ interface ListenButtonProps {
   /** Tuning override; defaults to the shared persisted A4 (state/useA4), so
    *  previews sound at the same reference the player is graded against. */
   a4?: number;
+  /** Idle button text; defaults to "Listen". Set "Play" when a host (e.g. the
+   *  Library detail's Listen panel) owns the "Listen" disclosure separately. */
+  label?: string;
   disabled?: boolean;
   /** Fires with the sounding note's timeline index (-1 when stopped) — for a moving highlight. */
   onIndex?: (index: number) => void;
@@ -46,7 +49,7 @@ interface ListenButtonProps {
  * `playFrom(beat)` so a notation cursor can seek playback.
  */
 export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
-  { timeline, target, title = "", bpm, tempoMap, a4, disabled, onIndex, onBeat, onPlayingChange, onTimeline },
+  { timeline, target, title = "", bpm, tempoMap, a4, label = "Listen", disabled, onIndex, onBeat, onPlayingChange, onTimeline },
   ref,
 ) {
   const sharedA4 = useA4((s) => s.a4);
@@ -131,10 +134,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       setLoading(true);
       try {
         const data = await api.getTimeline(target);
-        tl = timelineFromNotes(
-          title, data.tempo_bpm, data.notes, data.beats_per_measure, data.pickup_beats,
-          data.repeats, data.tempo_changes,
-        );
+        tl = playTimelineFromResponse(title, data);
         cacheRef.current = tl;
         onTimelineRef.current?.(tl);
       } catch (e) {
@@ -189,7 +189,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
         onClick={playing ? stop : () => void play()}
         title="Hear the melody (no mic, no scoring)"
       >
-        {playing ? "Stop" : loading ? "Loading…" : "Listen"}
+        {playing ? "Stop" : loading ? "Loading…" : label}
       </button>
       {error && <span className="status-bad">{error}</span>}
     </>
