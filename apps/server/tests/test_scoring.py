@@ -322,6 +322,65 @@ def test_repeat_segments_empty_when_no_repeats(tmp_path):
     assert get_repeat_segments(str(path)) == []
 
 
+def test_repeat_segments_ignores_a_plain_double_barline(tmp_path):
+    # A plain section double bar (||) is not a repeat: play straight through. Guards
+    # the report that a double bar was being mistaken for a repeat and replayed.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")  # section divider after bar 2
+    bars[3].rightBarline = bar.Barline("final")   # end of piece
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "double_bar.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    assert get_repeat_segments(str(path)) == []
+
+
+def test_lone_backward_repeats_repeat_each_section_not_the_whole_top(tmp_path):
+    # A B :| folk layout: section A = bars 1-2, section B = bars 3-4, each strain
+    # ending with a bare backward repeat and no forward (|:) sign. It must sound as
+    # A A B B. music21's expandRepeats() sends an unbalanced :| back to the very TOP
+    # of the piece (so the second :| replayed A+B), which we correct by anchoring it
+    # to the section start.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Repeat(direction="end")  # end of A (beat 8)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # end of B (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "aabb_lone.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # A | A B | B on the performance clock: the played notes are 1,2,1,2,3,4,3,4
+    # (32 beats), i.e. each section doubled rather than the whole top replayed.
+    segments = get_repeat_segments(str(path))
+    assert segments == [[0.0, 8.0], [0.0, 16.0], [8.0, 16.0]]
+    assert sum(end - start for start, end in segments) == 32.0
+
+
+def test_lone_backward_repeat_after_double_bar_repeats_only_its_section(tmp_path):
+    # A || B :| — section B (after a plain double bar) ends with a lone backward
+    # repeat. Only B repeats; the piece is NOT replayed from the top.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")        # A || (section divider)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # B :| (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "section_repeat.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # Straight through (0-16), then B replayed from the divider (beat 8), not 0.
+    assert get_repeat_segments(str(path)) == [[0.0, 16.0], [8.0, 16.0]]
+
+
 def test_builtin_minuet_in_g_repeats_both_sections():
     # |: A :| |: B :| — the two repeated sections sound as A A B B; the spans sum to
     # the doubled length (96 written beats -> 192 played).
