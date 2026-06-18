@@ -56,13 +56,17 @@ Android Studio + SDK installed; `npm run android` opens `apps/app/android/`.
 - **Backend features** (Score / OMR) call `http://localhost:8000`. That works in the iOS simulator
   (shares the host network); on a real device set `VITE_API_BASE_URL` to your machine's LAN IP and
   rebuild, or use Capacitor live-reload by setting `server.url` in `capacitor.config.ts`.
-- The `ios/` and `android/` projects are committed (they hold the Info.plist / manifest / icons);
-  their build outputs are git-ignored.
+- The native **source** is tracked — `Info.plist`, `AndroidManifest.xml`, app icons, and
+  `capacitor.config.ts` (the source of truth for the bundle id, `com.tentacle.app`). The Xcode
+  project (`project.pbxproj`) and generated Capacitor config are **git-ignored / per-clone** —
+  regenerate them locally with `npx cap sync ios` after cloning. Build outputs are git-ignored too.
 
 ## Deploy to a physical iPhone (from the command line)
 
-Reproducible device install without the Xcode UI. Bundle id is `com.tentacle.app`;
-signing is already configured (automatic, team `7T7GZ787C8`).
+Reproducible device install without the Xcode UI. Bundle id is `com.tentacle.app` (from
+`capacitor.config.ts`). Signing is **per-clone** — open the project in Xcode and set your own
+development team (automatic signing). If the Xcode project is absent on a fresh clone, regenerate
+it first: `npm run build && npx cap sync ios` (or `npx cap add ios`).
 
 ```bash
 cd apps/app
