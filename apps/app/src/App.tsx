@@ -26,6 +26,7 @@ import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
+import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
@@ -112,6 +113,9 @@ export function App() {
   // "" idle, "enter" while a pushed view springs in, "leave" while it exits.
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
   const busy = useRef(false);
+  // The practice-set step (if any) whose activity is currently open. When the
+  // player returns from it, we auto-check it off in today's set (see effect).
+  const runningStepId = useRef<string | null>(null);
   const setActiveScore = useActiveScore((s) => s.setScore);
   const setPendingPiece = usePendingPiece((s) => s.set);
 
@@ -214,16 +218,39 @@ export function App() {
     push("play");
   };
 
-  // Start a step of the home practice set: warm-up → bow control, scales → Scales,
-  // piece → open the player's own uploaded MusicXML in the graded play view.
+  // Start a step of the home practice set: tuning → Tuner, warm-up → bow control,
+  // scales → Scales, piece → open the player's own MusicXML in the graded play
+  // view. We remember which step launched the activity so it gets checked off
+  // when the player comes back (see the effect below).
   const startStep = (step: PracticeStep) => {
-    if (step.kind === "warmup") return push("bowcheck");
-    if (step.kind === "scales") return push("scales");
+    if (step.kind === "tuning") {
+      runningStepId.current = step.id;
+      return push("tuner");
+    }
+    if (step.kind === "warmup") {
+      runningStepId.current = step.id;
+      return push("bowcheck");
+    }
+    if (step.kind === "scales") {
+      runningStepId.current = step.id;
+      return push("scales");
+    }
     if (step.kind === "piece" && step.pieceXml) {
+      runningStepId.current = step.id;
       setPendingPiece(step.pieceXml, step.pieceTitle ?? "Your piece");
       push("play");
     }
   };
+
+  // When the activity a step launched closes (back, or switching tabs — `pushed`
+  // returns to null either way), mark that step done in today's set. The player
+  // can still uncheck it by hand from the practice-set list.
+  useEffect(() => {
+    if (pushed === null && runningStepId.current) {
+      useDailyProgress.getState().markDone(runningStepId.current);
+      runningStepId.current = null;
+    }
+  }, [pushed]);
 
   // Sound Check (first-run onboarding) — nudged on practice pushes until done.
   const [showSoundNudge, setShowSoundNudge] = useState(() => !isOnboarded());

@@ -2,6 +2,7 @@
  * The player's daily PRACTICE SET — an ordered routine shown on the home screen,
  * replacing the single "daily scales" prompt. Each step opens an activity:
  *
+ *   tuning — tune up first (the Tuner)
  *   warmup — open strings & bow control (BowCheck, on-device tone analysis)
  *   scales — scales & arpeggios (the Scales section)
  *   piece  — the player's OWN piece (uploaded MusicXML), graded play-along
@@ -12,7 +13,9 @@
  */
 import { create } from "zustand";
 
-export type StepKind = "warmup" | "scales" | "piece";
+export type StepKind = "tuning" | "warmup" | "scales" | "piece";
+
+const KINDS: StepKind[] = ["tuning", "warmup", "scales", "piece"];
 
 export interface PracticeStep {
   id: string;
@@ -24,14 +27,18 @@ export interface PracticeStep {
   pieceTitle?: string;
 }
 
-const KEY = "tentacle.practiceset.v1";
+// v2 added the leading `tuning` step. Routines saved under v1 are migrated once
+// (tuning prepended) on first load — see load().
+const KEY = "tentacle.practiceset.v2";
+const KEY_V1 = "tentacle.practiceset.v1";
 
 const newId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random()}`;
 
-/** The default routine for a new player: warm up, scales, then your own piece. */
+/** The default routine for a new player: tune up, warm up, scales, then your piece. */
 export function defaultSteps(): PracticeStep[] {
   return [
+    { id: newId(), kind: "tuning", label: "Tune up" },
     { id: newId(), kind: "warmup", label: "Open strings & bow control" },
     { id: newId(), kind: "scales", label: "Scales & arpeggios" },
     { id: newId(), kind: "piece", label: "Your piece" },
@@ -39,6 +46,7 @@ export function defaultSteps(): PracticeStep[] {
 }
 
 export const STEP_PRESETS: { kind: StepKind; label: string }[] = [
+  { kind: "tuning", label: "Tune up" },
   { kind: "warmup", label: "Open strings & bow control" },
   { kind: "scales", label: "Scales & arpeggios" },
   { kind: "piece", label: "Your piece" },
@@ -52,20 +60,38 @@ function canStore(): boolean {
   }
 }
 
+/** Parse a stored JSON blob into well-formed steps (or null if unusable). */
+function parseSteps(raw: string | null): PracticeStep[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.filter(
+      (s): s is PracticeStep =>
+        s && typeof s.id === "string" && typeof s.label === "string" && KINDS.includes(s.kind),
+    );
+    return valid.length ? valid : null;
+  } catch {
+    return null;
+  }
+}
+
 function load(): PracticeStep[] {
   if (!canStore()) return defaultSteps();
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return defaultSteps();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return defaultSteps();
-    // Keep only well-formed steps; fall back if the shape is unrecognised.
-    const valid = parsed.filter(
-      (s): s is PracticeStep =>
-        s && typeof s.id === "string" && typeof s.label === "string" &&
-        (s.kind === "warmup" || s.kind === "scales" || s.kind === "piece"),
-    );
-    return valid.length ? valid : defaultSteps();
+    const current = parseSteps(localStorage.getItem(KEY));
+    if (current) return current;
+    // One-time migration: an older (v1) routine never had a tuning step, so
+    // prepend one and re-save under v2. Customisations are otherwise preserved.
+    const legacy = parseSteps(localStorage.getItem(KEY_V1));
+    if (legacy) {
+      const migrated = legacy.some((s) => s.kind === "tuning")
+        ? legacy
+        : [{ id: newId(), kind: "tuning" as const, label: "Tune up" }, ...legacy];
+      persist(migrated);
+      return migrated;
+    }
+    return defaultSteps();
   } catch {
     return defaultSteps();
   }
