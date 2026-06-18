@@ -55,7 +55,9 @@ from .scoring import (
     get_tempo_bpm,
     get_tempo_map,
     get_title,
+    list_parts,
     parse_score,
+    solo_part_index,
 )
 
 # CPU-bound librosa analyses fan out across FastAPI's default 40-thread pool;
@@ -284,14 +286,17 @@ def score_musicxml(score_id: str) -> FileResponse:
 
 
 @app.get("/scores/{score_id}/notes")
-def score_notes(score_id: str) -> dict:
+def score_notes(score_id: str, part: int | None = None) -> dict:
     """A built-in piece's note timeline (ExpectedNote[]) + tempo.
 
     Parallels ``/library/{source}/{id}/notes`` so the on-device live play-along
     (Phase 4, SmartMusic-style real-time scoring) can run against the built-in
-    library too, not just searchable library scores.
+    library too, not just searchable library scores. ``part`` selects an instrument
+    part for the Listen preview (default: the soloist).
     """
     path = _score_path_for_id(score_id)
+    parts = list_parts(str(path))
+    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(str(path))
     beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
@@ -301,19 +306,23 @@ def score_notes(score_id: str) -> dict:
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).
         "repeats": get_repeat_segments(str(path)),
+        # Selectable instrument parts + the one these notes are from.
+        "parts": parts,
+        "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
+        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
     }
 
 
 @app.post("/score/notes")
-def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
+def score_notes_from_upload(score: UploadFile = File(...), part: int | None = None) -> dict:
     """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
 
     Same shape as ``/scores/{id}/notes`` but parses a MusicXML the user uploaded
     instead of a built-in file, so live play-along + Listen work on any score the
     user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
-    upload) for the recorded-take path.
+    upload) for the recorded-take path. ``part`` selects an instrument part for the
+    Listen preview (default: the soloist).
     """
     data = _read_upload(score, MAX_SCORE_MB, "score")
     _check_score_payload(data)
@@ -322,8 +331,10 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     try:
+        parts = list_parts(tmp)
+        part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(tmp)
         beats_per_measure, pickup_beats = get_meter(tmp)
-        notes = parse_score(tmp, annotate_expressive=True)
+        notes = parse_score(tmp, annotate_expressive=True, part_index=part_index)
         if not any(not n.is_rest for n in notes):
             raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
         return {
@@ -333,6 +344,8 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
             "pickup_beats": pickup_beats,
             "repeats": get_repeat_segments(tmp),
             "title": get_title(tmp),
+            "parts": parts,
+            "part_index": part_index,
             "notes": [asdict(n) for n in notes],
         }
     except HTTPException:

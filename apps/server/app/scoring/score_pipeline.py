@@ -49,65 +49,119 @@ LEADING_TONE_BONUS_WEAK = 6.0   # 7th degree, but not functioning as a leading t
 _SOLO_PART_HINT = re.compile(r"violin|viola|violoncello|cello|solo|lead|melody", re.IGNORECASE)
 
 
-def _select_solo_part(score):
-    """The stream to grade: the soloist's part, never a flatten of everything.
+def _part_label(part) -> str:
+    """A human name for a part — its name, abbreviation, or instrument; "" if none."""
+    names = [part.partName or "", part.partAbbreviation or ""]
+    try:
+        inst = part.getInstrument(returnDefault=False)
+        if inst is not None:
+            names.append(inst.instrumentName or "")
+    except Exception:
+        pass
+    for n in names:
+        if n and n.strip():
+            return n.strip()
+    return ""
 
-    Most solo repertoire ships as violin + piano; flattening the whole score
-    would interleave accompaniment notes into the expected stream and grade the
-    player against music they were never meant to play. Single-part scores pass
-    through unchanged. For multi-part scores prefer a part whose name/instrument
-    looks like the string soloist, then the first part that has notes at all.
+
+def _solo_part_index(score) -> int:
+    """Index into ``score.parts`` of the part to grade/play by default.
+
+    Most solo repertoire ships as violin + piano; flattening the whole score would
+    interleave accompaniment into the expected stream and grade the player against
+    music they were never meant to play. So we prefer a part whose name/instrument
+    looks like the string soloist, then the first part with any notes. 0 for a
+    single-part score.
+    """
+    parts = list(getattr(score, "parts", []) or [])
+    if len(parts) <= 1:
+        return 0
+    for i, part in enumerate(parts):
+        if _SOLO_PART_HINT.search(_part_label(part)):
+            return i
+    for i, part in enumerate(parts):
+        if part.recurse().notes.first() is not None:
+            return i
+    return 0
+
+
+def _select_part(score, part_index: int | None = None):
+    """The stream to grade/play: one part, never a flatten of everything.
+
+    Single-part scores pass through unchanged. ``part_index`` (when in range) picks
+    an explicit part — the player choosing e.g. the piano part in the Listen preview;
+    otherwise the default soloist (:func:`_solo_part_index`) is used.
     """
     parts = list(getattr(score, "parts", []) or [])
     if len(parts) <= 1:
         return score
-
-    def label(part) -> str:
-        names = [part.partName or "", part.partAbbreviation or ""]
-        try:
-            inst = part.getInstrument(returnDefault=False)
-            if inst is not None:
-                names.append(inst.instrumentName or "")
-        except Exception:
-            pass
-        return " ".join(n for n in names if n)
-
-    for part in parts:
-        if _SOLO_PART_HINT.search(label(part)):
-            return part
-    for part in parts:
-        if part.recurse().notes.first() is not None:
-            return part
-    return parts[0]
+    if part_index is not None and 0 <= part_index < len(parts):
+        return parts[part_index]
+    return parts[_solo_part_index(score)]
 
 
-def parse_score(musicxml_path: str, annotate_expressive: bool = False) -> list[ExpectedNote]:
+def _select_solo_part(score):
+    """The default soloist part — shim for callers that don't pick a part (tempo /
+    repeat extraction, which read score-global marks off the graded part)."""
+    return _select_part(score, None)
+
+
+@lru_cache(maxsize=48)
+def _list_parts_cached(musicxml_path: str, _file_mtime: float) -> tuple[tuple[int, str], ...]:
+    with _M21_LOCK:
+        score = _parsed(musicxml_path, _file_mtime)
+        parts = list(getattr(score, "parts", []) or [])
+        out = tuple((i, _part_label(p) or f"Part {i + 1}") for i, p in enumerate(parts))
+        return out or ((0, "Part 1"),)  # single-stream scores expose no .parts
+
+
+def list_parts(musicxml_path) -> list[dict]:
+    """Every instrument part of a score as ``[{"index", "name"}]`` in score order —
+    lets the Listen preview offer a part picker (violin part, piano part, …). A
+    single-part score yields one entry."""
+    path = str(musicxml_path)
+    return [{"index": i, "name": name} for i, name in _list_parts_cached(path, _mtime(path))]
+
+
+def solo_part_index(musicxml_path) -> int:
+    """Index of the part graded/played by default (see :func:`_solo_part_index`)."""
+    path = str(musicxml_path)
+    with _M21_LOCK:
+        return _solo_part_index(_parsed(path, _mtime(path)))
+
+
+def parse_score(
+    musicxml_path: str, annotate_expressive: bool = False, part_index: int | None = None
+) -> list[ExpectedNote]:
     """Read a MusicXML file and return the ordered list of expected notes.
 
     ``annotate_expressive=True`` also tags leading tones with a per-note sharp
     allowance (key + scale-degree + resolution analysis). Opt-in because the key
     analysis isn't free — the expressive grading path turns it on.
+
+    ``part_index`` selects which instrument part to read (default: the soloist —
+    see :func:`_select_part`).
     """
     path = str(musicxml_path)
-    cached = _parse_score_cached(path, _mtime(path), annotate_expressive)
+    cached = _parse_score_cached(path, _mtime(path), annotate_expressive, part_index)
     # Hand each caller its own note objects so the cached list stays pristine.
     return [dataclasses.replace(n) for n in cached]
 
 
 @lru_cache(maxsize=48)
 def _parse_score_cached(
-    musicxml_path: str, _file_mtime: float, annotate_expressive: bool
+    musicxml_path: str, _file_mtime: float, annotate_expressive: bool, part_index: int | None
 ) -> list[ExpectedNote]:
     with _M21_LOCK:
-        return _parse_score_uncached(musicxml_path, _file_mtime, annotate_expressive)
+        return _parse_score_uncached(musicxml_path, _file_mtime, annotate_expressive, part_index)
 
 
 def _parse_score_uncached(
-    musicxml_path: str, file_mtime: float, annotate_expressive: bool
+    musicxml_path: str, file_mtime: float, annotate_expressive: bool, part_index: int | None = None
 ) -> list[ExpectedNote]:
     score = _parsed(musicxml_path, file_mtime)
-    solo = _select_solo_part(score)
-    flat = solo.flatten()  # the soloist's notes/rests in time order
+    solo = _select_part(score, part_index)
+    flat = solo.flatten()  # the chosen part's notes/rests in time order
 
     # Measure boundaries: (offset, printed number) per bar, from the graded part.
     # flatten() can lose per-element measureNumber, so we map by offset instead.

@@ -20,7 +20,9 @@ from ..scoring.score_pipeline import (
     get_repeat_segments,
     get_tempo_bpm,
     get_tempo_map,
+    list_parts,
     parse_score,
+    solo_part_index,
 )
 from . import catalog
 from .providers import REGISTRY, get_provider
@@ -238,12 +240,19 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
 
 
 @router.get("/{source}/{ext_id}/notes")
-def get_notes(source: str, ext_id: str) -> dict:
-    """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along."""
+def get_notes(source: str, ext_id: str, part: int | None = None) -> dict:
+    """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along.
+
+    ``part`` picks which instrument part to read (the Listen preview's part picker);
+    out-of-range/omitted falls back to the default soloist. The response lists every
+    part and echoes the one used so the client can populate + reflect the picker.
+    """
     provider = _provider_or_404(source)
     path = provider.musicxml_path(f"{source}:{ext_id}")
     if path is None:
         raise HTTPException(404, "score file not found")
+    parts = list_parts(str(path))
+    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(str(path))
     beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
@@ -253,6 +262,9 @@ def get_notes(source: str, ext_id: str) -> dict:
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).
         "repeats": get_repeat_segments(str(path)),
+        # Selectable instrument parts + the one these notes are from.
+        "parts": parts,
+        "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
+        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
     }
