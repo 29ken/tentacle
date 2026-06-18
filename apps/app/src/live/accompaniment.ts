@@ -64,7 +64,10 @@ function scheduleClick(ctx: AudioContext, when: number, accent: boolean): void {
   const gain = ctx.createGain();
   osc.frequency.value = accent ? 1320 : 880;
   gain.gain.setValueAtTime(0.0001, when);
-  gain.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, when + 0.001);
+  // The click is a short sine that must stay audible over the player's own
+  // instrument right next to the device — kept loud (peaks well under 1.0 so
+  // it never clips, even stacked with the melody guide's quiet voices).
+  gain.gain.exponentialRampToValueAtTime(accent ? 0.85 : 0.6, when + 0.001);
   gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
   osc.connect(gain).connect(ctx.destination);
   osc.start(when);
