@@ -14,8 +14,13 @@ you can see whether a change actually moved the number (and on which category).
 CLI:
 
     python -m app.omr.eval.benchmark --engine vision --per-category 5 --out _results/omr
+    python -m app.omr.eval.benchmark --engine vision --instruments cello,bass  # bass-clef only
     python -m app.omr.eval.benchmark --engine oemer --degrade scan --raw
     python -m app.omr.eval.benchmark --corpus-dir testdata/omr/real   # IMSLP + truth
+
+The corpus spans the string family (violin/treble, viola/alto, cello & double
+bass/bass clef); the report breaks accuracy down per instrument as well as per
+category, so a clef the engine can't read can't hide behind a strong violin mean.
 
 Engines come from ``app.jobs.make_engine`` (``vision`` needs ANTHROPIC_API_KEY;
 ``oemer`` runs locally). ``--corpus-dir`` benchmarks real scans: each ``<id>.pdf``
@@ -50,6 +55,7 @@ class BenchItem:
     difficulty: str
     ground_truth_xml: str | None  # None => image-only (run, don't score)
     image_path: Path | None = None  # None => render from ground_truth_xml
+    instrument: str = ""  # which string instrument (drives the range validator)
 
 
 @dataclass
@@ -71,6 +77,7 @@ class SampleResult:
     flagged_measures: list[int]
     elapsed_s: float
     error: str | None = None
+    instrument: str = ""
 
     @classmethod
     def from_report(cls, item: BenchItem, engine: str, rep: AccuracyReport,
@@ -82,6 +89,7 @@ class SampleResult:
             recall=s["recall"], f1=s["f1"], correct=rep.correct, wrong_pitch=rep.wrong_pitch,
             missed=rep.missed, extra=rep.extra, total_ground_truth=rep.total_ground_truth,
             total_predicted=rep.total_predicted, flagged_measures=flagged, elapsed_s=round(elapsed, 2),
+            instrument=item.instrument,
         )
 
 
@@ -136,6 +144,22 @@ class BenchmarkReport:
             }
         return out
 
+    def by_instrument(self) -> dict[str, dict]:
+        """Accuracy per string instrument — surfaces a clef the engine can't read
+        (e.g. cello/bass) hiding behind a strong violin average."""
+        out: dict[str, dict] = {}
+        for inst in sorted({r.instrument for r in self.scored if r.instrument}):
+            rows = [r for r in self.scored if r.instrument == inst]
+            gt = sum(r.total_ground_truth for r in rows)
+            correct = sum(r.correct for r in rows)
+            out[inst] = {
+                "n": len(rows),
+                "note_accuracy": round(correct / gt, 4) if gt else 0.0,
+                "f1": round(sum(r.f1 for r in rows) / len(rows), 4) if rows else 0.0,
+                "perfect": sum(1 for r in rows if r.note_accuracy == 1.0 and r.extra == 0),
+            }
+        return out
+
     def _diff(self, category: str) -> str:
         for r in self.results:
             if r.category == category:
@@ -149,6 +173,7 @@ class BenchmarkReport:
             "pipeline": self.pipeline,
             "overall": self.overall(),
             "by_category": self.by_category(),
+            "by_instrument": self.by_instrument(),
             "results": [asdict(r) for r in self.results],
         }
 
@@ -172,12 +197,23 @@ class BenchmarkReport:
             f"{'OVERALL':<14}{'':<8}{o['scored']:>3}  {o['note_accuracy']*100:>8.1f}%  "
             f"{o['f1']:>6.3f}  {o['perfect']:>3}/{o['scored']:<3}   (macro {o['note_accuracy_macro']*100:.1f}%)"
         )
+        bi = self.by_instrument()
+        if len(bi) > 1:
+            lines.append("")
+            lines.append(f"{'instrument':<14}{'n':>3}  {'note_acc':>9}  {'f1':>6}  {'perfect':>7}")
+            lines.append("-" * 44)
+            for inst, c in bi.items():
+                lines.append(
+                    f"{inst:<14}{c['n']:>3}  {c['note_accuracy']*100:>8.1f}%  "
+                    f"{c['f1']:>6.3f}  {c['perfect']:>3}/{c['n']:<3}"
+                )
         return "\n".join(lines)
 
 
 def _samples_to_items(samples: list[CorpusSample]) -> list[BenchItem]:
     return [
-        BenchItem(s.id, s.category, s.difficulty, s.musicxml(), image_path=None)
+        BenchItem(s.id, s.category, s.difficulty, s.musicxml(), image_path=None,
+                  instrument=s.instrument)
         for s in samples
     ]
 
@@ -242,7 +278,7 @@ def run_benchmark(
                         degrade=spec, seed=i,
                     )
                 if pipeline:
-                    pres = run_pipeline(image, engine, instrument="violin", enable_repair=enable_repair)
+                    pres = run_pipeline(image, engine, instrument=item.instrument or None, enable_repair=enable_repair)
                     predicted_xml = pres.musicxml
                     flagged = pres.flagged_measures
                 else:
@@ -255,7 +291,7 @@ def run_benchmark(
                     engine=engine.name, note_accuracy=None, precision=None, recall=None, f1=None,
                     correct=0, wrong_pitch=0, missed=0, extra=0, total_ground_truth=0,
                     total_predicted=0, flagged_measures=[], elapsed_s=round(time.monotonic() - t0, 2),
-                    error=f"{type(exc).__name__}: {exc}",
+                    error=f"{type(exc).__name__}: {exc}", instrument=item.instrument,
                 ))
                 if on_sample:
                     on_sample(report.results[-1])
@@ -268,7 +304,7 @@ def run_benchmark(
                     engine=engine.name, note_accuracy=None, precision=None, recall=None, f1=None,
                     correct=0, wrong_pitch=0, missed=0, extra=0, total_ground_truth=0,
                     total_predicted=0, flagged_measures=flagged,
-                    elapsed_s=round(time.monotonic() - t0, 2),
+                    elapsed_s=round(time.monotonic() - t0, 2), instrument=item.instrument,
                 )
             else:
                 rep = compare_musicxml(item.ground_truth_xml, predicted_xml)
@@ -303,11 +339,13 @@ def _build_items(args) -> list[BenchItem]:
     if args.corpus_dir:
         return load_corpus_dir(args.corpus_dir)
     cats = tuple(args.categories.split(",")) if args.categories else None
-    from .corpus import CATEGORIES
+    insts = tuple(args.instruments.split(",")) if args.instruments else None
+    from .corpus import CATEGORIES, DEFAULT_INSTRUMENTS
 
     samples = generate_corpus(
         per_category=args.per_category, seed=args.seed,
         categories=cats or CATEGORIES,
+        instruments=insts or DEFAULT_INSTRUMENTS,
     )
     items = _samples_to_items(samples)
     return items[: args.limit] if args.limit else items
@@ -323,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--per-category", type=int, default=3)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--categories", default="", help="comma-separated subset")
+    p.add_argument("--instruments", default="",
+                   help="comma-separated string instruments: violin,viola,cello,bass (default: all)")
     p.add_argument("--degrade", default="clean", choices=list(PRESETS))
     p.add_argument("--corpus-dir", default="", help="dir of real images (+ optional .musicxml truth)")
     p.add_argument("--raw", action="store_true", help="bare engine, skip the full pipeline")

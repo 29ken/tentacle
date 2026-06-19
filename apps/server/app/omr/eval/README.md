@@ -12,6 +12,12 @@ exactly, so note-level accuracy is measurable — and broken down by the cases t
 actually break OMR (fast runs, double stops, accidentals, key/meter variety,
 ledger lines), so a regression can't hide behind strong scale numbers.
 
+The corpus spans the whole string family — **violin** (treble clef), **viola**
+(alto clef), **cello** and **double bass** (bass clef) — so the loop measures
+clef and register reading, not just the violin's treble staff. The report breaks
+accuracy down per instrument as well as per category, so a clef the engine can't
+read (often bass) can't hide behind a strong violin mean.
+
 ## Run it
 
 From `apps/server` (rendering deps `verovio` + `resvg-py` are in `requirements.txt`):
@@ -25,7 +31,14 @@ python scripts/eval_omr.py --engine oemer --per-category 3
 
 # Just the hard categories, with scan-like degradation.
 python scripts/eval_omr.py --engine ensemble --categories double_stops,fast,accidentals --degrade scan
+
+# Only the bass-clef instruments (e.g. to debug cello/bass reading).
+python scripts/eval_omr.py --engine vision --instruments cello,bass
 ```
+
+`--instruments` selects from `violin,viola,cello,bass` (default: all four). The
+corpus is `instruments × categories × per_category` samples, so scope a run with
+`--instruments` / `--categories` to keep the count (and API cost) down.
 
 Output is a per-category table plus, with `--out`, a `report.json` and the
 rendered images + predicted MusicXML for inspection. `note_accuracy` is the

@@ -41,6 +41,18 @@ log = logging.getLogger("tentacle.omr")
 
 DEFAULT_VISION_MODEL = os.environ.get("TENTACLE_OMR_VISION_MODEL", "claude-opus-4-8")
 
+# Detected clef -> music21 clef class + a representative string part name. The
+# model reports the clef it read; we notate the transcription in that clef
+# instead of forcing treble (which would bury a cello/bass line under ledger
+# lines). Pitches are already absolute MIDI, so the clef only affects notation.
+_CLEF_OBJ = {
+    "treble": clef.TrebleClef,
+    "alto": clef.AltoClef,
+    "bass": clef.BassClef,
+    "tenor": clef.TenorClef,
+}
+_CLEF_PART = {"treble": "Violin", "alto": "Viola", "bass": "Cello", "tenor": "Cello"}
+
 # Schema the model's structured output must satisfy: the score as parts → measures
 # → notes. Each note is a list of MIDI ``pitches`` (one = single note, two+ = a
 # double stop/chord, empty = a rest) plus a ``duration_ql`` (quarter = 1.0).
@@ -49,6 +61,7 @@ _VISION_SCHEMA = {
     "properties": {
         "time_signature": {"type": "string"},          # e.g. "4/4", "3/4", "6/8"
         "key_sharps": {"type": "integer"},              # -7..7 (negative = flats)
+        "clef": {"type": "string", "enum": ["treble", "alto", "bass", "tenor"]},
         "has_pickup": {"type": "boolean"},              # anacrusis / partial first bar
         "measures": {
             "type": "array",
@@ -76,17 +89,20 @@ _VISION_SCHEMA = {
         },
         "confidence": {"type": "number"},
     },
-    "required": ["time_signature", "key_sharps", "has_pickup", "measures", "confidence"],
+    "required": ["time_signature", "key_sharps", "clef", "has_pickup", "measures", "confidence"],
     "additionalProperties": False,
 }
 
 _SYSTEM = (
     "You are a precise optical music recognition (OMR) engine for single-staff "
-    "string-instrument sheet music, which may include double stops (two notes played "
-    "together). Read the score in the image and transcribe EVERY measure exactly as "
-    "printed. For each event give `pitches` — the list of MIDI numbers sounding together "
-    "(middle C = 60; account for the clef, key signature, and any accidentals, which "
-    "persist to the end of the measure they appear in) — and `duration_ql` in "
+    "string-instrument sheet music (violin, viola, cello, or double bass), which may "
+    "include double stops (two notes played together). The staff may be written in "
+    "treble, alto, bass, or tenor clef — FIRST identify the clef, report it as `clef`, "
+    "and read every pitch relative to it (a mis-read clef shifts the whole line by a "
+    "third, sixth, or octave). Read the score in the image and transcribe EVERY measure "
+    "exactly as printed. For each event give `pitches` — the list of MIDI numbers "
+    "sounding together (middle C = 60; account for the clef, key signature, and any "
+    "accidentals, which persist to the end of the measure they appear in) — and `duration_ql` in "
     "quarterLengths (whole=4.0, half=2.0, quarter=1.0, eighth=0.5, sixteenth=0.25; a dot "
     "adds half, so a dotted quarter=1.5). Use ONE pitch for a normal note, TWO OR MORE "
     "(low to high) for a double stop or chord, and an EMPTY list for a rest. Each "
@@ -129,7 +145,9 @@ def build_musicxml(transcription: dict) -> str:
     """
     score = Score()
     part = Part()
-    part.partName = "Violin"
+    clef_name = (transcription.get("clef") or "treble").lower()
+    clef_cls = _CLEF_OBJ.get(clef_name, clef.TrebleClef)
+    part.partName = _CLEF_PART.get(clef_name, "Violin")
 
     ts_str = transcription.get("time_signature") or "4/4"
     sharps = int(transcription.get("key_sharps") or 0)
@@ -138,7 +156,7 @@ def build_musicxml(transcription: dict) -> str:
     for i, m in enumerate(measures):
         measure = Measure(number=i + 1)
         if i == 0:
-            measure.append(clef.TrebleClef())
+            measure.append(clef_cls())
             measure.append(meter.TimeSignature(ts_str))
             measure.append(key.KeySignature(sharps))
         for n in m.get("notes", []):

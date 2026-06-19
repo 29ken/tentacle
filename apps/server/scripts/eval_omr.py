@@ -8,7 +8,11 @@ Usage (from apps/server):
     python scripts/eval_omr.py --engine vision --per-category 5 --out _results/omr
     python scripts/eval_omr.py --engine oemer --degrade scan
     python scripts/eval_omr.py --engine ensemble --categories double_stops,fast
+    python scripts/eval_omr.py --engine vision --instruments cello,bass   # bass-clef only
     python scripts/eval_omr.py --corpus-dir testdata/omr/real    # real scans + truth
+
+The corpus spans the string family (violin/viola/cello/double bass); `--instruments`
+selects a subset and the report breaks accuracy down per instrument.
 
 ``vision`` (Claude reads the page) needs ANTHROPIC_API_KEY and is the high-accuracy
 path; ``oemer`` runs locally with no key. Re-run after an engine change and diff

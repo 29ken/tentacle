@@ -36,10 +36,27 @@ def test_corpus_is_deterministic_and_covers_every_category():
 
 def test_ground_truth_is_musically_clean():
     # The truth must never trip the validators, or accuracy numbers are meaningless.
-    for s in generate_corpus(per_category=3, seed=1):
-        issues = validate(load_score(s.musicxml()), instrument="violin")
+    # Each sample is checked against its OWN instrument's range — cello/bass sit far
+    # below the violin, so a wrong range would wrongly flag legitimate low notes.
+    for s in generate_corpus(per_category=2, seed=1):
+        issues = validate(load_score(s.musicxml()), instrument=s.instrument)
         errors = [i for i in issues if i.severity == "error"]
+        range_warnings = [i for i in issues if i.rule == "pitch_range"]
         assert not errors, f"{s.id} ground truth flagged: {errors}"
+        assert not range_warnings, f"{s.id} ({s.instrument}) out of range: {range_warnings}"
+
+
+def test_corpus_covers_each_string_clef():
+    # The whole point of string-instrument support: violin reads treble, viola alto,
+    # cello and double bass the bass clef. A violin-only corpus never tests the rest.
+    from music21 import clef as m21clef
+
+    want = {"violin": "G", "viola": "C", "cello": "F", "bass": "F"}
+    for iname, sign in want.items():
+        s = generate_corpus(per_category=1, seed=1, categories=("scale",), instruments=(iname,))[0]
+        assert s.instrument == iname
+        clefs = list(load_score(s.musicxml()).recurse().getElementsByClass(m21clef.Clef))
+        assert clefs and clefs[0].sign == sign, f"{iname}: expected {sign}-clef, got {clefs}"
 
 
 def test_double_stops_category_actually_has_chords():
@@ -95,7 +112,8 @@ def _strip_lower_chord_note(xml: str) -> str:
 
 @pytest.mark.skipif(not render_available(), reason="needs verovio + resvg_py")
 def test_benchmark_perfect_engine_scores_100():
-    samples = generate_corpus(per_category=1, seed=3)
+    # Cover both a treble (violin) and a bass-clef (cello) instrument round-tripping.
+    samples = generate_corpus(per_category=1, seed=3, instruments=("violin", "cello"))
     items = _samples_to_items(samples)
     engine = _LookupEngine({s.id: s.musicxml() for s in samples})
     report = run_benchmark(items, engine, pipeline=False)
@@ -107,7 +125,8 @@ def test_benchmark_perfect_engine_scores_100():
 
 @pytest.mark.skipif(not render_available(), reason="needs verovio + resvg_py")
 def test_benchmark_penalizes_half_read_double_stops():
-    samples = [s for s in generate_corpus(per_category=3, seed=3) if s.category == "double_stops"]
+    samples = [s for s in generate_corpus(per_category=3, seed=3, instruments=("violin", "cello"))
+               if s.category == "double_stops"]
     items = _samples_to_items(samples)
     engine = _LookupEngine({s.id: _strip_lower_chord_note(s.musicxml()) for s in samples})
     report = run_benchmark(items, engine, pipeline=False)
@@ -133,6 +152,26 @@ def test_vision_builds_double_stops_from_pitches():
     # A perfect read of itself is 100% over all three ground-truth pitches.
     rep = compare_musicxml(xml, xml)
     assert rep.note_accuracy == 1.0 and rep.total_ground_truth == 3
+
+
+def test_vision_builds_in_detected_clef():
+    # The engine notates in the clef it read, not a forced treble (which would bury a
+    # cello/bass line under ledger lines). Pitches are clef-independent absolute MIDI.
+    from music21 import clef as m21clef
+
+    transcription = {
+        "time_signature": "4/4", "key_sharps": 0, "clef": "bass",
+        "has_pickup": False, "confidence": 0.9,
+        "measures": [{"notes": [
+            {"pitches": [43], "duration_ql": 2.0},       # G2, deep cello note
+            {"pitches": [36, 48], "duration_ql": 2.0},   # C2 + C3 double stop
+        ]}],
+    }
+    sc = load_score(build_musicxml(transcription))
+    clefs = list(sc.recurse().getElementsByClass(m21clef.Clef))
+    assert clefs and clefs[0].sign == "F"               # bass clef preserved
+    events = [e for e in extract_notes(sc) if not e.is_rest]
+    assert events[0].pitches == (43,) and events[1].pitches == (36, 48)
 
 
 def test_vision_build_back_compat_with_legacy_midi():

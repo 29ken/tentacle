@@ -22,12 +22,23 @@ from .benchmark import (
     load_corpus_dir,
     run_benchmark,
 )
-from .corpus import CATEGORIES, CorpusSample, generate_corpus, write_corpus
+from .corpus import (
+    CATEGORIES,
+    DEFAULT_INSTRUMENTS,
+    STRING_INSTRUMENTS,
+    CorpusSample,
+    Instrument,
+    generate_corpus,
+    write_corpus,
+)
 from .render import PRESETS, DegradeSpec, RenderError, render_available, render_png
 
 __all__ = [
     "CATEGORIES",
+    "DEFAULT_INSTRUMENTS",
+    "STRING_INSTRUMENTS",
     "CorpusSample",
+    "Instrument",
     "generate_corpus",
     "write_corpus",
     "DegradeSpec",

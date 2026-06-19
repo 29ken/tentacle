@@ -23,6 +23,10 @@ Categories (the ones the user called out + the classic OMR failure modes):
   ledger        high register, ledger lines                          (hard)
   mixed         everything at once — etude-like                      (hard)
 
+Every category is generated for each string instrument — violin (treble clef),
+viola (alto clef), cello and double bass (bass clef) — so the loop measures clef
+and register reading across the whole family, not just the violin's treble staff.
+
 Generation is seeded, so the corpus is reproducible: the same ``seed`` always
 yields byte-identical scores, which keeps accuracy numbers comparable run to run.
 """
@@ -72,6 +76,45 @@ _DIFFICULTY = {
 }
 
 
+@dataclass(frozen=True)
+class Instrument:
+    """A string instrument's clef and comfortable *written*-pitch bands (MIDI).
+
+    Bands are written pitch and stay inside the instrument's playable range
+    (see ``omr.validators.INSTRUMENT_RANGES``) so generated truth never trips a
+    range warning. ``lo``/``hi`` is the everyday staff register, ``ledger_hi`` the
+    top of the high/ledger-line band, and ``ds_lo`` the floor for double stops.
+    """
+
+    name: str
+    part_name: str
+    clef_name: str
+    lo: int
+    hi: int
+    ledger_hi: int
+    ds_lo: int
+
+
+# The orchestral string family. Violin reads treble, viola alto, cello and double
+# bass the bass clef — different clefs and registers are exactly what trips OMR,
+# so the corpus spans all four rather than only the violin's treble staff.
+STRING_INSTRUMENTS: tuple[Instrument, ...] = (
+    Instrument("violin", "Violin", "treble", 62, 88, 100, 55),       # G3 .. G7
+    Instrument("viola", "Viola", "alto", 53, 79, 88, 48),            # C3 .. G6
+    Instrument("cello", "Cello", "bass", 43, 67, 79, 38),            # C2 .. C6
+    Instrument("bass", "Double Bass", "bass", 36, 57, 64, 31),       # E1 .. G4 (written)
+)
+INSTRUMENTS_BY_NAME: dict[str, Instrument] = {i.name: i for i in STRING_INSTRUMENTS}
+DEFAULT_INSTRUMENTS: tuple[str, ...] = tuple(i.name for i in STRING_INSTRUMENTS)
+
+_CLEFS = {
+    "treble": clef.TrebleClef,
+    "alto": clef.AltoClef,
+    "bass": clef.BassClef,
+    "tenor": clef.TenorClef,
+}
+
+
 @dataclass
 class CorpusSample:
     """One generated score with its category label and a stable id."""
@@ -80,6 +123,7 @@ class CorpusSample:
     category: str
     difficulty: str
     score: stream.Score
+    instrument: str = "violin"
     title: str = ""
     _xml: str | None = field(default=None, repr=False)
 
@@ -172,15 +216,16 @@ def _harmonize(melody: int, scale: list[int], rng: random.Random) -> tuple[int, 
     return (scale[j], melody)
 
 
-def _build_score(events_per_measure: list[list[Event]], ts: str, sharps: int) -> stream.Score:
-    """Assemble measures of events into a single-part treble score."""
+def _build_score(events_per_measure: list[list[Event]], ts: str, sharps: int, inst: Instrument) -> stream.Score:
+    """Assemble measures of events into a single-part score in the instrument's clef."""
     score = stream.Score()
     part = stream.Part()
-    part.partName = "Violin"
+    part.partName = inst.part_name
+    clef_cls = _CLEFS.get(inst.clef_name, clef.TrebleClef)
     for i, events in enumerate(events_per_measure):
         m = stream.Measure(number=i + 1)
         if i == 0:
-            m.append(clef.TrebleClef())
+            m.append(clef_cls())
             m.append(key.KeySignature(sharps))
             m.append(meter.TimeSignature(ts))
         for pitches, ql in events:
@@ -202,11 +247,12 @@ def _build_score(events_per_measure: list[list[Event]], ts: str, sharps: int) ->
 
 
 # Per-category generation knobs: rhythm palette (units, weight), pitch range,
-# melodic interval reach, time-signature pool, key-signature pool.
-_LO, _HI = 62, 88  # D4 .. E6 — comfortably on/around the treble staff
+# melodic interval reach, time-signature pool, key-signature pool. The pitch
+# band comes from the instrument (clef + register), so each category lands on
+# the right staff for violin, viola, cello, or bass.
 
 
-def _spec(category: str, rng: random.Random) -> tuple[list[list[Event]], str, int]:
+def _spec(category: str, rng: random.Random, inst: Instrument) -> tuple[list[list[Event]], str, int]:
     n_measures = rng.randint(2, 4)
 
     if category == "meters":
@@ -224,14 +270,14 @@ def _spec(category: str, rng: random.Random) -> tuple[list[list[Event]], str, in
         sharps = rng.choice([-3, -2, -1, 0, 0, 1, 2, 3])
 
     if category == "ledger":
-        lo, hi = 79, 100  # G5 .. E7, lots of ledger lines
+        lo, hi = inst.hi, inst.ledger_hi  # high register, lots of ledger lines
     elif category == "double_stops":
-        lo, hi = 55, 84
+        lo, hi = inst.ds_lo, inst.hi
     else:
-        lo, hi = _LO, _HI
+        lo, hi = inst.lo, inst.hi
     scale = _scale_midis(sharps, lo, hi)
     if len(scale) < 4:
-        scale = _scale_midis(0, _LO, _HI)
+        scale = _scale_midis(0, inst.lo, inst.hi)
 
     palette = {
         "scale": [(_QUARTER, 5), (_EIGHTH, 4), (_HALF, 1)],
@@ -277,24 +323,37 @@ def _spec(category: str, rng: random.Random) -> tuple[list[list[Event]], str, in
     return measures, ts, sharps
 
 
-def generate_corpus(per_category: int = 3, seed: int = 1, categories: tuple[str, ...] = CATEGORIES) -> list[CorpusSample]:
-    """Generate ``per_category`` scores for each category. Deterministic in ``seed``."""
+def generate_corpus(
+    per_category: int = 3,
+    seed: int = 1,
+    categories: tuple[str, ...] = CATEGORIES,
+    instruments: tuple[str, ...] = DEFAULT_INSTRUMENTS,
+) -> list[CorpusSample]:
+    """Generate ``per_category`` scores per (instrument, category). Deterministic in ``seed``.
+
+    ``instruments`` is a tuple of names from ``INSTRUMENTS_BY_NAME`` (default: the
+    whole string family). Each instrument contributes its own clef and register,
+    so the corpus measures viola/cello/bass-clef reading, not just the violin.
+    """
     samples: list[CorpusSample] = []
-    for category in categories:
-        for idx in range(per_category):
-            rng = random.Random(f"{seed}:{category}:{idx}")
-            measures, ts, sharps = _spec(category, rng)
-            score = _build_score(measures, ts, sharps)
-            sid = f"{category}_{idx:02d}"
-            samples.append(
-                CorpusSample(
-                    id=sid,
-                    category=category,
-                    difficulty=_DIFFICULTY[category],
-                    score=score,
-                    title=f"{category} #{idx} ({ts}, {sharps:+d})",
+    for iname in instruments:
+        inst = INSTRUMENTS_BY_NAME[iname]
+        for category in categories:
+            for idx in range(per_category):
+                rng = random.Random(f"{seed}:{iname}:{category}:{idx}")
+                measures, ts, sharps = _spec(category, rng, inst)
+                score = _build_score(measures, ts, sharps, inst)
+                sid = f"{iname}_{category}_{idx:02d}"
+                samples.append(
+                    CorpusSample(
+                        id=sid,
+                        category=category,
+                        difficulty=_DIFFICULTY[category],
+                        score=score,
+                        instrument=iname,
+                        title=f"{inst.part_name} {category} #{idx} ({ts}, {sharps:+d})",
+                    )
                 )
-            )
     return samples
 
 
@@ -308,7 +367,8 @@ def write_corpus(out_dir: str | Path, samples: list[CorpusSample]) -> Path:
     for s in samples:
         (out / f"{s.id}.musicxml").write_text(s.musicxml(), encoding="utf-8")
         manifest.append(
-            {"id": s.id, "category": s.category, "difficulty": s.difficulty, "title": s.title}
+            {"id": s.id, "category": s.category, "difficulty": s.difficulty,
+             "instrument": s.instrument, "title": s.title}
         )
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return out

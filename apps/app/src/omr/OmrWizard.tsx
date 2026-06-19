@@ -33,6 +33,16 @@ const ENGINE_OPTIONS: { value: OmrEngineChoice; label: string }[] = [
   { value: "audiveris", label: "Audiveris (needs JVM install)" },
 ];
 
+// The string family. The AI engine reads whatever clef is on the page (treble for
+// violin, alto for viola, bass for cello/double bass); this choice sets the range
+// the result is sanity-checked against, so a low cello note isn't wrongly flagged.
+const INSTRUMENT_OPTIONS: { value: string; label: string }[] = [
+  { value: "violin", label: "Violin" },
+  { value: "viola", label: "Viola" },
+  { value: "cello", label: "Cello" },
+  { value: "bass", label: "Double bass" },
+];
+
 function readStepFromUrl(): Step {
   const n = Number(new URLSearchParams(window.location.search).get("step"));
   return n >= 1 && n <= 4 ? (n as Step) : 1;
@@ -57,6 +67,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
   });
   const [file, setFile] = useState<File | null>(null);
   const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
+  const [instrument, setInstrument] = useState("violin");
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +90,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
       cancelRef.current = false;
       const startedAt = Date.now();
       try {
-        const created = await api.createOmrJob(f, "violin", engine);
+        const created = await api.createOmrJob(f, instrument, engine);
         setJob(created);
         let current = created;
         const deadline = startedAt + MAX_MINUTES * 60_000;
@@ -102,7 +113,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [engine, goto],
+    [engine, instrument, goto],
   );
 
   const onFile = useCallback(
@@ -225,6 +236,14 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
               }}
             />
           </div>
+          <label className="engine-select" onClick={(e) => e.stopPropagation()}>
+            <span className="hint">Instrument</span>
+            <Select
+              value={instrument}
+              onChange={(v) => setInstrument(v)}
+              options={INSTRUMENT_OPTIONS}
+            />
+          </label>
           <label className="engine-select" onClick={(e) => e.stopPropagation()}>
             <span className="hint">Engine</span>
             <Select
