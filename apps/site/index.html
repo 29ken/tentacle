@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Tentacle — strings karaoke &amp; the new way to practice</title>
+<meta name="description" content="Karaoke for violin and string instruments. Play along to backing tracks with scrolling notation, live cents-accurate intonation scoring, a tuner, and daily practice drills." />
+<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+<style>
+  /* Tentacle gallery scheme: white walls, ink, one mint accent. Tonic-style: minimal, airy. */
+  :root{
+    --ink:#0c0c0c;
+    --paper:#ffffff;
+    --mute:#5b5b57;
+    --line:#e4e4e1;
+    --mint:#78d6a9;
+    --mint-soft:#dcf4e7;
+    --on-mint:#0c2b1c;
+    --max:1080px;
+    --pad:24px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;color:var(--ink);background:var(--paper);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5;-webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:var(--max);margin:0 auto;padding:0 var(--pad)}
+
+  /* pill button */
+  .btn{
+    display:inline-block;padding:14px 26px;border-radius:999px;font-weight:600;
+    font-size:15px;border:1px solid var(--ink);transition:transform .15s ease,opacity .15s ease;
+  }
+  .btn:hover{transform:translateY(-1px)}
+  .btn-primary{background:var(--ink);color:var(--paper)}
+  .btn-ghost{background:transparent;color:var(--ink)}
+
+  /* nav */
+  header.nav{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.85);
+    backdrop-filter:saturate(140%) blur(8px);border-bottom:1px solid var(--line)}
+  .nav-row{display:flex;align-items:center;gap:24px;height:68px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em}
+  .brand svg{display:block}
+  .nav-links{display:flex;gap:28px;margin-left:auto;font-size:15px;color:var(--mute)}
+  .nav-links a:hover{color:var(--ink)}
+  .nav .btn{padding:10px 20px;font-size:14px}
+  @media(max-width:720px){.nav-links{display:none}}
+
+  /* hero */
+  .hero{padding:96px 0 72px;text-align:center}
+  .eyebrow{font-size:13px;letter-spacing:.34em;text-transform:uppercase;color:var(--mute);
+    font-weight:600;margin-bottom:22px}
+  h1{font-size:clamp(40px,7vw,76px);line-height:1.04;letter-spacing:-.02em;margin:0 auto;max-width:14ch;font-weight:800}
+  h1 .em{color:var(--mute);font-weight:300}
+  .lede{font-size:clamp(17px,2.4vw,21px);color:var(--mute);max-width:36ch;margin:24px auto 0}
+  .cta-row{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:36px}
+  .hero-mark{margin:64px auto 0;width:clamp(120px,22vw,180px)}
+
+  /* spaced-letter section heading, Tonic-style */
+  .spaced{letter-spacing:.4em;text-transform:uppercase;font-size:clamp(22px,4vw,34px);
+    font-weight:700;text-align:center;margin:0}
+  .spaced .lt{display:inline-block}
+
+  section{padding:88px 0;border-top:1px solid var(--line)}
+  .sec-sub{text-align:center;color:var(--mute);max-width:42ch;margin:18px auto 0;font-size:17px}
+
+  /* feature trio */
+  .trio{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:56px}
+  .trio .step{padding:0 4px}
+  .trio .n{display:inline-grid;place-items:center;width:38px;height:38px;border-radius:999px;
+    background:var(--mint-soft);color:var(--on-mint);font-weight:700;margin-bottom:16px}
+  .trio h3{margin:0 0 8px;font-size:19px}
+  .trio p{margin:0;color:var(--mute);font-size:15px}
+  @media(max-width:720px){.trio{grid-template-columns:1fr;gap:36px}}
+
+  /* personas */
+  .personas{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:48px}
+  .chip{padding:12px 22px;border:1px solid var(--line);border-radius:999px;font-weight:600;
+    font-size:16px;background:var(--paper)}
+  .chip:nth-child(odd){background:var(--mint-soft);border-color:transparent;color:var(--on-mint)}
+
+  /* feature grid */
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:56px}
+  .card{border:1px solid var(--line);border-radius:24px;padding:28px;background:var(--paper)}
+  .card .ic{font-size:26px;line-height:1;margin-bottom:14px}
+  .card h3{margin:0 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--mute);font-size:14.5px}
+  @media(max-width:880px){.grid{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:560px){.grid{grid-template-columns:1fr}}
+
+  /* big CTA band */
+  .band{background:var(--mint-soft);border:0;text-align:center}
+  .band .spaced{color:var(--on-mint)}
+  .band p{color:var(--on-mint);opacity:.8;max-width:34ch;margin:18px auto 0}
+  .band .btn-primary{background:var(--on-mint);border-color:var(--on-mint)}
+
+  /* footer */
+  footer{padding:64px 0 48px;border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+  .foot-cols{display:flex;flex-wrap:wrap;gap:48px 64px}
+  .foot-cols .brand{color:var(--ink)}
+  .foot-cols h4{color:var(--ink);font-size:13px;letter-spacing:.04em;margin:0 0 14px;text-transform:uppercase}
+  .foot-cols ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+  .foot-cols a:hover{color:var(--ink)}
+  .foot-bottom{margin-top:48px;padding-top:24px;border-top:1px solid var(--line);
+    display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+</style>
+</head>
+<body>
+
+<!-- ponytail: single static page, no build/JS. Logo reused from app favicon.svg. -->
+<header class="nav">
+  <div class="wrap nav-row">
+    <a class="brand" href="#top">
+      <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A5 5 0 0 1 26 32" stroke="#0c0c0c" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="29.5" cy="32" r="3.6" fill="#78d6a9"/>
+      </svg>
+      Tentacle
+    </a>
+    <nav class="nav-links">
+      <a href="#how">How it works</a>
+      <a href="#who">Who it's for</a>
+      <a href="#features">Features</a>
+    </nav>
+    <a class="btn btn-primary" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- HERO -->
+  <section class="hero" style="border-top:0">
+    <div class="wrap">
+      <div class="eyebrow">Strings karaoke</div>
+      <h1>The new way to <span class="em">practice strings.</span></h1>
+      <p class="lede">Play along to backing tracks with scrolling notation, and hear exactly how in‑tune you are — note by note.</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#download">Download the app</a>
+        <a class="btn btn-ghost" href="#how">See how it works</a>
+      </div>
+      <svg class="hero-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A5 5 0 0 1 26 32" stroke="#0c0c0c" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="29.5" cy="32" r="3.6" fill="#78d6a9"/>
+      </svg>
+    </div>
+  </section>
+
+  <!-- HOW IT WORKS -->
+  <section id="how">
+    <div class="wrap">
+      <h2 class="spaced">P r a c t i c e&nbsp;&nbsp;o u t&nbsp;&nbsp;l o u d</h2>
+      <p class="sec-sub">Pick a piece, press play, and bow along. Tentacle listens and grades every note in real time.</p>
+      <div class="trio">
+        <div class="step">
+          <div class="n">1</div>
+          <h3>Play along</h3>
+          <p>A backing track rolls while the notation scrolls under a moving cursor — never lose your place.</p>
+        </div>
+        <div class="step">
+          <div class="n">2</div>
+          <h3>Get scored live</h3>
+          <p>Cents-accurate pitch and rhythm scoring shows green when you're in tune, red when you drift.</p>
+        </div>
+        <div class="step">
+          <div class="n">3</div>
+          <h3>Improve daily</h3>
+          <p>Drills, scales, and quests turn weak spots into a daily practice set that tracks your progress.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- WHO IT'S FOR -->
+  <section id="who">
+    <div class="wrap">
+      <h2 class="spaced">F o r&nbsp;&nbsp;e v e r y&nbsp;&nbsp;p l a y e r</h2>
+      <p class="sec-sub">Whether it's your first week on the violin or your fortieth year, the room has space for you.</p>
+      <div class="personas">
+        <span class="chip">Beginners</span>
+        <span class="chip">Music students</span>
+        <span class="chip">Casual players</span>
+        <span class="chip">Returning adults</span>
+        <span class="chip">Aspiring artists</span>
+        <span class="chip">Teachers</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
+  <section id="features">
+    <div class="wrap">
+      <h2 class="spaced">E v e r y t h i n g&nbsp;&nbsp;i n&nbsp;&nbsp;t u n e</h2>
+      <div class="grid">
+        <div class="card"><div class="ic">🎻</div><h3>Karaoke play-along</h3><p>Scrolling notation over backing tracks for violin, viola, cello, and bass.</p></div>
+        <div class="card"><div class="ic">🎯</div><h3>Live intonation scoring</h3><p>Cents-accurate pitch and rhythm grading as you bow, note by note.</p></div>
+        <div class="card"><div class="ic">🎚️</div><h3>Built-in tuner</h3><p>A fast, accurate chromatic tuner for open strings and fine tuning.</p></div>
+        <div class="card"><div class="ic">📈</div><h3>Practice drills &amp; scales</h3><p>Daily sets, scales, and quests that target what you need to work on.</p></div>
+        <div class="card"><div class="ic">📄</div><h3>Sheet-music import</h3><p>Snap a photo or PDF and Tentacle turns it into playable notation.</p></div>
+        <div class="card"><div class="ic">🫂</div><h3>Community</h3><p>Share takes, compare against a pro recording, and grow together.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA BAND -->
+  <section id="download" class="band">
+    <div class="wrap">
+      <h2 class="spaced">B e t t e r&nbsp;&nbsp;t o g e t h e r</h2>
+      <p>The place for string practice — for everyone. Bring your instrument; we'll bring the room.</p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#">Download the app</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-cols">
+      <div>
+        <a class="brand" href="#top">
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <path d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A5 5 0 0 1 26 32" stroke="#0c0c0c" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="29.5" cy="32" r="3.6" fill="#78d6a9"/>
+          </svg>
+          Tentacle
+        </a>
+        <p style="max-width:24ch;margin-top:14px">Strings karaoke · your practice companion.</p>
+      </div>
+      <div>
+        <h4>Product</h4>
+        <ul>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#download">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Practice</h4>
+        <ul>
+          <li><a href="#features">Tuner</a></li>
+          <li><a href="#features">Scales &amp; drills</a></li>
+          <li><a href="#who">Community</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Company</h4>
+        <ul>
+          <li><a href="#">About</a></li>
+          <li><a href="#">Privacy</a></li>
+          <li><a href="#">Terms</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 Tentacle</span>
+      <span>Made for everyone who plays.</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>
