@@ -2,7 +2,7 @@ import { useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
-import { useStyle, useTheme, type StyleSkin, type ThemeMode } from "../state/useTheme.ts";
+import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { Select } from "../ui/Select.tsx";
@@ -11,16 +11,6 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
   { id: "light", label: "Light" },
   { id: "dark", label: "Dark" },
-];
-
-/** Visual skins — an axis orthogonal to Light/Dark; only colour/shadow/radius change. */
-const SKINS: { id: StyleSkin; label: string; accent: string; surface: string }[] = [
-  { id: "gallery", label: "Material", accent: "#78d6a9", surface: "#ffffff" },
-  { id: "neu", label: "Neumorphic", accent: "#6d8cff", surface: "#e0e5ec" },
-  { id: "clay", label: "Clay", accent: "#7c5cff", surface: "#edeaff" },
-  { id: "swiss", label: "Swiss", accent: "#e2231a", surface: "#ffffff" },
-  { id: "organic", label: "Organic", accent: "#7a9a4e", surface: "#f4f1e8" },
-  { id: "spatial", label: "Spatial", accent: "#0a84ff", surface: "#141a28" },
 ];
 
 /**
@@ -167,8 +157,6 @@ export function SettingsView({
 }) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
-  const style = useStyle((s) => s.style);
-  const setStyle = useStyle((s) => s.setStyle);
 
   return (
     <>
@@ -192,27 +180,6 @@ export function SettingsView({
         <p className="hint">
           System follows your device's appearance; Light and Dark pin the theme.
         </p>
-        <div className="row" style={{ marginTop: 18 }}>
-          <strong>Skin</strong>
-        </div>
-        <div className="style-grid" role="radiogroup" aria-label="Skin" style={{ marginTop: 12 }}>
-          {SKINS.map((s) => (
-            <button
-              key={s.id}
-              role="radio"
-              aria-checked={style === s.id}
-              className={`style-swatch ${style === s.id ? "style-swatch-active" : ""}`}
-              onClick={() => setStyle(s.id)}
-            >
-              <span className="style-swatch-chips" aria-hidden="true">
-                <span className="style-chip" style={{ background: s.surface }} />
-                <span className="style-chip" style={{ background: s.accent }} />
-              </span>
-              <span className="style-swatch-label">{s.label}</span>
-            </button>
-          ))}
-        </div>
-        <p className="hint">Changes the look; Light and Dark still apply within each skin.</p>
       </div>
 
       <div className="panel">
