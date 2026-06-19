@@ -5363,6 +5363,14 @@ input[type="password"]:focus {
   }
 }
 
+/* Fixed circular holder so the profile picture (or initial) is sized
+   consistently — .avatar-img fills 100% of this and is masked to a circle. */
+.feed-post .avatar {
+  width: 40px;
+  height: 40px;
+  font-size: 1rem;
+}
+
 .feed-post-body {
   flex: 1;
   min-width: 0;
