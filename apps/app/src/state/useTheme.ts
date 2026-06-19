@@ -11,8 +11,8 @@ import { create } from "zustand";
 export type ThemeMode = "system" | "light" | "dark";
 
 const KEY = "tentacle.theme";
-const LIGHT_BG = "#ffffff";
-const DARK_BG = "#0c0c0c";
+const LIGHT_BG = "#e8dbc0";
+const DARK_BG = "#100c0a";
 
 function canStore(): boolean {
   try {
@@ -23,12 +23,13 @@ function canStore(): boolean {
 }
 
 function load(): ThemeMode {
-  if (!canStore()) return "system";
+  // Dark-first: a fresh install opens dark (the site's default look).
+  if (!canStore()) return "dark";
   try {
     const v = localStorage.getItem(KEY);
-    return v === "light" || v === "dark" ? v : "system";
+    return v === "light" || v === "dark" || v === "system" ? v : "dark";
   } catch {
-    return "system";
+    return "dark";
   }
 }
 

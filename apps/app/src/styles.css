@@ -10,12 +10,17 @@
    11 compare · 12 player & score viewer · 13 OMR · 14 library · 15 a11y
    ========================================================================== */
 
-/* Latin subsets only: the full imports ship cyrillic/greek/vietnamese subsets in
-   woff+woff2 (~750 KB, 48 files) the all-English UI never renders a glyph from.
-   Same faces, same weights — identical pixels for the text we draw. */
-@import "@fontsource/roboto/latin-400.css";
-@import "@fontsource/roboto/latin-500.css";
-@import "@fontsource/roboto/latin-700.css";
+/* Fonts bundled via @fontsource (offline-safe, like the rest of the app) — the
+   marketing-site faces: Instrument Serif (display), Plus Jakarta Sans (the bold
+   wordmark), Space Grotesk (body), JetBrains Mono (numerals). Latin subsets. */
+@import "@fontsource/instrument-serif/latin-400.css";
+@import "@fontsource/plus-jakarta-sans/latin-700.css";
+@import "@fontsource/plus-jakarta-sans/latin-800.css";
+@import "@fontsource/space-grotesk/latin-400.css";
+@import "@fontsource/space-grotesk/latin-500.css";
+@import "@fontsource/space-grotesk/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
 
 /* ----------------------------------------------------------------------------
    1. DESIGN TOKENS
@@ -23,56 +28,56 @@
 :root {
   color-scheme: light;
 
-  /* Color — gallery scheme: white walls, ink, one mint accent (M3 roles) */
-  --accent: #78d6a9; /* the mint — brand accent, used sparingly */
-  --on-accent: #0c2b1c;
-  --mint-container: #dcf4e7;
-  --on-mint-container: #114b30;
-  --md-primary: #0c0c0c; /* ink — filled actions are black */
-  --md-on-primary: #ffffff;
+  /* Color — site "aged-brass parchment" light theme (warm, editorial) */
+  --accent: #8f6a22; /* aged brass — brand accent */
+  --on-accent: #f4ecdb;
+  --mint-container: #e7d8b4;
+  --on-mint-container: #5c4410;
+  --md-primary: #241b12; /* warm ink — filled actions */
+  --md-on-primary: #e8dbc0;
   --md-primary-container: var(--mint-container);
   --md-on-primary-container: var(--on-mint-container);
-  --md-secondary-container: #ececea;
-  --md-on-secondary-container: #1d1d1b;
-  --md-surface: #ffffff;
-  --md-surface-container-lowest: #ffffff;
-  --md-surface-container-low: #f6f6f4;
-  --md-surface-container: #f1f1ef;
-  --md-surface-container-high: #ebebe8;
-  --md-surface-container-highest: #e4e4e1;
-  --md-on-surface: #0c0c0c;
-  --md-on-surface-variant: #5b5b57;
-  --md-outline: #8a8a85;
-  --md-outline-variant: #c9cac5;
-  --md-error: #c2362b;
-  --md-error-container: #fadcd7;
+  --md-secondary-container: #f4ecdb;
+  --md-on-secondary-container: #241b12;
+  --md-surface: #e8dbc0;
+  --md-surface-container-lowest: #f4ecdb;
+  --md-surface-container-low: #efe7d3;
+  --md-surface-container: #f0e8d6;
+  --md-surface-container-high: #f4ecdb;
+  --md-surface-container-highest: #f7f1e4;
+  --md-on-surface: #241b12;
+  --md-on-surface-variant: #6e5f47;
+  --md-outline: #9c8b6e;
+  --md-outline-variant: #cdbf9f;
+  --md-error: #d6324c;
+  --md-error-container: #f3d6d2;
   --md-on-error-container: #5c130d;
 
-  /* Grade colors (tonal pairs) */
-  --grade-green: #1e7c40;
+  /* Grade colors — site in/sharp/flat (light) */
+  --grade-green: #1c9456;
   --grade-green-on: #0b3a1c;
-  --grade-green-container: #cfe9d6;
-  --grade-yellow: #9b6f00;
+  --grade-green-container: #cde8d3;
+  --grade-yellow: #c8741a;
   --grade-yellow-on: #4a3500;
-  --grade-yellow-container: #f6e7bd;
-  --grade-red: #c2362b;
+  --grade-yellow-container: #f3e3c0;
+  --grade-red: #d6324c;
   --grade-red-on: #5c130d;
-  --grade-red-container: #fadcd7;
-  --grade-missing: #8a8a85;
-  --grade-missing-on: #5b5b57;
-  --grade-missing-container: #ebebe8;
+  --grade-red-container: #f3d6d2;
+  --grade-missing: #9c8b6e;
+  --grade-missing-on: #6e5f47;
+  --grade-missing-container: #efe7d3;
   --status-ok: var(--grade-green);
   --status-bad: var(--grade-red);
 
   /* The sheet-music plate: always white, OSMD draws black ink */
   --plate: #ffffff;
 
-  /* Shape scale */
-  --shape-s: 12px;
-  --shape-m: 16px;
-  --shape-l: 24px;
-  --shape-xl: 28px;
-  --shape-full: 999px;
+  /* Shape scale — site editorial: crisp, near-square corners (no pills) */
+  --shape-s: 2px;
+  --shape-m: 4px;
+  --shape-l: 8px;
+  --shape-xl: 10px;
+  --shape-full: 2px; /* was pill; site buttons are sharp. True circles use 50% directly. */
 
   /* Elevation */
   --elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.12);
@@ -84,17 +89,19 @@
   --emph-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
   --emph-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
 
-  /* Type */
-  --font-body: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace;
+  /* Type — site faces: serif display, Plus Jakarta wordmark, grotesk body, mono numerals */
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-brand: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* Legacy aliases */
-  --md-corner-xs: 8px;
-  --md-corner-s: 12px;
-  --md-corner-m: 16px;
-  --md-corner-medium: 16px;
-  --md-corner-l: 24px;
-  --md-corner-full: 999px;
+  --md-corner-xs: 4px;
+  --md-corner-s: 2px;
+  --md-corner-m: 4px;
+  --md-corner-medium: 4px;
+  --md-corner-l: 8px;
+  --md-corner-full: 2px;
   --md-elev-1: var(--elev-1);
   --md-elev-2: var(--elev-2);
   --md-sys-color-error: var(--md-error);
@@ -111,40 +118,40 @@
 html.dark {
   color-scheme: dark;
 
-  --accent: #78d6a9;
-  --on-accent: #0c2b1c;
-  --mint-container: #15402d;
-  --on-mint-container: #a9ecc9;
-  --md-primary: #ffffff; /* inverted ink */
-  --md-on-primary: #0c0c0c;
-  --md-secondary-container: #242424;
-  --md-on-secondary-container: #e8e8e5;
-  --md-surface: #0c0c0c;
-  --md-surface-container-lowest: #080808;
-  --md-surface-container-low: #141414;
-  --md-surface-container: #191919;
-  --md-surface-container-high: #222222;
-  --md-surface-container-highest: #2c2c2c;
-  --md-on-surface: #ffffff;
-  --md-on-surface-variant: #b9b9b4;
-  --md-outline: #6e6e69;
-  --md-outline-variant: #3a3a37;
-  --md-error: #f2a094;
-  --md-error-container: #571f17;
-  --md-on-error-container: #fadcd7;
+  --accent: #c8a25e; /* brass — brand accent on ink */
+  --on-accent: #221a0e;
+  --mint-container: #2a2113;
+  --on-mint-container: #e6c486;
+  --md-primary: #efe6d8; /* cream — filled actions */
+  --md-on-primary: #100c0a;
+  --md-secondary-container: #1f1813;
+  --md-on-secondary-container: #efe6d8;
+  --md-surface: #100c0a;
+  --md-surface-container-lowest: #0c0907;
+  --md-surface-container-low: #17120e;
+  --md-surface-container: #1b150f;
+  --md-surface-container-high: #1f1813;
+  --md-surface-container-highest: #271f18;
+  --md-on-surface: #efe6d8;
+  --md-on-surface-variant: #a99c89;
+  --md-outline: #6f6557;
+  --md-outline-variant: #463d31;
+  --md-error: #f0556a;
+  --md-error-container: #3a1820;
+  --md-on-error-container: #f7d6da;
 
-  --grade-green: #8fd6a4;
-  --grade-green-on: #cfe9d6;
-  --grade-green-container: #14402a;
-  --grade-yellow: #ecc566;
-  --grade-yellow-on: #f6e7bd;
-  --grade-yellow-container: #4a3a10;
-  --grade-red: #f2a094;
-  --grade-red-on: #fadcd7;
-  --grade-red-container: #571f17;
-  --grade-missing: #8a8a85;
-  --grade-missing-on: #b9b9b4;
-  --grade-missing-container: #2c2c2c;
+  --grade-green: #56d99a;
+  --grade-green-on: #0a3a22;
+  --grade-green-container: #123528;
+  --grade-yellow: #f3b34a;
+  --grade-yellow-on: #3a2c0a;
+  --grade-yellow-container: #3a2e12;
+  --grade-red: #f0556a;
+  --grade-red-on: #3a1218;
+  --grade-red-container: #3a1820;
+  --grade-missing: #6f6557;
+  --grade-missing-on: #a99c89;
+  --grade-missing-container: #271f18;
 
   --elev-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
   --elev-2: 0 1px 2px rgba(0, 0, 0, 0.5), 0 2px 6px 2px rgba(0, 0, 0, 0.25);
@@ -342,9 +349,10 @@ h1 {
 
 .brand {
   margin: 0;
+  font-family: var(--font-brand);
   font-size: clamp(2.4rem, 8vw, 3.2rem);
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.03em;
   line-height: 1.05;
   color: var(--md-on-surface);
 }
@@ -1555,9 +1563,10 @@ input[type="file"]::file-selector-button {
 }
 
 .tuner-name {
+  font-family: var(--font-display);
   font-size: clamp(4rem, 18vw, 5.6rem);
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 400;
+  letter-spacing: -0.01em;
   line-height: 1;
   color: var(--md-on-surface);
   transition: color 160ms;
@@ -1722,6 +1731,85 @@ input[type="file"]::file-selector-button {
   flex: 0 0 auto;
 }
 
+/* ----------------------------------------------------------------------------
+   Live performance stage — the moment you press Play live, the player takes
+   over the whole screen so the sheet music + metronome marking are right there,
+   hands-free, with no scrolling past the setup controls. A CSS-only takeover of
+   the existing tree (the notation never remounts, so OSMD doesn't re-parse).
+   PlayAlong marks its regions: .play-notation / .play-setup / .play-transport /
+   .play-results; LivePlayView adds `.live-stage` for the duration of the run.
+   -------------------------------------------------------------------------- */
+.live-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  background: var(--bg);
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px
+    calc(12px + env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+  animation: stage-in 220ms var(--emph-decel) both;
+}
+
+@keyframes stage-in {
+  from { opacity: 0; transform: scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-stage { animation: none; }
+}
+
+/* The setup ("conditions"), the idle title and the post-run report have no place
+   on stage — they reappear inline when the run ends and the stage collapses. */
+.live-stage .live-head,
+.live-stage .play-setup,
+.live-stage .play-results,
+.live-stage > .hint {
+  display: none;
+}
+
+/* Notation fills the space above the metronome and scrolls internally to keep
+   the cursor in view (placeCursorAtBeat scrolls block:"nearest"). */
+.live-stage .play-notation {
+  order: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-stage .play-notation .score-viewer {
+  margin-top: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-stage .play-notation .score-wrap {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+/* The metronome marking + count-in sit right beneath the sheet, then the strip. */
+.live-stage .tuner-note,
+.live-stage .live-metronome {
+  order: 2;
+}
+.live-stage .live-metronome { margin-top: 10px; }
+.live-stage .live-combo { order: 3; }
+.live-stage .play-strip { order: 4; }
+.live-stage > .status-bad { order: 5; }
+
+/* Transport (Play live / Reset / Stop & analyze) pinned to the bottom. The
+   !important beats PlayAlong's inline marginTop so the auto-margin can push it
+   down. */
+.live-stage .play-transport {
+  order: 9;
+  margin-top: auto !important;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
@@ -1790,9 +1878,10 @@ input[type="file"]::file-selector-button {
 
 .big-score {
   position: relative;
+  font-family: var(--font-display);
   font-size: clamp(2.6rem, 9vw, 3.4rem);
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 400;
+  letter-spacing: -0.01em;
   line-height: 1;
   color: var(--md-on-surface);
   animation: ovation 460ms var(--spring);
@@ -5161,7 +5250,11 @@ input[type="password"]:focus {
   gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  padding-bottom: 4px;
+  /* Room for card shadows (the skins cast large ones) so the scroll clip
+     doesn't slice them; negative margins pull the rail back into alignment.
+     body has overflow-x: clip, so the horizontal bleed never adds a scrollbar. */
+  padding: 12px 16px 24px;
+  margin: -12px -16px -20px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
@@ -5829,3 +5922,4 @@ input[type="password"]:focus {
   from { transform: translateY(16px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+
