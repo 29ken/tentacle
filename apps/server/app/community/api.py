@@ -10,11 +10,14 @@ viewer-relative fields (``is_following``, ``liked_by_me``).
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+import threading
+import time
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import db as cdb
@@ -22,6 +25,68 @@ from . import db as cdb
 router = APIRouter(prefix="/community", tags=["community"])
 
 USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
+
+# --- Rate limiting -------------------------------------------------------------
+# A small in-process sliding-window limiter so the (single-process) server
+# resists online password guessing, credential stuffing, and mass account
+# creation without pulling in Redis/another dependency. State is per-process and
+# advisory; a hosted multi-worker deployment should add an edge limiter too, but
+# this is a real brake. All thresholds are env-tunable (and reset between tests).
+_LOGIN_MAX_FAILS = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS", "8"))
+_LOGIN_MAX_FAILS_IP = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_IP", "40"))
+_LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 min
+_REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
+_REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
+
+_rl_lock = threading.Lock()
+_rl_hits: dict[str, list[float]] = {}
+
+
+def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
+    hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
+    if hits:
+        _rl_hits[key] = hits
+    else:
+        _rl_hits.pop(key, None)
+    return hits
+
+
+def _rate_check(key: str, max_hits: int, window_s: float) -> None:
+    """Raise 429 if ``key`` already has ``max_hits`` hits in the window (no record)."""
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        if len(hits) >= max_hits:
+            retry = int(window_s - (now - hits[0])) + 1 if hits else int(window_s)
+            raise HTTPException(
+                status_code=429,
+                detail="too many attempts — wait a bit and try again",
+                headers={"Retry-After": str(max(1, retry))},
+            )
+
+
+def _rate_record(key: str, window_s: float) -> None:
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        hits.append(now)
+        _rl_hits[key] = hits
+
+
+def _rate_clear(key: str) -> None:
+    with _rl_lock:
+        _rl_hits.pop(key, None)
+
+
+def _reset_rate_limits() -> None:
+    """Test hook: wipe limiter state so the per-process counters don't leak
+    across tests (the limiter is module-global, the test DB is per-test)."""
+    with _rl_lock:
+        _rl_hits.clear()
+
+
+def _client_ip(request: Request | None) -> str:
+    return request.client.host if request and request.client else "?"
 
 MAX_CAPTION = 500
 MAX_COMMENT = 300
@@ -55,9 +120,18 @@ def _token_from_header(authorization: str | None) -> str | None:
 def _user_for_token(conn: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
     if not token:
         return None
+    cutoff = cdb.session_cutoff_iso()
+    if cutoff is None:
+        return conn.execute(
+            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+            (cdb.token_digest(token),),
+        ).fetchone()
+    # Reject tokens older than the session TTL (created_at is fixed-width ISO UTC,
+    # so a lexicographic comparison is a correct chronological test).
     return conn.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
-        (cdb.token_digest(token),),
+        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token_hash = ? AND s.created_at > ?",
+        (cdb.token_digest(token), cutoff),
     ).fetchone()
 
 
@@ -85,6 +159,11 @@ class Credentials(BaseModel):
     username: str = Field(max_length=80)
     password: str = Field(min_length=6, max_length=128)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
 
 
 class ProfileEdit(BaseModel):
@@ -254,7 +333,13 @@ def _page(page: int, per_page: int) -> tuple[int, int]:
 # --- Accounts ------------------------------------------------------------------
 
 @router.post("/register")
-def register(creds: Credentials, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def register(
+    creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    # Throttle account creation per source IP (stops mass-signup / username squatting).
+    ip_key = f"register:ip:{_client_ip(request)}"
+    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_record(ip_key, _REGISTER_WINDOW_S)
     username = creds.username.lower().strip()
     if not USERNAME_RE.match(username):
         raise HTTPException(
@@ -286,13 +371,30 @@ def register(creds: Credentials, conn: sqlite3.Connection = Depends(get_db)) -> 
 
 
 @router.post("/login")
-def login(creds: Credentials, conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    user = conn.execute(
-        "SELECT * FROM users WHERE username = ?", (creds.username.lower().strip(),)
-    ).fetchone()
-    if user is None or not cdb.verify_password(creds.password, user["pass_salt"], user["pass_hash"]):
+def login(
+    creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    username = creds.username.lower().strip()
+    ip = _client_ip(request)
+    ip_key = f"login:ip:{ip}"
+    user_key = f"login:user:{username}"
+    # Brute-force / credential-stuffing brake: block once too many FAILED attempts
+    # pile up for this username or this IP within the window.
+    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    if user is None:
+        # Hash a dummy so the no-such-user path costs the SAME as a real check —
+        # otherwise response timing leaks which usernames exist.
+        ok = cdb.dummy_verify(creds.password)  # always False
+    else:
+        ok = cdb.verify_password(creds.password, user["pass_salt"], user["pass_hash"])
+    if not ok:
+        _rate_record(ip_key, _LOGIN_WINDOW_S)
+        _rate_record(user_key, _LOGIN_WINDOW_S)
         # One message for both cases — don't confirm which usernames exist.
         raise HTTPException(status_code=401, detail="wrong username or password")
+    _rate_clear(user_key)  # a good password clears this account's failure streak
     token = cdb.new_token()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
@@ -309,6 +411,40 @@ def logout(
     token = _token_from_header(authorization)
     if token:
         conn.execute("DELETE FROM sessions WHERE token_hash = ?", (cdb.token_digest(token),))
+    return {"ok": True}
+
+
+@router.post("/password")
+def change_password(
+    body: PasswordChange,
+    authorization: str | None = Header(default=None),
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Change the password, then revoke every OTHER session so a leaked/stolen
+    token is booted. The caller's current session stays signed in."""
+    if not cdb.verify_password(body.current_password, user["pass_salt"], user["pass_hash"]):
+        raise HTTPException(status_code=403, detail="current password is incorrect")
+    salt = cdb.new_salt()
+    conn.execute(
+        "UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?",
+        (salt, cdb.hash_password(body.new_password, salt), user["id"]),
+    )
+    current = _token_from_header(authorization)
+    keep = cdb.token_digest(current) if current else ""
+    conn.execute(
+        "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user["id"], keep)
+    )
+    return {"ok": True}
+
+
+@router.post("/logout-all")
+def logout_all(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Sign out everywhere — drop all of this account's sessions (incl. the caller's)."""
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
     return {"ok": True}
 
 

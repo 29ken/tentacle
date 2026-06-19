@@ -15,12 +15,16 @@ import hmac
 import os
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _FALLBACK_DB_PATH = Path(__file__).resolve().parent.parent.parent / "_community" / "community.db"
 
 _PBKDF2_ITERATIONS = 200_000
+
+# A bearer token stops working this many days after it was issued, so a leaked or
+# forgotten token can't grant access forever. Env-tunable; 0 disables expiry.
+SESSION_TTL_DAYS = int(os.environ.get("TENTACLE_SESSION_TTL_DAYS", "90"))
 
 
 def _resolve_db_path(db_path: str | Path | None) -> Path:
@@ -160,9 +164,33 @@ def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
     return hmac.compare_digest(hash_password(password, salt), expected)
 
 
+# A fixed dummy salt+hash so login can do the SAME PBKDF2 work whether or not the
+# username exists. Without this, an absent user skips the 200k-iteration hash and
+# answers far faster, leaking which usernames are registered via response timing.
+_DUMMY_SALT = b"\x00" * 16
+_DUMMY_HASH = hash_password("tentacle-dummy-password", _DUMMY_SALT)
+
+
+def dummy_verify(password: str) -> bool:
+    """Burn one password-hash's worth of time, then fail. Used for the no-such-user
+    branch of login so its latency matches the real-user branch."""
+    return verify_password(password, _DUMMY_SALT, _DUMMY_HASH)  # always False
+
+
 def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
 def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def session_cutoff_iso() -> str | None:
+    """Sessions created at or before this ISO timestamp are expired (None = never).
+
+    created_at is stored as fixed-width ISO-8601 UTC, so a lexicographic ``>``
+    comparison against this string is a correct chronological test."""
+    if SESSION_TTL_DAYS <= 0:
+        return None
+    cutoff = datetime.now(timezone.utc) - timedelta(days=SESSION_TTL_DAYS)
+    return cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")

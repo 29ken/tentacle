@@ -95,6 +95,10 @@ def _check_score_payload(data: bytes, what: str = "score") -> None:
     the XML members.
     """
     entity_msg = f"{what} contains XML entity definitions, which aren't accepted"
+    # Scan the WHOLE payload, not a prefix: a leading comment can push the
+    # <!ENTITY past any bounded scan and still expand (billion-laughs). A bare
+    # <!DOCTYPE (which legitimate MusicXML carries, pointing at partwise.dtd) is
+    # harmless without entity definitions, so we reject only <!ENTITY.
     if data.startswith(b"PK"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -103,12 +107,12 @@ def _check_score_payload(data: bytes, what: str = "score") -> None:
                     raise HTTPException(status_code=413, detail=f"{what} decompresses too large")
                 for info in infos:
                     if info.filename.lower().endswith((".xml", ".musicxml")):
-                        if b"<!ENTITY" in zf.read(info.filename)[:65536]:
+                        if b"<!ENTITY" in zf.read(info.filename):
                             raise HTTPException(status_code=400, detail=entity_msg)
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl?")
         return
-    if b"<!ENTITY" in data[:65536]:
+    if b"<!ENTITY" in data:
         raise HTTPException(status_code=400, detail=entity_msg)
 
 
@@ -233,6 +237,12 @@ async def get_result(job_id: str) -> FileResponse:
 # --- Score-based scoring (Phase 4) -----------------------------------------
 
 def _score_path_for_id(score_id: str) -> Path:
+    # score_id is a path param on the GET routes but ALSO a Form field on POST
+    # /analyze, where — unlike a [^/]+ path param — it can contain '/' or '..'.
+    # Reject any separator/traversal so it can never escape SCORES_DIR (which
+    # would be an arbitrary .xml/.musicxml file read + an existence oracle).
+    if not score_id or "/" in score_id or "\\" in score_id or ".." in score_id:
+        raise HTTPException(status_code=404, detail=f"no score with id '{score_id}'")
     for ext in (".musicxml", ".xml"):
         path = SCORES_DIR / f"{score_id}{ext}"
         if path.is_file():
