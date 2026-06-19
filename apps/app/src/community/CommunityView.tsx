@@ -13,6 +13,8 @@ import { ACHIEVEMENTS } from "../state/achievements.ts";
 import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
+import { type SelectOption } from "../ui/Select.tsx";
+import { MultiSelect } from "../ui/MultiSelect.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { acquireImage, type ImageSource } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
@@ -707,8 +709,12 @@ function ProfileView({
             <span className="profile-name">{profile.display_name}</span>
             <span className="post-handle mono">@{profile.username}</span>
             {profile.instrument && (
-              <span className="grade-tag grade-green profile-instrument">
-                {profile.instrument}
+              <span className="profile-instruments">
+                {splitInstruments(profile.instrument).map((name) => (
+                  <span key={name} className="grade-tag grade-green profile-instrument">
+                    {name}
+                  </span>
+                ))}
               </span>
             )}
           </div>
@@ -794,6 +800,40 @@ function ProfileView({
   );
 }
 
+// Instruments offered in the profile editor, grouped by family so the dropdown
+// stays scannable. Labels double as the stored value (the profile keeps a plain
+// string), so a legacy free-text instrument still shows — see EditProfile.
+const PROFILE_INSTRUMENTS: SelectOption[] = [
+  { group: "Strings", value: "Violin", label: "Violin" },
+  { group: "Strings", value: "Viola", label: "Viola" },
+  { group: "Strings", value: "Cello", label: "Cello" },
+  { group: "Strings", value: "Double bass", label: "Double bass" },
+  { group: "Strings", value: "Harp", label: "Harp" },
+  { group: "Strings", value: "Guitar", label: "Guitar" },
+  { group: "Woodwinds", value: "Flute", label: "Flute" },
+  { group: "Woodwinds", value: "Oboe", label: "Oboe" },
+  { group: "Woodwinds", value: "Clarinet", label: "Clarinet" },
+  { group: "Woodwinds", value: "Bassoon", label: "Bassoon" },
+  { group: "Woodwinds", value: "Saxophone", label: "Saxophone" },
+  { group: "Woodwinds", value: "Recorder", label: "Recorder" },
+  { group: "Brass", value: "Trumpet", label: "Trumpet" },
+  { group: "Brass", value: "French horn", label: "French horn" },
+  { group: "Brass", value: "Trombone", label: "Trombone" },
+  { group: "Brass", value: "Tuba", label: "Tuba" },
+  { group: "Keyboard", value: "Piano", label: "Piano" },
+  { group: "Keyboard", value: "Organ", label: "Organ" },
+  { group: "Keyboard", value: "Harpsichord", label: "Harpsichord" },
+  { group: "Percussion", value: "Percussion", label: "Percussion" },
+  { group: "Percussion", value: "Drums", label: "Drums" },
+  { group: "Voice", value: "Voice", label: "Voice" },
+];
+
+// The profile keeps `instrument` as a single string; multiple instruments are
+// stored comma-separated. These convert to/from the list the editor works with.
+const splitInstruments = (s: string): string[] =>
+  s.split(",").map((x) => x.trim()).filter(Boolean);
+const joinInstruments = (xs: string[]): string => xs.join(", ");
+
 function EditProfile({
   token,
   profile,
@@ -804,11 +844,20 @@ function EditProfile({
   onSaved: (p: Profile) => void;
 }) {
   const [displayName, setDisplayName] = useState(profile.display_name);
-  const [instrument, setInstrument] = useState(profile.instrument);
+  const [instruments, setInstruments] = useState(splitInstruments(profile.instrument));
   const [bio, setBio] = useState(profile.bio);
   const [avatar, setAvatar] = useState(profile.avatar);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // The standard list, plus any legacy free-text instrument the profile already
+  // had (kept as its own option so it stays selected until removed).
+  const instrumentOptions: SelectOption[] = [
+    ...instruments
+      .filter((v) => !PROFILE_INSTRUMENTS.some((o) => o.value === v))
+      .map((v) => ({ value: v, label: v })),
+    ...PROFILE_INSTRUMENTS,
+  ];
 
   const save = async () => {
     setBusy(true);
@@ -816,7 +865,7 @@ function EditProfile({
     try {
       const updated = await community.editProfile(token, {
         display_name: displayName,
-        instrument,
+        instrument: joinInstruments(instruments),
         bio,
         avatar,
       });
@@ -850,13 +899,13 @@ function EditProfile({
         <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} />
       </label>
       <label>
-        Instrument
-        <input
-          type="text"
-          value={instrument}
-          onChange={(e) => setInstrument(e.target.value)}
-          placeholder="violin, viola, cello…"
-          maxLength={40}
+        Instruments
+        <MultiSelect
+          values={instruments}
+          onChange={setInstruments}
+          options={instrumentOptions}
+          placeholder="Select instruments…"
+          aria-label="Instruments"
         />
       </label>
       <label>
