@@ -126,13 +126,16 @@ export function Metronome() {
         </p>
       )}
 
-      {/* Pendulum: the arm swings one beat per side while running. */}
+      {/* Pendulum: parked at one side until the first beat, then one swing per beat. */}
       <div className="metro-pendulum" aria-hidden="true">
         <span
           className={["metro-arm", running ? "swinging" : ""].join(" ")}
           style={{
             transform: `rotate(${(running ? swing : 0) * PEND_ANGLE}deg)`,
-            transitionDuration: running ? `${beatSec}s` : "0.4s",
+            // Before the first beat (beat < 0) the arm snaps to its parked extreme
+            // with no animation; once beats start it swings one beat per side. This
+            // keeps the opening swing locked to beat one instead of catching up.
+            transitionDuration: !running ? "0.4s" : beat < 0 ? "0s" : `${beatSec}s`,
           }}
         >
           <span className="metro-bob" />
