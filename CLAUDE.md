@@ -1,0 +1,153 @@
+# CLAUDE.md — Tentacle working agreement
+
+**Read this before any code work.** Tentacle organizes work into one long-lived git branch
+per app section. Follow this process every session.
+
+## How work reaches `main`
+
+- Each section has its own branch (see map). Do feature work **on that branch** — never commit
+  features straight to `main`.
+- Make **small commits**, each with a **concise imperative message**.
+- At the end of the day, **push** every section branch that received new commits. **Do not merge
+  to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.
+- `gh` is not authenticated in this environment, so use plain `git push` (not `gh pr create`).
+  Opening PRs automatically would require `gh auth login` or a `GH_TOKEN`.
+
+## Section → branch map
+
+| Section    | Branch      | Code area (under `apps/app/src/` unless noted)                   |
+|------------|-------------|------------------------------------------------------------------|
+| Library    | `library`   | `library/`                                                       |
+| Profile    | `profile`   | `account/` (profile picture, account/data sync)                  |
+| Community  | `community` | `community/`, `apps/server/_community/`                          |
+| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`                      |
+| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, skins/appearance       |
+| Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
+| Metronome  | `metronome` | `metronome/`                                                     |
+| Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
+| Home       | `home`      | `home/`                                                          |
+| Settings   | `settings`  | `settings/`                                                      |
+| Infra      | `infra`     | *intentional* native source (Info.plist/manifest/icons), tooling, deps — **not** per-machine Xcode/`cap sync` churn (see below) |
+
+- Branch names are the **bare section name**; branches are **long-lived** — reused next time that
+  section changes, not deleted after a merge.
+- `infra` is the catch-all for *intentional* native source + tooling/deps changes; per-machine
+  Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
+- The list is a starting set, not a ceiling — a new section gets a new bare-named branch.
+- **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
+  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) because the remote
+  already has a `ui/…` namespace (`ui/bottom-nav-redesign`), and git can't create a `ui` ref
+  alongside `ui/*`.
+
+## Daily routine
+
+**Start** — decide which section you're touching, then:
+
+```bash
+git fetch --all --prune
+git switch <section>                  # if the branch already exists (local or origin)
+# …or, if it does not exist yet:
+git switch -c <section> origin/main
+```
+
+Before adding to an **existing** branch, check what's already applied so you build on it (the user
+asked for this explicitly):
+
+```bash
+git log --oneline main..<section>             # commits on the branch not yet on main
+git log --oneline origin/<section>..<section> # local commits not yet pushed
+```
+
+**Pull / stay in sync** — after the user merges PRs on GitHub, refresh local `main` and replay your
+section branch on top so you keep building on the latest:
+
+```bash
+git switch main && git pull --ff-only         # fast-forward local main to the merged origin/main
+git switch <section> && git rebase main        # replay your section work on top (or: git merge main)
+```
+
+**While working** — commit in small steps; concise, imperative messages, optionally section-scoped:
+
+```bash
+git commit -m "ui: add gradient skin"
+git commit -m "community: fix feed pagination"
+```
+
+**Push** — `git push -u origin <section>` (never force-push a shared branch).
+
+**End of day** — for **every** section branch that received commits not yet on `main`, push it so
+the user can merge the PR:
+
+```bash
+for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+  [ "$b" = main ] && continue
+  if [ -n "$(git log --oneline main..$b)" ]; then git push -u origin "$b"; fi
+done
+```
+
+Then report each pushed branch and its commit summaries so the user can open the PRs.
+**Never merge to `main` yourself.**
+
+## Rules
+
+- **One section per branch.** Never mix two sections in a single commit. If a change spans sections,
+  split it into per-branch commits.
+- **Concise commit messages** — imperative, ~50 chars, optional `section:` scope.
+- **Don't commit runtime/generated artifacts** — root `*.patch` files, build output, and
+  `apps/server/_community/community.db` (commit the db only when you intend to reseed it).
+- **Native source you intend to share** (Info.plist keys, `AndroidManifest.xml`, icons,
+  `capacitor.config.ts`) → `infra`. **Per-machine Xcode signing and `cap sync` churn stay local —
+  never commit them** (see "Native iOS / Xcode — keep your own per clone").
+
+## Native iOS / Xcode — keep your own per clone
+
+The Xcode/native project is **per-machine**, so each clone (yours or Claude's) keeps and manages its
+own copy instead of sharing it across clones. Treat these as **local-only — do not commit them to
+shared branches**:
+
+- **Signing & Xcode state** — development team, provisioning profile, scheme/run settings, and
+  everything under `ios/DerivedData/` (already git-ignored).
+- **`npx cap sync` regenerated churn** — `ios/App/App.xcodeproj/project.pbxproj`,
+  `android/app/capacitor.build.gradle`, `android/capacitor.settings.gradle`,
+  `android/app/src/main/assets/capacitor.plugins.json`, and the
+  `android/capacitor-cordova-android-plugins/` folder. These are derived from `package.json` +
+  installed plugins, not hand-authored, and differ per machine/plugin-version.
+
+**After cloning**, regenerate native state locally rather than expecting a teammate's to match, then
+set your own signing team in Xcode:
+
+```bash
+npm install
+npm run build && npx cap sync ios        # and: npx cap sync android
+# open apps/app/ios/App/App.xcodeproj → set YOUR signing team → Run
+```
+
+Leave the resulting file changes **uncommitted** — they're yours. These regenerated paths are
+**git-ignored** (in `.gitignore`), so they never show up to commit:
+`ios/App/App.xcodeproj/project.pbxproj`, `android/app/capacitor.build.gradle`,
+`android/capacitor.settings.gradle`, `android/app/src/main/assets/capacitor.plugins.json`,
+`android/app/src/main/res/xml/config.xml`, and `android/capacitor-cordova-android-plugins/`.
+
+What **stays tracked** (intentional, shared native source) is `App/Info.plist`,
+`AndroidManifest.xml`, app icons, and `capacitor.config.ts` — which is also the **single source of
+truth for the app/bundle id (`com.tentacle.app`)**; never hardcode the id elsewhere. Because the
+Xcode project (`project.pbxproj`) is git-ignored, a **fresh clone has no Xcode project until it's
+regenerated** — run `npx cap sync ios` (and if the project is absent, `npx cap add ios`) before
+opening Xcode.
+
+## Worktrees
+
+Isolated feature development may still happen in `.claude/worktrees/` on `worktree-*` branches (see
+the "Getting parallel worktree work into the build" note in `README.md`). But anything meant to be
+**committed** now lands on a named section branch above — this supersedes patch-only /
+uncommitted-WIP delivery for committed work.
+
+## Quick reference
+
+```bash
+git fetch --all --prune
+git switch -c <section> origin/main          # new section branch
+git switch <section>                         # existing section branch
+git add <paths> && git commit -m "<section>: <concise change>"
+git push -u origin <section>                 # push; the user merges the PR
+```
