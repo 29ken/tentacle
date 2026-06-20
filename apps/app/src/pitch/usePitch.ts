@@ -99,6 +99,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   onReadingRef.current = options.onReading;
   const recordRef = useRef(options.record);
   recordRef.current = options.record;
+  // Guards start() against re-entry during its async warm-up (see start).
+  const startingRef = useRef(false);
 
   // Optional take recording (MediaRecorder) for hear-yourself-back playback.
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -143,6 +145,13 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   }, []);
 
   const start = useCallback(async () => {
+    // Re-entrancy guard: callers toggle on `status`, which only flips after the
+    // mic-permission await below, and the Tuner/BowCheck Start buttons aren't
+    // disabled while requesting. A fast double tap would otherwise open a second
+    // mic stream + AudioContext and orphan the first. Bail if a start is in
+    // flight or the mic is already open.
+    if (startingRef.current || streamRef.current) return;
+    startingRef.current = true;
     setError(null);
     setStatus("requesting");
     try {
@@ -209,6 +218,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       setError(err instanceof Error ? err.message : String(err));
       setStatus("error");
       stop();
+    } finally {
+      startingRef.current = false;
     }
   }, [emit, stop]);
 
