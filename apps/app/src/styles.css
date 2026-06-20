@@ -2769,6 +2769,17 @@ html.dark .score-wrap {
   border-top: 1px solid var(--md-outline-variant);
 }
 
+/* A settings dropdown sizes to its chosen value, never collapsing to just the
+   chevron. The row's long description has a huge max-content flex-basis that
+   otherwise wins the flex shrink and squeezes the select down to ~50px — with
+   46px of padding (left + chevron) the value (e.g. "Violin") gets clipped to
+   nothing until you tap. Pin the select to its content (capped) and let the
+   description wrap instead. */
+.settings-row > .select {
+  flex: none;
+  max-width: 65%;
+}
+
 .settings-row-text {
   display: flex;
   flex-direction: column;
