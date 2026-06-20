@@ -52,8 +52,9 @@ function stepSub(step: PracticeStep): string {
 /**
  * The full-screen daily practice set: a boxed list of activities (lines between
  * them, not separate cards). Tap a row to start/record that activity; each step
- * is checked off automatically once you finish it — there's no manual check, so
- * the only way to complete a step is to actually do it. Edit mode lets you
+ * checks itself off automatically once you actually *start* its activity (mic
+ * listening, live play begun, a scored take…) — there's no manual check, and
+ * merely opening then leaving a step doesn't count. Edit mode lets you
  * finger-drag to reorder, rename, add/remove, and choose your own piece.
  */
 export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeStep) => void }) {
@@ -113,7 +114,8 @@ function ProgressNote({ steps }: { steps: PracticeStep[] }) {
 
 /** Read/run mode: a bordered box of divided rows; tap a row to start the
  *  activity. The trailing check is a read-only status — a step ticks itself off
- *  automatically when you finish its activity, and can't be checked by hand. */
+ *  automatically once you actually start its activity, and can't be checked by
+ *  hand (opening a row and backing out leaves it unchecked). */
 function StartList({
   steps,
   onStartStep,

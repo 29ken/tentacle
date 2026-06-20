@@ -42,7 +42,7 @@ interface OwnPiece {
  *    adapted from 29ken/main-tentacles) to grade.
  * The piece is one you upload as MusicXML, or one chosen from the Library tab.
  */
-export function ScorePractice() {
+export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [own, setOwn] = useState<OwnPiece | null>(null);
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
@@ -75,6 +75,15 @@ export function ScorePractice() {
   const setActiveScore = useActiveScore((s) => s.setScore);
   const recordRun = useHistory((s) => s.record);
   const saveSheet = useHistory((s) => s.saveSheet);
+
+  // Report a genuine start so a practice "Your piece" step checks itself off.
+  // The live path reports via PlayAlong's onStarted (below); here we cover the
+  // "Score a recording" path — a produced report means the player really did it.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (report) onStartedRef.current?.();
+  }, [report]);
 
   // Adopt the mode chosen when arriving from the Library tab ("Play along" vs
   // "Score a recording"). Keyed on the score + store mode so a fresh hand-off wins.
@@ -402,6 +411,7 @@ export function ScorePractice() {
               expressive={expressive}
               wrapperClass=""
               onRunDone={setDrillDone}
+              onStarted={onStarted}
             />
           </>
         ) : havePiece ? (
@@ -417,6 +427,7 @@ export function ScorePractice() {
             expressive={expressive}
             wrapperClass=""
             analyzeScoreFile={usingOwn ? own!.file : undefined}
+            onStarted={onStarted}
           />
         ) : (
           <p className="hint" style={{ marginTop: 12 }}>

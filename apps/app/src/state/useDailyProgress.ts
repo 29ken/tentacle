@@ -1,12 +1,13 @@
 /**
  * Daily PRACTICE-SET PROGRESS — which steps the player has completed *today*.
  *
- * A step is checked off automatically — the app marks it done when you finish
- * that activity and return (see App.tsx startStep/markStepDone). There is no
- * manual check: the only way to complete a step is to run its activity. The set
- * is keyed by the local date and rolls over at midnight: a new day starts with
- * nothing checked, so the home screen can nudge "you haven't finished today's
- * set yet". Persisted in localStorage, guarded like state/usePracticeSet.
+ * A step is checked off automatically — the app marks it done when you actually
+ * *start* that activity (see App.tsx startStep/markRunningStepDone), not merely
+ * by opening its screen. There is no manual check: the only way to complete a
+ * step is to run its activity. The set is keyed by the local date and rolls
+ * over at midnight: a new day starts with nothing checked, so the home screen
+ * can nudge "you haven't finished today's set yet". Persisted in localStorage,
+ * guarded like state/usePracticeSet.
  */
 import { create } from "zustand";
 
