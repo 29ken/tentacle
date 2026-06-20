@@ -277,7 +277,10 @@ export function ScorePractice() {
   );
 
   const pieceBar = (
-    <div className="row" style={{ marginTop: 12, gap: 8, alignItems: "center" }}>
+    // Controls on top (button left, Clear right), the piece label on its own
+    // full-width line below — so a long title never gets squeezed into a sliver
+    // and wrapped one word per line on a phone.
+    <div style={{ marginTop: 12 }}>
       <input
         ref={xmlRef}
         type="file"
@@ -291,10 +294,17 @@ export function ScorePractice() {
           e.target.value = "";
         }}
       />
-      <button className="tonal" onClick={() => xmlRef.current?.click()} disabled={ownLoading}>
-        {ownLoading ? "Loading…" : "Add your own MusicXML"}
-      </button>
-      <span className="hint" style={{ flex: 1 }}>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <button className="tonal" onClick={() => xmlRef.current?.click()} disabled={ownLoading}>
+          {ownLoading ? "Loading…" : "Add your own MusicXML"}
+        </button>
+        {havePiece && (
+          <button className="text-btn" onClick={clearPiece}>
+            Clear
+          </button>
+        )}
+      </div>
+      <span className="hint" style={{ display: "block", marginTop: 8 }}>
         {usingOwn ? (
           <>
             Your piece: <strong>{own!.title}</strong>
@@ -308,11 +318,6 @@ export function ScorePractice() {
           "Upload a MusicXML (.musicxml, .xml, .mxl) to practice it."
         )}
       </span>
-      {havePiece && (
-        <button className="text-btn" onClick={clearPiece}>
-          Clear
-        </button>
-      )}
     </div>
   );
 

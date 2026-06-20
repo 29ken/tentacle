@@ -18,3 +18,18 @@ samples/*
 
 # Runtime upload temp dir
 _uploads/
+
+# Local secrets — run.sh sources this for ANTHROPIC_API_KEY etc. NEVER commit it.
+.env
+*.env
+!.env.example
+
+# Community account DB (password hashes, salts, sessions) + OMR results — these
+# are live, per-machine server data and must never be committed. (Note: an
+# already-tracked _community/community.db is NOT untracked by this entry — it
+# must be removed from git deliberately; see the security report.)
+_community/
+_results/
+*.db
+*.db-shm
+*.db-wal

@@ -302,6 +302,9 @@ export function PlayAlong({
       live={live}
       title={title}
       wrapperClass={wrapperClass}
+      // Piece play-along (it has notation): the moment you press Play live the
+      // sheet + metronome take over the screen so you don't scroll to find them.
+      stageOnPlay={Boolean(musicXmlUrl || musicXml)}
       headerRight={
         <label className="a-ref">
           A4
@@ -316,27 +319,32 @@ export function PlayAlong({
       controls={
         <>
           {(musicXmlUrl || musicXml) && (
-            <Suspense
-              fallback={
-                <div className="omr-status">
-                  <span className="spinner" /> Loading notation…
-                </div>
-              }
-            >
-              <ScoreView
-                musicXmlUrl={musicXml ? undefined : musicXmlUrl}
-                musicXml={musicXml}
-                // Follow the player on the notation. The current note's beat is
-                // mapped from the (possibly sliced) play timeline back onto the
-                // full score via the slice offset.
-                cursorBeat={
-                  active && play && live.index >= 0
-                    ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
-                    : null
+            <div className="play-notation">
+              <Suspense
+                fallback={
+                  <div className="omr-status">
+                    <span className="spinner" /> Loading notation…
+                  </div>
                 }
-              />
-            </Suspense>
+              >
+                <ScoreView
+                  musicXmlUrl={musicXml ? undefined : musicXmlUrl}
+                  musicXml={musicXml}
+                  // Follow the player on the notation. The current note's beat is
+                  // mapped from the (possibly sliced) play timeline back onto the
+                  // full score via the slice offset.
+                  cursorBeat={
+                    active && play && live.index >= 0
+                      ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
+                      : null
+                  }
+                />
+              </Suspense>
+            </div>
           )}
+          {/* Setup ("the conditions" — tempo, practice bars, accompaniment).
+              Hidden once the run takes over the screen (see `.live-stage`). */}
+          <div className="play-setup">
           {timeline && bpm !== null && (
             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
           )}
@@ -376,7 +384,10 @@ export function PlayAlong({
             </div>
           )}
           {timeline && <LiveSettingsBar settings={settings} disabled={busy} />}
-          <div className="row" style={{ marginTop: 12, justifyContent: "space-between", gap: 8 }}>
+          </div>
+          {/* Transport — stays put while performing (pinned to the bottom of the
+              stage), so Play live / Reset / Stop & analyze are always reachable. */}
+          <div className="row play-transport" style={{ marginTop: 12, justifyContent: "space-between", gap: 8 }}>
             <span className="hint" style={{ flex: 1 }}>
               {loading
                 ? "Loading notes…"
@@ -416,6 +427,9 @@ export function PlayAlong({
               </button>
             )}
           </div>
+          {/* Post-run results (hear-your-take, full coaching report, annotated
+              sheet). Hidden during a run; shown inline once it's done. */}
+          <div className="play-results">
           {/* Before the report: a quick "hear yourself" player. Once the report
               loads, the player moves down to sit just above the annotated sheet
               (and drives its cursor) — see the fullReport block below. */}
@@ -485,6 +499,7 @@ export function PlayAlong({
               </details>
             </>
           )}
+          </div>
         </>
       }
       hint={

@@ -24,6 +24,17 @@ def _hermetic(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    """The community rate limiter is per-process module state; wipe it between
+    tests so one test's login/register attempts don't trip the next test's limit."""
+    from app.community import api
+
+    api._reset_rate_limits()
+    yield
+    api._reset_rate_limits()
+
+
 @pytest.fixture(scope="session")
 def truth_xml() -> str:
     return (TESTDATA / "scale_c_major.musicxml").read_text(encoding="utf-8")

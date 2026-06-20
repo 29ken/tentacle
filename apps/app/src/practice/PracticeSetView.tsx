@@ -1,44 +1,61 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   STEP_PRESETS,
   usePracticeSet,
   type PracticeStep,
   type StepKind,
 } from "../state/usePracticeSet.ts";
-import { ChevronRightIcon, PlayIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
+import { useDailyProgress } from "../state/useDailyProgress.ts";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  PlayIcon,
+  TargetIcon,
+  TuneIcon,
+  TuningForkIcon,
+} from "../ui/icons.tsx";
 import { RepertoirePicker } from "./RepertoirePicker.tsx";
 
-/** Where a picked repertoire piece should land: onto an existing step, or as a new one. */
-type PickTarget = { stepId: string } | "new";
-
 const STEP_ICON: Record<StepKind, ReactNode> = {
+  tuning: <TuningForkIcon />,
   warmup: <TuneIcon />,
   scales: <TargetIcon />,
   piece: <PlayIcon />,
 };
-const STEP_HUE: Record<StepKind, string> = { warmup: "green", scales: "pink", piece: "blue" };
+const STEP_HUE: Record<StepKind, string> = {
+  tuning: "violet",
+  warmup: "green",
+  scales: "pink",
+  piece: "blue",
+};
 
 function stepSub(step: PracticeStep): string {
+  if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";
   if (step.kind === "scales") return "Graded scales & arpeggios";
-  return step.pieceXml ? (step.pieceTitle ?? "Your piece") : "Add your MusicXML in Edit";
+  return step.pieceXml ? (step.pieceTitle ?? "Your piece") : "Choose your music in Edit";
 }
 
 /**
  * The full-screen daily practice set: a boxed list of activities (lines between
- * them, not separate cards). Tap a row to start/record that activity; Edit mode
- * lets you finger-drag to reorder, rename, add/remove, and attach your own piece.
+ * them, not separate cards). Tap a row to start/record that activity, or tap its
+ * check to mark it done for the day (it's also checked off automatically when
+ * you finish). Edit mode lets you finger-drag to reorder, rename, add/remove,
+ * and choose your own piece.
  */
 export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeStep) => void }) {
   const steps = usePracticeSet((s) => s.steps);
   const [editing, setEditing] = useState(false);
-  const [picker, setPicker] = useState<PickTarget | null>(null);
+  // The id of the piece step the repertoire/upload sheet is filling, or null.
+  const [pickFor, setPickFor] = useState<string | null>(null);
+  const refresh = useDailyProgress((s) => s.refresh);
+
+  // Drop any checks left from a previous day when the screen opens.
+  useEffect(() => refresh(), [refresh]);
 
   const onPicked = (piece: { xml: string; title: string }) => {
-    const { setPiece, addPiece } = usePracticeSet.getState();
-    if (picker === "new") addPiece(piece.xml, piece.title);
-    else if (picker) setPiece(picker.stepId, piece.xml, piece.title);
-    setPicker(null);
+    if (pickFor) usePracticeSet.getState().setPiece(pickFor, piece.xml, piece.title);
+    setPickFor(null);
   };
 
   return (
@@ -50,20 +67,39 @@ export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeS
         </button>
       </div>
 
+      {!editing && <ProgressNote steps={steps} />}
+
       {editing ? (
-        <EditList steps={steps} onOpenPicker={setPicker} />
+        <EditList steps={steps} onOpenPicker={setPickFor} />
       ) : (
         <StartList steps={steps} onStartStep={onStartStep} />
       )}
 
-      {editing && <EditControls onOpenPicker={setPicker} />}
+      {editing && <EditControls />}
 
-      {picker !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPicker(null)} />}
+      {pickFor !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPickFor(null)} />}
     </div>
   );
 }
 
-/** Read/run mode: a bordered box of divided rows, each starts its activity. */
+/** A line above the list: how much of today's set is left, or a "done" cheer. */
+function ProgressNote({ steps }: { steps: PracticeStep[] }) {
+  const done = useDailyProgress((s) => s.done);
+  const total = steps.length;
+  const completed = steps.filter((s) => done.includes(s.id)).length;
+  if (total === 0) return null;
+  if (completed >= total) {
+    return <p className="practice-progress all-done">All done for today — nice work! 🎉</p>;
+  }
+  return (
+    <p className="practice-progress">
+      {completed === 0 ? "Not started yet" : `${completed} of ${total} done`} · finish today's set 💪
+    </p>
+  );
+}
+
+/** Read/run mode: a bordered box of divided rows; tap a row to start, or its
+ *  check to mark it done for the day. */
 function StartList({
   steps,
   onStartStep,
@@ -71,12 +107,15 @@ function StartList({
   steps: PracticeStep[];
   onStartStep: (step: PracticeStep) => void;
 }) {
+  const done = useDailyProgress((s) => s.done);
+  const toggle = useDailyProgress((s) => s.toggle);
   return (
     <ol className="practice-list">
       {steps.map((step, i) => {
         const needsPiece = step.kind === "piece" && !step.pieceXml;
+        const isDone = done.includes(step.id);
         return (
-          <li key={step.id}>
+          <li key={step.id} className={isDone ? "done" : ""}>
             <button
               className="practice-row"
               onClick={() => onStartStep(step)}
@@ -96,6 +135,17 @@ function StartList({
                 </span>
               )}
             </button>
+            {!needsPiece && (
+              <button
+                className={`practice-check${isDone ? " on" : ""}`}
+                onClick={() => toggle(step.id)}
+                aria-pressed={isDone}
+                aria-label={isDone ? "Mark as not done" : "Mark as done"}
+                title={isDone ? "Completed today — tap to undo" : "Mark as completed today"}
+              >
+                <CheckIcon />
+              </button>
+            )}
           </li>
         );
       })}
@@ -103,7 +153,7 @@ function StartList({
   );
 }
 
-/** Edit mode: finger-drag to reorder, rename, attach a piece, remove.
+/** Edit mode: finger-drag to reorder, rename, choose a piece, remove.
  *
  * The dragged row LIFTS and follows the finger (translateY tracking the pointer),
  * while the rows it passes slide out of the way; the actual array reorder is
@@ -120,7 +170,7 @@ function EditList({
   onOpenPicker,
 }: {
   steps: PracticeStep[];
-  onOpenPicker: (target: PickTarget) => void;
+  onOpenPicker: (stepId: string) => void;
 }) {
   const [drag, setDrag] = useState<DragState | null>(null);
   const startYRef = useRef(0);
@@ -201,17 +251,10 @@ function EditFields({
   onOpenPicker,
 }: {
   step: PracticeStep;
-  onOpenPicker: (target: PickTarget) => void;
+  onOpenPicker: (stepId: string) => void;
 }) {
-  const { renameStep, removeStep, setPiece } = usePracticeSet.getState();
+  const { renameStep, removeStep } = usePracticeSet.getState();
   const stepsLen = usePracticeSet((s) => s.steps.length);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const onFile = async (file: File) => {
-    // Store the raw MusicXML text (uncompressed .musicxml/.xml); validated on play.
-    const xml = await file.text();
-    setPiece(step.id, xml, file.name.replace(/\.[^.]+$/, ""));
-  };
 
   return (
     <>
@@ -223,28 +266,11 @@ function EditFields({
         aria-label="Step name"
       />
       {step.kind === "piece" && (
-        <>
-          <input
-            ref={fileRef}
-            type="file"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void onFile(f);
-              e.target.value = "";
-            }}
-          />
-          <button
-            className="zoom-btn"
-            onClick={() => onOpenPicker({ stepId: step.id })}
-            title="Choose from your repertoire"
-          >
-            ♫
-          </button>
-          <button className="zoom-btn" onClick={() => fileRef.current?.click()} title="Upload MusicXML">
-            {step.pieceXml ? "♪✓" : "♪+"}
-          </button>
-        </>
+        // One clear entry point — the sheet handles both "from your repertoire"
+        // and "upload a file", so there's nothing cryptic to decode.
+        <button className="practice-piece-btn" onClick={() => onOpenPicker(step.id)}>
+          {step.pieceXml ? "Change music" : "Choose music"}
+        </button>
       )}
       <button
         className="zoom-btn"
@@ -258,19 +284,15 @@ function EditFields({
   );
 }
 
-function EditControls({ onOpenPicker }: { onOpenPicker: (target: PickTarget) => void }) {
+function EditControls() {
   const { addStep, resetToDefault } = usePracticeSet.getState();
   return (
     <div className="practice-add">
       <span className="hint">Add a step:</span>
       {STEP_PRESETS.map((p) => (
-        <button
-          key={p.kind}
-          className="tonal"
-          // A piece comes from the repertoire — open the picker rather than adding
-          // an empty step the player would then have to fill.
-          onClick={() => (p.kind === "piece" ? onOpenPicker("new") : addStep(p.kind))}
-        >
+        // Every kind (piece included) adds a step you can fill in place — so a
+        // removed "Your piece" can always be added back, then have music chosen.
+        <button key={p.kind} className="tonal" onClick={() => addStep(p.kind)}>
           + {p.label}
         </button>
       ))}

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
+import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, type PieceGroup } from "../state/history.ts";
@@ -11,11 +12,13 @@ import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import {
   BellIcon,
+  CheckIcon,
   GearIcon,
   MetronomeIcon,
   PlayIcon,
   TargetIcon,
   TuneIcon,
+  TuningForkIcon,
 } from "../ui/icons.tsx";
 
 interface HomeViewProps {
@@ -138,20 +141,42 @@ export function HomeView({
 }
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
+  tuning: <TuningForkIcon />,
   warmup: <TuneIcon />,
   scales: <TargetIcon />,
   piece: <PlayIcon />,
 };
-const STEP_HUE: Record<StepKind, string> = { warmup: "green", scales: "pink", piece: "blue" };
+const STEP_HUE: Record<StepKind, string> = {
+  tuning: "violet",
+  warmup: "green",
+  scales: "pink",
+  piece: "blue",
+};
 
 /**
  * Home preview of the daily routine. Mirrors the other feed sections (Community,
  * Resume a piece): an <h2> + text action sit above in a .feed-section-head, and
  * the activities live in one bordered box below that is a single tap target —
- * pressing the box (or "Open") opens the full practice-set screen.
+ * pressing the box (or "Open") opens the full practice-set screen. A reminder
+ * line nudges the player to finish the set, and each step shows a check once
+ * it's done for the day.
  */
 function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
   const steps = usePracticeSet((s) => s.steps);
+  const done = useDailyProgress((s) => s.done);
+  const refresh = useDailyProgress((s) => s.refresh);
+  // Re-sync today's checks whenever the home feed mounts (catches an overnight
+  // roll-over so yesterday's completions don't linger).
+  useEffect(() => refresh(), [refresh]);
+
+  const completed = steps.filter((s) => done.includes(s.id)).length;
+  const allDone = steps.length > 0 && completed >= steps.length;
+  const reminder = allDone
+    ? "All done for today — nice work! 🎉"
+    : completed === 0
+      ? "Take a few minutes to finish today's practice set 💪"
+      : `${completed} of ${steps.length} done — finish today's set 💪`;
+
   return (
     <section className="feed-section">
       <div className="feed-section-head">
@@ -160,24 +185,31 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
           Open
         </button>
       </div>
+      <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
         <ol className="practice-list">
-          {steps.map((step, i) => (
-            <li key={step.id}>
-              <span className="practice-row preview">
-                <span className="practice-row-no mono">{i + 1}</span>
-                <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-                  {STEP_ICON[step.kind]}
+          {steps.map((step, i) => {
+            const isDone = done.includes(step.id);
+            return (
+              <li key={step.id} className={isDone ? "done" : ""}>
+                <span className="practice-row preview">
+                  <span className="practice-row-no mono">{i + 1}</span>
+                  <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
+                    {STEP_ICON[step.kind]}
+                  </span>
+                  <span className="practice-row-text">
+                    <span className="practice-row-title">{step.label}</span>
+                    {step.kind === "piece" && step.pieceTitle && (
+                      <span className="practice-row-sub">{step.pieceTitle}</span>
+                    )}
+                  </span>
+                  <span className="practice-row-check" aria-label={isDone ? "Completed today" : undefined}>
+                    {isDone && <CheckIcon />}
+                  </span>
                 </span>
-                <span className="practice-row-text">
-                  <span className="practice-row-title">{step.label}</span>
-                  {step.kind === "piece" && step.pieceTitle && (
-                    <span className="practice-row-sub">{step.pieceTitle}</span>
-                  )}
-                </span>
-              </span>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
       </button>
     </section>
@@ -267,7 +299,11 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
           {posts.map((p) => (
             <button key={p.id} className="feed-post" onClick={onOpenCommunity}>
               <span className="avatar" aria-hidden="true">
-                {(p.author.display_name.trim()[0] ?? "?").toUpperCase()}
+                {p.author.avatar ? (
+                  <img src={p.author.avatar} alt="" className="avatar-img" />
+                ) : (
+                  (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+                )}
               </span>
               <span className="feed-post-body">
                 <span className="feed-post-top">

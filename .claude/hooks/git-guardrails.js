@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+'use strict';
+// Tentacle git guardrails — PreToolUse(Bash) hook.
+// Blocks the commits/pushes CLAUDE.md forbids. Fails OPEN on any internal error
+// so it never bricks the Bash tool. Override once with TENTACLE_ALLOW_GIT=1.
+const fs = require('node:fs');
+const { execSync } = require('node:child_process');
+
+function git(args) {
+  try { return execSync('git ' + args, { stdio: ['ignore', 'pipe', 'ignore'] }).toString(); }
+  catch { return ''; }
+}
+function deny(msg) {
+  process.stderr.write(
+    'BLOCKED by Tentacle git guardrail:\n' + msg +
+    '\n\nIf this is intentional (e.g. a real community.db reseed), re-run the command with ' +
+    'TENTACLE_ALLOW_GIT=1 set, or run it yourself via the ! prefix.\n');
+  process.exit(2);
+}
+
+let raw = '';
+try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(0); }
+let input;
+try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
+const cmd = (input && input.tool_input && input.tool_input.command) || '';
+if (!cmd || !/\bgit\b/.test(cmd)) process.exit(0);
+if (process.env.TENTACLE_ALLOW_GIT === '1') process.exit(0);
+
+const FORBIDDEN = [
+  [/apps\/server\/_community\/community\.db/, 'community.db is a runtime artifact (commit only on an intentional reseed)'],
+  [/App\.xcodeproj\/project\.pbxproj/,        'project.pbxproj is per-machine Xcode/cap-sync churn'],
+  [/capacitor\.build\.gradle/,                'capacitor.build.gradle is generated cap-sync churn'],
+  [/capacitor\.settings\.gradle/,             'capacitor.settings.gradle is generated cap-sync churn'],
+  [/capacitor\.plugins\.json/,                'capacitor.plugins.json is generated cap-sync churn'],
+  [/capacitor-cordova-android-plugins\//,     'capacitor-cordova-android-plugins/ is generated cap-sync churn'],
+  [/\.patch$/,                                'root *.patch files are runtime artifacts'],
+];
+function hits(paths) {
+  const out = new Set();
+  for (let p of paths) {
+    p = (p || '').trim();
+    if (!p) continue;
+    for (const [re, why] of FORBIDDEN) {
+      // root *.patch rule applies only to paths with no directory part
+      if (why.startsWith('root *.patch') && p.includes('/')) continue;
+      if (re.test(p)) out.add(p + '  — ' + why);
+    }
+  }
+  return [...out];
+}
+
+const isCommit = /\bgit\s+commit\b/.test(cmd);
+const isAdd    = /\bgit\s+add\b/.test(cmd);
+const isPush   = /\bgit\s+push\b/.test(cmd);
+
+// Explicit forbidden path typed into the command (e.g. `git add <db>`)
+if (isCommit || isAdd) {
+  const inCmd = hits(cmd.split(/\s+/));
+  if (inCmd.length) {
+    deny('This command names files that must never be committed:\n  - ' + inCmd.join('\n  - '));
+  }
+}
+
+// Inspect what a commit would actually include
+if (isCommit) {
+  const addsAll =
+    /\bgit\s+add\b[^&|;]*?(\s-A\b|\s--all\b|\s\.(\s|$))/.test(cmd) ||
+    /\bcommit\b[^&|;]*?(\s-a(m)?\b|\s--all\b)/.test(cmd);
+  let candidates = git('diff --cached --name-only').split('\n');
+  if (addsAll) {
+    candidates = candidates.concat(git('status --porcelain').split('\n').map(l => l.slice(3)));
+  }
+  const h = hits(candidates);
+  if (h.length) {
+    deny('This commit would include files that must never be committed:\n  - ' + h.join('\n  - ') +
+      '\n\nUnstage with: git restore --staged <path>   (then commit only intended files).');
+  }
+}
+
+// Push rules: no force-push to shared branches, never push to main
+if (isPush) {
+  if (/(--force\b|--force-with-lease|\s-f\b)/.test(cmd)) {
+    deny('Force-push is not allowed — never force-push a shared branch (CLAUDE.md).');
+  }
+  let toMain = false;
+  for (const seg of cmd.split(/&&|\|\||;|\|/)) {
+    if (!/\bgit\s+push\b/.test(seg)) continue;
+    const toks = seg.trim().split(/\s+/);
+    const rest = toks.slice(toks.indexOf('push') + 1);
+    const positional = rest.filter(t => t && !t.startsWith('-'));   // remote + refspecs
+    // explicit "...main" ref pushed (origin main, HEAD:main, refs/heads/main)
+    if (positional.includes('main') || rest.some(t => /(^|[:/])main$/.test(t))) { toMain = true; break; }
+    // bare push (no explicit branch) while sitting on main → pushes main
+    if (positional.length <= 1 && git('symbolic-ref --short HEAD').trim() === 'main') { toMain = true; break; }
+  }
+  if (toMain) {
+    deny('Never push to main. Push your section branch (git push -u origin <section>) ' +
+      'and let the user open & merge the PR on GitHub.');
+  }
+}
+
+process.exit(0);

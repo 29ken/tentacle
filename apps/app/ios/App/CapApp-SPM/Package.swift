@@ -12,9 +12,9 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.4.0"),
-        .package(name: "CapacitorCamera", path: "../../../../../node_modules/@capacitor/camera"),
-        .package(name: "CapacitorHaptics", path: "../../../../../node_modules/@capacitor/haptics"),
-        .package(name: "CapacitorStatusBar", path: "../../../../../node_modules/@capacitor/status-bar")
+        .package(name: "CapacitorCamera", path: "../../../../../../../../node_modules/@capacitor/camera"),
+        .package(name: "CapacitorHaptics", path: "../../../../../../../../node_modules/@capacitor/haptics"),
+        .package(name: "CapacitorStatusBar", path: "../../../../../../../../node_modules/@capacitor/status-bar")
     ],
     targets: [
         .target(

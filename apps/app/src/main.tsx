@@ -9,7 +9,7 @@ import { initTheme } from "./state/useTheme.ts";
 import "./styles.css";
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
-// store also keeps the native status-bar STYLE in step from here on.
+// store also keeps the native status-bar STYLE in step.
 initTheme();
 
 // Warm the connection to the practice server during boot, so the first real

@@ -10,8 +10,11 @@ build/
 *.log
 .DS_Store
 
-# Claude Code (worktrees, local job state)
-.claude/
+# Claude Code — share team config (skills/hooks/settings.json); keep worktrees + local job state local
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+!.claude/hooks/
 
 # Xcode / CocoaPods build artifacts
 DerivedData/
@@ -26,3 +29,11 @@ apps/app/ios/capacitor-cordova-ios-plugins/
 apps/app/android/app/src/main/assets/public/
 apps/app/android/app/src/main/assets/capacitor.config.json
 apps/app/android/.gradle/
+
+# Capacitor native project files — generated per-clone by `npx cap sync`, kept local (see CLAUDE.md)
+apps/app/ios/App/App.xcodeproj/project.pbxproj
+apps/app/android/app/capacitor.build.gradle
+apps/app/android/capacitor.settings.gradle
+apps/app/android/app/src/main/assets/capacitor.plugins.json
+apps/app/android/app/src/main/res/xml/config.xml
+apps/app/android/capacitor-cordova-android-plugins/

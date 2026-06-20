@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import uuid
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -154,7 +154,10 @@ class JobQueue:
         if self._queue is None:
             raise RuntimeError("JobQueue.start() must be called before create()")
         job = OmrJob(
-            id=uuid.uuid4().hex[:12],
+            # Unguessable id: results (/results/{id}.musicxml) and status are served
+            # by id alone with no per-user auth, so the id IS the access token. A
+            # 48-bit uuid4 prefix was brute-forceable; this is ~128 bits, URL-safe.
+            id=secrets.token_urlsafe(16),
             filename=filename,
             input_path=str(input_path) if input_path else None,
             instrument=instrument,
