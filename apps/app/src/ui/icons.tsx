@@ -106,6 +106,26 @@ export function ChevronRightIcon(_: IconProps) {
   );
 }
 
+export function CheckIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M5 12.5l4.5 4.5L19 6.5" />
+    </svg>
+  );
+}
+
+export function TuningForkIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      {/* Two prongs joined by a U, with a stem dropping from the bend. */}
+      <path d="M9 3v8" />
+      <path d="M15 3v8" />
+      <path d="M9 11a3 3 0 0 0 6 0" />
+      <path d="M12 14v7" />
+    </svg>
+  );
+}
+
 export function ArrowLeftIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

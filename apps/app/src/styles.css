@@ -5598,11 +5598,11 @@ input[type="password"]:focus {
   text-align: left;
   cursor: pointer;
 }
-/* The preview box is one tap target, so its rows drop the per-row chevron and
-   the column that held it. */
+/* The preview box is one tap target, so its rows drop the per-row chevron; the
+   trailing column instead holds a "done today" check indicator. */
 .practice-row.preview {
   cursor: inherit;
-  grid-template-columns: 20px 40px 1fr;
+  grid-template-columns: 20px 40px 1fr 22px;
 }
 .practice-row:disabled {
   opacity: 0.55;
@@ -5684,6 +5684,93 @@ input[type="password"]:focus {
   gap: 8px;
   align-items: center;
   margin-top: 14px;
+}
+/* Edit: one clear "Choose/Change music" button replaces the old glyph buttons. */
+.practice-piece-btn {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 160ms var(--spring), border-color 160ms;
+}
+.practice-piece-btn:active {
+  transform: scale(0.97);
+}
+
+/* Reminder / progress line above the list (home preview + full screen). */
+.practice-reminder,
+.practice-progress {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+  color: var(--md-on-surface-variant);
+}
+.practice-progress {
+  font-weight: 600;
+}
+.practice-reminder.all-done,
+.practice-progress.all-done {
+  color: var(--grade-green);
+  font-weight: 600;
+}
+
+/* Run mode: each row sits beside a round "done today" check toggle. */
+.practice-list:not(.editing) li {
+  display: flex;
+  align-items: center;
+}
+.practice-list:not(.editing) li > .practice-row {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.practice-check {
+  flex: 0 0 auto;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0 14px 0 2px;
+  border-radius: 999px;
+  border: 2px solid var(--md-outline-variant);
+  background: none;
+  color: transparent; /* hides the tick until done */
+  cursor: pointer;
+  transition: background 160ms, border-color 160ms, color 160ms;
+}
+.practice-check svg {
+  width: 16px;
+  height: 16px;
+}
+.practice-check.on {
+  background: var(--grade-green);
+  border-color: var(--grade-green);
+  color: #fff;
+}
+/* Preview (home): a read-only check in the trailing column when done. */
+.practice-row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--grade-green);
+}
+.practice-row-check svg {
+  width: 18px;
+  height: 18px;
+}
+/* A completed step reads as struck-through and dimmed (preview + full screen). */
+.practice-list li.done .practice-row-title {
+  text-decoration: line-through;
+  color: var(--md-on-surface-variant);
+}
+.practice-list li.done .practice-row-icon {
+  opacity: 0.55;
 }
 
 /* Karaoke warm-up shortcuts (karaoke/KaraokeView.tsx). */
@@ -5922,6 +6009,33 @@ input[type="password"]:focus {
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--md-on-surface-variant);
+}
+
+/* "Choose your music" sheet: upload button + an "or … repertoire" divider. */
+.picker-upload {
+  width: 100%;
+  margin-top: 12px;
+}
+.picker-upload-sub {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+}
+.picker-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 2px;
+  color: var(--md-on-surface-variant);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.picker-divider::before,
+.picker-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--md-outline-variant);
 }
 
 @keyframes picker-fade {
