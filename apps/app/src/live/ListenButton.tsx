@@ -67,6 +67,20 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   const onTimelineRef = useRef(onTimeline);
   onTimelineRef.current = onTimeline;
 
+  // True while mounted. play() is async: a seek-tap (or first Listen press) awaits
+  // a timeline fetch before it can start audio. If the view unmounts during that
+  // await, the unmount cleanup below runs while handleRef is still null (playMelody
+  // hasn't been called yet), so it stops nothing — then the fetch resolves and
+  // playMelody starts audio on a dead component that nothing can ever stop (it keeps
+  // sounding after you leave the tab). Guarding on this after the await prevents it.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const setPlaying = (p: boolean) => {
     setPlayingState(p);
     onPlayingRef.current?.(p);
@@ -137,6 +151,11 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       setError("No playable notes in this score.");
       return;
     }
+    // The view may have unmounted while the timeline was fetching — its cleanup has
+    // already run (handleRef still null), so starting now would leak unstoppable
+    // audio. Bail. Past this point everything is synchronous, so the handle we set
+    // below is always visible to a later unmount cleanup.
+    if (!aliveRef.current) return;
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
     setPlaying(true);
