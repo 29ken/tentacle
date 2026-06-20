@@ -140,14 +140,17 @@ html.dark {
   --md-error-container: #3a1820;
   --md-on-error-container: #f7d6da;
 
+  /* ponytail: dark "on-grade" text = the bright grade hue, not the light-mode
+     dark ink -- that paired dark-on-dark-container and made score chips/tags
+     (the per-note results) unreadable in dark mode. */
   --grade-green: #56d99a;
-  --grade-green-on: #0a3a22;
+  --grade-green-on: var(--grade-green);
   --grade-green-container: #123528;
   --grade-yellow: #f3b34a;
-  --grade-yellow-on: #3a2c0a;
+  --grade-yellow-on: var(--grade-yellow);
   --grade-yellow-container: #3a2e12;
   --grade-red: #f0556a;
-  --grade-red-on: #3a1218;
+  --grade-red-on: var(--grade-red);
   --grade-red-container: #3a1820;
   --grade-missing: #6f6557;
   --grade-missing-on: #a99c89;
@@ -955,6 +958,13 @@ button.tonal:disabled {
   background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
   color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
   cursor: default;
+}
+
+/* ponytail: the dark tonal fill (#1f1813) is near-invisible on the dark
+   surface (#100c0a); a soft outline gives the button a readable edge.
+   Light mode keeps the borderless M3 look. */
+html.dark button.tonal {
+  border: 1px solid var(--md-outline-variant);
 }
 
 .text-btn {
