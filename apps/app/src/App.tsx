@@ -218,6 +218,14 @@ export function App() {
     push("play");
   };
 
+  // Resume an own-upload from history: hand its client-stored MusicXML to the
+  // play session as a pending piece (ScorePractice loads it on mount), the same
+  // baton a practice-set "piece" step uses.
+  const resumePiece = (xml: string, title: string) => {
+    setPendingPiece(xml, title);
+    push("play");
+  };
+
   // Start a step of the home practice set: tuning → Tuner, warm-up → bow control,
   // scales → Scales, piece → open the player's own MusicXML in the graded play
   // view. We remember which step launched the activity so it gets checked off
@@ -373,6 +381,7 @@ export function App() {
             onOpenCommunity={() => selectTab("community")}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
+            onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
           />
         );
