@@ -243,8 +243,8 @@ export function App() {
   };
 
   // When the activity a step launched closes (back, or switching tabs — `pushed`
-  // returns to null either way), mark that step done in today's set. The player
-  // can still uncheck it by hand from the practice-set list.
+  // returns to null either way), mark that step done in today's set. This is the
+  // ONLY way a step gets checked off — there's no manual check in the list.
   useEffect(() => {
     if (pushed === null && runningStepId.current) {
       useDailyProgress.getState().markDone(runningStepId.current);

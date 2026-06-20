@@ -1,12 +1,12 @@
 /**
  * Daily PRACTICE-SET PROGRESS — which steps the player has completed *today*.
  *
- * A step is checked off either automatically (the app marks it done when you
- * finish that activity and return — see App.tsx startStep/markStepDone) or by
- * hand (the check button on each row). The set is keyed by the local date and
- * rolls over at midnight: a new day starts with nothing checked, so the home
- * screen can nudge "you haven't finished today's set yet". Persisted in
- * localStorage, guarded like state/usePracticeSet.
+ * A step is checked off automatically — the app marks it done when you finish
+ * that activity and return (see App.tsx startStep/markStepDone). There is no
+ * manual check: the only way to complete a step is to run its activity. The set
+ * is keyed by the local date and rolls over at midnight: a new day starts with
+ * nothing checked, so the home screen can nudge "you haven't finished today's
+ * set yet". Persisted in localStorage, guarded like state/usePracticeSet.
  */
 import { create } from "zustand";
 
@@ -61,8 +61,6 @@ interface DailyProgressState {
   done: string[];
   /** Mark a step done for today (idempotent). */
   markDone: (id: string) => void;
-  /** Toggle a step's done state for today (the manual check button). */
-  toggle: (id: string) => void;
   /** Re-sync to today's date (drops yesterday's checks if the app sat open overnight). */
   refresh: () => void;
 }
@@ -84,12 +82,6 @@ export const useDailyProgress = create<DailyProgressState>((set) => {
       set((st) => {
         const b = base(st);
         return b.done.includes(id) ? commit(b) : commit({ ...b, done: [...b.done, id] });
-      }),
-    toggle: (id) =>
-      set((st) => {
-        const b = base(st);
-        const done = b.done.includes(id) ? b.done.filter((x) => x !== id) : [...b.done, id];
-        return commit({ ...b, done });
       }),
     refresh: () => set((st) => commit(base(st))),
   };
