@@ -162,9 +162,23 @@ def _parse_score_uncached(
             return "legato"
         return ""
 
+    # Consolidate ties before emitting notes. A tie ("<tied/>", music21 ``note.tie``)
+    # joins two SAME-pitch notes into one sustained sound — unlike a slur (different
+    # pitches, played legato but re-bowed, handled above via ``slur_ranges``). music21
+    # exposes each tied note separately, so without this a tie sounds TWICE (the melody
+    # player re-attacks the second note) instead of being held. ``stripTies`` merges
+    # each tie group into a single note with the summed duration; ``matchByPitch`` keeps
+    # it to genuine ties. Done after the slur/measure lookups are read off ``flat`` (the
+    # Slur spanner references the original Note objects); the merged note keeps its
+    # group's start offset, so ``measure_for`` / ``articulation_for`` by beat still land.
+    try:
+        sounding = flat.stripTies(matchByPitch=True)
+    except Exception:
+        sounding = flat
+
     expected: list[ExpectedNote] = []
     idx = 0
-    for element in flat.notesAndRests:
+    for element in sounding.notesAndRests:
         beat_start = float(element.offset)
         duration_beats = float(element.quarterLength)
         measure = measure_for(beat_start)

@@ -493,6 +493,40 @@ def test_parse_score_reads_articulation_markings(tmp_path):
     assert [n.articulation for n in notes] == ["staccato", "legato", "legato", ""]
 
 
+# A half note tied to a half note across the barline, then a final half. A tie joins
+# two SAME-pitch notes into one sustained sound, so the tied C4 pair must come back as
+# ONE 4-beat C4 — not two 2-beat C4s that the melody player would re-attack (sound twice).
+_TIE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="start"/><notations><tied type="start"/></notations></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="stop"/><notations><tied type="stop"/></notations></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_parse_score_consolidates_ties_into_one_sustained_note(tmp_path):
+    # A tie must sustain, not re-attack: the tied C4 pair (beats 2-4 of bar 1 + beats
+    # 1-2 of bar 2) collapses to a single 4-beat C4 so the Listen preview holds it
+    # instead of bowing it twice. The leading half note and the trailing D4 stand alone.
+    path = tmp_path / "tie.musicxml"
+    path.write_text(_TIE_XML)
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.pitch_name for n in notes] == ["C4", "C4", "D4"]
+    assert [n.beat_start for n in notes] == [0.0, 2.0, 6.0]
+    assert [n.duration_beats for n in notes] == [2.0, 4.0, 2.0]
+
+
 _TWO_PART_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
   <part-list>
