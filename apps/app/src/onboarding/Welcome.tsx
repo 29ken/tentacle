@@ -31,6 +31,12 @@ import { Logo } from "../ui/Logo.tsx";
 
 const SEEN_KEY = "tentacle.welcome.v1";
 
+/** New-password minimum, mirroring the server's NIST SP 800-63B-4 gate
+ *  (community/password_policy.py). Here it's only a UX nudge — the server is the
+ *  authority and also runs the breach/common-password blocklist. Login is NOT
+ *  gated, so a returning user with a pre-policy short password can still sign in. */
+const MIN_PASSWORD_LENGTH = 15;
+
 function canStore(): boolean {
   try {
     return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
@@ -282,18 +288,33 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                 </label>
               )}
               <label>
-                Password <span className="hint-inline">(six characters of secrecy)</span>
+                Password{" "}
+                <span className="hint-inline">
+                  {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
+                </span>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === "join" ? "at least 6 characters" : ""}
-                  minLength={6}
+                  placeholder={mode === "join" ? "at least 15 — try a few random words" : ""}
+                  minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
                   required
                 />
               </label>
+              {mode === "join" && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
+                <p className="hint-inline">
+                  {MIN_PASSWORD_LENGTH - password.length} more character
+                  {MIN_PASSWORD_LENGTH - password.length === 1 ? "" : "s"} — random words get
+                  there fastest.
+                </p>
+              )}
               {error && <p className="form-error">{error}</p>}
-              <button className="primary welcome-cta" disabled={busy || !username || password.length < 6}>
+              <button
+                className="primary welcome-cta"
+                disabled={
+                  busy || !username || (mode === "join" && password.length < MIN_PASSWORD_LENGTH)
+                }
+              >
                 <span>
                   {busy
                     ? "Filing it…"

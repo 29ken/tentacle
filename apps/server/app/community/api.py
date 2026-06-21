@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import db as cdb
+from .password_policy import validate_new_password
 
 router = APIRouter(prefix="/community", tags=["community"])
 
@@ -157,13 +158,23 @@ def current_user(
 
 class Credentials(BaseModel):
     username: str = Field(max_length=80)
-    password: str = Field(min_length=6, max_length=128)
+    # min_length=1 only: the *policy* (15-char + blocklist, see password_policy) is
+    # enforced on register/change, NOT here — login shares this model and must still
+    # accept a legacy password that predates the policy.
+    password: str = Field(min_length=1, max_length=128)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
 
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=6, max_length=128)
+    # Policy-checked in change_password(); kept lenient here so the rejection is the
+    # friendly password_policy message, not a raw pydantic 422.
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class UsernameChange(BaseModel):
+    # Validated/normalized against USERNAME_RE in the endpoint (same rule as register).
+    username: str = Field(max_length=80)
 
 
 class ProfileEdit(BaseModel):
@@ -346,6 +357,8 @@ def register(
             status_code=400,
             detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
         )
+    # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
+    validate_new_password(creds.password, username=username, display_name=creds.display_name)
     salt = cdb.new_salt()
     try:
         cur = conn.execute(
@@ -425,6 +438,10 @@ def change_password(
     token is booted. The caller's current session stays signed in."""
     if not cdb.verify_password(body.current_password, user["pass_salt"], user["pass_hash"]):
         raise HTTPException(status_code=403, detail="current password is incorrect")
+    # The replacement must satisfy the same policy as a fresh registration.
+    validate_new_password(
+        body.new_password, username=user["username"], display_name=user["display_name"]
+    )
     salt = cdb.new_salt()
     conn.execute(
         "UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?",
@@ -446,6 +463,52 @@ def logout_all(
     """Sign out everywhere — drop all of this account's sessions (incl. the caller's)."""
     conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
     return {"ok": True}
+
+
+@router.get("/username-available")
+def username_available(
+    username: str = Query(default="", max_length=80),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Is this username free to claim? Drives the live check in the sign-up and
+    change-username UIs. Username existence is already public (profiles, search),
+    so this exposes nothing new. Returns ``available`` plus a human ``reason``."""
+    name = username.lower().strip()
+    if not USERNAME_RE.match(name):
+        return {
+            "available": False,
+            "reason": "usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
+        }
+    if viewer_row is not None and viewer_row["username"] == name:
+        return {"available": True, "reason": "this is already your username"}
+    taken = conn.execute("SELECT 1 FROM users WHERE username = ?", (name,)).fetchone()
+    return {"available": taken is None, "reason": None if taken is None else "that username is taken"}
+
+
+@router.post("/username")
+def change_username(
+    body: UsernameChange,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Change the signed-in account's username. The UNIQUE constraint on users.username
+    is the real arbiter of availability, so a check-then-set race still cannot create a
+    duplicate (the UPDATE just fails with 409). Sessions are keyed on user id, not the
+    name, so the caller stays signed in."""
+    name = body.username.lower().strip()
+    if not USERNAME_RE.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
+        )
+    if name != user["username"]:
+        try:
+            conn.execute("UPDATE users SET username = ? WHERE id = ?", (name, user["id"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="that username is taken")
+    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+    return _profile(conn, fresh, fresh)
 
 
 @router.get("/me")

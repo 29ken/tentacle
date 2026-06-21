@@ -834,6 +834,13 @@ const splitInstruments = (s: string): string[] =>
   s.split(",").map((x) => x.trim()).filter(Boolean);
 const joinInstruments = (xs: string[]): string => xs.join(", ");
 
+// Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
+// client-side nudge only — the server is the authority on length + blocklist.
+const MIN_PASSWORD_LENGTH = 15;
+
+/** Live availability state for the username field as the user types. */
+type UsernameAvail = { state: "idle" | "checking" | "ok" | "bad"; reason: string | null };
+
 function EditProfile({
   token,
   profile,
@@ -843,12 +850,42 @@ function EditProfile({
   profile: Profile;
   onSaved: (p: Profile) => void;
 }) {
+  const [username, setUsername] = useState(profile.username);
   const [displayName, setDisplayName] = useState(profile.display_name);
   const [instruments, setInstruments] = useState(splitInstruments(profile.instrument));
   const [bio, setBio] = useState(profile.bio);
   const [avatar, setAvatar] = useState(profile.avatar);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [avail, setAvail] = useState<UsernameAvail>({ state: "idle", reason: null });
+
+  // The normalized handle we'd actually submit (the server lowercases + trims too).
+  const handle = username.trim().toLowerCase();
+  const usernameChanged = handle !== profile.username;
+
+  // Debounced availability check whenever the handle differs from the current one.
+  // The UNIQUE constraint is still the real arbiter on save — this just shows a
+  // conflict (or an invalid handle) before the user submits.
+  useEffect(() => {
+    if (!usernameChanged) {
+      setAvail({ state: "idle", reason: null });
+      return;
+    }
+    setAvail({ state: "checking", reason: null });
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await community.checkUsername(handle, token);
+        if (!cancelled) setAvail({ state: res.available ? "ok" : "bad", reason: res.reason });
+      } catch (err) {
+        if (!cancelled) setAvail({ state: "bad", reason: (err as Error).message });
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [handle, usernameChanged, token]);
 
   // The standard list, plus any legacy free-text instrument the profile already
   // had (kept as its own option so it stays selected until removed).
@@ -863,6 +900,11 @@ function EditProfile({
     setBusy(true);
     setError(null);
     try {
+      // Username is a separate endpoint; change it first, then editProfile returns
+      // a profile that already reflects the new handle.
+      if (usernameChanged) {
+        await community.changeUsername(token, handle);
+      }
       const updated = await community.editProfile(token, {
         display_name: displayName,
         instrument: joinInstruments(instruments),
@@ -886,35 +928,138 @@ function EditProfile({
     }
   };
 
+  // Block save while a changed handle is still checking or known taken/invalid.
+  const usernameBlocks = usernameChanged && avail.state !== "ok";
+
+  return (
+    <>
+      <div className="auth-form" style={{ marginTop: 14 }}>
+        <AvatarPicker
+          name={displayName || profile.display_name}
+          avatar={avatar}
+          onChange={setAvatar}
+          onError={setError}
+        />
+        <label>
+          Username
+          <input
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={20}
+            aria-label="Username"
+          />
+        </label>
+        {usernameChanged && avail.state === "checking" && (
+          <p className="hint" style={{ margin: "-8px 0 0" }}>Checking @{handle}…</p>
+        )}
+        {usernameChanged && avail.state === "ok" && (
+          <p className="hint" style={{ margin: "-8px 0 0" }}>✓ @{handle} is available</p>
+        )}
+        {usernameChanged && avail.state === "bad" && (
+          <p className="form-error" style={{ margin: "-8px 0 0" }}>
+            {avail.reason ?? "that username won't work"}
+          </p>
+        )}
+        <label>
+          Display name
+          <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} />
+        </label>
+        <label>
+          Instruments
+          <MultiSelect
+            values={instruments}
+            onChange={setInstruments}
+            options={instrumentOptions}
+            placeholder="Select instruments…"
+            aria-label="Instruments"
+          />
+        </label>
+        <label>
+          Bio
+          <textarea value={bio} onChange={(e) => setBio(e.target.value)} rows={2} maxLength={240} />
+        </label>
+        {error && <p className="form-error">{error}</p>}
+        <button className="primary" onClick={save} disabled={busy || usernameBlocks}>
+          {busy ? "Saving…" : "Save profile"}
+        </button>
+      </div>
+
+      <ChangePassword token={token} />
+    </>
+  );
+}
+
+/** Change-password sub-form: current + new, with the same 15-char passphrase floor
+ *  the server enforces. On success the server revokes this account's other sessions. */
+function ChangePassword({ token }: { token: string }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    setDone(false);
+    try {
+      await community.changePassword(token, current, next);
+      setDone(true);
+      setCurrent("");
+      setNext("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remaining = MIN_PASSWORD_LENGTH - next.length;
+
   return (
     <div className="auth-form" style={{ marginTop: 14 }}>
-      <AvatarPicker
-        name={displayName || profile.display_name}
-        avatar={avatar}
-        onChange={setAvatar}
-        onError={setError}
-      />
+      <strong>Change password</strong>
       <label>
-        Display name
-        <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} />
-      </label>
-      <label>
-        Instruments
-        <MultiSelect
-          values={instruments}
-          onChange={setInstruments}
-          options={instrumentOptions}
-          placeholder="Select instruments…"
-          aria-label="Instruments"
+        Current password
+        <input
+          type="password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+          autoComplete="current-password"
         />
       </label>
       <label>
-        Bio
-        <textarea value={bio} onChange={(e) => setBio(e.target.value)} rows={2} maxLength={240} />
+        New password <span className="hint-inline">(a passphrase — a few random words)</span>
+        <input
+          type="password"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+          autoComplete="new-password"
+          minLength={MIN_PASSWORD_LENGTH}
+          placeholder="at least 15 characters"
+        />
       </label>
+      {next.length > 0 && remaining > 0 && (
+        <p className="hint-inline">
+          {remaining} more character{remaining === 1 ? "" : "s"} — random words get there fastest.
+        </p>
+      )}
       {error && <p className="form-error">{error}</p>}
-      <button className="primary" onClick={save} disabled={busy}>
-        {busy ? "Saving…" : "Save profile"}
+      {done && (
+        <p className="hint" style={{ margin: 0 }}>
+          Password changed — other devices were signed out.
+        </p>
+      )}
+      <button
+        className="tonal"
+        onClick={submit}
+        disabled={busy || !current || next.length < MIN_PASSWORD_LENGTH}
+      >
+        {busy ? "Changing…" : "Change password"}
       </button>
     </div>
   );
