@@ -390,6 +390,65 @@ def test_repeat_segments_empty_when_no_repeats(tmp_path):
     assert get_repeat_segments(str(path)) == []
 
 
+def test_repeat_segments_ignores_a_plain_double_barline(tmp_path):
+    # A plain section double bar (||) is not a repeat: play straight through. Guards
+    # the report that a double bar was being mistaken for a repeat and replayed.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")  # section divider after bar 2
+    bars[3].rightBarline = bar.Barline("final")   # end of piece
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "double_bar.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    assert get_repeat_segments(str(path)) == []
+
+
+def test_lone_backward_repeats_repeat_each_section_not_the_whole_top(tmp_path):
+    # A B :| folk layout: section A = bars 1-2, section B = bars 3-4, each strain
+    # ending with a bare backward repeat and no forward (|:) sign. It must sound as
+    # A A B B. music21's expandRepeats() sends an unbalanced :| back to the very TOP
+    # of the piece (so the second :| replayed A+B), which we correct by anchoring it
+    # to the section start.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Repeat(direction="end")  # end of A (beat 8)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # end of B (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "aabb_lone.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # A | A B | B on the performance clock: the played notes are 1,2,1,2,3,4,3,4
+    # (32 beats), i.e. each section doubled rather than the whole top replayed.
+    segments = get_repeat_segments(str(path))
+    assert segments == [[0.0, 8.0], [0.0, 16.0], [8.0, 16.0]]
+    assert sum(end - start for start, end in segments) == 32.0
+
+
+def test_lone_backward_repeat_after_double_bar_repeats_only_its_section(tmp_path):
+    # A || B :| — section B (after a plain double bar) ends with a lone backward
+    # repeat. Only B repeats; the piece is NOT replayed from the top.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")        # A || (section divider)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # B :| (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "section_repeat.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # Straight through (0-16), then B replayed from the divider (beat 8), not 0.
+    assert get_repeat_segments(str(path)) == [[0.0, 16.0], [8.0, 16.0]]
+
+
 def test_builtin_minuet_in_g_repeats_both_sections():
     # |: A :| |: B :| — the two repeated sections sound as A A B B; the spans sum to
     # the doubled length (96 written beats -> 192 played).
@@ -559,6 +618,40 @@ def test_parse_score_reads_articulation_markings(tmp_path):
     path.write_text(_ARTICULATION_XML)
     notes = [n for n in parse_score(str(path)) if not n.is_rest]
     assert [n.articulation for n in notes] == ["staccato", "legato", "legato", ""]
+
+
+# A half note tied to a half note across the barline, then a final half. A tie joins
+# two SAME-pitch notes into one sustained sound, so the tied C4 pair must come back as
+# ONE 4-beat C4 — not two 2-beat C4s that the melody player would re-attack (sound twice).
+_TIE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="start"/><notations><tied type="start"/></notations></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="stop"/><notations><tied type="stop"/></notations></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_parse_score_consolidates_ties_into_one_sustained_note(tmp_path):
+    # A tie must sustain, not re-attack: the tied C4 pair (beats 2-4 of bar 1 + beats
+    # 1-2 of bar 2) collapses to a single 4-beat C4 so the Listen preview holds it
+    # instead of bowing it twice. The leading half note and the trailing D4 stand alone.
+    path = tmp_path / "tie.musicxml"
+    path.write_text(_TIE_XML)
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.pitch_name for n in notes] == ["C4", "C4", "D4"]
+    assert [n.beat_start for n in notes] == [0.0, 2.0, 6.0]
+    assert [n.duration_beats for n in notes] == [2.0, 4.0, 2.0]
 
 
 _TWO_PART_XML = """<?xml version="1.0" encoding="UTF-8"?>
