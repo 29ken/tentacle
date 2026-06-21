@@ -161,3 +161,14 @@ export const usePracticeSet = create<PracticeSetState>((set) => {
 function labelFor(kind: StepKind): string {
   return STEP_PRESETS.find((p) => p.kind === kind)?.label ?? "Step";
 }
+
+/** The name to show for a step. Once a `piece` step has music chosen, its default
+ *  "Your piece" placeholder gives way to the chosen piece/repertoire title; a
+ *  label the player typed by hand is kept as-is. Used by both the home preview
+ *  and the full practice-set screen so they read identically. */
+export function stepTitle(step: PracticeStep): string {
+  if (step.kind === "piece" && step.pieceTitle && step.label === "Your piece") {
+    return step.pieceTitle;
+  }
+  return step.label;
+}
