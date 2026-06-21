@@ -8,13 +8,14 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import os
 import re
 import threading
 from functools import lru_cache
 
-from music21 import articulations, chord, converter, meter, note, spanner, stream, tempo
+from music21 import articulations, bar, chord, converter, meter, note, spanner, stream, tempo
 from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
@@ -216,9 +217,23 @@ def _parse_score_uncached(
             return "legato"
         return ""
 
+    # Consolidate ties before emitting notes. A tie ("<tied/>", music21 ``note.tie``)
+    # joins two SAME-pitch notes into one sustained sound — unlike a slur (different
+    # pitches, played legato but re-bowed, handled above via ``slur_ranges``). music21
+    # exposes each tied note separately, so without this a tie sounds TWICE (the melody
+    # player re-attacks the second note) instead of being held. ``stripTies`` merges
+    # each tie group into a single note with the summed duration; ``matchByPitch`` keeps
+    # it to genuine ties. Done after the slur/measure lookups are read off ``flat`` (the
+    # Slur spanner references the original Note objects); the merged note keeps its
+    # group's start offset, so ``measure_for`` / ``articulation_for`` by beat still land.
+    try:
+        sounding = flat.stripTies(matchByPitch=True)
+    except Exception:
+        sounding = flat
+
     expected: list[ExpectedNote] = []
     idx = 0
-    for element in flat.notesAndRests:
+    for element in sounding.notesAndRests:
         beat_start = float(element.offset)
         duration_beats = float(element.quarterLength)
         measure = measure_for(beat_start)
@@ -519,14 +534,60 @@ def _origin_number(m) -> int | None:
     return int(src.number) if src.number is not None else None
 
 
+def _is_repeat(b, direction: str) -> bool:
+    """True when barline ``b`` is a repeat sign opening/closing in ``direction``
+    ("start" = forward ``|:``, "end" = backward ``:|``)."""
+    return isinstance(b, bar.Repeat) and getattr(b, "direction", None) == direction
+
+
+# Plain barlines that close one repeatable section and open the next: a backward
+# repeat with no matching forward repeat repeats back to the most recent of these
+# (or the piece start) — never blindly to the top. ``bar.Repeat`` subclasses
+# ``bar.Barline``, so repeats are detected first and excluded here.
+_SECTION_BARLINE_TYPES = {"double", "final", "heavy", "heavy-light", "heavy-heavy"}
+
+
+def _balance_backward_repeats(measures: list) -> None:
+    """Give every *lone* backward repeat (``:|`` with no preceding ``|:`` in its
+    section) a synthetic forward repeat at that section's start, in place.
+
+    music21's ``expandRepeats`` sends an unbalanced backward repeat back to the
+    very beginning of the *piece* — wrong for the common folk/AABB layout where
+    each strain ends with a bare ``:|`` (and sections are split by plain double
+    bars). That makes the player replay whole earlier sections and treat a
+    section's double bar as if it triggered a repeat. Anchoring the repeat to the
+    section start instead makes ``A:| B:|`` perform as ``A A B B``. Well-formed
+    repeats, 1st/2nd endings, and D.C./D.S. already balance themselves and are
+    left untouched.
+    """
+    section_start = 0  # index of the measure that opens the current section
+    has_forward = False  # a forward repeat seen since the last section boundary
+    for i, m in enumerate(measures):
+        if _is_repeat(m.leftBarline, "start"):
+            section_start = i
+            has_forward = True
+        right = m.rightBarline
+        if _is_repeat(right, "end"):
+            if not has_forward:
+                measures[section_start].leftBarline = bar.Repeat(direction="start")
+            section_start = i + 1  # the next section opens after the repeat
+            has_forward = False
+        elif isinstance(right, bar.Barline) and right.type in _SECTION_BARLINE_TYPES:
+            section_start = i + 1  # a plain double/final bar also splits sections
+            has_forward = False
+
+
 def _get_repeat_segments_uncached(
     musicxml_path: str, file_mtime: float
 ) -> tuple[tuple[float, float], ...]:
     score = _parsed(musicxml_path, file_mtime)
-    solo = _select_solo_part(score)
+    # Copy before touching barlines — the parsed score is cached and shared with
+    # note/tempo/meter parsing, which must not see our synthetic repeat signs.
+    solo = copy.deepcopy(_select_solo_part(score))
     measures = list(solo.recurse().getElementsByClass(stream.Measure))
     if len(measures) < 2:
         return ()
+    _balance_backward_repeats(measures)
 
     # Each original measure's [start, end) in the soloist's flat beat space (the
     # same offsets parse_score gives notes). Ends come from the next bar's start so

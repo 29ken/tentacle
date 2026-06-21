@@ -18,6 +18,7 @@ from .audio_pipeline import (
     clear_decoded_audio_cache,
     detect_onsets,
     leading_silence_ms,
+    write_lead_trimmed,
 )
 from .contract import (
     ExpectedNote,
@@ -55,6 +56,7 @@ __all__ = [
     "clear_decoded_audio_cache",
     "detect_onsets",
     "leading_silence_ms",
+    "write_lead_trimmed",
     "fit_tempo_from_onsets",
     "infer_tempo_bpm",
     "ExpectedNote",

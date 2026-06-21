@@ -355,9 +355,14 @@ export function PlayAlong({
                 type="number"
                 min={1}
                 max={barCount}
-                value={fromBar ?? 1}
+                value={fromBar ?? ""}
+                placeholder="1"
                 disabled={busy}
-                onChange={(e) => setFromBar(Math.max(1, Math.min(barCount, Number(e.target.value) || 1)))}
+                // Let the field go empty while editing (null = "from the start");
+                // the played slice already clamps to [1, barCount], so there's no
+                // need to fight the user's keystrokes. Tidy up on blur.
+                onChange={(e) => setFromBar(e.target.value === "" ? null : Math.floor(Number(e.target.value)))}
+                onBlur={() => setFromBar((b) => (b === null ? null : Math.max(1, Math.min(barCount, b))))}
                 style={{ width: 64 }}
                 aria-label="From bar"
               />
@@ -366,9 +371,12 @@ export function PlayAlong({
                 type="number"
                 min={1}
                 max={barCount}
-                value={toBar ?? barCount}
+                value={toBar ?? ""}
+                placeholder={String(barCount)}
                 disabled={busy}
-                onChange={(e) => setToBar(Math.max(1, Math.min(barCount, Number(e.target.value) || barCount)))}
+                // Empty = "to the end"; clamp the played slice, not the keystroke.
+                onChange={(e) => setToBar(e.target.value === "" ? null : Math.floor(Number(e.target.value)))}
+                onBlur={() => setToBar((b) => (b === null ? null : Math.max(1, Math.min(barCount, b))))}
                 style={{ width: 64 }}
                 aria-label="To bar"
               />

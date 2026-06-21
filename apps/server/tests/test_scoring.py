@@ -53,6 +53,20 @@ def _synth(expected, bpm, sr=SR, cents_errors=None) -> np.ndarray:
     return np.concatenate(chunks).astype(np.float32)
 
 
+def _prepend_count_in(audio, bpm, beats=4, sr=SR):
+    """Glue a one-bar metronome count-in onto the front of a take, the way the live
+    play-along records it (the mic hears the speaker click before the first note).
+    Returns (audio_with_lead, lead_ms)."""
+    spb = 60.0 / bpm
+    lead = np.zeros(int(beats * spb * sr), dtype=np.float32)
+    for b in range(beats):
+        c = int(b * spb * sr)
+        t = np.arange(int(0.04 * sr)) / sr
+        click = (np.sin(2 * np.pi * 2000 * t) * np.exp(-t * 60)).astype(np.float32)
+        lead[c:c + len(click)] += 0.6 * click
+    return np.concatenate([lead, audio]).astype(np.float32), beats * spb * 1000.0
+
+
 def test_cents_is_octave_invariant():
     assert abs(cents_between(440.0, 440.0)) < 1e-6
     assert abs(cents_between(466.1638, 440.0) - 100.0) < 1.0  # one semitone up
@@ -118,6 +132,60 @@ def test_scores_and_analyze_http(twinkle_clean_wav):
         assert 0 <= report["overall_score"] <= 100
         assert report["pitch_score"] > 80
         assert len(report["notes"]) >= 7
+
+
+def test_write_lead_trimmed_drops_the_front(tmp_path):
+    """The lead trimmer removes exactly the requested ms off the front of a take."""
+    import os
+
+    from app.scoring import write_lead_trimmed
+
+    # 1 s of silence then 1 s of full-scale tone; drop the first second.
+    y = np.concatenate([np.zeros(SR, dtype=np.float32), np.ones(SR, dtype=np.float32)])
+    src = tmp_path / "lead.wav"
+    sf.write(str(src), y, SR)
+    out = write_lead_trimmed(str(src), 1000.0)
+    try:
+        kept, sr = sf.read(out, dtype="float32")
+        assert sr == SR
+        assert len(kept) == pytest.approx(SR, abs=2)  # one second remains
+        assert float(np.mean(kept)) > 0.9             # ...and it's the tone, not silence
+    finally:
+        os.remove(out)
+
+
+def test_count_in_lead_is_skipped_for_live_take(tmp_path):
+    """A live "Get full report" take opens with the metronome count-in (the mic
+    records before the count-in). Without lead_ms the grader anchors t=0 on the
+    count-in and a clean take collapses; passing the count-in length recovers it.
+    Regression for the 'deep report scores far below the live score' bug."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    bpm = get_tempo_bpm(str(SCORES / "twinkle.musicxml"))
+    expected = parse_score(str(SCORES / "twinkle.musicxml"))
+    with_lead, lead_ms = _prepend_count_in(_synth(expected, bpm), bpm)
+    path = tmp_path / "twinkle_countin.wav"
+    sf.write(str(path), with_lead, SR)
+
+    def grade(client, extra):
+        with open(path, "rb") as f:
+            resp = client.post(
+                "/analyze",
+                files={"audio": ("take.wav", f, "audio/wav")},
+                data={"score_id": "twinkle", "tuning_a": "440", "auto_tempo": "true", **extra},
+            )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    with TestClient(main.app) as client:
+        bug = grade(client, {})                            # count-in graded as the music
+        fixed = grade(client, {"lead_ms": str(lead_ms)})   # count-in skipped
+
+    assert bug["pitch_score"] < 70, "expected the count-in to tank the unfixed score"
+    assert fixed["pitch_score"] > 85, "skipping the count-in should restore a clean score"
+    assert fixed["pitch_score"] > bug["pitch_score"] + 20
 
 
 def test_score_notes_endpoint_returns_timeline():
@@ -322,6 +390,65 @@ def test_repeat_segments_empty_when_no_repeats(tmp_path):
     assert get_repeat_segments(str(path)) == []
 
 
+def test_repeat_segments_ignores_a_plain_double_barline(tmp_path):
+    # A plain section double bar (||) is not a repeat: play straight through. Guards
+    # the report that a double bar was being mistaken for a repeat and replayed.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")  # section divider after bar 2
+    bars[3].rightBarline = bar.Barline("final")   # end of piece
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "double_bar.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    assert get_repeat_segments(str(path)) == []
+
+
+def test_lone_backward_repeats_repeat_each_section_not_the_whole_top(tmp_path):
+    # A B :| folk layout: section A = bars 1-2, section B = bars 3-4, each strain
+    # ending with a bare backward repeat and no forward (|:) sign. It must sound as
+    # A A B B. music21's expandRepeats() sends an unbalanced :| back to the very TOP
+    # of the piece (so the second :| replayed A+B), which we correct by anchoring it
+    # to the section start.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Repeat(direction="end")  # end of A (beat 8)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # end of B (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "aabb_lone.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # A | A B | B on the performance clock: the played notes are 1,2,1,2,3,4,3,4
+    # (32 beats), i.e. each section doubled rather than the whole top replayed.
+    segments = get_repeat_segments(str(path))
+    assert segments == [[0.0, 8.0], [0.0, 16.0], [8.0, 16.0]]
+    assert sum(end - start for start, end in segments) == 32.0
+
+
+def test_lone_backward_repeat_after_double_bar_repeats_only_its_section(tmp_path):
+    # A || B :| — section B (after a plain double bar) ends with a lone backward
+    # repeat. Only B repeats; the piece is NOT replayed from the top.
+    from music21 import bar, stream
+
+    part = _four_bar_part()
+    bars = list(part.getElementsByClass(stream.Measure))
+    bars[1].rightBarline = bar.Barline("double")        # A || (section divider)
+    bars[3].rightBarline = bar.Repeat(direction="end")  # B :| (beat 16)
+    score = stream.Score()
+    score.append(part)
+    path = tmp_path / "section_repeat.musicxml"
+    score.write("musicxml", fp=str(path))
+
+    # Straight through (0-16), then B replayed from the divider (beat 8), not 0.
+    assert get_repeat_segments(str(path)) == [[0.0, 16.0], [8.0, 16.0]]
+
+
 def test_builtin_minuet_in_g_repeats_both_sections():
     # |: A :| |: B :| — the two repeated sections sound as A A B B; the spans sum to
     # the doubled length (96 written beats -> 192 played).
@@ -491,6 +618,40 @@ def test_parse_score_reads_articulation_markings(tmp_path):
     path.write_text(_ARTICULATION_XML)
     notes = [n for n in parse_score(str(path)) if not n.is_rest]
     assert [n.articulation for n in notes] == ["staccato", "legato", "legato", ""]
+
+
+# A half note tied to a half note across the barline, then a final half. A tie joins
+# two SAME-pitch notes into one sustained sound, so the tied C4 pair must come back as
+# ONE 4-beat C4 — not two 2-beat C4s that the melody player would re-attack (sound twice).
+_TIE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="start"/><notations><tied type="start"/></notations></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type>
+        <tie type="stop"/><notations><tied type="stop"/></notations></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_parse_score_consolidates_ties_into_one_sustained_note(tmp_path):
+    # A tie must sustain, not re-attack: the tied C4 pair (beats 2-4 of bar 1 + beats
+    # 1-2 of bar 2) collapses to a single 4-beat C4 so the Listen preview holds it
+    # instead of bowing it twice. The leading half note and the trailing D4 stand alone.
+    path = tmp_path / "tie.musicxml"
+    path.write_text(_TIE_XML)
+    notes = [n for n in parse_score(str(path)) if not n.is_rest]
+    assert [n.pitch_name for n in notes] == ["C4", "C4", "D4"]
+    assert [n.beat_start for n in notes] == [0.0, 2.0, 6.0]
+    assert [n.duration_beats for n in notes] == [2.0, 4.0, 2.0]
 
 
 _TWO_PART_XML = """<?xml version="1.0" encoding="UTF-8"?>

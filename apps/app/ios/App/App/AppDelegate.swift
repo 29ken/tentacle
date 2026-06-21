@@ -6,21 +6,67 @@ import Capacitor
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // A play-and-record audio session, configured up front: without it iOS
-        // routes WKWebView playback to the earpiece once the mic opens, and
-        // Bluetooth falls back to the 16 kHz HFP profile — wrecking both the
-        // accompaniment and grading. defaultToSpeaker keeps playback on the
-        // speaker; allowBluetoothA2DP keeps Bluetooth output hi-fi while the
-        // mic stays on the built-in (the route a violinist actually wants).
+        configureAudioSession()
+        // WKWebView's getUserMedia (tuner / latency calibration / grading) quietly
+        // re-points the play-and-record session at the built-in receiver (earpiece)
+        // when the mic opens, and leaves it there after the mic closes. That strands
+        // output-only playback — the metronome and the startup sound — on the
+        // earpiece (inaudible in the hand) even though .defaultToSpeaker was set at
+        // launch, while audio played WITH the mic open (calibration) is fine. Watch
+        // for route changes and push output back to the speaker whenever it lands on
+        // the receiver, so playback is always audible again.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleAudioRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil)
+        return true
+    }
+
+    /// A play-and-record audio session, configured up front: without it iOS routes
+    /// WKWebView playback to the earpiece once the mic opens, and Bluetooth falls
+    /// back to the 16 kHz HFP profile — wrecking both the accompaniment and grading.
+    /// defaultToSpeaker keeps playback on the speaker; allowBluetoothA2DP keeps
+    /// Bluetooth output hi-fi while the mic stays on the built-in.
+    private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default,
                                     options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try session.setActive(true)
+            redirectReceiverToSpeaker(session)
         } catch {
-            NSLog("AVAudioSession setup failed: \(error)")
+            // .playAndRecord needs microphone permission to activate; on a fresh
+            // install (before the mic prompt) setActive can throw, which would
+            // otherwise leave the app on the default .soloAmbient session — that
+            // obeys the silent switch and can route oddly, silencing ALL playback
+            // (metronome included). Fall back to a playback-only session so audio
+            // still sounds: .playback ignores the silent switch and needs no mic.
+            // The full .playAndRecord routing returns on the next launch, once
+            // microphone permission has been granted.
+            NSLog("AVAudioSession .playAndRecord setup failed, falling back to .playback: \(error)")
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default)
+                try session.setActive(true)
+            } catch {
+                NSLog("AVAudioSession .playback fallback also failed: \(error)")
+            }
         }
-        return true
+    }
+
+    @objc private func handleAudioRouteChange(_ note: Notification) {
+        redirectReceiverToSpeaker(AVAudioSession.sharedInstance())
+    }
+
+    /// If the active output is the built-in receiver (earpiece) — where WKWebView's
+    /// getUserMedia strands the play-and-record route — push output back to the
+    /// speaker so output-only playback is heard. Bluetooth/headphone routes are not
+    /// the receiver, so they're left exactly as the user connected them. Forcing the
+    /// speaker itself fires another route change, but by then the output is the
+    /// speaker (not the receiver), so the guard stops it — no feedback loop.
+    private func redirectReceiverToSpeaker(_ session: AVAudioSession) {
+        guard session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver })
+        else { return }
+        try? session.overrideOutputAudioPort(.speaker)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
