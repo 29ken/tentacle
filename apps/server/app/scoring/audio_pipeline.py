@@ -205,6 +205,35 @@ def leading_silence_ms(wav_path: str) -> float:
         return 0.0
 
 
+def write_lead_trimmed(wav_path: str, lead_ms: float) -> str:
+    """Write a copy of the recording with the first ``lead_ms`` removed, as a WAV;
+    return the new temp path (the caller owns and deletes it).
+
+    The live play-along records the mic from the moment it opens — BEFORE the
+    one-bar metronome count-in — so a "Get full report" take begins with the
+    count-in (clicks the mic picks up off the speaker), not the music. Every
+    analysis stage anchors t=0 to the first sound (:func:`load_trimmed`), so that
+    count-in shifts the whole score grid a bar early and intonation collapses. The
+    client knows exactly where the piece's beat 0 falls and sends it as ``lead_ms``;
+    dropping that lead makes the upload start on note 1, like a plain recording.
+
+    Falls back to a no-op trim (returns a faithful copy) if the lead is junk —
+    non-positive, or longer than the take — so a bad value can never empty the audio.
+    """
+    import tempfile
+
+    import soundfile as sf
+
+    y, sr = _read_audio(wav_path)
+    n = int(round(max(0.0, lead_ms) / 1000.0 * sr))
+    if 0 < n < len(y):
+        y = y[n:]
+    fd, out = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    sf.write(out, y, sr)
+    return out
+
+
 def detect_pitch(y: np.ndarray, sr: int, engine: str | None = None):
     """Return (frequencies_hz, confidences, hop_seconds).
 

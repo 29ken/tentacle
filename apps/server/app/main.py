@@ -56,6 +56,7 @@ from .scoring import (
     get_tempo_map,
     get_title,
     parse_score,
+    write_lead_trimmed,
 )
 
 # CPU-bound librosa analyses fan out across FastAPI's default 40-thread pool;
@@ -398,6 +399,12 @@ def analyze(
     tuning_a: float = Form(440.0, ge=415.0, le=466.0),
     expressive: bool = Form(False),
     auto_tempo: bool = Form(False),
+    # Milliseconds of lead-in to drop before grading: the live play-along records
+    # the mic before its one-bar metronome count-in, so a live take starts with the
+    # count-in, not the music. The client knows where beat 0 falls and sends it here;
+    # without it the grader would anchor on the count-in and mis-score every note.
+    # 0 (the default, and every plain upload) grades the take as-is.
+    lead_ms: float = Form(0.0, ge=0.0),
     # Pitch detector for this take: "yin" (fast default), "swiftf0" (neural ONNX
     # cross-check — degrades to YIN if not installed), or "auto" (SwiftF0 when
     # available, else YIN). None = the server's configured default. Uploads can
@@ -447,6 +454,10 @@ def analyze(
     with os.fdopen(fd, "wb") as f:
         f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
 
+    # The audio actually graded: the upload, or a count-in-trimmed copy of it (see
+    # lead_ms). Kept distinct from audio_path so the playback-cursor anchor below
+    # still measures the ORIGINAL take, and so both temp files get cleaned up.
+    graded_path: str | None = None
     _ANALYSIS_SLOTS.acquire()
     try:
         # User-input failures are 400s with a usable message; only genuinely
@@ -456,9 +467,18 @@ def analyze(
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+        # Drop any client-reported lead-in (the live take's metronome count-in)
+        # before analysis, so the grader anchors t=0 on note 1 like a plain upload.
+        # A trim failure (unreadable/odd audio) falls back to grading the whole take.
+        graded_path = audio_path
+        if lead_ms > 0:
+            try:
+                graded_path = write_lead_trimmed(audio_path, lead_ms)
+            except Exception:  # noqa: BLE001
+                graded_path = audio_path
         try:
-            points = analyze_audio(audio_path, engine=pitch_engine)
-            onsets = detect_onsets(audio_path)
+            points = analyze_audio(graded_path, engine=pitch_engine)
+            onsets = detect_onsets(graded_path)
         except Exception:  # noqa: BLE001
             raise HTTPException(
                 status_code=400,
@@ -471,18 +491,19 @@ def analyze(
             bpm = fit_tempo_from_onsets(expected, onsets, bpm)
         # Double stops / chords are measured straight from the spectrum by the
         # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
-        chord_analyzer = ChordAnalyzer(audio_path)
+        chord_analyzer = ChordAnalyzer(graded_path)
         report = build_report(
             expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
         )
         # Playback-cursor anchors: the tempo grading used + where sound starts in
-        # the original take, so the client can sync a cursor to the played-back audio.
+        # the ORIGINAL take (untrimmed — the client plays the whole recording back),
+        # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.
         try:
-            report.warnings = audio_quality(audio_path)
+            report.warnings = audio_quality(graded_path)
             real = [r for r in report.notes if r.pitch_name != "rest"]
             detected = [r for r in real if r.detected_hz is not None]
             if real and len(detected) / len(real) < 0.6:
@@ -495,7 +516,7 @@ def analyze(
         # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
         # a failure here must not lose the user their grade, so we keep the report.
         try:
-            attach_note_metrics(report, expected, bpm, points, onsets, audio_path)
+            attach_note_metrics(report, expected, bpm, points, onsets, graded_path)
             report.analysis = build_analysis(report, engine=pitch_engine)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
@@ -508,6 +529,9 @@ def analyze(
     finally:
         _ANALYSIS_SLOTS.release()
         clear_decoded_audio_cache()
-        for p in (audio_path, temp_score_path):
+        cleanup = [audio_path, temp_score_path]
+        if graded_path and graded_path != audio_path:
+            cleanup.append(graded_path)  # the count-in-trimmed copy
+        for p in cleanup:
             if p and os.path.exists(p):
                 os.remove(p)

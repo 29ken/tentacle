@@ -53,6 +53,20 @@ def _synth(expected, bpm, sr=SR, cents_errors=None) -> np.ndarray:
     return np.concatenate(chunks).astype(np.float32)
 
 
+def _prepend_count_in(audio, bpm, beats=4, sr=SR):
+    """Glue a one-bar metronome count-in onto the front of a take, the way the live
+    play-along records it (the mic hears the speaker click before the first note).
+    Returns (audio_with_lead, lead_ms)."""
+    spb = 60.0 / bpm
+    lead = np.zeros(int(beats * spb * sr), dtype=np.float32)
+    for b in range(beats):
+        c = int(b * spb * sr)
+        t = np.arange(int(0.04 * sr)) / sr
+        click = (np.sin(2 * np.pi * 2000 * t) * np.exp(-t * 60)).astype(np.float32)
+        lead[c:c + len(click)] += 0.6 * click
+    return np.concatenate([lead, audio]).astype(np.float32), beats * spb * 1000.0
+
+
 def test_cents_is_octave_invariant():
     assert abs(cents_between(440.0, 440.0)) < 1e-6
     assert abs(cents_between(466.1638, 440.0) - 100.0) < 1.0  # one semitone up
@@ -118,6 +132,60 @@ def test_scores_and_analyze_http(twinkle_clean_wav):
         assert 0 <= report["overall_score"] <= 100
         assert report["pitch_score"] > 80
         assert len(report["notes"]) >= 7
+
+
+def test_write_lead_trimmed_drops_the_front(tmp_path):
+    """The lead trimmer removes exactly the requested ms off the front of a take."""
+    import os
+
+    from app.scoring import write_lead_trimmed
+
+    # 1 s of silence then 1 s of full-scale tone; drop the first second.
+    y = np.concatenate([np.zeros(SR, dtype=np.float32), np.ones(SR, dtype=np.float32)])
+    src = tmp_path / "lead.wav"
+    sf.write(str(src), y, SR)
+    out = write_lead_trimmed(str(src), 1000.0)
+    try:
+        kept, sr = sf.read(out, dtype="float32")
+        assert sr == SR
+        assert len(kept) == pytest.approx(SR, abs=2)  # one second remains
+        assert float(np.mean(kept)) > 0.9             # ...and it's the tone, not silence
+    finally:
+        os.remove(out)
+
+
+def test_count_in_lead_is_skipped_for_live_take(tmp_path):
+    """A live "Get full report" take opens with the metronome count-in (the mic
+    records before the count-in). Without lead_ms the grader anchors t=0 on the
+    count-in and a clean take collapses; passing the count-in length recovers it.
+    Regression for the 'deep report scores far below the live score' bug."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    bpm = get_tempo_bpm(str(SCORES / "twinkle.musicxml"))
+    expected = parse_score(str(SCORES / "twinkle.musicxml"))
+    with_lead, lead_ms = _prepend_count_in(_synth(expected, bpm), bpm)
+    path = tmp_path / "twinkle_countin.wav"
+    sf.write(str(path), with_lead, SR)
+
+    def grade(client, extra):
+        with open(path, "rb") as f:
+            resp = client.post(
+                "/analyze",
+                files={"audio": ("take.wav", f, "audio/wav")},
+                data={"score_id": "twinkle", "tuning_a": "440", "auto_tempo": "true", **extra},
+            )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    with TestClient(main.app) as client:
+        bug = grade(client, {})                            # count-in graded as the music
+        fixed = grade(client, {"lead_ms": str(lead_ms)})   # count-in skipped
+
+    assert bug["pitch_score"] < 70, "expected the count-in to tank the unfixed score"
+    assert fixed["pitch_score"] > 85, "skipping the count-in should restore a clean score"
+    assert fixed["pitch_score"] > bug["pitch_score"] + 20
 
 
 def test_score_notes_endpoint_returns_timeline():
