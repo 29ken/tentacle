@@ -21,6 +21,13 @@ from fastapi.testclient import TestClient
 from app import main
 from app.community import api as capi
 from app.community import db as cdb
+from app.community import password_policy as pol
+
+# Passphrases that PASS the NIST 800-63B-4 gate (>=15 chars, not on the
+# common/breach blocklist, not trivially repetitive) — for tests that need a
+# registration/login to succeed.
+GOOD_PW = "violin-sunrise-meadow-7"
+GOOD_PW2 = "amber-lantern-river-92"
 
 
 def _client() -> TestClient:
@@ -34,7 +41,7 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def register(client, username, password="hunter22", display_name=None):
+def register(client, username, password=GOOD_PW, display_name=None):
     r = client.post(
         "/community/register",
         json={"username": username, "password": password, "display_name": display_name},
@@ -98,24 +105,24 @@ def test_legit_doctype_without_entity_is_allowed():
 
 def test_login_rate_limited_after_repeated_failures(client, monkeypatch):
     monkeypatch.setattr(capi, "_LOGIN_MAX_FAILS", 3)
-    register(client, "anna", password="hunter22")
+    register(client, "anna", password=GOOD_PW)
     for _ in range(3):
         assert client.post(
             "/community/login", json={"username": "anna", "password": "wrongpw"}
         ).status_code == 401
     # Locked out — even the CORRECT password is refused while throttled.
-    r = client.post("/community/login", json={"username": "anna", "password": "hunter22"})
+    r = client.post("/community/login", json={"username": "anna", "password": GOOD_PW})
     assert r.status_code == 429
     assert r.headers.get("Retry-After")
 
 
 def test_successful_login_clears_the_failure_streak(client, monkeypatch):
     monkeypatch.setattr(capi, "_LOGIN_MAX_FAILS", 3)
-    register(client, "anna", password="hunter22")
+    register(client, "anna", password=GOOD_PW)
     for _ in range(2):
         client.post("/community/login", json={"username": "anna", "password": "wrongpw"})
     assert client.post(
-        "/community/login", json={"username": "anna", "password": "hunter22"}
+        "/community/login", json={"username": "anna", "password": GOOD_PW}
     ).status_code == 200
     # Streak reset, so two more failures don't trip the limit.
     for _ in range(2):
@@ -128,16 +135,16 @@ def test_register_rate_limited_per_ip(client, monkeypatch):
     monkeypatch.setattr(capi, "_REGISTER_MAX", 3)
     for i in range(3):
         assert client.post(
-            "/community/register", json={"username": f"user{i}", "password": "hunter22"}
+            "/community/register", json={"username": f"user{i}", "password": GOOD_PW}
         ).status_code == 200
-    r = client.post("/community/register", json={"username": "late", "password": "hunter22"})
+    r = client.post("/community/register", json={"username": "late", "password": GOOD_PW})
     assert r.status_code == 429
 
 
 # --- Username-enumeration oracle (constant-shape login) -----------------------
 
 def test_login_unknown_user_indistinguishable_from_wrong_password(client):
-    register(client, "anna", password="hunter22")
+    register(client, "anna", password=GOOD_PW)
     unknown = client.post("/community/login", json={"username": "ghost", "password": "wrongpw"})
     wrong = client.post("/community/login", json={"username": "anna", "password": "wrongpw"})
     assert unknown.status_code == wrong.status_code == 401
@@ -162,9 +169,9 @@ def test_session_expires_after_ttl(client, monkeypatch):
 # --- Password change + session revocation -------------------------------------
 
 def test_password_change_revokes_other_sessions(client):
-    auth1 = register(client, "anna", password="hunter22")
+    auth1 = register(client, "anna", password=GOOD_PW)
     tok2 = client.post(
-        "/community/login", json={"username": "anna", "password": "hunter22"}
+        "/community/login", json={"username": "anna", "password": GOOD_PW}
     ).json()["token"]
     auth2 = {"Authorization": f"Bearer {tok2}"}
     assert client.get("/community/me", headers=auth2).status_code == 200
@@ -172,14 +179,14 @@ def test_password_change_revokes_other_sessions(client):
     # Wrong current password is refused.
     assert client.post(
         "/community/password",
-        json={"current_password": "nope", "new_password": "newpass1"},
+        json={"current_password": "nope", "new_password": GOOD_PW2},
         headers=auth1,
     ).status_code == 403
 
     # Correct change keeps the caller, boots every other session.
     assert client.post(
         "/community/password",
-        json={"current_password": "hunter22", "new_password": "newpass1"},
+        json={"current_password": GOOD_PW, "new_password": GOOD_PW2},
         headers=auth1,
     ).status_code == 200
     assert client.get("/community/me", headers=auth1).status_code == 200
@@ -187,17 +194,17 @@ def test_password_change_revokes_other_sessions(client):
 
     # Old password is dead; new one works.
     assert client.post(
-        "/community/login", json={"username": "anna", "password": "hunter22"}
+        "/community/login", json={"username": "anna", "password": GOOD_PW}
     ).status_code == 401
     assert client.post(
-        "/community/login", json={"username": "anna", "password": "newpass1"}
+        "/community/login", json={"username": "anna", "password": GOOD_PW2}
     ).status_code == 200
 
 
 def test_logout_all_drops_every_session(client):
-    auth1 = register(client, "anna", password="hunter22")
+    auth1 = register(client, "anna", password=GOOD_PW)
     tok2 = client.post(
-        "/community/login", json={"username": "anna", "password": "hunter22"}
+        "/community/login", json={"username": "anna", "password": GOOD_PW}
     ).json()["token"]
     auth2 = {"Authorization": f"Bearer {tok2}"}
     assert client.post("/community/logout-all", headers=auth1).status_code == 200
@@ -219,3 +226,68 @@ def test_job_id_is_unguessable():
     assert len(jid) >= 20 and "/" not in jid and "." not in jid
     # Not the old 48-bit uuid4 hex[:12] form.
     assert not re.fullmatch(r"[0-9a-f]{12}", jid)
+
+
+# --- Password policy (NIST SP 800-63B-4: length + breach/common blocklist) ----
+
+def test_register_rejects_short_password(client):
+    # 8 chars — fine under the old min_length=6 rule, rejected by the 15-char gate.
+    r = client.post("/community/register", json={"username": "shorty", "password": "hunter22"})
+    assert r.status_code == 400
+    assert "15" in r.json()["detail"]
+
+
+def test_register_rejects_common_password(client):
+    # Long enough to clear the length gate, but it's on the blocklist.
+    r = client.post(
+        "/community/register",
+        json={"username": "xkcdfan", "password": "correcthorsebatterystaple"},
+    )
+    assert r.status_code == 400
+    detail = r.json()["detail"].lower()
+    assert "breach" in detail or "common" in detail
+
+
+def test_register_rejects_password_built_from_username(client):
+    r = client.post(
+        "/community/register",
+        json={"username": "annaviolin", "password": "annaviolin-rocks-ok"},
+    )
+    assert r.status_code == 400
+    assert "username" in r.json()["detail"].lower() or "name" in r.json()["detail"].lower()
+
+
+def test_register_accepts_a_good_passphrase(client):
+    r = client.post("/community/register", json={"username": "goodie", "password": GOOD_PW})
+    assert r.status_code == 200, r.text
+
+
+def test_login_still_accepts_a_legacy_short_password(client, monkeypatch):
+    # An account created before the policy keeps a short password; the policy is
+    # only enforced when a password is SET, so that user must still be able to log in.
+    monkeypatch.setattr(pol, "MIN_PASSWORD_LENGTH", 0)
+    register(client, "oldtimer", password="six123")  # registered under a lax policy
+    monkeypatch.setattr(pol, "MIN_PASSWORD_LENGTH", 15)  # policy tightens afterwards
+    r = client.post("/community/login", json={"username": "oldtimer", "password": "six123"})
+    assert r.status_code == 200
+
+
+def test_change_password_enforces_policy(client):
+    auth = register(client, "anna")
+    r = client.post(
+        "/community/password",
+        json={"current_password": GOOD_PW, "new_password": "short"},
+        headers=auth,
+    )
+    assert r.status_code == 400
+
+
+def test_no_composition_rules_imposed():
+    # Rev 4 SHALL NOT impose composition rules: a long all-lowercase, no-digit,
+    # no-symbol passphrase must be accepted.
+    assert pol.password_problem("seven golden harbor lanterns") is None
+
+
+def test_policy_blocks_trivial_repetition():
+    assert pol.password_problem("aaaaaaaaaaaaaaaaa") is not None
+    assert pol.password_problem("abcabcabcabcabcabc") is not None

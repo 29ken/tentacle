@@ -154,6 +154,39 @@ export const community = {
     return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
   },
 
+  /** Is a username free to claim? Drives the live availability check in the
+   *  profile editor (and sign-up). Returns a human `reason` when not available. */
+  checkUsername(
+    username: string,
+    token: string | null,
+  ): Promise<{ available: boolean; reason: string | null }> {
+    return request<{ available: boolean; reason: string | null }>(
+      `/community/username-available?username=${encodeURIComponent(username)}`,
+      token,
+    );
+  },
+
+  /** Change the signed-in account's username; returns the refreshed profile. */
+  changeUsername(token: string, username: string): Promise<Profile> {
+    return request<Profile>("/community/username", token, {
+      method: "POST",
+      body: { username },
+    });
+  },
+
+  /** Change the password. Revokes every OTHER session server-side; the caller's
+   *  current session stays signed in. */
+  changePassword(
+    token: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/password", token, {
+      method: "POST",
+      body: { current_password: currentPassword, new_password: newPassword },
+    });
+  },
+
   me(token: string): Promise<Profile> {
     return request<Profile>("/community/me", token);
   },
