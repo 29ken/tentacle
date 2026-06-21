@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/Select.tsx";
+import { isSilentMode } from "../audio/silentMode.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
 
 /**
@@ -14,6 +15,7 @@ import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetr
 const MIN_BPM = 30;
 const MAX_BPM = 300;
 const PEND_ANGLE = 24; // pendulum swing, degrees each side
+const FIRST_SWING_SEC = 0.12; // first beat: a quick dash to the side, not an instant warp
 
 const BEATS_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const SUBDIVISIONS = [
@@ -52,13 +54,22 @@ export function Metronome() {
   const [sound, setSound] = useState<SoundId>("click");
   const [accents, setAccents] = useState<Level[]>(() => resizeAccents([], 4));
 
-  const { running, beat, swing, start, stop } = useMetronome({
+  const { running, beat, swing, swingIndex, start, stop } = useMetronome({
     bpm,
     beatsPerBar,
     subdivision,
     sound,
     accents,
   });
+
+  // The silent-switch reminder shows only when the device is actually on silent.
+  // Re-checked on mount and on every Start tap (so toggling silent then retrying
+  // updates it), since iOS exposes no event for the switch.
+  const [onSilent, setOnSilent] = useState(false);
+  const refreshSilent = () => void isSilentMode().then(setOnSilent);
+  useEffect(() => {
+    void isSilentMode().then(setOnSilent);
+  }, []);
 
   // Tap tempo: average the last few taps; restart the set after a long pause.
   const tapsRef = useRef<number[]>([]);
@@ -94,18 +105,46 @@ export function Metronome() {
     <div className="panel metronome">
       <div className="row">
         <strong>Metronome</strong>
-        <button className="primary" onClick={running ? stop : () => void start()}>
+        <button
+          className="primary"
+          onClick={
+            running
+              ? stop
+              : () => {
+                  refreshSilent();
+                  void start();
+                }
+          }
+        >
           {running ? "Stop" : "Start"}
         </button>
       </div>
 
-      {/* Pendulum: the arm swings one beat per side while running. */}
+      {onSilent && (
+        <p className="hint metro-silent-note">
+          🔇 Your phone is on silent, so the metronome is muted — flip the ring/silent switch to
+          hear it.
+        </p>
+      )}
+
+      {/* Pendulum: rests at centre, dashes to one side fast on the first beat, then
+          swings a full beat per side — locked to the click from the second beat on. */}
       <div className="metro-pendulum" aria-hidden="true">
         <span
           className={["metro-arm", running ? "swinging" : ""].join(" ")}
           style={{
-            transform: `rotate(${(running ? swing : 0) * PEND_ANGLE}deg)`,
-            transitionDuration: running ? `${beatSec}s` : "0.4s",
+            // Stay centred until the first beat fires (swingIndex 0 → no pre-beat
+            // jump), then rotate out to the swung side.
+            transform: `rotate(${(running && swingIndex > 0 ? swing : 0) * PEND_ANGLE}deg)`,
+            // First beat dashes across fast (FIRST_SWING_SEC) to catch the side
+            // without warping; every beat after takes a full beat, so the arm rides
+            // the click from the second beat onward.
+            transitionDuration:
+              !running || swingIndex === 0
+                ? "0.4s"
+                : swingIndex === 1
+                  ? `${FIRST_SWING_SEC}s`
+                  : `${beatSec}s`,
           }}
         >
           <span className="metro-bob" />
