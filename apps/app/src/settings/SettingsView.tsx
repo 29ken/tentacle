@@ -5,7 +5,13 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { STRING_INSTRUMENTS, useInstrument, type InstrumentId } from "../state/useInstrument.ts";
+import {
+  useNotificationPrefs,
+  type NotificationPrefs,
+} from "../state/useNotificationPrefs.ts";
 import { Select } from "../ui/Select.tsx";
+import { Toggle } from "../ui/Toggle.tsx";
 
 const MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
@@ -41,6 +47,74 @@ function AnalysisEngineRow() {
         options={ENGINE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
         title="Pitch detector for recording analysis"
       />
+    </div>
+  );
+}
+
+/**
+ * The player's instrument — one app-wide choice that tunes the scale section's
+ * default scale + range, the practice drills (open-string scales in the right
+ * register), and the clef/range the OMR server reads a part against.
+ */
+function InstrumentRow() {
+  const id = useInstrument((s) => s.id);
+  const setInstrument = useInstrument((s) => s.setInstrument);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Instrument</span>
+        <span className="settings-row-sub">
+          Tunes scales, drills and sheet-music reading to your instrument's range and clef.
+        </span>
+      </div>
+      <Select
+        value={id}
+        onChange={(v) => setInstrument(v as InstrumentId)}
+        options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
+        title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/** The notification opt-ins. Each row is a single persisted switch. */
+const NOTIFICATION_ROWS: { key: keyof NotificationPrefs; title: string; sub: string }[] = [
+  {
+    key: "practiceReminders",
+    title: "Practice reminders",
+    sub: "A daily nudge to pick up your instrument.",
+  },
+  {
+    key: "streakReminders",
+    title: "Streak reminders",
+    sub: "A heads-up before your practice streak resets.",
+  },
+  {
+    key: "community",
+    title: "Community activity",
+    sub: "Likes, comments and new followers on your posts.",
+  },
+];
+
+function NotificationsPanel() {
+  const prefs = useNotificationPrefs();
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Notifications</strong>
+      </div>
+      {NOTIFICATION_ROWS.map((r) => (
+        <div className="settings-row" key={r.key}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">{r.title}</span>
+            <span className="settings-row-sub">{r.sub}</span>
+          </div>
+          <Toggle checked={prefs[r.key]} onChange={(v) => prefs.set(r.key, v)} label={r.title} />
+        </div>
+      ))}
+      <p className="hint">
+        Choose what Tentacle may notify you about — turn everything off to keep it silent.
+      </p>
     </div>
   );
 }
@@ -140,10 +214,9 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
 }
 
 /**
- * App settings. Today: appearance (System/Light/Dark), Sound Check, the
- * per-device latency calibration, the practice-server address, replaying the
- * guided tour, and the account (sign out). The Notifications row is the planned
- * surface for push notifications — "soon" until it exists.
+ * App settings. Today: appearance (System/Light/Dark), the player's instrument,
+ * Sound Check, the per-device latency calibration, the practice-server address,
+ * replaying the guided tour, notification opt-ins, and the account (sign out).
  */
 export function SettingsView({
   onRunSoundCheck,
@@ -186,6 +259,7 @@ export function SettingsView({
         <div className="row">
           <strong>Practice</strong>
         </div>
+        <InstrumentRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">
@@ -231,20 +305,9 @@ export function SettingsView({
         </div>
       )}
 
-      <AccountRow onSignedOut={onSignedOut} />
+      <NotificationsPanel />
 
-      <div className="panel">
-        <div className="row">
-          <strong>Coming soon</strong>
-        </div>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <span className="settings-row-title">Notifications</span>
-            <span className="settings-row-sub">Practice reminders and streaks.</span>
-          </div>
-          <span className="soon-badge">Soon</span>
-        </div>
-      </div>
+      <AccountRow onSignedOut={onSignedOut} />
     </>
   );
 }

@@ -29,6 +29,7 @@ import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
@@ -67,11 +68,15 @@ type Category = "scales" | "arpeggios";
  * real-time note-by-note feedback or record a take for the server grader. Built on
  * the same timeline scorer as the library play-along.
  */
-export function ScalePractice() {
-  const [rootName, setRootName] = useState("A");
+export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
+  // Default the instrument + starting root to the player's app-wide choice, so a
+  // cellist lands on cello-register C major, not violin A major.
+  const defaultInstrument = useInstrument.getState().instrument;
+  const [rootName, setRootName] = useState(defaultInstrument.defaultRoot);
   const [category, setCategory] = useState<Category>("scales");
   const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
-  const [instrumentId, setInstrumentId] = useState("violin");
+  // String, not InstrumentId — the scale picker also offers "any range".
+  const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
   const [startOctave, setStartOctave] = useState(4);
   const [octaves, setOctaves] = useState(1);
   const [direction, setDirection] = useState<ScaleDirection>("up");
@@ -108,6 +113,15 @@ export function ScalePractice() {
   const live = useLiveScore();
   const settings = useLiveSettings();
   const active = live.phase === "countin" || live.phase === "playing";
+
+  // Report a genuine start so a practice "Scales" step checks itself off — when
+  // the player actually plays live (count-in begins) or scores a recording, not
+  // merely by opening this screen.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (active || report) onStartedRef.current?.();
+  }, [active, report]);
   // Hands are on the instrument — don't let the screen lock mid-scale (also
   // held during the Listen preview, which the player follows on the notation).
   useWakeLock(active || previewing);

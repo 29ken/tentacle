@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { DRILLS, drillById } from "./drills.ts";
+import { useEffect, useMemo, useState } from "react";
+import { drillById, drillsForInstrument } from "./drills.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { usePracticeSession } from "./usePracticeSession.ts";
 import { Select } from "../ui/Select.tsx";
 
@@ -10,9 +11,16 @@ function gradeClass(g: string): string {
 }
 
 export function Practice() {
-  const [drillId, setDrillId] = useState(DRILLS[0].id);
+  // Drills follow the player's instrument (open-string scales in its register).
+  const instrumentId = useInstrument((s) => s.id);
+  const drills = useMemo(() => drillsForInstrument(instrumentId), [instrumentId]);
+  const [drillId, setDrillId] = useState(drills[0].id);
+  // Switching instrument changes the list — keep the selection valid.
+  useEffect(() => {
+    if (!drills.some((d) => d.id === drillId)) setDrillId(drills[0].id);
+  }, [drills, drillId]);
   const session = usePracticeSession();
-  const drill = drillById(drillId)!;
+  const drill = drillById(drillId) ?? drills[0];
   const running = session.phase === "running";
 
   const cents = session.liveCents ?? 0;
@@ -42,7 +50,7 @@ export function Practice() {
           style={{ flex: 1 }}
           className="drill-select"
           aria-label="Drill"
-          options={DRILLS.map((d) => ({ value: d.id, label: d.name }))}
+          options={drills.map((d) => ({ value: d.id, label: d.name }))}
         />
         <button
           className="primary"

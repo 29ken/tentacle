@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type OmrEngineChoice, type OmrJob } from "../api/client.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy (~1 MB); load it only when the user reaches the Review step so it
@@ -67,7 +68,10 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
   });
   const [file, setFile] = useState<File | null>(null);
   const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
-  const [instrument, setInstrument] = useState("violin");
+  // Default the OMR instrument to the player's app-wide choice so the server
+  // reads the right clef and range-checks against it (viola/cello in alto/bass
+  // clef, not violin); the picker below still lets them override per conversion.
+  const [instrument, setInstrument] = useState<string>(useInstrument.getState().id);
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);

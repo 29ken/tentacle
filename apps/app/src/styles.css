@@ -118,7 +118,7 @@
 html.dark {
   color-scheme: dark;
 
-  --accent: #c8a25e; /* brass — brand accent on ink */
+  --accent: #cda24a; /* gold — brand accent on ink */
   --on-accent: #221a0e;
   --mint-container: #2a2113;
   --on-mint-container: #e6c486;
@@ -176,6 +176,14 @@ html.dark {
    -------------------------------------------------------------------------- */
 * {
   box-sizing: border-box;
+  /* Long-press shouldn't select or show the iOS callout on UI text (chrome,
+     labels, scores, rendered notation) — it stutters and opens the selection
+     loop. Forced per-element via the universal selector: inheriting
+     user-select:none from <body> does NOT reliably suppress iOS's long-press
+     selection gesture. Re-enabled below for real text entry. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 html,
@@ -194,7 +202,6 @@ body {
   background: var(--md-surface);
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  -webkit-touch-callout: none;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -222,7 +229,8 @@ button {
 }
 
 input,
-textarea {
+textarea,
+[contenteditable] {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -250,6 +258,14 @@ code {
   color: var(--md-on-surface-variant);
   line-height: 1.5;
   margin-top: 12px;
+}
+
+/* Silent-switch reminder under the metronome's Start button. */
+.metro-silent-note {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--md-surface-container-high);
 }
 
 .status-ok {
@@ -2769,6 +2785,17 @@ html.dark .score-wrap {
   border-top: 1px solid var(--md-outline-variant);
 }
 
+/* A settings dropdown sizes to its chosen value, never collapsing to just the
+   chevron. The row's long description has a huge max-content flex-basis that
+   otherwise wins the flex shrink and squeezes the select down to ~50px — with
+   46px of padding (left + chevron) the value (e.g. "Violin") gets clipped to
+   nothing until you tap. Pin the select to its content (capped) and let the
+   description wrap instead. */
+.settings-row > .select {
+  flex: none;
+  max-width: 65%;
+}
+
 .settings-row-text {
   display: flex;
   flex-direction: column;
@@ -2796,6 +2823,62 @@ html.dark .score-wrap {
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* Material 3 switch (ui/Toggle) — a pill track with a sliding thumb. */
+.m3-switch {
+  flex: none;
+  position: relative;
+  width: 52px;
+  height: 32px;
+  padding: 0;
+  border: 2px solid var(--md-outline);
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.m3-switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--shape-full);
+  background: var(--md-outline);
+  transform: translate(0, -50%);
+  transition:
+    transform 0.18s ease,
+    width 0.18s ease,
+    height 0.18s ease,
+    background 0.18s ease,
+    left 0.18s ease;
+}
+
+.m3-switch-on {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+}
+
+.m3-switch-on .m3-switch-thumb {
+  left: 6px;
+  width: 24px;
+  height: 24px;
+  background: var(--md-on-primary);
+  transform: translate(20px, -50%);
+}
+
+.m3-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.m3-switch:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
 }
 
 /* ----------------------------------------------------------------------------
@@ -5729,7 +5812,8 @@ input[type="password"]:focus {
   font-weight: 600;
 }
 
-/* Run mode: each row sits beside a round "done today" check toggle. */
+/* Run mode: each row sits beside a round, read-only "done today" status check —
+   it fills in automatically when the activity is finished (not tappable). */
 .practice-list:not(.editing) li {
   display: flex;
   align-items: center;
@@ -5751,7 +5835,6 @@ input[type="password"]:focus {
   border: 2px solid var(--md-outline-variant);
   background: none;
   color: transparent; /* hides the tick until done */
-  cursor: pointer;
   transition: background 160ms, border-color 160ms, color 160ms;
 }
 .practice-check svg {
@@ -5911,6 +5994,94 @@ input[type="password"]:focus {
   gap: 10px;
   flex-wrap: wrap;
   margin: 4px 0 2px;
+}
+
+/* Wrapper so the firework can burst from the button's centre. */
+.repertoire-btn-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Mini firework — a ring of mint/paper sparks popping from the button. */
+.repertoire-firework {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.repertoire-firework i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  opacity: 0;
+  animation: repertoire-spark 800ms ease-out forwards;
+  animation-delay: calc(var(--ci, 0) * 12ms);
+}
+
+.repertoire-firework i:nth-child(even) {
+  background: var(--md-primary);
+  border-radius: 2px;
+}
+
+@keyframes repertoire-spark {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5)) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) scale(0.6);
+  }
+}
+
+/* "Added to repertoire list" — pops in beside the button, then fades out. */
+.repertoire-added {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--elev-1);
+  animation: repertoire-added-pop 2600ms var(--spring) forwards;
+}
+
+.repertoire-added::before {
+  content: "✓";
+  font-weight: 700;
+}
+
+@keyframes repertoire-added-pop {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.8);
+  }
+  10% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(0) scale(0.96);
+  }
 }
 
 .repertoire-list {

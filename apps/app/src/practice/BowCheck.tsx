@@ -80,7 +80,7 @@ function verdict(bow: number): { label: string; cls: string } {
   return { label: "Uneven or scratchy — slow down, even out the stroke", cls: "off-tune" };
 }
 
-export function BowCheck() {
+export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const samplesRef = useRef<Sample[]>([]);
   const [metrics, setMetrics] = useState<ReturnType<typeof score>>(null);
   const [liveClarity, setLiveClarity] = useState(0);
@@ -102,6 +102,14 @@ export function BowCheck() {
     },
   });
   const running = status === "running";
+
+  // Report a genuine start so a practice "warm-up" step checks itself off — only
+  // once the player taps Start (mic + metronome running), never just on open.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (running) onStartedRef.current?.();
+  }, [running]);
 
   // Recompute the rolling score a few times a second while bowing.
   useEffect(() => {
