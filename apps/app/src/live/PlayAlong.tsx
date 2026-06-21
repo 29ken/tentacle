@@ -44,6 +44,9 @@ interface PlayAlongProps {
   analyzeScoreFile?: File;
   /** Fires once per completed run with its overall score (drives drill ladders). */
   onRunDone?: (overall: number) => void;
+  /** Fires when a live run actually starts (count-in begins) — lets a practice
+   *  step check itself off only once the player really plays, not on open. */
+  onStarted?: () => void;
 }
 
 /**
@@ -64,6 +67,7 @@ export function PlayAlong({
   wrapperClass,
   analyzeScoreFile,
   onRunDone,
+  onStarted,
 }: PlayAlongProps) {
   const live = useLiveScore();
   const settings = useLiveSettings();
@@ -86,9 +90,16 @@ export function PlayAlong({
   const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
   const onRunDoneRef = useRef(onRunDone);
   onRunDoneRef.current = onRunDone;
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
 
   const active = live.phase === "countin" || live.phase === "playing";
   const busy = active;
+  // Tell the caller the moment a real run begins (count-in / playing), so a
+  // practice step is only checked off once the player actually plays.
+  useEffect(() => {
+    if (active) onStartedRef.current?.();
+  }, [active]);
   // Hands are on the instrument — don't let the screen lock mid-piece.
   useWakeLock(active);
   // Stable key so the effect re-runs only when the actual source changes.

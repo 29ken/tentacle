@@ -83,9 +83,17 @@ function useTone(a4: number) {
   return { playing, play, stop };
 }
 
-function TuneView() {
+function TuneView({ onStarted }: { onStarted?: () => void }) {
   const { status, reading, clarity, a4, setA4, error, start, stop } = usePitch();
   const running = status === "running";
+
+  // Report a genuine start (mic listening) so a practice "Tune up" step checks
+  // itself off — but only once the player actually taps Start, not on open.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (running) onStartedRef.current?.();
+  }, [running]);
 
   // Hold the displayed reading steady through sub-threshold jitter (deadband).
   const shownRef = useRef<NoteReading | null>(null);
@@ -176,12 +184,19 @@ function TuneView() {
   );
 }
 
-function ToneView() {
+function ToneView({ onStarted }: { onStarted?: () => void }) {
   const a4 = useA4((s) => s.a4);
   const setA4 = useA4((s) => s.setA4);
   const [noteIdx, setNoteIdx] = useState(9); // A
   const [octave, setOctave] = useState(4);
   const { playing, play, stop } = useTone(a4);
+
+  // Sounding a reference tone is a real use of the tuner — count it as starting.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (playing) onStartedRef.current?.();
+  }, [playing]);
 
   const midi = (octave + 1) * 12 + noteIdx;
   const hz = hzFromMidi(midi, a4);
@@ -253,7 +268,7 @@ function ToneView() {
   );
 }
 
-export function Tuner() {
+export function Tuner({ onStarted }: { onStarted?: () => void }) {
   const [mode, setMode] = useState<"tune" | "tone">("tune");
   return (
     <>
@@ -273,7 +288,7 @@ export function Tuner() {
           Tone
         </button>
       </div>
-      {mode === "tune" ? <TuneView /> : <ToneView />}
+      {mode === "tune" ? <TuneView onStarted={onStarted} /> : <ToneView onStarted={onStarted} />}
     </>
   );
 }

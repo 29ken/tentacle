@@ -5729,7 +5729,8 @@ input[type="password"]:focus {
   font-weight: 600;
 }
 
-/* Run mode: each row sits beside a round "done today" check toggle. */
+/* Run mode: each row sits beside a round, read-only "done today" status check —
+   it fills in automatically when the activity is finished (not tappable). */
 .practice-list:not(.editing) li {
   display: flex;
   align-items: center;
@@ -5751,7 +5752,6 @@ input[type="password"]:focus {
   border: 2px solid var(--md-outline-variant);
   background: none;
   color: transparent; /* hides the tick until done */
-  cursor: pointer;
   transition: background 160ms, border-color 160ms, color 160ms;
 }
 .practice-check svg {
