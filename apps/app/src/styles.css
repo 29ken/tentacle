@@ -118,7 +118,7 @@
 html.dark {
   color-scheme: dark;
 
-  --accent: #c8a25e; /* brass — brand accent on ink */
+  --accent: #cda24a; /* gold — brand accent on ink */
   --on-accent: #221a0e;
   --mint-container: #2a2113;
   --on-mint-container: #e6c486;
@@ -176,6 +176,14 @@ html.dark {
    -------------------------------------------------------------------------- */
 * {
   box-sizing: border-box;
+  /* Long-press shouldn't select or show the iOS callout on UI text (chrome,
+     labels, scores, rendered notation) — it stutters and opens the selection
+     loop. Forced per-element via the universal selector: inheriting
+     user-select:none from <body> does NOT reliably suppress iOS's long-press
+     selection gesture. Re-enabled below for real text entry. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 html,
@@ -194,7 +202,6 @@ body {
   background: var(--md-surface);
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  -webkit-touch-callout: none;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -222,7 +229,8 @@ button {
 }
 
 input,
-textarea {
+textarea,
+[contenteditable] {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -5919,6 +5927,94 @@ input[type="password"]:focus {
   gap: 10px;
   flex-wrap: wrap;
   margin: 4px 0 2px;
+}
+
+/* Wrapper so the firework can burst from the button's centre. */
+.repertoire-btn-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Mini firework — a ring of mint/paper sparks popping from the button. */
+.repertoire-firework {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.repertoire-firework i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  opacity: 0;
+  animation: repertoire-spark 800ms ease-out forwards;
+  animation-delay: calc(var(--ci, 0) * 12ms);
+}
+
+.repertoire-firework i:nth-child(even) {
+  background: var(--md-primary);
+  border-radius: 2px;
+}
+
+@keyframes repertoire-spark {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(var(--dx) * 0.5), calc(var(--dy) * 0.5)) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) scale(0.6);
+  }
+}
+
+/* "Added to repertoire list" — pops in beside the button, then fades out. */
+.repertoire-added {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--elev-1);
+  animation: repertoire-added-pop 2600ms var(--spring) forwards;
+}
+
+.repertoire-added::before {
+  content: "✓";
+  font-weight: 700;
+}
+
+@keyframes repertoire-added-pop {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.8);
+  }
+  10% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(0) scale(0.96);
+  }
 }
 
 .repertoire-list {
