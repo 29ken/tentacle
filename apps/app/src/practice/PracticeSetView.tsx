@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   STEP_PRESETS,
+  stepTitle,
   usePracticeSet,
   type PracticeStep,
   type StepKind,
@@ -33,15 +34,19 @@ function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";
   if (step.kind === "scales") return "Graded scales & arpeggios";
-  return step.pieceXml ? (step.pieceTitle ?? "Your piece") : "Choose your music in Edit";
+  if (!step.pieceXml) return "Choose your music in Edit";
+  // When the title already shows the piece's name, describe the activity here
+  // rather than repeating the name.
+  return stepTitle(step) === step.pieceTitle ? "Graded play-along" : (step.pieceTitle ?? "Your piece");
 }
 
 /**
  * The full-screen daily practice set: a boxed list of activities (lines between
- * them, not separate cards). Tap a row to start/record that activity, or tap its
- * check to mark it done for the day (it's also checked off automatically when
- * you finish). Edit mode lets you finger-drag to reorder, rename, add/remove,
- * and choose your own piece.
+ * them, not separate cards). Tap a row to start/record that activity; each step
+ * checks itself off automatically once you actually *start* its activity (mic
+ * listening, live play begun, a scored take…) — there's no manual check, and
+ * merely opening then leaving a step doesn't count. Edit mode lets you
+ * finger-drag to reorder, rename, add/remove, and choose your own piece.
  */
 export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeStep) => void }) {
   const steps = usePracticeSet((s) => s.steps);
@@ -98,8 +103,10 @@ function ProgressNote({ steps }: { steps: PracticeStep[] }) {
   );
 }
 
-/** Read/run mode: a bordered box of divided rows; tap a row to start, or its
- *  check to mark it done for the day. */
+/** Read/run mode: a bordered box of divided rows; tap a row to start the
+ *  activity. The trailing check is a read-only status — a step ticks itself off
+ *  automatically once you actually start its activity, and can't be checked by
+ *  hand (opening a row and backing out leaves it unchecked). */
 function StartList({
   steps,
   onStartStep,
@@ -108,7 +115,6 @@ function StartList({
   onStartStep: (step: PracticeStep) => void;
 }) {
   const done = useDailyProgress((s) => s.done);
-  const toggle = useDailyProgress((s) => s.toggle);
   return (
     <ol className="practice-list">
       {steps.map((step, i) => {
@@ -126,7 +132,7 @@ function StartList({
                 {STEP_ICON[step.kind]}
               </span>
               <span className="practice-row-text">
-                <span className="practice-row-title">{step.label}</span>
+                <span className="practice-row-title">{stepTitle(step)}</span>
                 <span className="practice-row-sub">{stepSub(step)}</span>
               </span>
               {!needsPiece && (
@@ -136,15 +142,16 @@ function StartList({
               )}
             </button>
             {!needsPiece && (
-              <button
+              // Read-only status, not a button: a step is checked off only by
+              // finishing its activity, never by tapping here.
+              <span
                 className={`practice-check${isDone ? " on" : ""}`}
-                onClick={() => toggle(step.id)}
-                aria-pressed={isDone}
-                aria-label={isDone ? "Mark as not done" : "Mark as done"}
-                title={isDone ? "Completed today — tap to undo" : "Mark as completed today"}
+                role="img"
+                aria-label={isDone ? "Completed today" : "Not done yet"}
+                title={isDone ? "Completed today" : "Finish this activity to check it off"}
               >
                 <CheckIcon />
-              </button>
+              </span>
             )}
           </li>
         );

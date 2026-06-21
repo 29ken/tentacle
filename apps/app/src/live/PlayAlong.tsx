@@ -44,6 +44,9 @@ interface PlayAlongProps {
   analyzeScoreFile?: File;
   /** Fires once per completed run with its overall score (drives drill ladders). */
   onRunDone?: (overall: number) => void;
+  /** Fires when a live run actually starts (count-in begins) — lets a practice
+   *  step check itself off only once the player really plays, not on open. */
+  onStarted?: () => void;
 }
 
 /**
@@ -64,6 +67,7 @@ export function PlayAlong({
   wrapperClass,
   analyzeScoreFile,
   onRunDone,
+  onStarted,
 }: PlayAlongProps) {
   const live = useLiveScore();
   const settings = useLiveSettings();
@@ -86,9 +90,16 @@ export function PlayAlong({
   const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
   const onRunDoneRef = useRef(onRunDone);
   onRunDoneRef.current = onRunDone;
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
 
   const active = live.phase === "countin" || live.phase === "playing";
   const busy = active;
+  // Tell the caller the moment a real run begins (count-in / playing), so a
+  // practice step is only checked off once the player actually plays.
+  useEffect(() => {
+    if (active) onStartedRef.current?.();
+  }, [active]);
   // Hands are on the instrument — don't let the screen lock mid-piece.
   useWakeLock(active);
   // Stable key so the effect re-runs only when the actual source changes.
@@ -355,9 +366,14 @@ export function PlayAlong({
                 type="number"
                 min={1}
                 max={barCount}
-                value={fromBar ?? 1}
+                value={fromBar ?? ""}
+                placeholder="1"
                 disabled={busy}
-                onChange={(e) => setFromBar(Math.max(1, Math.min(barCount, Number(e.target.value) || 1)))}
+                // Let the field go empty while editing (null = "from the start");
+                // the played slice already clamps to [1, barCount], so there's no
+                // need to fight the user's keystrokes. Tidy up on blur.
+                onChange={(e) => setFromBar(e.target.value === "" ? null : Math.floor(Number(e.target.value)))}
+                onBlur={() => setFromBar((b) => (b === null ? null : Math.max(1, Math.min(barCount, b))))}
                 style={{ width: 64 }}
                 aria-label="From bar"
               />
@@ -366,9 +382,12 @@ export function PlayAlong({
                 type="number"
                 min={1}
                 max={barCount}
-                value={toBar ?? barCount}
+                value={toBar ?? ""}
+                placeholder={String(barCount)}
                 disabled={busy}
-                onChange={(e) => setToBar(Math.max(1, Math.min(barCount, Number(e.target.value) || barCount)))}
+                // Empty = "to the end"; clamp the played slice, not the keystroke.
+                onChange={(e) => setToBar(e.target.value === "" ? null : Math.floor(Number(e.target.value)))}
+                onBlur={() => setToBar((b) => (b === null ? null : Math.max(1, Math.min(barCount, b))))}
                 style={{ width: 64 }}
                 aria-label="To bar"
               />

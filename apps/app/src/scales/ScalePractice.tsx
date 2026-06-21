@@ -68,7 +68,7 @@ type Category = "scales" | "arpeggios";
  * real-time note-by-note feedback or record a take for the server grader. Built on
  * the same timeline scorer as the library play-along.
  */
-export function ScalePractice() {
+export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   // Default the instrument + starting root to the player's app-wide choice, so a
   // cellist lands on cello-register C major, not violin A major.
   const defaultInstrument = useInstrument.getState().instrument;
@@ -113,6 +113,15 @@ export function ScalePractice() {
   const live = useLiveScore();
   const settings = useLiveSettings();
   const active = live.phase === "countin" || live.phase === "playing";
+
+  // Report a genuine start so a practice "Scales" step checks itself off — when
+  // the player actually plays live (count-in begins) or scores a recording, not
+  // merely by opening this screen.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (active || report) onStartedRef.current?.();
+  }, [active, report]);
   // Hands are on the instrument — don't let the screen lock mid-scale (also
   // held during the Listen preview, which the player follows on the notation).
   useWakeLock(active || previewing);
