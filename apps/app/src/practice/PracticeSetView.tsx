@@ -30,16 +30,6 @@ const STEP_HUE: Record<StepKind, string> = {
   piece: "blue",
 };
 
-/** The name shown on the row. Once a `piece` step has music chosen, its default
- *  "Your piece" placeholder gives way to the chosen piece/repertoire title (a
- *  label the player typed by hand is kept as-is). */
-function stepTitle(step: PracticeStep): string {
-  if (step.kind === "piece" && step.pieceTitle && step.label === "Your piece") {
-    return step.pieceTitle;
-  }
-  return step.label;
-}
-
 function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";

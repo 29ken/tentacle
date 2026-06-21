@@ -2785,6 +2785,17 @@ html.dark .score-wrap {
   border-top: 1px solid var(--md-outline-variant);
 }
 
+/* A settings dropdown sizes to its chosen value, never collapsing to just the
+   chevron. The row's long description has a huge max-content flex-basis that
+   otherwise wins the flex shrink and squeezes the select down to ~50px — with
+   46px of padding (left + chevron) the value (e.g. "Violin") gets clipped to
+   nothing until you tap. Pin the select to its content (capped) and let the
+   description wrap instead. */
+.settings-row > .select {
+  flex: none;
+  max-width: 65%;
+}
+
 .settings-row-text {
   display: flex;
   flex-direction: column;
@@ -2812,6 +2823,62 @@ html.dark .score-wrap {
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* Material 3 switch (ui/Toggle) — a pill track with a sliding thumb. */
+.m3-switch {
+  flex: none;
+  position: relative;
+  width: 52px;
+  height: 32px;
+  padding: 0;
+  border: 2px solid var(--md-outline);
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-highest);
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.m3-switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--shape-full);
+  background: var(--md-outline);
+  transform: translate(0, -50%);
+  transition:
+    transform 0.18s ease,
+    width 0.18s ease,
+    height 0.18s ease,
+    background 0.18s ease,
+    left 0.18s ease;
+}
+
+.m3-switch-on {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+}
+
+.m3-switch-on .m3-switch-thumb {
+  left: 6px;
+  width: 24px;
+  height: 24px;
+  background: var(--md-on-primary);
+  transform: translate(20px, -50%);
+}
+
+.m3-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.m3-switch:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
 }
 
 /* ----------------------------------------------------------------------------

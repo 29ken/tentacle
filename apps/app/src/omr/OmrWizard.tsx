@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type OmrEngineChoice, type OmrJob } from "../api/client.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy (~1 MB); load it only when the user reaches the Review step so it
@@ -76,7 +77,10 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
       cancelRef.current = false;
       const startedAt = Date.now();
       try {
-        const created = await api.createOmrJob(f, "violin", engine);
+        // Send the player's instrument so the server reads the right clef and
+        // range-checks against it (viola/cello in alto/bass clef, not violin).
+        const instrument = useInstrument.getState().id;
+        const created = await api.createOmrJob(f, instrument, engine);
         setJob(created);
         let current = created;
         const deadline = startedAt + MAX_MINUTES * 60_000;
