@@ -377,7 +377,13 @@ export function App() {
           />
         );
       case "community":
-        return <CommunityView initialTab={communityTab} onSignIn={openWelcome} />;
+        return (
+          <CommunityView
+            initialTab={communityTab}
+            onSignIn={openWelcome}
+            onPlayScore={playScore}
+          />
+        );
       case "karaoke":
         return (
           <KaraokeView

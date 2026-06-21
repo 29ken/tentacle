@@ -5,6 +5,10 @@ from fastapi.testclient import TestClient
 
 from app import main
 
+# A passphrase that satisfies the NIST 800-63B-4 policy (>=15 chars, not on the
+# breach/common blocklist) so registrations in these tests succeed.
+GOOD_PW = "violin-sunrise-meadow-7"
+
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
@@ -13,7 +17,7 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def register(client, username, password="hunter22", display_name=None):
+def register(client, username, password=GOOD_PW, display_name=None):
     r = client.post(
         "/community/register",
         json={"username": username, "password": password, "display_name": display_name},
@@ -35,7 +39,7 @@ def test_register_login_me_logout(client):
     assert me.status_code == 200
     assert me.json()["username"] == "anna"
 
-    login = client.post("/community/login", json={"username": "Anna", "password": "hunter22"})
+    login = client.post("/community/login", json={"username": "Anna", "password": GOOD_PW})
     assert login.status_code == 200  # case-insensitive username
 
     assert client.post("/community/logout", headers=auth).status_code == 200
@@ -44,10 +48,10 @@ def test_register_login_me_logout(client):
 
 def test_register_rejects_bad_usernames_and_duplicates(client):
     for bad in ("ab", "Has Space", "UPPER!", "x" * 21):
-        r = client.post("/community/register", json={"username": bad, "password": "hunter22"})
+        r = client.post("/community/register", json={"username": bad, "password": GOOD_PW})
         assert r.status_code == 400, bad
     register(client, "taken")
-    r = client.post("/community/register", json={"username": "taken", "password": "hunter22"})
+    r = client.post("/community/register", json={"username": "taken", "password": GOOD_PW})
     assert r.status_code == 409
 
 
@@ -58,8 +62,11 @@ def test_login_wrong_password(client):
 
 
 def test_short_password_rejected(client):
+    # Below the 15-char NIST minimum — rejected by the password policy (400) with a
+    # message that names the minimum (was a raw pydantic 422 under the old 6-char rule).
     r = client.post("/community/register", json={"username": "anna", "password": "abc"})
-    assert r.status_code == 422
+    assert r.status_code == 400
+    assert "15" in r.json()["detail"]
 
 
 def test_edit_profile(client):
@@ -383,3 +390,67 @@ def test_repertoire_requires_auth_and_ownership(client):
     assert client.delete(f"/community/me/repertoire/{item['id']}", headers=auth_b).status_code == 404
     # Adding needs a session.
     assert client.post("/community/me/repertoire", json=_piece("9")).status_code == 401
+
+
+# --- Username availability + change -------------------------------------------
+
+def test_username_availability(client):
+    register(client, "anna")
+    assert client.get("/community/username-available", params={"username": "anna"}).json()["available"] is False
+    assert client.get("/community/username-available", params={"username": "freebird"}).json()["available"] is True
+    # Invalid handles report unavailable with a reason, never a server error.
+    for bad in ("ab", "Has Space", "UP!", "x" * 21):
+        body = client.get("/community/username-available", params={"username": bad}).json()
+        assert body["available"] is False and body["reason"], bad
+
+
+def test_username_availability_own_handle_is_available_to_me(client):
+    auth, _ = register(client, "anna")
+    # Anonymously 'anna' is taken; to Anna herself it reads as available (a no-op rename).
+    assert client.get("/community/username-available", params={"username": "anna"}).json()["available"] is False
+    assert client.get(
+        "/community/username-available", params={"username": "anna"}, headers=auth
+    ).json()["available"] is True
+
+
+def test_change_username(client):
+    auth, _ = register(client, "anna", password=GOOD_PW)
+    r = client.post("/community/username", json={"username": "annabelle"}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["username"] == "annabelle"
+    # Resolves under the new handle; the old one is gone.
+    assert client.get("/community/users/annabelle").status_code == 200
+    assert client.get("/community/users/anna").status_code == 404
+    # Session survives (tokens are keyed on user id, not the name).
+    assert client.get("/community/me", headers=auth).json()["username"] == "annabelle"
+    # And login works with the new handle + the unchanged password.
+    assert client.post(
+        "/community/login", json={"username": "annabelle", "password": GOOD_PW}
+    ).status_code == 200
+
+
+def test_change_username_is_case_insensitive_normalized(client):
+    auth, _ = register(client, "anna")
+    r = client.post("/community/username", json={"username": "  AnnaBELLE  "}, headers=auth)
+    assert r.status_code == 200 and r.json()["username"] == "annabelle"
+
+
+def test_change_username_to_taken_is_409(client):
+    auth_a, _ = register(client, "anna")
+    register(client, "ben")
+    assert client.post("/community/username", json={"username": "ben"}, headers=auth_a).status_code == 409
+
+
+def test_change_username_invalid_is_400(client):
+    auth, _ = register(client, "anna")
+    assert client.post("/community/username", json={"username": "Has Space"}, headers=auth).status_code == 400
+
+
+def test_change_username_requires_auth(client):
+    assert client.post("/community/username", json={"username": "whoever"}).status_code == 401
+
+
+def test_change_username_to_same_handle_is_noop(client):
+    auth, _ = register(client, "anna")
+    r = client.post("/community/username", json={"username": "anna"}, headers=auth)
+    assert r.status_code == 200 and r.json()["username"] == "anna"
