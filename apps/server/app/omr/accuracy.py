@@ -82,54 +82,74 @@ def _pitched(events: list[NoteEvent]) -> list[NoteEvent]:
     return [e for e in events if not e.is_rest]
 
 
+def _pitch_set(e: NoteEvent) -> set[int]:
+    """All MIDI pitches sounding at this event (a double stop -> two pitches).
+
+    Falls back to the single ``midi`` for events built before ``pitches`` existed.
+    """
+    return set(e.pitches) if e.pitches else ({e.midi} if e.midi is not None else set())
+
+
 def compare_notes(
     ground_truth: list[NoteEvent],
     predicted: list[NoteEvent],
     onset_tol_ql: float = 0.25,
 ) -> AccuracyReport:
-    """Greedy onset-then-pitch alignment of two pitched note streams."""
+    """Greedy onset alignment of two note streams, scored at the *pitch* level.
+
+    Notes are matched by onset (within tolerance); at a matched onset the two
+    pitch sets are compared so a double stop is right only when *both* pitches
+    are right. For monophonic music every set has one pitch, so this reduces
+    exactly to the old note-level metric. Counts (correct/wrong/missed/extra) are
+    pitch-granular: a half-read double stop is one correct + one missed, not a
+    free pass for getting the top note.
+    """
     gt = _pitched(ground_truth)
     pred = _pitched(predicted)
+    gt_sets = [_pitch_set(e) for e in gt]
+    pred_sets = [_pitch_set(e) for e in pred]
     used_pred: set[int] = set()
     matches: list[tuple[int, int, str]] = []
-    correct = wrong_pitch = 0
+    correct = wrong_pitch = missed = 0
 
     for gi, g in enumerate(gt):
-        # Find the closest unused predicted note within the onset tolerance,
-        # preferring one with a matching pitch when several are in range.
-        best: tuple[float, int, bool] | None = None  # (onset_dist, pi, pitch_ok)
+        gset = gt_sets[gi]
+        # Closest unused predicted onset within tolerance, preferring the one whose
+        # pitch set overlaps the ground truth most (the right chord over a near one).
+        best: tuple[int, float, int] | None = None  # (overlap, -dist, pi)
         for pi, p in enumerate(pred):
             if pi in used_pred:
                 continue
             dist = abs(p.onset_ql - g.onset_ql)
             if dist > onset_tol_ql:
                 continue
-            pitch_ok = p.midi == g.midi
-            cand = (dist, pi, pitch_ok)
-            if best is None:
+            overlap = len(gset & pred_sets[pi])
+            cand = (overlap, -dist, pi)
+            if best is None or cand > best:
                 best = cand
-            else:
-                # Prefer pitch match; then smaller onset distance.
-                if (pitch_ok, -dist) > (best[2], -best[0]):
-                    best = cand
         if best is None:
+            missed += len(gset)  # no predicted note at this onset at all
             continue
-        _, pi, pitch_ok = best
+        pi = best[2]
         used_pred.add(pi)
-        if pitch_ok:
-            correct += 1
-            matches.append((gi, pi, "ok"))
-        else:
-            wrong_pitch += 1
-            matches.append((gi, pi, "wrong_pitch"))
+        pset = pred_sets[pi]
+        inter = gset & pset
+        gt_only = gset - pset      # printed pitches the engine missed here
+        pred_only = pset - gset    # pitches the engine invented here
+        subs = min(len(gt_only), len(pred_only))  # count as wrong-pitch substitutions
+        correct += len(inter)
+        wrong_pitch += subs
+        missed += len(gt_only) - subs
+        matches.append((gi, pi, "ok" if gset == pset else "wrong_pitch"))
 
-    matched_pred = len(used_pred)
-    missed = len(gt) - len([m for m in matches])  # gt notes with no match at all
-    extra = len(pred) - matched_pred
+    # Extra = every predicted pitch that wasn't matched to a ground-truth pitch:
+    # the surplus pitches inside matched chords plus all pitches of unmatched notes.
+    total_pred = sum(len(s) for s in pred_sets)
+    extra = total_pred - (correct + wrong_pitch)
 
     return AccuracyReport(
-        total_ground_truth=len(gt),
-        total_predicted=len(pred),
+        total_ground_truth=sum(len(s) for s in gt_sets),
+        total_predicted=total_pred,
         correct=correct,
         wrong_pitch=wrong_pitch,
         missed=missed,

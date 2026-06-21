@@ -173,6 +173,15 @@ function SaveToRepertoire({
   const [id, setId] = useState<number | null>(savedId ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Transient flag that drives the firework + "Added" flourish on a fresh save.
+  const [celebrate, setCelebrate] = useState(false);
+
+  // Clear the flourish a few seconds after it fires so it doesn't linger.
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = window.setTimeout(() => setCelebrate(false), 2600);
+    return () => window.clearTimeout(t);
+  }, [celebrate]);
 
   const add = async () => {
     if (!token) return;
@@ -190,6 +199,7 @@ function SaveToRepertoire({
       });
       setId(item.id);
       onChange?.({ type: "added", item });
+      setCelebrate(true);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -218,15 +228,41 @@ function SaveToRepertoire({
   const saved = id != null;
   return (
     <div className="library-repertoire-save">
-      <button className="tonal" onClick={saved ? remove : add} disabled={busy}>
-        {busy
-          ? saved
-            ? "Removing…"
-            : "Saving…"
-          : saved
-            ? "★ In your repertoire — tap to remove"
-            : "☆ Add to repertoire"}
-      </button>
+      <span className="repertoire-btn-wrap">
+        <button className="tonal" onClick={saved ? remove : add} disabled={busy}>
+          {busy
+            ? saved
+              ? "Removing…"
+              : "Saving…"
+            : saved
+              ? "★ In your repertoire — tap to remove"
+              : "☆ Add to repertoire"}
+        </button>
+        {celebrate && (
+          <span className="repertoire-firework" aria-hidden="true">
+            {Array.from({ length: 12 }, (_, i) => {
+              const angle = (i / 12) * Math.PI * 2;
+              return (
+                <i
+                  key={i}
+                  style={
+                    {
+                      "--dx": `${Math.cos(angle) * 38}px`,
+                      "--dy": `${Math.sin(angle) * 38}px`,
+                      "--ci": i,
+                    } as React.CSSProperties
+                  }
+                />
+              );
+            })}
+          </span>
+        )}
+      </span>
+      {celebrate && (
+        <span className="repertoire-added" role="status">
+          Added to repertoire list
+        </span>
+      )}
       {error && <span className="form-error">{error}</span>}
     </div>
   );

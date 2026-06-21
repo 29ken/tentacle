@@ -23,12 +23,25 @@ const STEPS: { id: Step; label: string }[] = [
 
 const ACCEPT = "image/*,.heic,.heif,application/pdf,.pdf";
 
-// Local, no-account engines only — the AI-vision / commercial-API options were
-// removed so the in-app path needs no keys. (ACE Studio stays as the suggested
-// best-quality route via the card above the dropzone.)
+// "AI — best" is the ensemble: Claude vision reads the page (the high-accuracy
+// path, incl. double stops) when the server has an ANTHROPIC_API_KEY, and falls
+// back to the local oemer engine when it doesn't — so it's safe with or without a
+// key. The pure-local engines stay selectable for offline / no-key servers.
 const ENGINE_OPTIONS: { value: OmrEngineChoice; label: string }[] = [
-  { value: "oemer", label: "oemer (fast, no install)" },
+  { value: "ensemble", label: "AI — best accuracy (reads the page)" },
+  { value: "vision", label: "AI vision only" },
+  { value: "oemer", label: "oemer (local, no key)" },
   { value: "audiveris", label: "Audiveris (needs JVM install)" },
+];
+
+// The string family. The AI engine reads whatever clef is on the page (treble for
+// violin, alto for viola, bass for cello/double bass); this choice sets the range
+// the result is sanity-checked against, so a low cello note isn't wrongly flagged.
+const INSTRUMENT_OPTIONS: { value: string; label: string }[] = [
+  { value: "violin", label: "Violin" },
+  { value: "viola", label: "Viola" },
+  { value: "cello", label: "Cello" },
+  { value: "bass", label: "Double bass" },
 ];
 
 function readStepFromUrl(): Step {
@@ -54,7 +67,11 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
     return s === 1 ? 1 : 1; // a deep-link past step 1 has no job yet — start fresh
   });
   const [file, setFile] = useState<File | null>(null);
-  const [engine, setEngine] = useState<OmrEngineChoice>("oemer");
+  const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
+  // Default the OMR instrument to the player's app-wide choice so the server
+  // reads the right clef and range-checks against it (viola/cello in alto/bass
+  // clef, not violin); the picker below still lets them override per conversion.
+  const [instrument, setInstrument] = useState<string>(useInstrument.getState().id);
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -77,9 +94,6 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
       cancelRef.current = false;
       const startedAt = Date.now();
       try {
-        // Send the player's instrument so the server reads the right clef and
-        // range-checks against it (viola/cello in alto/bass clef, not violin).
-        const instrument = useInstrument.getState().id;
         const created = await api.createOmrJob(f, instrument, engine);
         setJob(created);
         let current = created;
@@ -103,7 +117,7 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [engine, goto],
+    [engine, instrument, goto],
   );
 
   const onFile = useCallback(
@@ -227,6 +241,14 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
             />
           </div>
           <label className="engine-select" onClick={(e) => e.stopPropagation()}>
+            <span className="hint">Instrument</span>
+            <Select
+              value={instrument}
+              onChange={(v) => setInstrument(v)}
+              options={INSTRUMENT_OPTIONS}
+            />
+          </label>
+          <label className="engine-select" onClick={(e) => e.stopPropagation()}>
             <span className="hint">Engine</span>
             <Select
               value={engine}
@@ -257,8 +279,9 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
             </div>
           )}
           <p className="hint">
-            Reading the page with the {engine === "audiveris" ? "Audiveris" : "oemer"} engine. The
-            first run downloads the OMR model and can take a few minutes.
+            {engine === "ensemble" || engine === "vision"
+              ? "Reading the page with AI vision for the most accurate transcription (including double stops). The server falls back to a local engine if no AI key is configured."
+              : `Reading the page with the ${engine === "audiveris" ? "Audiveris" : "oemer"} engine. The first run downloads the OMR model and can take a few minutes.`}
           </p>
           {error && (
             <>
