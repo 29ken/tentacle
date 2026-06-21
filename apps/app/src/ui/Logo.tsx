@@ -18,12 +18,12 @@ export function Logo({ size = 64, className }: { size?: number; className?: stri
       <path
         className="logo-curl"
         pathLength={230}
-        d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A5 5 0 0 1 26 32"
+        d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A3 3 0 0 1 32 32"
         stroke="currentColor"
         strokeWidth="5"
         strokeLinecap="round"
       />
-      <circle className="logo-eye" cx="29.5" cy="32" r="3.6" fill="currentColor" />
+      <circle className="logo-eye" cx="32" cy="32" r="3.6" fill="currentColor" />
     </svg>
   );
 }
