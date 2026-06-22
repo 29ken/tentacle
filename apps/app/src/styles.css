@@ -72,16 +72,16 @@
   /* The sheet-music plate: always white, OSMD draws black ink */
   --plate: #ffffff;
 
-  /* Shape scale — site editorial: crisp, near-square corners (no pills) */
-  --shape-s: 2px;
-  --shape-m: 4px;
-  --shape-l: 8px;
-  --shape-xl: 10px;
-  --shape-full: 2px; /* was pill; site buttons are sharp. True circles use 50% directly. */
+  /* Shape scale — Opal-style soft, generously rounded corners (pills + big cards) */
+  --shape-s: 10px;
+  --shape-m: 14px;
+  --shape-l: 20px;
+  --shape-xl: 24px;
+  --shape-full: 999px; /* true pill; non-square elements stay rounded, not elliptical. True circles use 50% directly. */
 
-  /* Elevation */
-  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.12);
-  --elev-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.12);
+  /* Elevation — Opal-style soft glow, tinted with the brass accent (#8f6a22 = 143,106,34) */
+  --elev-1: 0 2px 8px rgba(143, 106, 34, 0.1), 0 8px 24px -8px rgba(143, 106, 34, 0.18);
+  --elev-2: 0 4px 16px rgba(143, 106, 34, 0.14), 0 16px 40px -12px rgba(143, 106, 34, 0.24);
 
   /* Motion — M3 Expressive springs */
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1); /* spatial, with overshoot */
@@ -96,12 +96,12 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* Legacy aliases */
-  --md-corner-xs: 4px;
-  --md-corner-s: 2px;
-  --md-corner-m: 4px;
-  --md-corner-medium: 4px;
-  --md-corner-l: 8px;
-  --md-corner-full: 2px;
+  --md-corner-xs: 8px;
+  --md-corner-s: 10px;
+  --md-corner-m: 14px;
+  --md-corner-medium: 14px;
+  --md-corner-l: 20px;
+  --md-corner-full: 999px;
   --md-elev-1: var(--elev-1);
   --md-elev-2: var(--elev-2);
   --md-sys-color-error: var(--md-error);
@@ -111,6 +111,32 @@
   --bg: var(--md-surface);
   --text: var(--md-on-surface);
   --muted: var(--md-on-surface-variant);
+
+  /* Opal redesign — gradients & glass, all derived from the palette above (no new hues) */
+  --grad-hero: radial-gradient(
+    125% 90% at 50% -10%,
+    color-mix(in srgb, var(--accent) 16%, var(--md-surface)) 0%,
+    var(--md-surface) 60%
+  );
+  --grad-brand: linear-gradient(135deg, var(--accent), var(--md-on-surface));
+  --grad-primary: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--md-primary) 90%, var(--accent)),
+    var(--md-primary)
+  );
+  --grad-card-sheen: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--md-surface-container-highest) 70%, transparent),
+    var(--md-surface-container-low)
+  );
+  --grad-raised: radial-gradient(
+    circle at 35% 28%,
+    color-mix(in srgb, var(--md-primary-container) 86%, #fff),
+    var(--md-primary-container)
+  );
+  --glow-hero: color-mix(in srgb, var(--accent) 30%, transparent);
+  --glass-bg: color-mix(in srgb, var(--md-surface) 78%, transparent);
+  --glass-blur: saturate(1.4) blur(16px);
 }
 
 /* Dark theme — applied via html.dark (set by the theme store: manual
@@ -156,8 +182,37 @@ html.dark {
   --grade-missing-on: #a99c89;
   --grade-missing-container: #271f18;
 
-  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
-  --elev-2: 0 1px 2px rgba(0, 0, 0, 0.5), 0 2px 6px 2px rgba(0, 0, 0, 0.25);
+  /* Opal soft depth in dark: black base + a faint gold rim so cards lift off #100c0a
+     (gold accent #cda24a = 205,162,74). */
+  --elev-1: 0 2px 8px rgba(0, 0, 0, 0.45), 0 8px 24px -8px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(205, 162, 74, 0.06);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.55), 0 18px 44px -12px rgba(0, 0, 0, 0.7),
+    0 0 24px -6px rgba(205, 162, 74, 0.1);
+
+  /* Opal redesign — dark overrides: raised surfaces use the gold accent (not ink),
+     hero glow softer, glass tint more opaque so the blur doesn't muddy. */
+  --grad-hero: radial-gradient(
+    125% 90% at 50% -10%,
+    color-mix(in srgb, var(--accent) 22%, var(--md-surface)) 0%,
+    var(--md-surface) 62%
+  );
+  --grad-primary: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--md-primary) 88%, var(--accent)),
+    var(--md-primary)
+  );
+  --grad-card-sheen: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--md-surface-container-high) 60%, transparent),
+    var(--md-surface-container-low)
+  );
+  --grad-raised: radial-gradient(
+    circle at 35% 28%,
+    color-mix(in srgb, var(--accent) 92%, #fff),
+    var(--accent)
+  );
+  --glow-hero: color-mix(in srgb, var(--accent) 22%, transparent);
+  --glass-bg: color-mix(in srgb, var(--md-surface) 70%, transparent);
 }
 
 /* Hue helper: monochrome gallery — every section shares the mint identity */
