@@ -150,6 +150,15 @@ export const community = {
     });
   },
 
+  /** Sign in (or sign up) with a Google ID token from the native Google SDK; the
+   *  server verifies it and find-or-creates the account. Same shape as login. */
+  loginWithGoogle(idToken: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/community/oauth/google", null, {
+      method: "POST",
+      body: { id_token: idToken },
+    });
+  },
+
   logout(token: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
   },

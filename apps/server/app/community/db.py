@@ -63,10 +63,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             xp           INTEGER NOT NULL DEFAULT 0,
             badges       TEXT NOT NULL DEFAULT '[]',
             avatar       TEXT NOT NULL DEFAULT '',
+            email        TEXT,
+            google_sub   TEXT,
             pass_salt    BLOB NOT NULL,
             pass_hash    BLOB NOT NULL,
             created_at   TEXT NOT NULL
         );
+        -- One account per Google identity. SQLite treats NULLs as distinct, so
+        -- the many password-only accounts (google_sub IS NULL) don't collide.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub);
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -142,6 +147,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN badges TEXT NOT NULL DEFAULT '[]'")
     if "avatar" not in have:
         conn.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+    # Google Sign-In (added later): an optional email + the stable Google account
+    # id we link by. Nullable so every existing password account stays valid.
+    if "email" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+    if "google_sub" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
 
 
 def utcnow_iso() -> str:
@@ -175,6 +187,14 @@ def dummy_verify(password: str) -> bool:
     """Burn one password-hash's worth of time, then fail. Used for the no-such-user
     branch of login so its latency matches the real-user branch."""
     return verify_password(password, _DUMMY_SALT, _DUMMY_HASH)  # always False
+
+
+def random_password_hash() -> bytes:
+    """A random value the size of a real password hash, for accounts created
+    without a password (Google Sign-In). pbkdf2-sha256 yields 32 bytes, so no
+    password input can ever reproduce this — the password-login path stays closed
+    for such accounts until the user sets one via change-password."""
+    return secrets.token_bytes(32)
 
 
 def new_token() -> str:

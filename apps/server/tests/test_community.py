@@ -69,6 +69,101 @@ def test_short_password_rejected(client):
     assert "15" in r.json()["detail"]
 
 
+# --- Google Sign-In ----------------------------------------------------------
+# The endpoint verifies a real Google ID token in production; here we monkeypatch
+# google_oauth._verify so the tests exercise the find/link/create logic without
+# the network or the google-auth dependency.
+
+@pytest.fixture()
+def google(monkeypatch):
+    """Configure Google sign-in and stub token verification. Returns a dict you
+    fill as ``identities[id_token] = GoogleIdentity(...)``; the stub looks tokens
+    up there."""
+    from app.community import google_oauth
+
+    monkeypatch.setenv("TENTACLE_GOOGLE_CLIENT_IDS", "test-ios-client-id")
+    identities: dict[str, google_oauth.GoogleIdentity] = {}
+
+    def fake_verify(id_token, client_ids):
+        return identities[id_token]
+
+    monkeypatch.setattr(google_oauth, "_verify", fake_verify)
+    return identities
+
+
+def _identity(sub, email="anna@gmail.com", verified=True, name="Anna K"):
+    from app.community import google_oauth
+
+    return google_oauth.GoogleIdentity(
+        sub=sub, email=email, email_verified=verified, name=name, picture=None
+    )
+
+
+def test_google_sign_in_not_configured(client):
+    # No TENTACLE_GOOGLE_CLIENT_IDS set → the endpoint reports it's unavailable.
+    r = client.post("/community/oauth/google", json={"id_token": "anything"})
+    assert r.status_code == 503
+
+
+def test_google_sign_in_creates_then_reuses_account(client, google):
+    google["tok-a"] = _identity("google-sub-1", email="anna@gmail.com", name="Anna K")
+    r = client.post("/community/oauth/google", json={"id_token": "tok-a"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["display_name"] == "Anna K"
+    assert body["user"]["username"] == "anna"  # derived from the email local part
+    assert body["user"]["is_me"] is True
+    first_token = body["token"]
+
+    # Signing in again with the same Google account reuses it (matched by sub) —
+    # a fresh session token, but the same user, not a duplicate.
+    r2 = client.post("/community/oauth/google", json={"id_token": "tok-a"})
+    assert r2.status_code == 200
+    assert r2.json()["user"]["username"] == "anna"
+    assert r2.json()["token"] != first_token
+    assert client.get("/community/users/anna/repertoire").status_code == 200
+
+
+def test_google_sign_in_unverified_email_rejected(client, google):
+    google["tok"] = _identity("google-sub-x", email="x@gmail.com", verified=False)
+    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    assert r.status_code == 401
+
+
+def test_google_username_avoids_collision(client, google):
+    register(client, "anna")  # take the obvious handle with a password account
+    google["tok"] = _identity("google-sub-2", email="anna@gmail.com", name="Anna")
+    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    # A different person (no matching email link) gets a distinct, free handle.
+    assert r.json()["user"]["username"] != "anna"
+    assert r.json()["user"]["username"].startswith("anna")
+
+
+def test_google_links_existing_email_account(client, google):
+    # A returning player who first joined with a password (and whose account
+    # carries the same verified email) is linked, not duplicated.
+    import os
+
+    from app.community import db as cdb
+
+    conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    salt = cdb.new_salt()
+    conn.execute(
+        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("returning", "Returning", "anna@gmail.com", salt, cdb.hash_password(GOOD_PW, salt),
+         cdb.utcnow_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+    google["tok"] = _identity("google-sub-3", email="Anna@Gmail.com", name="Anna")
+    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "returning"  # linked to the existing account
+
+
 def test_edit_profile(client):
     auth, _ = register(client, "anna")
     r = client.patch(

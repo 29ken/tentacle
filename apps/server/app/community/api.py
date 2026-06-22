@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import db as cdb
+from . import google_oauth
 from .password_policy import validate_new_password
 
 router = APIRouter(prefix="/community", tags=["community"])
@@ -175,6 +176,11 @@ class PasswordChange(BaseModel):
 class UsernameChange(BaseModel):
     # Validated/normalized against USERNAME_RE in the endpoint (same rule as register).
     username: str = Field(max_length=80)
+
+
+class GoogleAuth(BaseModel):
+    # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
+    id_token: str = Field(min_length=1, max_length=8192)
 
 
 class ProfileEdit(BaseModel):
@@ -408,6 +414,86 @@ def login(
         # One message for both cases — don't confirm which usernames exist.
         raise HTTPException(status_code=401, detail="wrong username or password")
     _rate_clear(user_key)  # a good password clears this account's failure streak
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+def _unique_username(conn: sqlite3.Connection, email: str | None, name: str | None) -> str:
+    """Derive a free, USERNAME_RE-valid handle from a Google profile (email local
+    part, else the name). The UNIQUE constraint on username is still the real
+    arbiter on insert — this just avoids the obvious collision up front."""
+    seed = (email or "").split("@", 1)[0] or (name or "") or "player"
+    base = re.sub(r"[^a-z0-9_.]", "", seed.lower()).strip("._")
+    base = (base or "player")[:20]
+    while len(base) < 3:  # USERNAME_RE floor
+        base += "0"
+    candidate = base
+    n = 0
+    while conn.execute("SELECT 1 FROM users WHERE username = ?", (candidate,)).fetchone():
+        n += 1
+        suffix = str(n)
+        candidate = f"{base[: 20 - len(suffix)]}{suffix}"
+    return candidate
+
+
+@router.post("/oauth/google")
+def oauth_google(
+    body: GoogleAuth, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Sign in (or sign up) with Google. The app sends a Google ID token; we
+    verify it, then find-or-create the matching account and issue a session —
+    the same ``{token, user}`` shape as register/login."""
+    # A Google sign-in can create an account, so it shares register's per-IP brake.
+    ip_key = f"oauth:ip:{_client_ip(request)}"
+    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_record(ip_key, _REGISTER_WINDOW_S)
+
+    identity = google_oauth.verify_google_id_token(body.id_token)
+    if not identity.email_verified:
+        # An unverified Google email could belong to someone else — don't trust it
+        # for account linking or creation.
+        raise HTTPException(status_code=401, detail="Your Google email isn't verified.")
+    email = identity.email.lower() if identity.email else None
+
+    # 1) Returning Google user — matched by Google's stable account id.
+    user = conn.execute("SELECT * FROM users WHERE google_sub = ?", (identity.sub,)).fetchone()
+
+    # 2) Else link to an existing password account with the same (verified) email,
+    #    so someone who first joined with a password can continue with Google
+    #    instead of spawning a duplicate account.
+    if user is None and email:
+        existing = conn.execute(
+            "SELECT * FROM users WHERE email = ? AND google_sub IS NULL", (email,)
+        ).fetchone()
+        if existing is not None:
+            conn.execute(
+                "UPDATE users SET google_sub = ? WHERE id = ?", (identity.sub, existing["id"])
+            )
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
+
+    # 3) New player — provision an account from the Google profile.
+    if user is None:
+        username = _unique_username(conn, email, identity.name)
+        salt = cdb.new_salt()
+        cur = conn.execute(
+            "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                username,
+                (identity.name or "").strip() or username,
+                email,
+                identity.sub,
+                salt,
+                cdb.random_password_hash(),  # no password — Google is the credential
+                cdb.utcnow_iso(),
+            ),
+        )
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+
     token = cdb.new_token()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
