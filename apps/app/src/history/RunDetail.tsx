@@ -71,7 +71,12 @@ export function RunDetail({ run, sheets }: { run: PracticeRun; sheets: SheetMap 
             </div>
           }
         >
-          <AnnotatedScore musicXml={sheet.xml} musicXmlUrl={sheet.url} notes={d.notes} />
+          <AnnotatedScore
+            musicXml={sheet.xml}
+            musicXmlUrl={sheet.url}
+            notes={d.notes}
+            exportName={run.title}
+          />
         </Suspense>
       ) : (
         <p className="hint">The sheet for this run is no longer available to annotate.</p>

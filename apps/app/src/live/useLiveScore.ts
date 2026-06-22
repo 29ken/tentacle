@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { detectAudioRoute } from "../audio/audioRoute.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { type NoteReading } from "../pitch/notes.ts";
 import { centsCredit, centsToTarget, gradeCents, type Grade } from "../scoring/grade.ts";
@@ -14,9 +15,9 @@ import { summarizeCents } from "./liveMetrics.ts";
 import { countInBeatsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 
 /** Default count-in length when a piece's bar length is unknown. The real count
- *  is one full bar (see `countInBeatsFor`) — 4 beats in 4/4, 3 in 3/4 — and is
- *  also the lead-in present in a recorded take, so the playback-cursor mapping
- *  can offset past it. */
+ *  is one bar less any pickup (see `countInBeatsFor`) — 4 beats in 4/4, 3 in 3/4,
+ *  fewer when the piece opens on an anacrusis — and is also the lead-in present in
+ *  a recorded take, so the playback-cursor mapping can offset past it. */
 export const COUNT_IN_BEATS = 4;
 
 export type LivePhase = "idle" | "countin" | "playing" | "done";
@@ -63,6 +64,11 @@ export interface LiveScoreState {
    *  the notes reached, and the rest of the piece is excluded (not counted as
    *  missed). False for a natural completion or a freshly reset run. */
   partial: boolean;
+  /** Milliseconds from the start of the recording to the piece's beat 0 (i.e. the
+   *  count-in lead the mic captured before the first note), or null if unknown.
+   *  Sent to the server so the deep report skips the count-in instead of grading
+   *  the score grid against it. */
+  recordingLeadMs: number | null;
 }
 
 export interface UseLiveScore extends LiveScoreState {
@@ -156,6 +162,9 @@ export function useLiveScore(): UseLiveScore {
   const rafRef = useRef<number | null>(null);
   const accRef = useRef<AccompanimentHandle | null>(null);
   const a4Ref = useRef(442);
+  // Lead-in (ms) the recording captured before beat 0 — beatZeroPerf minus when
+  // recording started. Banked at run start, surfaced on "done" for the deep report.
+  const recordingLeadMsRef = useRef<number | null>(null);
 
   // Per-device mic-capture latency (from calibration). Readings arrive this many ms
   // after the sound was made, so we shift the grading clock back by it — a reading
@@ -179,6 +188,7 @@ export function useLiveScore(): UseLiveScore {
     beatsPerMeasure: 4,
     pickupBeats: 0,
     partial: false,
+    recordingLeadMs: null,
   });
   const notesRef = useRef<LiveNoteState[]>([]);
 
@@ -200,6 +210,27 @@ export function useLiveScore(): UseLiveScore {
   const pipeMsRef = useRef(0);
   pipeMsRef.current = pitch.pipelineDelayMs;
   const stopPitch = pitch.stop;
+
+  // Tear everything down if this view simply goes away. The in-screen Reset /
+  // Stop & analyze buttons call stop()/finish(), but navigating back (the app
+  // bar's Back arrow pops the whole play view) just unmounts us — and without
+  // this the accompaniment's AudioContext keeps clicking the metronome after
+  // the screen is gone. usePitch already releases the mic on its own unmount;
+  // here we kill the RAF loop and dispose the accompaniment. No setState — the
+  // component is leaving. `stopPitch` is a stable useCallback, so this runs only
+  // on unmount.
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      targetHzRef.current = 0;
+      timelineRef.current = null;
+      stopPitch();
+      accRef.current?.dispose();
+      accRef.current = null;
+      setLiveCents(null);
+    };
+  }, [stopPitch]);
 
   const finalizeNote = useCallback((i: number) => {
     const tl = timelineRef.current;
@@ -255,7 +286,10 @@ export function useLiveScore(): UseLiveScore {
       accRef.current?.dispose();
       accRef.current = null;
       setLiveCents(null);
-      sync({ phase: "done", overall, tone, notes: [...notesRef.current], partial });
+      sync({
+        phase: "done", overall, tone, notes: [...notesRef.current], partial,
+        recordingLeadMs: recordingLeadMsRef.current,
+      });
     },
     [finalizeNote, stopPitch, sync],
   );
@@ -287,9 +321,11 @@ export function useLiveScore(): UseLiveScore {
 
     if (heardMs < 0) {
       // The 0.15 s scheduling lead pushes this past the count-in length for an
-      // instant — clamp so a one-bar count never flashes an extra beat. Only push
-      // state when the displayed digit actually changes — not 60×/sec.
-      const beatsLeft = Math.min(countInBeatsRef.current, Math.ceil(-heardMs / beatMs));
+      // instant — clamp so the count never flashes an extra beat. Ceil the count-in
+      // length too: a pickup makes it fractional (e.g. 3.5 beats), and the digit
+      // must read as a whole number of clicks. Only push state when the displayed
+      // digit actually changes — not 60×/sec.
+      const beatsLeft = Math.min(Math.ceil(countInBeatsRef.current), Math.ceil(-heardMs / beatMs));
       if (countdownRef.current !== beatsLeft) {
         countdownRef.current = beatsLeft;
         sync({ phase: "countin", countdown: beatsLeft });
@@ -360,8 +396,9 @@ export function useLiveScore(): UseLiveScore {
       timelineRef.current = timeline;
       expressiveRef.current = opts?.expressive ?? false;
       beatMsRef.current = 60000 / timeline.bpm;
-      // Count the player in for one full bar, so the click matches the time
-      // signature: 4 beats in 4/4, 3 in 3/4.
+      // Count the player in for one bar so the click matches the time signature
+      // (4 beats in 4/4, 3 in 3/4) — minus any pickup, which is itself part of
+      // that bar, so the player comes in on the pickup (see countInBeatsFor).
       const countInBeats = countInBeatsFor(timeline);
       countInBeatsRef.current = countInBeats;
       indexRef.current = -1;
@@ -372,6 +409,7 @@ export function useLiveScore(): UseLiveScore {
       targetHzRef.current = 0;
       bufRef.current = [];
       steadyRef.current = [];
+      recordingLeadMsRef.current = null;
       notesRef.current = timeline.notes.map((n) => ({
         note: n.display,
         isRest: n.isRest,
@@ -382,7 +420,7 @@ export function useLiveScore(): UseLiveScore {
       setLiveCents(null);
       setState({
         phase: "countin",
-        countdown: countInBeats,
+        countdown: Math.ceil(countInBeats), // whole clicks (a pickup makes it fractional)
         index: -1,
         notes: [...notesRef.current],
         overall: null,
@@ -393,6 +431,7 @@ export function useLiveScore(): UseLiveScore {
         beatsPerMeasure: timeline.beatsPerMeasure || 4,
         pickupBeats: timeline.pickupBeats || 0,
         partial: false,
+        recordingLeadMs: null,
       });
 
       // Create the accompaniment's context NOW, synchronously inside the user's
@@ -405,6 +444,19 @@ export function useLiveScore(): UseLiveScore {
 
       await pitch.start();
 
+      // Defense-in-depth headphone gate. The settings UI already blocks the guide
+      // when it knows we're on the speaker, but re-check the live route here, at the
+      // last moment before any sound is scheduled: this also catches headphones
+      // unplugged after the guide was enabled, and any path that bypassed the UI
+      // gate. The melody guide must never play through the speaker during grading —
+      // the mic would hear the in-tune guide and grade every note green. (iOS only;
+      // detectAudioRoute resolves null elsewhere, leaving the chosen options as-is.)
+      let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
+      if (options.melody) {
+        const route = await detectAudioRoute();
+        if (route && !route.external) options = { ...options, melody: false };
+      }
+
       // The accompaniment owns the master clock: it schedules the count-in +
       // metronome (and any melody guide) on one AudioContext and hands back
       // the performance.now() time of beat 0, which the scorer anchors to.
@@ -412,7 +464,7 @@ export function useLiveScore(): UseLiveScore {
         bpm: timeline.bpm,
         a4: pitch.a4,
         countInBeats,
-        options: opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT,
+        options,
         ctx,
       });
       // Stopped while we awaited (mic prompt, context resume)? Don't start a
@@ -426,6 +478,13 @@ export function useLiveScore(): UseLiveScore {
       }
       accRef.current = acc;
       pieceStartPerfRef.current = acc.beatZeroPerf;
+      // How far into the recording the piece's beat 0 lands: the count-in (one bar)
+      // plus the recorder's start lead. Sent to the server so the deep report skips
+      // it — without this it grades the score grid against the count-in (see
+      // useLiveScore docs / liveReport). null when the take wasn't recorded.
+      const recStart = pitch.getRecordStartPerf();
+      recordingLeadMsRef.current =
+        recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
 
       rafRef.current = requestAnimationFrame(tick);
     },

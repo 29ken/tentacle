@@ -55,7 +55,10 @@ from .scoring import (
     get_tempo_bpm,
     get_tempo_map,
     get_title,
+    list_parts,
     parse_score,
+    solo_part_index,
+    write_lead_trimmed,
 )
 
 # CPU-bound librosa analyses fan out across FastAPI's default 40-thread pool;
@@ -284,14 +287,17 @@ def score_musicxml(score_id: str) -> FileResponse:
 
 
 @app.get("/scores/{score_id}/notes")
-def score_notes(score_id: str) -> dict:
+def score_notes(score_id: str, part: int | None = None) -> dict:
     """A built-in piece's note timeline (ExpectedNote[]) + tempo.
 
     Parallels ``/library/{source}/{id}/notes`` so the on-device live play-along
     (Phase 4, SmartMusic-style real-time scoring) can run against the built-in
-    library too, not just searchable library scores.
+    library too, not just searchable library scores. ``part`` selects an instrument
+    part for the Listen preview (default: the soloist).
     """
     path = _score_path_for_id(score_id)
+    parts = list_parts(str(path))
+    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(str(path))
     beats_per_measure, pickup_beats = get_meter(str(path))
     return {
         "tempo_bpm": get_tempo_bpm(str(path)),
@@ -301,19 +307,23 @@ def score_notes(score_id: str) -> dict:
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).
         "repeats": get_repeat_segments(str(path)),
+        # Selectable instrument parts + the one these notes are from.
+        "parts": parts,
+        "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True)],
+        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
     }
 
 
 @app.post("/score/notes")
-def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
+def score_notes_from_upload(score: UploadFile = File(...), part: int | None = None) -> dict:
     """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
 
     Same shape as ``/scores/{id}/notes`` but parses a MusicXML the user uploaded
     instead of a built-in file, so live play-along + Listen work on any score the
     user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
-    upload) for the recorded-take path.
+    upload) for the recorded-take path. ``part`` selects an instrument part for the
+    Listen preview (default: the soloist).
     """
     data = _read_upload(score, MAX_SCORE_MB, "score")
     _check_score_payload(data)
@@ -322,8 +332,10 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     try:
+        parts = list_parts(tmp)
+        part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(tmp)
         beats_per_measure, pickup_beats = get_meter(tmp)
-        notes = parse_score(tmp, annotate_expressive=True)
+        notes = parse_score(tmp, annotate_expressive=True, part_index=part_index)
         if not any(not n.is_rest for n in notes):
             raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
         return {
@@ -333,6 +345,8 @@ def score_notes_from_upload(score: UploadFile = File(...)) -> dict:
             "pickup_beats": pickup_beats,
             "repeats": get_repeat_segments(tmp),
             "title": get_title(tmp),
+            "parts": parts,
+            "part_index": part_index,
             "notes": [asdict(n) for n in notes],
         }
     except HTTPException:
@@ -398,6 +412,20 @@ def analyze(
     tuning_a: float = Form(440.0, ge=415.0, le=466.0),
     expressive: bool = Form(False),
     auto_tempo: bool = Form(False),
+    # Milliseconds of lead-in to drop before grading: the live play-along records
+    # the mic before its one-bar metronome count-in, so a live take starts with the
+    # count-in, not the music. The client knows where beat 0 falls and sends it here;
+    # without it the grader would anchor on the count-in and mis-score every note.
+    # 0 (the default, and every plain upload) grades the take as-is.
+    lead_ms: float = Form(0.0, ge=0.0),
+    # How many of the score's notes the player actually reached before stopping, for
+    # a "Stop & analyze" (partial) take that sounded only the first part of the piece.
+    # When set, the grade covers ONLY those notes — the rest of the score is excluded
+    # entirely (not graded against the silence/metronome tail after the player
+    # stopped, and not counted as "missing"). This mirrors the on-device live report,
+    # whose partial score grades only the notes reached. None/absent (every full take
+    # and plain upload) grades the whole score as before.
+    graded_notes: int | None = Form(None, ge=1),
     # Pitch detector for this take: "yin" (fast default), "swiftf0" (neural ONNX
     # cross-check — degrades to YIN if not installed), or "auto" (SwiftF0 when
     # available, else YIN). None = the server's configured default. Uploads can
@@ -447,6 +475,10 @@ def analyze(
     with os.fdopen(fd, "wb") as f:
         f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
 
+    # The audio actually graded: the upload, or a count-in-trimmed copy of it (see
+    # lead_ms). Kept distinct from audio_path so the playback-cursor anchor below
+    # still measures the ORIGINAL take, and so both temp files get cleaned up.
+    graded_path: str | None = None
     _ANALYSIS_SLOTS.acquire()
     try:
         # User-input failures are 400s with a usable message; only genuinely
@@ -456,9 +488,27 @@ def analyze(
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+        # Partial "Stop & analyze" take: grade only the notes the player reached, so
+        # the score grid never extends past where they stopped. Without this the
+        # unplayed tail is graded against the silence/metronome bleed after the stop
+        # (notes annotated that were never played) and counted as "missing", tanking
+        # the score far below the live report. The notes-played count is index-aligned
+        # with the score the client played (its timeline mirrors this same parse); a
+        # count >= the score length leaves the whole piece in place.
+        if graded_notes is not None and 0 < graded_notes < len(expected):
+            expected = expected[:graded_notes]
+        # Drop any client-reported lead-in (the live take's metronome count-in)
+        # before analysis, so the grader anchors t=0 on note 1 like a plain upload.
+        # A trim failure (unreadable/odd audio) falls back to grading the whole take.
+        graded_path = audio_path
+        if lead_ms > 0:
+            try:
+                graded_path = write_lead_trimmed(audio_path, lead_ms)
+            except Exception:  # noqa: BLE001
+                graded_path = audio_path
         try:
-            points = analyze_audio(audio_path, engine=pitch_engine)
-            onsets = detect_onsets(audio_path)
+            points = analyze_audio(graded_path, engine=pitch_engine)
+            onsets = detect_onsets(graded_path)
         except Exception:  # noqa: BLE001
             raise HTTPException(
                 status_code=400,
@@ -471,18 +521,19 @@ def analyze(
             bpm = fit_tempo_from_onsets(expected, onsets, bpm)
         # Double stops / chords are measured straight from the spectrum by the
         # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
-        chord_analyzer = ChordAnalyzer(audio_path)
+        chord_analyzer = ChordAnalyzer(graded_path)
         report = build_report(
             expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
         )
         # Playback-cursor anchors: the tempo grading used + where sound starts in
-        # the original take, so the client can sync a cursor to the played-back audio.
+        # the ORIGINAL take (untrimmed — the client plays the whole recording back),
+        # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.
         try:
-            report.warnings = audio_quality(audio_path)
+            report.warnings = audio_quality(graded_path)
             real = [r for r in report.notes if r.pitch_name != "rest"]
             detected = [r for r in real if r.detected_hz is not None]
             if real and len(detected) / len(real) < 0.6:
@@ -495,7 +546,7 @@ def analyze(
         # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
         # a failure here must not lose the user their grade, so we keep the report.
         try:
-            attach_note_metrics(report, expected, bpm, points, onsets, audio_path)
+            attach_note_metrics(report, expected, bpm, points, onsets, graded_path)
             report.analysis = build_analysis(report, engine=pitch_engine)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
@@ -508,6 +559,9 @@ def analyze(
     finally:
         _ANALYSIS_SLOTS.release()
         clear_decoded_audio_cache()
-        for p in (audio_path, temp_score_path):
+        cleanup = [audio_path, temp_score_path]
+        if graded_path and graded_path != audio_path:
+            cleanup.append(graded_path)  # the count-in-trimmed copy
+        for p in cleanup:
             if p and os.path.exists(p):
                 os.remove(p)

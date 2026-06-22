@@ -18,6 +18,7 @@ from .audio_pipeline import (
     clear_decoded_audio_cache,
     detect_onsets,
     leading_silence_ms,
+    write_lead_trimmed,
 )
 from .contract import (
     ExpectedNote,
@@ -35,7 +36,9 @@ from .score_pipeline import (
     get_tempo_bpm,
     get_tempo_map,
     get_title,
+    list_parts,
     parse_score,
+    solo_part_index,
 )
 from .scoring import (
     build_report,
@@ -53,6 +56,7 @@ __all__ = [
     "clear_decoded_audio_cache",
     "detect_onsets",
     "leading_silence_ms",
+    "write_lead_trimmed",
     "fit_tempo_from_onsets",
     "infer_tempo_bpm",
     "ExpectedNote",
@@ -67,7 +71,9 @@ __all__ = [
     "get_tempo_bpm",
     "get_tempo_map",
     "get_title",
+    "list_parts",
     "parse_score",
+    "solo_part_index",
     "build_report",
     "build_analysis",
     "attach_note_metrics",

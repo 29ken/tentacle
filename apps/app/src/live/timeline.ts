@@ -7,7 +7,7 @@
  * library — SmartMusic/MakeMusic style. Both a `Drill` and the backend's
  * `ExpectedNote[]` convert into this shared shape; the scorer only knows this.
  */
-import type { ExpectedNote } from "../api/client.ts";
+import type { ExpectedNote, ScoreTimeline } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
 import type { ScaleNote } from "../scales/scales.ts";
 import { hzFromMidi, hzFromName } from "../pitch/notes.ts";
@@ -78,12 +78,26 @@ export interface PlayTimeline {
 }
 
 /**
- * Count-in length for a piece: one full bar, so the click counts the time
- * signature's beats — 4 for 4/4, 3 for 3/4 — landing the player on the downbeat.
- * Falls back to a 4-beat count when the bar length is unknown.
+ * Count-in length for a piece, in beats from the count's "1" to the top of the
+ * timeline (beat 0). One full bar lands the player on the downbeat — UNLESS the
+ * piece opens on a pickup (anacrusis): the pickup is itself part of that count-in
+ * bar, so we count only the empty beats *before* it (`bar − pickup`). That way the
+ * player comes in ON the pickup and the first real downbeat falls exactly one bar
+ * after the count's "1", instead of the pickup being heard as beat one.
+ *
+ * Concretely, a 4/4 piece with a 1-beat pickup counts "1 2 3", the pickup enters on
+ * "4", and the downbeat is the next "1". Keeping `bar − pickup` (not rounded) also
+ * aligns every click with the true metrical beats for fractional pickups — clicks
+ * land at `pickup + k`, i.e. on the downbeat and every beat from it.
+ *
+ * Falls back to a 4-beat count when the bar length is unknown; guards a pathological
+ * pickup ≥ a bar by prepending another full bar so there is always a real lead-in.
  */
-export function countInBeatsFor(tl: Pick<PlayTimeline, "beatsPerMeasure">): number {
-  return tl.beatsPerMeasure > 0 ? tl.beatsPerMeasure : 4;
+export function countInBeatsFor(tl: Pick<PlayTimeline, "beatsPerMeasure" | "pickupBeats">): number {
+  const bar = tl.beatsPerMeasure > 0 ? tl.beatsPerMeasure : 4;
+  const pickup = tl.pickupBeats || 0;
+  const lead = bar - pickup;
+  return lead >= 1 ? lead : lead + bar;
 }
 
 function withTotal(
@@ -391,4 +405,19 @@ export function timelineFromNotes(
     };
   });
   return withTotal(title, bpm, mapped, beatsPerMeasure, pickupBeats, segments, tempoChanges);
+}
+
+/** A fetched score timeline (the server's `/notes` payload) → the play timeline the
+ *  melody player consumes. One place for the field mapping the Listen preview needs,
+ *  whether the timeline is fetched up front (LibraryDetail) or lazily (ListenButton). */
+export function playTimelineFromResponse(title: string, data: ScoreTimeline): PlayTimeline {
+  return timelineFromNotes(
+    title,
+    data.tempo_bpm,
+    data.notes,
+    data.beats_per_measure,
+    data.pickup_beats,
+    data.repeats,
+    data.tempo_changes,
+  );
 }

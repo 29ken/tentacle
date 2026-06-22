@@ -18,6 +18,9 @@ import {
   useOsmdResize,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
+import { ShareIcon } from "../ui/icons.tsx";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { annotatedScoreToPng } from "./exportScore.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -49,9 +52,17 @@ interface AnnotatedScoreProps {
    * sheet the audio is. null/undefined hides the line.
    */
   cursorBeat?: number | null;
+  /** Base name for the exported PNG (e.g. the piece title). */
+  exportName?: string;
 }
 
-export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: AnnotatedScoreProps) {
+export function AnnotatedScore({
+  musicXmlUrl,
+  musicXml,
+  notes,
+  cursorBeat,
+  exportName,
+}: AnnotatedScoreProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   // Latest results, so a zoom/resize re-render (no notes in scope) can re-place arrows.
@@ -110,6 +121,27 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
     },
     [renderSheet],
   );
+
+  const [exporting, setExporting] = useState(false);
+  // Flatten OSMD's coloured engraving + the ↑/↓ arrow overlays into one PNG and
+  // hand it to the OS share sheet (Files / AirDrop / Messages) — or download it
+  // on the web. Exports the whole sheet, not just the on-screen window.
+  const exportSheet = useCallback(async () => {
+    const host = hostRef.current;
+    if (!host || loading) return;
+    const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement;
+    if (!wrap) return;
+    setExporting(true);
+    try {
+      const blob = await annotatedScoreToPng(host, wrap, arrows);
+      const name = `${fileStem(exportName, "annotated-score")}.png`;
+      await shareOrSaveFile(new File([blob], name, { type: "image/png" }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [arrows, exportName, loading]);
 
   // Load → colour → render → place arrows, whenever the source or the results change.
   useEffect(() => {
@@ -234,6 +266,15 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
       <div className="score-toolbar">
         <span className="annotated-title">Your performance on the score</span>
         <span style={{ flex: 1 }} />
+        <button
+          className="zoom-btn sheet-export-btn"
+          onClick={() => void exportSheet()}
+          disabled={loading || exporting}
+          aria-label="Save or share this annotated sheet as an image"
+          title="Save / share this sheet as an image"
+        >
+          <ShareIcon />
+        </button>
         <button
           className="zoom-btn"
           onClick={() => changeZoom(zoom - ZOOM_STEP)}
