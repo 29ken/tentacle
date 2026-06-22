@@ -56,12 +56,6 @@ export interface NewRepertoireItem {
   musicxml_url: string;
 }
 
-export interface PostGrades {
-  green: number;
-  yellow: number;
-  red: number;
-}
-
 export interface Post {
   id: number;
   author: CommunityUser;
@@ -70,7 +64,6 @@ export interface Post {
   piece_title: string | null;
   score: number | null;
   kind: "live" | "upload" | null;
-  grades: PostGrades | null;
   created_at: string;
   like_count: number;
   comment_count: number;
@@ -90,9 +83,6 @@ export interface PostAttachment {
   piece_title: string;
   score: number;
   kind: "live" | "upload";
-  greens: number;
-  yellows: number;
-  reds: number;
 }
 
 export interface AuthResponse {

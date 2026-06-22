@@ -417,11 +417,6 @@ function PostCard({
               {post.kind}
             </span>
           )}
-          {post.grades && (
-            <span className="hint" style={{ margin: 0 }}>
-              {post.grades.green}g/{post.grades.yellow}y/{post.grades.red}r
-            </span>
-          )}
           {post.score != null && (
             <span className={`chip grade-${scoreBand(post.score)} post-score`}>
               {Math.round(post.score)}

@@ -8,9 +8,6 @@ export function runToAttachment(run: PracticeRun): PostAttachment {
     piece_title: run.title,
     score: Math.round(run.overall * 10) / 10,
     kind: run.kind,
-    greens: run.grades.green,
-    yellows: run.grades.yellow,
-    reds: run.grades.red,
   };
 }
 
