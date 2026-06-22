@@ -9,7 +9,7 @@ import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
-import type { PracticeStep } from "./state/usePracticeSet.ts";
+import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
 import type { LibraryScore } from "./api/client.ts";
 import {
   ArrowLeftIcon,
@@ -256,8 +256,19 @@ export function App() {
   // reference tone, a scored recording…). Opening the screen and backing out no
   // longer counts, and there's no manual check in the list, so the only way to
   // complete a step is to genuinely do it.
-  const markRunningStepDone = () => {
-    if (runningStepId.current) useDailyProgress.getState().markDone(runningStepId.current);
+  //
+  // Two routes reach here:
+  //   • launched from the practice set — runningStepId names the exact step;
+  //   • reached directly (Home tuner button, a scale goal chip, playing any
+  //     score…) — nothing launched it, so check off the first not-yet-done step
+  //     of the matching KIND. That way doing the activity by ANY route ticks
+  //     today's set, not only the trip through the practice-set screen.
+  const markRunningStepDone = (kind?: StepKind) => {
+    const progress = useDailyProgress.getState();
+    if (runningStepId.current) return progress.markDone(runningStepId.current);
+    if (!kind) return;
+    const match = usePracticeSet.getState().steps.find((s) => s.kind === kind && !progress.done.includes(s.id));
+    if (match) progress.markDone(match.id);
   };
 
   // When the launched activity closes (back, or switching tabs — `pushed` returns
@@ -446,26 +457,27 @@ function pushedNode(
     onSoundCheckDone: () => void;
     onStartStep: (step: PracticeStep) => void;
     // Fired by an activity when it genuinely starts; checks off the practice
-    // step that launched it (a no-op when not launched from the practice set).
-    onActivityStarted: () => void;
+    // step that launched it, or — when reached directly — the first not-yet-done
+    // step of the given kind, so any route to the activity ticks today's set.
+    onActivityStarted: (kind?: StepKind) => void;
     onSignedOut: () => void;
   },
 ): ReactNode {
   switch (p) {
     case "tuner":
-      return <Tuner onStarted={cb.onActivityStarted} />;
+      return <Tuner onStarted={() => cb.onActivityStarted("tuning")} />;
     case "metronome":
       return <Metronome />;
     case "notifications":
       return <NotificationsView />;
     case "scales":
-      return <ScalePractice onStarted={cb.onActivityStarted} />;
+      return <ScalePractice onStarted={() => cb.onActivityStarted("scales")} />;
     case "bowcheck":
-      return <BowCheck onStarted={cb.onActivityStarted} />;
+      return <BowCheck onStarted={() => cb.onActivityStarted("warmup")} />;
     case "practiceset":
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
-      return <ScorePractice onStarted={cb.onActivityStarted} />;
+      return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
     case "import":
       return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":
