@@ -3688,7 +3688,7 @@ input[type="password"]:focus {
   justify-content: center;
   flex: none;
   overflow: hidden;
-  border-radius: var(--shape-full);
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
   background: var(--mint-container);
   color: var(--on-mint-container);
   font-weight: 700;
@@ -5516,7 +5516,7 @@ input[type="password"]:focus {
   height: 52px;
   flex: none;
   overflow: hidden;
-  border-radius: var(--shape-full);
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
   background: var(--mint-container);
   color: var(--on-mint-container);
 }
