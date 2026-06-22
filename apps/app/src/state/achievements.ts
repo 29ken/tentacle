@@ -22,6 +22,13 @@ export interface LifetimeTotals {
   perfects: number;
   nightOwl: boolean; // a run between 22:00 and 04:00
   earlyBird: boolean; // a run between 04:00 and 09:00
+  /** Live play-along runs (kind === "live"). */
+  liveRuns: number;
+  /** Graded "full report" takes (kind === "upload"). */
+  reportRuns: number;
+  /** Runs scoring 90 or better — the consistency dimension. */
+  greatRuns: number;
+  weekend: boolean; // a run on a Saturday or Sunday
 }
 
 export function emptyTotals(): LifetimeTotals {
@@ -34,11 +41,16 @@ export function emptyTotals(): LifetimeTotals {
     perfects: 0,
     nightOwl: false,
     earlyBird: false,
+    liveRuns: 0,
+    reportRuns: 0,
+    greatRuns: 0,
+    weekend: false,
   };
 }
 
 const MAX_KEYS = 300; // distinct-piece lists stay small even for power users
 const PERFECT_MIN_NOTES = 8; // an all-green 2-note run is not a "perfect take"
+const GREAT_SCORE = 90; // a run at/above this counts toward the consistency badges
 
 /** Fold one newly completed run into the lifetime totals (pure — returns a copy). */
 export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): LifetimeTotals {
@@ -50,14 +62,20 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
   t.runs += 1;
   t.greens += run.grades.green;
   t.bestScore = Math.max(t.bestScore, run.overall);
+  if (run.kind === "live") t.liveRuns += 1;
+  if (run.kind === "upload") t.reportRuns += 1;
+  if (run.overall >= GREAT_SCORE) t.greatRuns += 1;
   if (!t.pieceKeys.includes(run.key) && t.pieceKeys.length < MAX_KEYS) t.pieceKeys.push(run.key);
   if (run.key.startsWith("scale:") && !t.scaleKeys.includes(run.key) && t.scaleKeys.length < MAX_KEYS)
     t.scaleKeys.push(run.key);
   const { green, yellow, red, missing } = run.grades;
   if (green >= PERFECT_MIN_NOTES && yellow + red + missing === 0) t.perfects += 1;
-  const hour = new Date(run.date).getHours();
+  const at = new Date(run.date);
+  const hour = at.getHours();
   if (hour >= 22 || hour < 4) t.nightOwl = true;
   if (hour >= 4 && hour < 9) t.earlyBird = true;
+  const dow = at.getDay(); // 0 Sun … 6 Sat
+  if (dow === 0 || dow === 6) t.weekend = true;
   return t;
 }
 
@@ -77,6 +95,10 @@ export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotal
     perfects: Math.max(a.perfects, b.perfects),
     nightOwl: a.nightOwl || b.nightOwl,
     earlyBird: a.earlyBird || b.earlyBird,
+    liveRuns: Math.max(a.liveRuns, b.liveRuns),
+    reportRuns: Math.max(a.reportRuns, b.reportRuns),
+    greatRuns: Math.max(a.greatRuns, b.greatRuns),
+    weekend: a.weekend || b.weekend,
   };
 }
 
@@ -95,11 +117,27 @@ export interface AchievementProgress {
   target: number;
 }
 
+/**
+ * Difficulty tier, Khan-Academy style: bronze = easy/early, silver =
+ * intermediate, gold = the long-haul mastery badges. Drives the medal colour
+ * and the grouped layout in the Quests cabinet.
+ */
+export type Tier = "bronze" | "silver" | "gold";
+
+/** Display order (easiest first) + label for the tier group headings. */
+export const TIER_ORDER: Tier[] = ["bronze", "silver", "gold"];
+export const TIER_LABEL: Record<Tier, string> = {
+  bronze: "Bronze",
+  silver: "Silver",
+  gold: "Gold",
+};
+
 export interface AchievementDef {
   id: string;
   title: string;
   blurb: string;
   glyph: Glyph;
+  tier: Tier;
   condition: (ctx: AchievementCtx) => boolean;
   /**
    * Live progress toward this badge, for the "740 / 1000" hint on locked
@@ -109,12 +147,20 @@ export interface AchievementDef {
   progress?: (ctx: AchievementCtx) => AchievementProgress;
 }
 
+/**
+ * The medal cabinet. Grouped by family (volume, streak, accuracy, …) with a
+ * bronze → silver → gold ramp inside each, so there's always an easy badge in
+ * reach and a hard one to chase. Existing ids are never renumbered — a badge
+ * already earned stays earned even if its tier label is new.
+ */
 export const ACHIEVEMENTS: AchievementDef[] = [
+  // ── Volume: runs completed ──────────────────────────────────────────────
   {
     id: "first-note",
     title: "First note",
     blurb: "Complete your first run",
     glyph: "note",
+    tier: "bronze",
     condition: (c) => c.totals.runs >= 1,
     progress: (c) => ({ current: c.totals.runs, target: 1 }),
   },
@@ -123,6 +169,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: "Finding a groove",
     blurb: "Complete 10 runs",
     glyph: "stack",
+    tier: "bronze",
     condition: (c) => c.totals.runs >= 10,
     progress: (c) => ({ current: c.totals.runs, target: 10 }),
   },
@@ -131,6 +178,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: "Woodshedder",
     blurb: "Complete 50 runs",
     glyph: "stack",
+    tier: "silver",
     condition: (c) => c.totals.runs >= 50,
     progress: (c) => ({ current: c.totals.runs, target: 50 }),
   },
@@ -139,14 +187,27 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: "Centurion",
     blurb: "Complete 100 runs",
     glyph: "medal",
+    tier: "silver",
     condition: (c) => c.totals.runs >= 100,
     progress: (c) => ({ current: c.totals.runs, target: 100 }),
   },
+  {
+    id: "five-hundred-runs",
+    title: "Marathoner",
+    blurb: "Complete 500 runs",
+    glyph: "medal",
+    tier: "gold",
+    condition: (c) => c.totals.runs >= 500,
+    progress: (c) => ({ current: c.totals.runs, target: 500 }),
+  },
+
+  // ── Consistency: day streak ─────────────────────────────────────────────
   {
     id: "streak-3",
     title: "Hat trick",
     blurb: "Practice 3 days in a row",
     glyph: "curl",
+    tier: "bronze",
     condition: (c) => c.bestStreak >= 3,
     progress: (c) => ({ current: c.bestStreak, target: 3 }),
   },
@@ -155,76 +216,250 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: "Week of wonders",
     blurb: "Practice 7 days in a row",
     glyph: "curl",
+    tier: "silver",
     condition: (c) => c.bestStreak >= 7,
     progress: (c) => ({ current: c.bestStreak, target: 7 }),
+  },
+  {
+    id: "streak-14",
+    title: "Fortnight focus",
+    blurb: "Practice 14 days in a row",
+    glyph: "flame",
+    tier: "silver",
+    condition: (c) => c.bestStreak >= 14,
+    progress: (c) => ({ current: c.bestStreak, target: 14 }),
   },
   {
     id: "streak-30",
     title: "Monthly devotion",
     blurb: "Practice 30 days in a row",
-    glyph: "curl",
+    glyph: "flame",
+    tier: "gold",
     condition: (c) => c.bestStreak >= 30,
     progress: (c) => ({ current: c.bestStreak, target: 30 }),
   },
   {
-    id: "ninety-club",
-    title: "Ninety club",
-    blurb: "Score 90 or better",
-    glyph: "star",
-    condition: (c) => c.totals.bestScore >= 90,
-    progress: (c) => ({ current: c.totals.bestScore, target: 90 }),
+    id: "streak-100",
+    title: "Unbroken",
+    blurb: "Practice 100 days in a row",
+    glyph: "flame",
+    tier: "gold",
+    condition: (c) => c.bestStreak >= 100,
+    progress: (c) => ({ current: c.bestStreak, target: 100 }),
   },
+
+  // ── Accuracy: in-tune (green) notes played ──────────────────────────────
   {
-    id: "perfect-take",
-    title: "Spotless",
-    blurb: "A run with every note green",
+    id: "hundred-greens",
+    title: "In tune",
+    blurb: "Play 100 in-tune notes",
     glyph: "target",
-    condition: (c) => c.totals.perfects >= 1,
-    progress: (c) => ({ current: c.totals.perfects, target: 1 }),
-  },
-  {
-    id: "five-pieces",
-    title: "Repertoire builder",
-    blurb: "Practice 5 different pieces",
-    glyph: "books",
-    condition: (c) => c.totals.pieceKeys.length >= 5,
-    progress: (c) => ({ current: c.totals.pieceKeys.length, target: 5 }),
-  },
-  {
-    id: "scale-collector",
-    title: "Scale collector",
-    blurb: "Practice 5 different scales",
-    glyph: "books",
-    condition: (c) => c.totals.scaleKeys.length >= 5,
-    progress: (c) => ({ current: c.totals.scaleKeys.length, target: 5 }),
+    tier: "bronze",
+    condition: (c) => c.totals.greens >= 100,
+    progress: (c) => ({ current: c.totals.greens, target: 100 }),
   },
   {
     id: "thousand-greens",
     title: "Evergreen",
     blurb: "Play 1,000 in-tune notes",
     glyph: "heart",
+    tier: "silver",
     condition: (c) => c.totals.greens >= 1000,
     progress: (c) => ({ current: c.totals.greens, target: 1000 }),
   },
   {
-    id: "night-owl",
-    title: "Night owl",
-    blurb: "Practice after 10pm",
-    glyph: "moon",
-    condition: (c) => c.totals.nightOwl,
+    id: "ten-thousand-greens",
+    title: "Forest of green",
+    blurb: "Play 10,000 in-tune notes",
+    glyph: "heart",
+    tier: "gold",
+    condition: (c) => c.totals.greens >= 10000,
+    progress: (c) => ({ current: c.totals.greens, target: 10000 }),
+  },
+
+  // ── Precision: flawless (all-green) takes ───────────────────────────────
+  {
+    id: "perfect-take",
+    title: "Spotless",
+    blurb: "A run with every note green",
+    glyph: "target",
+    tier: "silver",
+    condition: (c) => c.totals.perfects >= 1,
+    progress: (c) => ({ current: c.totals.perfects, target: 1 }),
   },
   {
-    id: "early-bird",
-    title: "Early bird",
-    blurb: "Practice before 9am",
-    glyph: "sun",
-    condition: (c) => c.totals.earlyBird,
+    id: "ten-perfects",
+    title: "Flawless ten",
+    blurb: "10 runs with every note green",
+    glyph: "crown",
+    tier: "gold",
+    condition: (c) => c.totals.perfects >= 10,
+    progress: (c) => ({ current: c.totals.perfects, target: 10 }),
   },
+
+  // ── Quality: best score on a take ───────────────────────────────────────
+  {
+    id: "first-applause",
+    title: "First applause",
+    blurb: "Score 80 or better",
+    glyph: "star",
+    tier: "bronze",
+    condition: (c) => c.totals.bestScore >= 80,
+    progress: (c) => ({ current: c.totals.bestScore, target: 80 }),
+  },
+  {
+    id: "ninety-club",
+    title: "Ninety club",
+    blurb: "Score 90 or better",
+    glyph: "star",
+    tier: "silver",
+    condition: (c) => c.totals.bestScore >= 90,
+    progress: (c) => ({ current: c.totals.bestScore, target: 90 }),
+  },
+  {
+    id: "concert-ready",
+    title: "Concert ready",
+    blurb: "Score 95 or better",
+    glyph: "star",
+    tier: "gold",
+    condition: (c) => c.totals.bestScore >= 95,
+    progress: (c) => ({ current: c.totals.bestScore, target: 95 }),
+  },
+
+  // ── Reliability: how many takes land 90+ ────────────────────────────────
+  {
+    id: "great-ten",
+    title: "On form",
+    blurb: "Score 90+ on 10 runs",
+    glyph: "bolt",
+    tier: "silver",
+    condition: (c) => c.totals.greatRuns >= 10,
+    progress: (c) => ({ current: c.totals.greatRuns, target: 10 }),
+  },
+  {
+    id: "great-fifty",
+    title: "Reliably great",
+    blurb: "Score 90+ on 50 runs",
+    glyph: "bolt",
+    tier: "gold",
+    condition: (c) => c.totals.greatRuns >= 50,
+    progress: (c) => ({ current: c.totals.greatRuns, target: 50 }),
+  },
+
+  // ── Repertoire: distinct pieces practiced ───────────────────────────────
+  {
+    id: "five-pieces",
+    title: "Repertoire builder",
+    blurb: "Practice 5 different pieces",
+    glyph: "books",
+    tier: "bronze",
+    condition: (c) => c.totals.pieceKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.pieceKeys.length, target: 5 }),
+  },
+  {
+    id: "fifteen-pieces",
+    title: "Well-read",
+    blurb: "Practice 15 different pieces",
+    glyph: "books",
+    tier: "silver",
+    condition: (c) => c.totals.pieceKeys.length >= 15,
+    progress: (c) => ({ current: c.totals.pieceKeys.length, target: 15 }),
+  },
+  {
+    id: "forty-pieces",
+    title: "Living songbook",
+    blurb: "Practice 40 different pieces",
+    glyph: "books",
+    tier: "gold",
+    condition: (c) => c.totals.pieceKeys.length >= 40,
+    progress: (c) => ({ current: c.totals.pieceKeys.length, target: 40 }),
+  },
+
+  // ── Scales: distinct scales practiced ───────────────────────────────────
+  {
+    id: "scale-collector",
+    title: "Scale collector",
+    blurb: "Practice 5 different scales",
+    glyph: "books",
+    tier: "bronze",
+    condition: (c) => c.totals.scaleKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.scaleKeys.length, target: 5 }),
+  },
+  {
+    id: "twelve-scales",
+    title: "Scale explorer",
+    blurb: "Practice 12 different scales",
+    glyph: "books",
+    tier: "silver",
+    condition: (c) => c.totals.scaleKeys.length >= 12,
+    progress: (c) => ({ current: c.totals.scaleKeys.length, target: 12 }),
+  },
+  {
+    id: "every-key",
+    title: "Every key",
+    blurb: "Practice 24 different scales",
+    glyph: "books",
+    tier: "gold",
+    condition: (c) => c.totals.scaleKeys.length >= 24,
+    progress: (c) => ({ current: c.totals.scaleKeys.length, target: 24 }),
+  },
+
+  // ── Live play-alongs ────────────────────────────────────────────────────
+  {
+    id: "live-one",
+    title: "Live wire",
+    blurb: "Finish a live play-along",
+    glyph: "bow",
+    tier: "bronze",
+    condition: (c) => c.totals.liveRuns >= 1,
+    progress: (c) => ({ current: c.totals.liveRuns, target: 1 }),
+  },
+  {
+    id: "live-fifty",
+    title: "Seasoned performer",
+    blurb: "Finish 50 live play-alongs",
+    glyph: "bow",
+    tier: "silver",
+    condition: (c) => c.totals.liveRuns >= 50,
+    progress: (c) => ({ current: c.totals.liveRuns, target: 50 }),
+  },
+  {
+    id: "live-two-hundred",
+    title: "Headliner",
+    blurb: "Finish 200 live play-alongs",
+    glyph: "bow",
+    tier: "gold",
+    condition: (c) => c.totals.liveRuns >= 200,
+    progress: (c) => ({ current: c.totals.liveRuns, target: 200 }),
+  },
+
+  // ── Deep practice: graded full reports ──────────────────────────────────
+  {
+    id: "report-one",
+    title: "Deep dive",
+    blurb: "Get your first full report",
+    glyph: "target",
+    tier: "bronze",
+    condition: (c) => c.totals.reportRuns >= 1,
+    progress: (c) => ({ current: c.totals.reportRuns, target: 1 }),
+  },
+  {
+    id: "report-twenty-five",
+    title: "In the lab",
+    blurb: "Get 25 full reports",
+    glyph: "target",
+    tier: "silver",
+    condition: (c) => c.totals.reportRuns >= 25,
+    progress: (c) => ({ current: c.totals.reportRuns, target: 25 }),
+  },
+
+  // ── Levels (XP) ─────────────────────────────────────────────────────────
   {
     id: "level-5",
     title: "Rising star",
     blurb: "Reach level 5",
     glyph: "star",
+    tier: "bronze",
     condition: (c) => c.level >= 5,
     progress: (c) => ({ current: c.level, target: 5 }),
   },
@@ -233,8 +468,44 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: "Virtuoso path",
     blurb: "Reach level 10",
     glyph: "medal",
+    tier: "silver",
     condition: (c) => c.level >= 10,
     progress: (c) => ({ current: c.level, target: 10 }),
+  },
+  {
+    id: "level-25",
+    title: "Maestro",
+    blurb: "Reach level 25",
+    glyph: "crown",
+    tier: "gold",
+    condition: (c) => c.level >= 25,
+    progress: (c) => ({ current: c.level, target: 25 }),
+  },
+
+  // ── Habit & character (one-shot fun) ────────────────────────────────────
+  {
+    id: "night-owl",
+    title: "Night owl",
+    blurb: "Practice after 10pm",
+    glyph: "moon",
+    tier: "bronze",
+    condition: (c) => c.totals.nightOwl,
+  },
+  {
+    id: "early-bird",
+    title: "Early bird",
+    blurb: "Practice before 9am",
+    glyph: "sun",
+    tier: "bronze",
+    condition: (c) => c.totals.earlyBird,
+  },
+  {
+    id: "weekend-warrior",
+    title: "Weekend warrior",
+    blurb: "Practice on a weekend",
+    glyph: "sun",
+    tier: "bronze",
+    condition: (c) => c.totals.weekend,
   },
 ];
 

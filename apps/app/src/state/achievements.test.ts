@@ -7,6 +7,7 @@ import {
   emptyTotals,
   newlyUnlocked,
   progressFraction,
+  TIER_ORDER,
   type AchievementCtx,
 } from "./achievements.ts";
 
@@ -60,6 +61,18 @@ describe("applyRunToTotals", () => {
     expect(t.earlyBird).toBe(true);
   });
 
+  it("splits live vs report runs, counts great runs, and flags weekends", () => {
+    let t = emptyTotals();
+    // 2026-06-13 is a Saturday; a great (90+) live run on it.
+    t = applyRunToTotals(t, run({ date: new Date(2026, 5, 13, 14).toISOString(), overall: 92 }));
+    // A graded "full report" upload, mid-week, scoring below the great bar.
+    t = applyRunToTotals(t, run({ date: new Date(2026, 5, 15, 14).toISOString(), kind: "upload", overall: 70 }));
+    expect(t.liveRuns).toBe(1);
+    expect(t.reportRuns).toBe(1);
+    expect(t.greatRuns).toBe(1); // only the 92 cleared 90
+    expect(t.weekend).toBe(true);
+  });
+
   it("does not mutate its input", () => {
     const before = emptyTotals();
     applyRunToTotals(before, run());
@@ -68,9 +81,12 @@ describe("applyRunToTotals", () => {
 });
 
 describe("achievement conditions", () => {
-  it("first run unlocks first-note only", () => {
+  it("a first decent live run unlocks the entry-level badges it satisfies", () => {
+    // run() defaults: a live take scoring 80 → first run + first 80 + first live.
     const t = applyRunToTotals(emptyTotals(), run());
-    expect(newlyUnlocked(ctx({ totals: t }), {})).toEqual(["first-note"]);
+    expect(newlyUnlocked(ctx({ totals: t }), {}).sort()).toEqual(
+      ["first-applause", "first-note", "live-one"].sort(),
+    );
   });
 
   it("streak tiers key off the best-streak high-water mark", () => {
@@ -82,7 +98,10 @@ describe("achievement conditions", () => {
 
   it("already-unlocked badges never re-fire", () => {
     const t = applyRunToTotals(emptyTotals(), run());
-    expect(newlyUnlocked(ctx({ totals: t }), { "first-note": "2026-06-01" })).toEqual([]);
+    const c = ctx({ totals: t });
+    // Whatever this run satisfied, re-checking with all of it recorded yields none.
+    const unlocked = Object.fromEntries(newlyUnlocked(c, {}).map((id) => [id, "2026-06-01"]));
+    expect(newlyUnlocked(c, unlocked)).toEqual([]);
   });
 
   it("level badges read the level", () => {
@@ -90,9 +109,18 @@ describe("achievement conditions", () => {
     expect(newlyUnlocked(ctx({ level: 4 }), {})).not.toContain("level-5");
   });
 
-  it("every badge id is unique and has a glyph", () => {
+  it("every badge id is unique and has a glyph and a valid tier", () => {
     expect(new Set(ACHIEVEMENTS.map((a) => a.id)).size).toBe(ACHIEVEMENTS.length);
-    for (const a of ACHIEVEMENTS) expect(a.glyph).toBeTruthy();
+    for (const a of ACHIEVEMENTS) {
+      expect(a.glyph).toBeTruthy();
+      expect(TIER_ORDER).toContain(a.tier);
+    }
+  });
+
+  it("spreads badges across all three tiers", () => {
+    for (const tier of TIER_ORDER) {
+      expect(ACHIEVEMENTS.filter((a) => a.tier === tier).length).toBeGreaterThan(0);
+    }
   });
 });
 

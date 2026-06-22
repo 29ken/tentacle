@@ -9,7 +9,7 @@ import {
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
-import { ACHIEVEMENTS } from "../state/achievements.ts";
+import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achievements.ts";
 import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
@@ -640,6 +640,9 @@ function ProfileView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  // Tapping the followers/following count opens that list as a pushed screen;
+  // null = the profile itself. Works for any profile (both lists are public).
+  const [followList, setFollowList] = useState<"followers" | "following" | null>(null);
   // The profile shows only the 3 newest posts until "See more" expands the list.
   const [showAllPosts, setShowAllPosts] = useState(false);
   // A repertoire piece tapped through to its sheet music; null = the profile. We
@@ -708,6 +711,20 @@ function ProfileView({
     );
   }
 
+  // Followers / following drilled in from the profile's stat counts.
+  if (followList) {
+    return (
+      <FollowListView
+        username={username}
+        displayName={profile?.display_name ?? username}
+        kind={followList}
+        token={token}
+        onBack={() => setFollowList(null)}
+        onOpenUser={onOpenUser}
+      />
+    );
+  }
+
   if (error) {
     return (
       <div className="panel">
@@ -767,12 +784,20 @@ function ProfileView({
           <span>
             <strong>{profile.posts}</strong> posts
           </span>
-          <span>
+          <button
+            type="button"
+            className="profile-stat-btn"
+            onClick={() => setFollowList("followers")}
+          >
             <strong>{profile.followers}</strong> followers
-          </span>
-          <span>
+          </button>
+          <button
+            type="button"
+            className="profile-stat-btn"
+            onClick={() => setFollowList("following")}
+          >
             <strong>{profile.following}</strong> following
-          </span>
+          </button>
         </div>
         <p className="hint profile-meta" style={{ margin: "6px 0 0" }}>
           Level {levelFromXp(profile.xp ?? 0).level} · Joined {joinedLabel(profile.created_at)}
@@ -788,7 +813,13 @@ function ProfileView({
             }}
           />
         )}
-        <ProfileBadges badges={profile.badges ?? []} isMe={profile.is_me} />
+        <ProfileBadges
+          badges={profile.badges ?? []}
+          featured={profile.featured_badges ?? []}
+          isMe={profile.is_me}
+          token={token}
+          onChanged={setProfile}
+        />
 
         <ProfileRepertoire
           items={repertoire}
@@ -837,6 +868,78 @@ function ProfileView({
   );
 }
 
+/** A player's followers, or the players they follow — a tappable list that
+ *  drills into each profile, with inline follow/unfollow. Available on any
+ *  profile, since both lists are public reads keyed by handle. */
+function FollowListView({
+  username,
+  displayName,
+  kind,
+  token,
+  onBack,
+  onOpenUser,
+}: {
+  username: string;
+  displayName: string;
+  kind: "followers" | "following";
+  token: string;
+  onBack: () => void;
+  onOpenUser: (username: string) => void;
+}) {
+  // Cached + keyed by handle so reopening the same list (or pulling back to it)
+  // paints instantly, mirroring the rest of Community's resource caching.
+  const { data, error, setData, refresh } = useCachedResource<Profile[]>(
+    `community:${kind}:${username}`,
+    () =>
+      (kind === "followers"
+        ? community.followers(username, token)
+        : community.following(username, token)
+      ).then((r) => r.users),
+  );
+  const users = data ?? [];
+
+  const patch = (p: Profile) =>
+    setData((us) => (us ?? []).map((u) => (u.username === p.username ? p : u)));
+
+  const title = kind === "followers" ? "Followers" : "Following";
+
+  return (
+    <PullToRefresh onRefresh={refresh}>
+      <div className="panel">
+        <button className="text-btn" onClick={onBack} style={{ marginBottom: 10 }}>
+          ← Back
+        </button>
+        <div className="row">
+          <strong>{title}</strong>
+          <span className="hint mono" style={{ margin: 0 }}>
+            @{username}
+          </span>
+        </div>
+        {error && <p className="form-error">{error}</p>}
+        {users.map((u) => (
+          <div className="person-row" key={u.username}>
+            <button className="post-author" onClick={() => onOpenUser(u.username)}>
+              <Avatar name={u.display_name} size={36} url={u.avatar} />
+              <span className="post-names">
+                <span className="post-display">{u.display_name}</span>
+                <span className="post-handle mono">@{u.username}</span>
+              </span>
+            </button>
+            {!u.is_me && <FollowButton token={token} profile={u} onChanged={patch} />}
+          </div>
+        ))}
+        {users.length === 0 && !error && (
+          <p className="hint" style={{ margin: 0 }}>
+            {kind === "followers"
+              ? `${displayName} has no followers yet.`
+              : `${displayName} isn't following anyone yet.`}
+          </p>
+        )}
+      </div>
+    </PullToRefresh>
+  );
+}
+
 // Instruments offered in the profile editor, grouped by family so the dropdown
 // stays scannable. Labels double as the stored value (the profile keeps a plain
 // string), so a legacy free-text instrument still shows — see EditProfile.
@@ -870,10 +973,6 @@ const PROFILE_INSTRUMENTS: SelectOption[] = [
 const splitInstruments = (s: string): string[] =>
   s.split(",").map((x) => x.trim()).filter(Boolean);
 const joinInstruments = (xs: string[]): string => xs.join(", ");
-
-// Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
-// client-side nudge only — the server is the authority on length + blocklist.
-const MIN_PASSWORD_LENGTH = 15;
 
 /** Live availability state for the username field as the user types. */
 type UsernameAvail = { state: "idle" | "checking" | "ok" | "bad"; reason: string | null };
@@ -1024,81 +1123,7 @@ function EditProfile({
           {busy ? "Saving…" : "Save profile"}
         </button>
       </div>
-
-      <ChangePassword token={token} />
     </>
-  );
-}
-
-/** Change-password sub-form: current + new, with the same 15-char passphrase floor
- *  the server enforces. On success the server revokes this account's other sessions. */
-function ChangePassword({ token }: { token: string }) {
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    setDone(false);
-    try {
-      await community.changePassword(token, current, next);
-      setDone(true);
-      setCurrent("");
-      setNext("");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remaining = MIN_PASSWORD_LENGTH - next.length;
-
-  return (
-    <div className="auth-form" style={{ marginTop: 14 }}>
-      <strong>Change password</strong>
-      <label>
-        Current password
-        <input
-          type="password"
-          value={current}
-          onChange={(e) => setCurrent(e.target.value)}
-          autoComplete="current-password"
-        />
-      </label>
-      <label>
-        New password <span className="hint-inline">(a passphrase — a few random words)</span>
-        <input
-          type="password"
-          value={next}
-          onChange={(e) => setNext(e.target.value)}
-          autoComplete="new-password"
-          minLength={MIN_PASSWORD_LENGTH}
-          placeholder="at least 15 characters"
-        />
-      </label>
-      {next.length > 0 && remaining > 0 && (
-        <p className="hint-inline">
-          {remaining} more character{remaining === 1 ? "" : "s"} — random words get there fastest.
-        </p>
-      )}
-      {error && <p className="form-error">{error}</p>}
-      {done && (
-        <p className="hint" style={{ margin: 0 }}>
-          Password changed — other devices were signed out.
-        </p>
-      )}
-      <button
-        className="tonal"
-        onClick={submit}
-        disabled={busy || !current || next.length < MIN_PASSWORD_LENGTH}
-      >
-        {busy ? "Changing…" : "Change password"}
-      </button>
-    </div>
   );
 }
 
@@ -1198,34 +1223,166 @@ function joinedLabel(createdAt: string): string {
     : d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
 
-/** The player's unlocked achievement badges, mirrored from their device. Badge
- *  ids map to the static ACHIEVEMENTS defs (titles/glyphs live client-side). */
-function ProfileBadges({ badges, isMe }: { badges: string[]; isMe: boolean }) {
+/** The earned-medal artwork (scalloped ring + tier core + glyph), shared by the
+ *  profile's badge showcase and its favorites picker — mirrors quests/widgets Badge. */
+function BadgeMedal({ glyph }: { glyph: AchievementDef["glyph"] }) {
+  return (
+    <span className="badge-medal" aria-hidden="true">
+      <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+        <circle cx="32" cy="32" r="29" stroke="currentColor" strokeWidth="2.4" strokeDasharray="3.8 4.3" strokeLinecap="round" />
+        <circle cx="32" cy="32" r="23" className="badge-core" />
+      </svg>
+      <span className="badge-glyph">
+        <GlyphIcon glyph={glyph} />
+      </span>
+    </span>
+  );
+}
+
+const MAX_FEATURED = 3; // a player features at most this many badges on their profile
+const TIER_RANK: Record<Tier, number> = { gold: 0, silver: 1, bronze: 2 };
+
+/** The default showcase when a player hasn't picked favorites yet: their most
+ *  prestigious earned badges (gold → silver → bronze), so a visitor sees a tidy
+ *  few rather than the whole wall. Stable within a tier (keeps ACHIEVEMENTS order). */
+function topByTier(defs: AchievementDef[], n: number): AchievementDef[] {
+  return [...defs].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier]).slice(0, n);
+}
+
+/**
+ * The badges shown on a profile. Rather than the player's whole cabinet, the
+ * profile shows the (≤3) favorites they pinned — and the owner can pick them here.
+ * Until any are pinned it auto-shows a tier-ranked default so the section is never
+ * empty for someone with badges. The full cabinet still lives in the Quests view.
+ */
+function ProfileBadges({
+  badges,
+  featured,
+  isMe,
+  token,
+  onChanged,
+}: {
+  badges: string[];
+  featured: string[];
+  isMe: boolean;
+  token: string;
+  onChanged: (p: Profile) => void;
+}) {
   const owned = new Set(badges);
   const earned = ACHIEVEMENTS.filter((a) => owned.has(a.id));
+  const byId = new Map(earned.map((a) => [a.id, a]));
+
+  // The pinned favorites in the player's order, dropping any id no longer earned;
+  // empty → fall back to the tier-ranked default so the showcase is never bare.
+  const chosen = featured.map((id) => byId.get(id)).filter((a): a is AchievementDef => !!a);
+  const display = chosen.length > 0 ? chosen : topByTier(earned, MAX_FEATURED);
+
+  const [editing, setEditing] = useState(false);
+  const [picks, setPicks] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const startEditing = () => {
+    // Seed from the pinned set, or the default showcase — so "Save" with no change
+    // pins exactly what was already on screen.
+    setPicks((chosen.length > 0 ? chosen : display).map((a) => a.id));
+    setError(null);
+    setEditing(true);
+  };
+
+  const toggle = (id: string) =>
+    setPicks((cur) =>
+      cur.includes(id)
+        ? cur.filter((x) => x !== id)
+        : cur.length < MAX_FEATURED
+          ? [...cur, id]
+          : cur, // already at the cap — ignore (the unselected medals are disabled too)
+    );
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await community.editProfile(token, { featured_badges: picks });
+      onChanged(updated);
+      setEditing(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The owner's picker: every earned badge, tap to pin/unpin up to MAX_FEATURED.
+  if (editing) {
+    return (
+      <section className="profile-section">
+        <div className="row">
+          <strong>Choose up to {MAX_FEATURED} favorites</strong>
+          <span className="hint" style={{ margin: 0 }}>
+            {picks.length}/{MAX_FEATURED}
+          </span>
+        </div>
+        <ul className="badge-grid badge-pick-grid">
+          {earned.map((a) => {
+            const on = picks.includes(a.id);
+            const full = !on && picks.length >= MAX_FEATURED;
+            return (
+              <li
+                key={a.id}
+                className={["badge", `badge-${a.tier}`, "badge-on", on ? "badge-picked" : "", full ? "badge-dim" : ""].join(" ")}
+              >
+                <button
+                  type="button"
+                  className="badge-pick"
+                  onClick={() => toggle(a.id)}
+                  aria-pressed={on}
+                  aria-label={`${on ? "Unpin" : "Pin"} ${a.title}`}
+                  disabled={full}
+                >
+                  <BadgeMedal glyph={a.glyph} />
+                  <span className="badge-title">{a.title}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {error && <p className="form-error">{error}</p>}
+        <div className="row" style={{ gap: 8, marginTop: 12 }}>
+          <button className="primary" onClick={save} disabled={busy}>
+            {busy ? "Saving…" : "Save favorites"}
+          </button>
+          <button className="tonal" onClick={() => setEditing(false)} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="profile-section">
       <div className="row">
         <strong>Achievements</strong>
-        <span className="hint" style={{ margin: 0 }}>
-          {earned.length}/{ACHIEVEMENTS.length}
-        </span>
+        {isMe && earned.length > 0 ? (
+          <button className="text-btn" onClick={startEditing}>
+            {chosen.length > 0 ? "Edit favorites" : "Choose favorites"}
+          </button>
+        ) : (
+          earned.length > 0 && (
+            <span className="hint" style={{ margin: 0 }}>
+              {earned.length} earned
+            </span>
+          )
+        )}
       </div>
-      {earned.length > 0 ? (
-        // The medal markup mirrors quests/widgets Badge, but shows the blurb (we
-        // don't sync per-badge unlock dates) and only ever the earned state.
+      {display.length > 0 ? (
+        // The blurb shows (we don't sync per-badge unlock dates) and medals only
+        // ever wear the earned state — these are, by definition, unlocked.
         <ul className="badge-grid">
-          {earned.map((a) => (
-            <li key={a.id} className="badge badge-on">
-              <span className="badge-medal" aria-hidden="true">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="29" stroke="currentColor" strokeWidth="2.4" strokeDasharray="3.8 4.3" strokeLinecap="round" />
-                  <circle cx="32" cy="32" r="23" className="badge-core" />
-                </svg>
-                <span className="badge-glyph">
-                  <GlyphIcon glyph={a.glyph} />
-                </span>
-              </span>
+          {display.map((a) => (
+            <li key={a.id} className={`badge badge-${a.tier} badge-on`}>
+              <BadgeMedal glyph={a.glyph} />
               <span className="badge-title">{a.title}</span>
               <span className="badge-blurb">{a.blurb}</span>
             </li>

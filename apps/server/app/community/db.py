@@ -62,6 +62,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             instrument   TEXT NOT NULL DEFAULT '',
             xp           INTEGER NOT NULL DEFAULT 0,
             badges       TEXT NOT NULL DEFAULT '[]',
+            featured_badges TEXT NOT NULL DEFAULT '[]',
             avatar       TEXT NOT NULL DEFAULT '',
             pass_salt    BLOB NOT NULL,
             pass_hash    BLOB NOT NULL,
@@ -140,6 +141,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN xp INTEGER NOT NULL DEFAULT 0")
     if "badges" not in have:
         conn.execute("ALTER TABLE users ADD COLUMN badges TEXT NOT NULL DEFAULT '[]'")
+    if "featured_badges" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN featured_badges TEXT NOT NULL DEFAULT '[]'")
     if "avatar" not in have:
         conn.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
 
