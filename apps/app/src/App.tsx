@@ -70,7 +70,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   tuner: { title: "Tuner", icon: <TuneIcon />, hue: "violet" },
   metronome: { title: "Metronome", icon: <MetronomeIcon />, hue: "cyan" },
   notifications: { title: "Notifications", icon: <BellIcon />, hue: "violet" },
-  scales: { title: "Scales", icon: <TargetIcon />, hue: "pink" },
+  scales: { title: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink" },
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
