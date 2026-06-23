@@ -1,4 +1,4 @@
-import { useEffect, type MutableRefObject, type RefObject } from "react";
+import { useEffect, useRef, type MutableRefObject, type RefObject } from "react";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 
 /**
@@ -74,6 +74,117 @@ export function useOsmdResize(
       ro.disconnect();
     };
   }, [hostRef, renderedWidthRef, relayout, onAnySizeChange]);
+}
+
+const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * Two-finger pinch-to-zoom for an OSMD viewer (pieces, scales, annotated report).
+ *
+ * Re-laying-out OSMD on every pinch frame would be unusably janky on a large score
+ * (each `render()` is a synchronous multi-measure layout), so during the gesture we
+ * only CSS-`scale()` the host SVG — instant, GPU-composited — around the pinch focal
+ * point, and commit ONE real re-render at the end through `commit` (the caller's
+ * normal zoom path). While pinching we add a `pinching` class to the wrap so CSS can
+ * (a) lock `touch-action` and (b) hide the absolutely-positioned overlays (arrows /
+ * flags / the tap popup) that are siblings of the host and so don't ride its
+ * transform; and we flip `activeRef` so the caller's tap/seek handlers stand down.
+ *
+ * Touch events (not Pointer): iOS WKWebView hands us both fingers in `e.touches`
+ * directly, and a NON-PASSIVE `touchmove` that calls `preventDefault` is the
+ * reliable way to stop the page panning/scrolling under the pinch.
+ *
+ * `getZoom`/`commit`/`min`/`max` are read live from a ref, so the caller may pass
+ * fresh closures each render without re-binding the listeners.
+ */
+export function usePinchZoom(
+  wrapRef: RefObject<HTMLElement>,
+  hostRef: RefObject<HTMLElement>,
+  opts: {
+    getZoom: () => number;
+    commit: (zoom: number) => void;
+    min: number;
+    max: number;
+    /** Called when a pinch begins — lets the caller cancel any nascent tap/drag. */
+    onStart?: () => void;
+  },
+): { activeRef: MutableRefObject<boolean> } {
+  const activeRef = useRef(false);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const host = hostRef.current;
+    if (!wrap || !host || typeof window === "undefined") return;
+
+    let startDist = 0;
+    let startZoom = 1;
+    let scale = 1; // latest preview scale relative to startZoom
+    const dist = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const reset = () => {
+      activeRef.current = false;
+      host.style.transform = "";
+      host.style.transformOrigin = "";
+      host.style.willChange = "";
+      wrap.classList.remove("pinching");
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const d = dist(e.touches);
+      if (d <= 0) return;
+      startDist = d;
+      startZoom = optsRef.current.getZoom();
+      scale = 1;
+      activeRef.current = true;
+      // Anchor the scale at the pinch midpoint (host-local, pre-transform) so the
+      // point between the fingers stays put as the sheet grows/shrinks.
+      const r = host.getBoundingClientRect();
+      const fx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left;
+      const fy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
+      host.style.transformOrigin = `${fx}px ${fy}px`;
+      host.style.willChange = "transform";
+      wrap.classList.add("pinching");
+      optsRef.current.onStart?.();
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!activeRef.current || e.touches.length !== 2) return;
+      e.preventDefault(); // hold the sheet still under the pinch
+      const { min, max } = optsRef.current;
+      const target = clampTo((startZoom * dist(e.touches)) / startDist, min, max);
+      scale = target / startZoom;
+      host.style.transform = `scale(${scale})`;
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!activeRef.current) return;
+      if (e.touches.length >= 2) return; // a finger lifted but two remain — keep going
+      const { min, max } = optsRef.current;
+      const committed = clampTo(startZoom * scale, min, max);
+      reset();
+      if (Math.abs(committed - startZoom) > 1e-3) optsRef.current.commit(committed);
+    };
+
+    wrap.addEventListener("touchstart", onTouchStart, { passive: false });
+    wrap.addEventListener("touchmove", onTouchMove, { passive: false });
+    wrap.addEventListener("touchend", onTouchEnd);
+    wrap.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      wrap.removeEventListener("touchstart", onTouchStart);
+      wrap.removeEventListener("touchmove", onTouchMove);
+      wrap.removeEventListener("touchend", onTouchEnd);
+      wrap.removeEventListener("touchcancel", onTouchEnd);
+      reset();
+    };
+  }, [wrapRef, hostRef]);
+
+  // Stable wrapper so callers can list it in hook deps without re-creating handlers
+  // every render (activeRef itself is already a stable useRef).
+  return useRef({ activeRef }).current;
 }
 
 /** Yields a full frame so a paint (the spinner, the measures drawn so far) lands

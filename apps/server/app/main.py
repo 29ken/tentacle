@@ -529,7 +529,7 @@ def analyze(
         # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
         # a failure here must not lose the user their grade, so we keep the report.
         try:
-            attach_note_metrics(report, expected, bpm, points, onsets, graded_path)
+            attach_note_metrics(report, expected, bpm, points, onsets, graded_path, engine=pitch_engine)
             report.analysis = build_analysis(report, engine=pitch_engine)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)
