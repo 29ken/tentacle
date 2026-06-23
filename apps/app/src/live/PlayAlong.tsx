@@ -139,9 +139,9 @@ export function PlayAlong({
   // A live take is played to the metronome at the RUN tempo, so that tempo (not the
   // server's fitted average) is the exact clock for both the count-in and the piece
   // — using it keeps the cursor in sync instead of drifting. The recording starts
-  // with a short lead of silence (audio_offset_ms) then a one-bar count-in of
-  // clicks, so the piece's beat 0 sits that far in. `lo` shifts a bar-range slice
-  // back onto the full notation.
+  // with a short lead of silence (audio_offset_ms) then the count-in of clicks
+  // (one bar, less any pickup — see countInBeatsFor), so the piece's beat 0 sits
+  // that far in. `lo` shifts a bar-range slice back onto the full notation.
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
       if (!play) return null;
@@ -246,16 +246,48 @@ export function PlayAlong({
       const type = blob.type || "audio/webm";
       const ext = type.includes("mp4") ? ".m4a" : type.includes("ogg") ? ".ogg" : ".webm";
       const file = new File([blob], `live-take${ext}`, { type });
+      // The recording began before the one-bar metronome count-in, so the take
+      // opens with the count-in, not the music. Tell the server how far in beat 0
+      // falls so it grades the notes, not the count-in (see useLiveScore.recordingLeadMs).
+      const lead = live.recordingLeadMs ?? undefined;
+      // A "Stop & analyze" take only sounded the first part of the piece. Tell the
+      // server how many notes were reached so it grades just those — matching the
+      // live report, which excludes the unplayed tail rather than scoring it against
+      // the post-stop silence/metronome bleed (and counting it as missing). Only for
+      // a full-piece run (lo === 0): a bar-range slice's note indices don't line up
+      // with the whole-piece score the server grades against.
+      const gradedNotes =
+        live.partial && (play?.lo ?? 0) === 0
+          ? live.notes.reduce((m, n, i) => (n.grade !== null ? i + 1 : m), 0)
+          : undefined;
       const r = target
-        ? await api.analyze(file, target, live.a4, expressive, true)
-        : await api.analyzeWithScore(file, analyzeScoreFile!, live.a4, expressive, true);
+        ? await api.analyze(file, target, live.a4, expressive, true, lead, gradedNotes)
+        : await api.analyzeWithScore(
+            file,
+            analyzeScoreFile!,
+            live.a4,
+            expressive,
+            true,
+            lead,
+            gradedNotes,
+          );
       setFullReport(r);
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
       setReportBusy(false);
     }
-  }, [live.recordingUrl, live.a4, target, analyzeScoreFile, expressive]);
+  }, [
+    live.recordingUrl,
+    live.a4,
+    live.recordingLeadMs,
+    live.partial,
+    live.notes,
+    play,
+    target,
+    analyzeScoreFile,
+    expressive,
+  ]);
 
   useEffect(() => {
     // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
@@ -453,13 +485,13 @@ export function PlayAlong({
               loads, the player moves down to sit just above the annotated sheet
               (and drives its cursor) — see the fullReport block below. */}
           {live.phase === "done" && live.recordingUrl && !fullReport && (
-            <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
+            <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={title} />
           )}
-          {/* The server engine grades against the WHOLE piece, so it only makes
-              sense for a full take — a stopped-early one would score the unplayed
-              tail as missing. Partial takes stay on the on-device score above. */}
+          {/* The deep report (tendency, vibrato, weakest bars, annotated sheet) is
+              available for any finished take — including one stopped early via
+              "Stop & analyze". A partial full-piece take grades only the notes
+              reached (the unplayed tail is excluded, matching the live score). */}
           {live.phase === "done" &&
-            !live.partial &&
             live.recordingUrl &&
             (target || analyzeScoreFile) &&
             !fullReport && (
@@ -469,7 +501,8 @@ export function PlayAlong({
                 </button>
                 <span className="hint" style={{ flex: 1 }}>
                   Send this take to the server engine for the deep report — tendency, vibrato,
-                  weakest bars.
+                  weakest bars, annotated sheet.
+                  {live.partial && " Stopped early — only the notes you played are graded."}
                 </span>
               </div>
             )}
@@ -491,6 +524,7 @@ export function PlayAlong({
                 <RecordingPlayer
                   url={live.recordingUrl}
                   label="Hear your take"
+                  exportName={title}
                   onProgress={(t, _dur, playing) =>
                     setPlaybackBeat(playing || t > 0.05 ? playbackBeatFromTime(t) : null)
                   }
@@ -509,6 +543,7 @@ export function PlayAlong({
                     musicXmlUrl={musicXml ? undefined : musicXmlUrl}
                     notes={fullReport.notes}
                     cursorBeat={playbackBeat}
+                    exportName={title}
                   />
                 </Suspense>
               )}

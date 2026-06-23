@@ -170,6 +170,8 @@ export const api = {
     tuningA = 440,
     expressive = false,
     autoTempo = false,
+    leadMs?: number,
+    gradedNotes?: number,
   ): Promise<PerformanceReport> {
     const form = new FormData();
     form.append("audio", audio);
@@ -182,6 +184,13 @@ export const api = {
     form.append("tuning_a", String(tuningA));
     if (expressive) form.append("expressive", "true");
     if (autoTempo) form.append("auto_tempo", "true");
+    // Lead-in (ms) to drop before grading — the live take's metronome count-in. Omit
+    // for plain uploads (no count-in); the server defaults to 0 = grade as-is.
+    if (leadMs && leadMs > 0) form.append("lead_ms", String(Math.round(leadMs)));
+    // Notes the player reached on a partial "Stop & analyze" take — grade only those,
+    // excluding the unplayed tail (so it isn't scored against the post-stop silence/
+    // metronome bleed, nor counted as missing). Omit for full takes / uploads.
+    if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     // The player's chosen detector (Settings → Accuracy). Uploads can afford a
     // heavier engine than the live path; the server falls back if it's unavailable.
     form.append("pitch_engine", loadAnalysisEngine());
@@ -238,6 +247,8 @@ export const api = {
     tuningA = 440,
     expressive = false,
     autoTempo = false,
+    leadMs?: number,
+    gradedNotes?: number,
   ): Promise<PerformanceReport> {
     const form = new FormData();
     form.append("audio", audio);
@@ -249,6 +260,9 @@ export const api = {
     form.append("tuning_a", String(tuningA));
     if (expressive) form.append("expressive", "true");
     if (autoTempo) form.append("auto_tempo", "true");
+    if (leadMs && leadMs > 0) form.append("lead_ms", String(Math.round(leadMs)));
+    // Grade only the notes reached on a partial take (see api.analyze). Omit otherwise.
+    if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     form.append("pitch_engine", loadAnalysisEngine());
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },

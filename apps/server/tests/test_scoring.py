@@ -188,6 +188,66 @@ def test_count_in_lead_is_skipped_for_live_take(tmp_path):
     assert fixed["pitch_score"] > bug["pitch_score"] + 20
 
 
+def _click_track(n_beats, bpm, sr=SR):
+    """n_beats of bare metronome clicks over silence — the speaker-safe metronome
+    bleed the mic keeps hearing after the player stops, before "Stop & analyze"."""
+    spb = 60.0 / bpm
+    out = np.zeros(int(n_beats * spb * sr), dtype=np.float32)
+    for b in range(n_beats):
+        c = int(b * spb * sr)
+        t = np.arange(int(0.04 * sr)) / sr
+        clk = (np.sin(2 * np.pi * 2000 * t) * np.exp(-t * 60)).astype(np.float32)
+        out[c:c + len(clk)] += 0.6 * clk
+    return out
+
+
+def test_partial_take_grades_only_the_notes_reached(tmp_path):
+    """A "Stop & analyze" take sounds only the first part of the piece, then the
+    metronome keeps clicking until the tap. Without graded_notes the server lays the
+    whole score grid: the unplayed tail is graded against the click bleed (notes
+    annotated that were never played) and counted as missing, tanking the score far
+    below the live report. graded_notes makes it grade ONLY the notes reached."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    bpm = get_tempo_bpm(str(SCORES / "twinkle.musicxml"))
+    expected = parse_score(str(SCORES / "twinkle.musicxml"))
+    real_idx = [i for i, n in enumerate(expected) if not n.is_rest]
+    half = len(real_idx) // 2
+    cut = real_idx[half]  # first expected index NOT played
+
+    played = _synth(expected[:cut], bpm)              # first half, in tune
+    with_lead, lead_ms = _prepend_count_in(played, bpm)
+    take = np.concatenate([with_lead, _click_track(4, bpm)]).astype(np.float32)  # + click tail
+    path = tmp_path / "partial.wav"
+    sf.write(str(path), take, SR)
+
+    def grade(client, extra):
+        with open(path, "rb") as f:
+            resp = client.post(
+                "/analyze",
+                files={"audio": ("take.wav", f, "audio/wav")},
+                data={"score_id": "twinkle", "tuning_a": "440",
+                      "auto_tempo": "true", "lead_ms": str(lead_ms), **extra},
+            )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    with TestClient(main.app) as client:
+        whole = grade(client, {})                              # grades the whole grid
+        partial = grade(client, {"graded_notes": str(half)})  # grades only what was played
+
+    # Whole-grid grading drags the score down with the unplayed tail.
+    assert whole["overall_score"] < 70
+    # Grading only the reached notes recovers the (in-tune) score...
+    assert partial["pitch_score"] > 85
+    assert partial["overall_score"] > whole["overall_score"] + 20
+    # ...and the report covers ONLY the notes played — no unplayed tail annotated.
+    assert len(partial["notes"]) == half
+    assert all(n["grade"] != "missing" for n in partial["notes"])
+
+
 def test_score_notes_endpoint_returns_timeline():
     """The live play-along timeline endpoint (Phase 4): tempo + ExpectedNote[]."""
     from fastapi.testclient import TestClient

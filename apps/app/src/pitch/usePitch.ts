@@ -63,6 +63,10 @@ export interface UsePitch {
   recordingUrl: string | null;
   /** The pipeline's analysis lag at this device's sample rate (see pitchPipelineDelayMs). */
   pipelineDelayMs: number;
+  /** `performance.now()` when MediaRecorder actually started (null if not recording).
+   *  A stable getter (reads a ref) so callers see the live value after an async start —
+   *  used to measure the count-in lead before the piece's beat 0 for the deep report. */
+  getRecordStartPerf: () => number | null;
 }
 
 /**
@@ -105,6 +109,10 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // Optional take recording (MediaRecorder) for hear-yourself-back playback.
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  // performance.now() the moment recording started, so the live scorer can measure
+  // the lead-in (count-in) before beat 0 and have the server skip it when grading.
+  const recordStartPerfRef = useRef<number | null>(null);
+  const getRecordStartPerf = useCallback(() => recordStartPerfRef.current, []);
   const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
   const recordingUrlRef = useRef<string | null>(null);
   const setRecording = useCallback((url: string | null) => {
@@ -162,6 +170,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
 
       // Start recording the take if requested (and supported).
       setRecording(null);
+      recordStartPerfRef.current = null;
       if (recordRef.current && typeof MediaRecorder !== "undefined") {
         try {
           const rec = new MediaRecorder(stream);
@@ -175,6 +184,10 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
             setRecording(URL.createObjectURL(blob));
           };
           rec.start();
+          // Stamp the start NOW: the recording's t=0 is ~here, so beat 0 (the top of
+          // the piece, after the count-in) sits this far into the take. Used to tell
+          // the server how much lead-in to drop before grading.
+          recordStartPerfRef.current = performance.now();
           recorderRef.current = rec;
         } catch {
           /* recording unsupported on this device — scoring still works */
@@ -227,5 +240,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // Revoke the recording URL on unmount.
   useEffect(() => () => setRecording(null), [setRecording]);
 
-  return { status, reading, clarity, a4, setA4, error, start, stop, recordingUrl, pipelineDelayMs };
+  return {
+    status, reading, clarity, a4, setA4, error, start, stop, recordingUrl,
+    pipelineDelayMs, getRecordStartPerf,
+  };
 }

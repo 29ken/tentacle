@@ -418,6 +418,14 @@ def analyze(
     # without it the grader would anchor on the count-in and mis-score every note.
     # 0 (the default, and every plain upload) grades the take as-is.
     lead_ms: float = Form(0.0, ge=0.0),
+    # How many of the score's notes the player actually reached before stopping, for
+    # a "Stop & analyze" (partial) take that sounded only the first part of the piece.
+    # When set, the grade covers ONLY those notes — the rest of the score is excluded
+    # entirely (not graded against the silence/metronome tail after the player
+    # stopped, and not counted as "missing"). This mirrors the on-device live report,
+    # whose partial score grades only the notes reached. None/absent (every full take
+    # and plain upload) grades the whole score as before.
+    graded_notes: int | None = Form(None, ge=1),
     # Pitch detector for this take: "yin" (fast default), "swiftf0" (neural ONNX
     # cross-check — degrades to YIN if not installed), or "auto" (SwiftF0 when
     # available, else YIN). None = the server's configured default. Uploads can
@@ -480,6 +488,15 @@ def analyze(
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+        # Partial "Stop & analyze" take: grade only the notes the player reached, so
+        # the score grid never extends past where they stopped. Without this the
+        # unplayed tail is graded against the silence/metronome bleed after the stop
+        # (notes annotated that were never played) and counted as "missing", tanking
+        # the score far below the live report. The notes-played count is index-aligned
+        # with the score the client played (its timeline mirrors this same parse); a
+        # count >= the score length leaves the whole piece in place.
+        if graded_notes is not None and 0 < graded_notes < len(expected):
+            expected = expected[:graded_notes]
         # Drop any client-reported lead-in (the live take's metronome count-in)
         # before analysis, so the grader anchors t=0 on note 1 like a plain upload.
         # A trim failure (unreadable/odd audio) falls back to grading the whole take.

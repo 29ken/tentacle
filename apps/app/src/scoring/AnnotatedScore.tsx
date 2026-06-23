@@ -21,6 +21,9 @@ import {
   usePinchZoom,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
+import { ShareIcon } from "../ui/icons.tsx";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { annotatedScoreToPng } from "./exportScore.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { describeCents, describeConfidence, describeGesture, describeTiming } from "./noteDetail.ts";
 
@@ -54,6 +57,8 @@ interface AnnotatedScoreProps {
    * sheet the audio is. null/undefined hides the line.
    */
   cursorBeat?: number | null;
+  /** Base name for the exported PNG (e.g. the piece title). */
+  exportName?: string;
 }
 
 /** A tapped note's detail popup: the result + where to anchor it (wrap content
@@ -65,7 +70,13 @@ interface SelectedNote {
   flip: boolean;
 }
 
-export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: AnnotatedScoreProps) {
+export function AnnotatedScore({
+  musicXmlUrl,
+  musicXml,
+  notes,
+  cursorBeat,
+  exportName,
+}: AnnotatedScoreProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
@@ -132,6 +143,27 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
     },
     [renderSheet],
   );
+
+  const [exporting, setExporting] = useState(false);
+  // Flatten OSMD's coloured engraving + the ↑/↓ arrow overlays into one PNG and
+  // hand it to the OS share sheet (Files / AirDrop / Messages) — or download it
+  // on the web. Exports the whole sheet, not just the on-screen window.
+  const exportSheet = useCallback(async () => {
+    const host = hostRef.current;
+    if (!host || loading) return;
+    const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement;
+    if (!wrap) return;
+    setExporting(true);
+    try {
+      const blob = await annotatedScoreToPng(host, wrap, arrows);
+      const name = `${fileStem(exportName, "annotated-score")}.png`;
+      await shareOrSaveFile(new File([blob], name, { type: "image/png" }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [arrows, exportName, loading]);
 
   // Two-finger pinch to zoom the annotated sheet (commits one re-render at the end;
   // the popup closes when a pinch starts so it doesn't float over a moving layout).
@@ -296,6 +328,15 @@ export function AnnotatedScore({ musicXmlUrl, musicXml, notes, cursorBeat }: Ann
       <div className="score-toolbar">
         <span className="annotated-title">Your performance on the score</span>
         <span style={{ flex: 1 }} />
+        <button
+          className="zoom-btn sheet-export-btn"
+          onClick={() => void exportSheet()}
+          disabled={loading || exporting}
+          aria-label="Save or share this annotated sheet as an image"
+          title="Save / share this sheet as an image"
+        >
+          <ShareIcon />
+        </button>
         <button
           className="zoom-btn"
           onClick={() => changeZoom(zoom - ZOOM_STEP)}

@@ -460,7 +460,9 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
           {/* Before the report: a simple "hear yourself" player. Once the report
               loads it moves below, just above the annotated sheet (and drives its
               playback cursor). */}
-          {recUrl && !report && <RecordingPlayer url={recUrl} label="Your recording" />}
+          {recUrl && !report && (
+            <RecordingPlayer url={recUrl} label="Your recording" exportName={pieceTitle} />
+          )}
 
           {report && (
             <>
@@ -483,6 +485,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
                 <RecordingPlayer
                   url={recUrl}
                   label="Your recording"
+                  exportName={pieceTitle}
                   onProgress={(t, dur, playing) => {
                     if (!report || dur <= 0) return setPlaybackBeat(null);
                     let beat: number;
@@ -513,6 +516,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
                     musicXmlUrl={usingOwn ? undefined : pieceXmlUrl}
                     notes={report.notes}
                     cursorBeat={playbackBeat}
+                    exportName={pieceTitle}
                   />
                 </Suspense>
               ) : null}
