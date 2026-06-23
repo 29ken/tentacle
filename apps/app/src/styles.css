@@ -3612,6 +3612,41 @@ html.dark .score-wrap {
   line-height: 1.3;
 }
 
+/* Favorites picker: every earned medal as a tappable pin toggle (max 3). */
+.badge-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 4px 2px;
+  border-radius: 14px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s var(--emph);
+}
+
+/* The pinned medals stand out with a tinted, ringed tile (the medal's own
+ *  ::before/::after already carry the tier metal + shine, so selection lives on
+ *  the surrounding button, not a medal pseudo-element). */
+.badge-picked .badge-pick {
+  background: var(--mint-container);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* At the cap, the still-unpinned medals dim to show they're not selectable. */
+.badge-dim {
+  opacity: 0.42;
+}
+
+.badge-dim .badge-pick {
+  cursor: default;
+}
+
 /* Celebration toast (quest done / badge earned / streak extended) */
 .celebrate {
   position: fixed;

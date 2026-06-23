@@ -390,6 +390,56 @@ def test_stats_requires_auth(client):
     assert client.put("/community/me/stats", json={"xp": 10, "badges": []}).status_code == 401
 
 
+def test_featured_badges_pick_validate_and_clear(client):
+    auth, user = register(client, "anna")
+    assert user["featured_badges"] == []  # nothing pinned on a fresh profile
+
+    # Earn a handful of badges first (featured must be a subset of these).
+    client.put(
+        "/community/me/stats",
+        json={"xp": 500, "badges": ["first-note", "ten-runs", "streak-3", "night-owl"]},
+        headers=auth,
+    )
+
+    # Pin two of them, in a deliberate order — both kept, order preserved.
+    r = client.patch(
+        "/community/me",
+        json={"featured_badges": ["streak-3", "first-note"]},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["featured_badges"] == ["streak-3", "first-note"]
+
+    # An unearned id is dropped; duplicates collapse; more than 3 caps at 3.
+    r = client.patch(
+        "/community/me",
+        json={
+            "featured_badges": [
+                "ten-runs",
+                "not-a-real-badge",  # never earned -> dropped
+                "ten-runs",  # duplicate -> collapsed
+                "streak-3",
+                "first-note",
+                "night-owl",  # 4th distinct earned -> over the cap, trimmed
+            ]
+        },
+        headers=auth,
+    )
+    assert r.json()["featured_badges"] == ["ten-runs", "streak-3", "first-note"]
+
+    # Visible on the public profile read (no auth).
+    pub = client.get("/community/users/anna").json()
+    assert pub["featured_badges"] == ["ten-runs", "streak-3", "first-note"]
+
+    # An empty list clears the selection; omitting the field leaves it untouched.
+    assert client.patch("/community/me", json={"bio": "hi"}, headers=auth).json()[
+        "featured_badges"
+    ] == ["ten-runs", "streak-3", "first-note"]
+    assert client.patch("/community/me", json={"featured_badges": []}, headers=auth).json()[
+        "featured_badges"
+    ] == []
+
+
 # --- Practice state backup (history + sheets + gamification) ----------------------
 
 def test_state_starts_empty_then_round_trips(client):

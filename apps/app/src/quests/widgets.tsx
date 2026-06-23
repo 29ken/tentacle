@@ -5,7 +5,7 @@
  * an XP level ring, scalloped achievement medals, and the celebration toast.
  * All pure presentation; state lives in state/useGamification + useHistory.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { levelFromXp, type Glyph, type QuestProgress } from "../state/quests.ts";
 import type { AchievementDef } from "../state/achievements.ts";
@@ -105,6 +105,25 @@ export function GlyphIcon({ glyph }: { glyph: Glyph }) {
           <path d="M7.5 11.8L6 17l4-2 4 2-1.5-5.2" />
         </svg>
       );
+    case "flame":
+      return (
+        <svg {...base}>
+          <path d="M10.5 2.5c2.8 2.9 4.3 5.3 4.3 7.9a4.8 4.8 0 0 1-9.6 0c0-1.4.5-2.6 1.6-3.6.1 1.5 1 2.3 2.1 2.5-1.4-2.8-.9-5.1 1.6-6.8z" />
+        </svg>
+      );
+    case "bolt":
+      return (
+        <svg {...base}>
+          <path d="M11 2.5 4.8 11h4l-1 6.5L15.2 9h-4z" />
+        </svg>
+      );
+    case "crown":
+      return (
+        <svg {...base}>
+          <path d="M3.5 6.5l3 3.2 3.5-5 3.5 5 3-3.2-1.3 9.3H4.8z" />
+          <path d="M4.8 15.8h10.4" />
+        </svg>
+      );
   }
 }
 
@@ -113,16 +132,50 @@ export function GlyphIcon({ glyph }: { glyph: Glyph }) {
 /**
  * Inky the octopus — head in solid ink, curling tentacles in the logo's
  * stroke style, mint cheeks. Happy (practiced today) gets a smile and a bob.
+ *
+ * `interactive` makes Inky tappable: a poke triggers a one-shot squish-and-
+ * wobble (the `mascot-poke` class, cleared on animationend so it can replay on
+ * the next tap). Reduced-motion users get the global 1ms neutering for free.
  */
-export function Mascot({ happy, size = 84 }: { happy: boolean; size?: number }) {
+export function Mascot({
+  happy,
+  size = 84,
+  interactive = false,
+}: {
+  happy: boolean;
+  size?: number;
+  interactive?: boolean;
+}) {
+  const [poked, setPoked] = useState(false);
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 64 64"
       fill="none"
-      className={["mascot", happy ? "mascot-happy" : ""].join(" ")}
-      aria-hidden="true"
+      className={["mascot", happy ? "mascot-happy" : "", interactive ? "mascot-tappable" : "", poked ? "mascot-poke" : ""].join(" ")}
+      aria-hidden={interactive ? undefined : "true"}
+      role={interactive ? "button" : undefined}
+      aria-label={interactive ? "Poke Inky the octopus" : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      onPointerDown={interactive ? () => setPoked(true) : undefined}
+      onKeyDown={
+        interactive
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setPoked(true);
+              }
+            }
+          : undefined
+      }
+      onAnimationEnd={
+        poked
+          ? (e) => {
+              if (e.animationName === "mascot-poke") setPoked(false);
+            }
+          : undefined
+      }
     >
       {/* head */}
       <path
@@ -228,7 +281,7 @@ export function StreakWidget() {
 
   return (
     <div className="streak-widget">
-      <Mascot happy={practicedToday} />
+      <Mascot happy={practicedToday} interactive />
       <div className="streak-figures">
         <span className="streak-count">
           {streak}
@@ -342,7 +395,7 @@ export function Badge({
       : null;
   const pct = bar ? Math.round((bar.current / bar.target) * 100) : 0;
   return (
-    <li className={["badge", unlocked ? "badge-on" : "badge-off"].join(" ")}>
+    <li className={["badge", `badge-${def.tier}`, unlocked ? "badge-on" : "badge-off"].join(" ")}>
       <span className="badge-medal" aria-hidden="true">
         <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
           <circle cx="32" cy="32" r="29" stroke="currentColor" strokeWidth="2.4" strokeDasharray="3.8 4.3" strokeLinecap="round" />
@@ -401,11 +454,16 @@ export function QuestToaster() {
           <i key={i} style={{ "--ci": i } as React.CSSProperties} />
         ))}
       </span>
-      <span className="celebrate-glyph" aria-hidden="true">
+      <span
+        className={["celebrate-glyph", head.tier ? `celebrate-${head.tier}` : ""].join(" ")}
+        aria-hidden="true"
+      >
         {head.kind === "streak" ? (
           <Mascot happy size={40} />
         ) : (
-          <GlyphIcon glyph={head.kind === "badge" || head.kind === "level" ? "medal" : "star"} />
+          <GlyphIcon
+            glyph={head.glyph ?? (head.kind === "badge" || head.kind === "level" ? "medal" : "star")}
+          />
         )}
       </span>
       <span className="celebrate-text">

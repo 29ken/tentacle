@@ -189,6 +189,10 @@ class ProfileEdit(BaseModel):
     instrument: str | None = Field(default=None, max_length=MAX_NAME)
     # Profile picture as an image data URL, or "" to remove it.
     avatar: str | None = Field(default=None, max_length=MAX_AVATAR)
+    # The badges to feature on the profile — an ordered, ≤3 subset of earned ones.
+    # ``[]`` clears the selection; ``None`` (omitted) leaves it unchanged. Validated
+    # against the player's earned badges in edit_me() before it's stored.
+    featured_badges: list[str] | None = Field(default=None)
 
 
 class NewPost(BaseModel):
@@ -277,6 +281,11 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "posts": posts,
         "xp": user["xp"] if "xp" in user.keys() else 0,
         "badges": _parse_badges(user["badges"] if "badges" in user.keys() else "[]"),
+        # The (≤3) badges the player chose to feature on their profile, an ordered
+        # subset of the earned ``badges`` (older rows that predate the column = none).
+        "featured_badges": _parse_badges(
+            user["featured_badges"] if "featured_badges" in user.keys() else "[]"
+        ),
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
@@ -615,6 +624,17 @@ def edit_me(
         fields.pop("display_name")  # a blank name would render as nothing — keep the old one
     if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
         raise HTTPException(status_code=400, detail="avatar must be an image data URL")
+    # Featured badges are a JSON list, not a plain text column, and must be a subset
+    # of what the player has actually earned — keep only earned ids, dedup (order-
+    # preserving) and cap at 3. ``[]`` clears the selection.
+    featured = fields.pop("featured_badges", None)
+    if featured is not None:
+        earned = set(_parse_badges(user["badges"] if "badges" in user.keys() else "[]"))
+        chosen = [b for b in dict.fromkeys(str(x)[:60] for x in featured) if b in earned][:3]
+        conn.execute(
+            "UPDATE users SET featured_badges = ? WHERE id = ?",
+            (json.dumps(chosen), user["id"]),
+        )
     if fields:
         sets = ", ".join(f"{k} = ?" for k in fields)
         conn.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user["id"]))

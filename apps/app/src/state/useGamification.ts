@@ -27,8 +27,9 @@ import {
   newlyUnlocked,
   ACHIEVEMENTS,
   type LifetimeTotals,
+  type Tier,
 } from "./achievements.ts";
-import { dailyQuests, levelFromXp, questProgress, runXp } from "./quests.ts";
+import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./quests.ts";
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
 import { useHistory } from "./useHistory.ts";
 
@@ -43,6 +44,10 @@ export interface Celebration {
   title: string;
   detail: string;
   xp?: number;
+  /** For badge toasts: the earned badge's glyph + tier, so the toast shows the
+   *  actual medal rather than a generic one. (Transient — never persisted.) */
+  glyph?: Glyph;
+  tier?: Tier;
 }
 
 export interface Persisted {
@@ -255,7 +260,13 @@ export const useGamification = create<GamifyState>((set, get) => ({
     for (const id of newlyUnlocked(ctx, unlocked)) {
       unlocked[id] = now.toISOString();
       const def = ACHIEVEMENTS.find((a) => a.id === id)!;
-      fresh.push({ kind: "badge", title: "Badge earned!", detail: def.title });
+      fresh.push({
+        kind: "badge",
+        title: "Badge earned!",
+        detail: def.title,
+        glyph: def.glyph,
+        tier: def.tier,
+      });
     }
 
     const changed =
