@@ -426,6 +426,17 @@ export interface NoteMetrics {
   steadiness_cents: number | null;
   drift_cents: number | null;
   loudness_db: number | null;
+  /**
+   * How the player approached the note's pitch within it — "scoop_up",
+   * "scoop_down", "land_flat_then_correct", "land_sharp_then_correct", or "steady"
+   * (null when the note was too short/quiet to judge). Absent on older servers.
+   */
+  intonation_gesture?: string | null;
+  /** The pitch swing (cents) the gesture moved through, for the detail popup. */
+  gesture_magnitude_cents?: number | null;
+  /** Attack-segment / body-segment median cents vs target (gesture anchors). */
+  onset_cents?: number | null;
+  body_cents?: number | null;
 }
 
 export interface NoteResult {
@@ -436,6 +447,9 @@ export interface NoteResult {
   cents_off: number | null;
   grade: NoteGrade;
   timing_ms_off: number | null;
+  /** Mean detector confidence (0–1) over the note's window — how sure the engine is
+   *  about this note's pitch reading. Absent on older servers. */
+  confidence?: number | null;
   /** Per-pitch breakdown for a double stop / chord (empty for single notes). */
   chord_notes?: PitchResult[];
   /** Richer expressive metrics (present when the report was enriched). */
@@ -469,6 +483,9 @@ export interface ReportAnalysis {
     beat_start?: number;
     beat_end?: number;
   }[];
+  /** Take-level tally of intonation gestures, e.g. { scoop_up: 4 }. Absent on older
+   *  servers; the recurrence cue is already folded into `recommendations`. */
+  gesture_counts?: Record<string, number> | null;
   recommendations: string[];
 }
 

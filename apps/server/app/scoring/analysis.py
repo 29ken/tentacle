@@ -19,6 +19,7 @@ report. ``build_report`` itself is deliberately untouched.
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import numpy as np
 
@@ -31,7 +32,7 @@ from .contract import (
     PitchPoint,
     ReportAnalysis,
 )
-from .pitch_detectors import active_engine
+from .pitch_detectors import active_engine, active_floor
 from .scoring import EDGE_TRIM, align_notes, cents_between
 
 # A note must last at least this long for vibrato to be meaningful (shorter notes
@@ -49,6 +50,170 @@ SUSTAINED_MS = 500.0
 TENDENCY_FLAG_CENTS = 7.0
 # Within-note wobble above this reads as an unsteady pitch centre.
 STEADY_FLAG_CENTS = 20.0
+
+# --- Intonation-gesture classifier (scoop / land-then-correct) ----------------
+# Detects HOW the player reached each note's pitch — a coaching cue layered on top
+# of the grade (which already owns plain right/wrong intonation). It reads the FULL
+# UNTRIMMED note window (the scoop lives in the attack the grader trims away) and is
+# strictly read-only: it never touches the grade. Thresholds and the slope-free
+# glide-vs-step test come from a design pass over the real pipeline — notably that
+# detected_hz is ALREADY ~150 ms median-smoothed before PitchPoints exist, so a step
+# is smeared into a ramp and the early/late ATTACK medians (not the instantaneous
+# slope) are what separate a "landed then corrected" step from a continuous "scoop".
+GESTURE_MIN_DURATION_MS = 220.0   # below this the attack/body overlap → can't tell
+GESTURE_MIN_POINTS = 8            # need enough frames to split attack/body/tail
+GESTURE_MIN_BODY_POINTS = 4       # the settled reference must be estimable
+GESTURE_MIN_COVERAGE = 0.60       # points must span ≥60% of the window (no big gaps)
+GESTURE_ATTACK_FRAC = 0.25        # onset region (read past the grader's 0.15 trim)
+GESTURE_BODY_LO = 0.35            # settled body, clear of attack scoop …
+GESTURE_BODY_HI = 0.80            # … and the aliased release tail
+GESTURE_TAIL_FRAC = 0.15          # release region, where a fall-off lives
+GESTURE_FOLD_GUARD = 350.0        # drop frames this far from the note's own median
+GESTURE_FOLD_NEAR = 120.0         # …or this close to the ±600¢ octave-fold seam
+GESTURE_SCRUB_MAX_FRAC = 0.20     # >20% scrubbed ⇒ detector-unstable → None
+GESTURE_BODY_STEADY_MAX = 30.0    # body std (detrended) above this = instability → None
+GESTURE_XING_MAX = 4              # ≥4 detrended mean-crossings = oscillation → steady
+GESTURE_SCOOP_CENTS = 30.0        # |onset−body| floor for any entry gesture (≈2×green)
+GESTURE_CORR_CENTS = 40.0         # |onset−body| required to call it a *correction*
+GESTURE_SETTLED_ABS = 20.0       # |body| must be this in-tune for a correction / fall
+GESTURE_MID_TOL = 18.0            # late-attack within this of body ⇒ it has plateaued
+GESTURE_FALL_CENTS = 40.0         # tail must drop this far below a centred body
+GESTURE_TAIL_MONO_FRAC = 0.60     # ≥60% of tail steps downward ⇒ a slide (not a jump)
+
+
+class GestureResult(NamedTuple):
+    """One note's intonation gesture + the anchors behind it (all None when the note
+    couldn't be read). ``label`` is None for "couldn't measure" vs "steady" for
+    "measured confidently and saw nothing coaching-worthy"."""
+
+    label: str | None
+    magnitude_cents: float | None = None  # how far the gesture moved (entry or fall)
+    onset_cents: float | None = None      # attack-segment median cents vs target
+    body_cents: float | None = None       # settled body-segment median cents vs target
+
+
+_NO_GESTURE = GestureResult(None)
+
+
+def classify_gesture(
+    points: list[PitchPoint],
+    target_hz: float,
+    start_ms: float,
+    end_ms: float,
+    engine: str | None = None,
+) -> GestureResult:
+    """Classify how the player approached a note's pitch from its FULL (untrimmed)
+    window points. Read-only — never affects the grade. Returns ``_NO_GESTURE``
+    (label None) when the note can't be read reliably, "steady" when it was read but
+    showed no coaching-worthy gesture, or one of the slide/correction labels.
+
+    Pass the untrimmed window points (NOT ``points_in_window`` / ``_points_in_window``,
+    which strip the first/last 15% — exactly where the scoop / landing lives).
+    """
+    try:
+        if target_hz <= 0 or (end_ms - start_ms) < GESTURE_MIN_DURATION_MS:
+            return _NO_GESTURE
+        floor = active_floor(engine)
+        pts = sorted(
+            (p for p in points if start_ms <= p.timestamp_ms <= end_ms),
+            key=lambda p: p.timestamp_ms,
+        )
+        if not pts:
+            return _NO_GESTURE
+        conf = float(np.median([p.confidence for p in pts]))
+        pts = [p for p in pts if p.confidence >= floor]            # per-frame drop
+        if len(pts) < GESTURE_MIN_POINTS or conf < floor * 1.5:    # hard gate → None
+            return _NO_GESTURE
+        t = np.array([p.timestamp_ms for p in pts], dtype=float)
+        c = np.array([cents_between(p.detected_hz, target_hz) for p in pts], dtype=float)
+        if (t[-1] - t[0]) < GESTURE_MIN_COVERAGE * (end_ms - start_ms):
+            return _NO_GESTURE
+        # Fold / octave / next-note-jump scrub, keyed off the note's OWN median so a
+        # real intonation gesture survives but a half-octave artefact / 4th+ jump dies.
+        med = float(np.median(c))
+        bad = (np.abs(c - med) > GESTURE_FOLD_GUARD) | (
+            np.abs(np.abs(c) - 600.0) < GESTURE_FOLD_NEAR
+        )
+        if bad.mean() > GESTURE_SCRUB_MAX_FRAC:
+            return _NO_GESTURE
+        t, c = t[~bad], c[~bad]
+        if len(c) < GESTURE_MIN_POINTS:
+            return _NO_GESTURE
+
+        u = (t - t[0]) / max(t[-1] - t[0], 1e-6)
+        att_m = u <= GESTURE_ATTACK_FRAC
+        attack = c[att_m]
+        body_m = (u >= GESTURE_BODY_LO) & (u <= GESTURE_BODY_HI)
+        body, body_t = c[body_m], t[body_m]
+        tail_m = u >= (1.0 - GESTURE_TAIL_FRAC)
+        tail = c[tail_m]
+        if len(body) < GESTURE_MIN_BODY_POINTS or len(attack) < 3:
+            return _NO_GESTURE
+
+        body_centre = float(np.median(body))
+        attack_centre = float(np.median(attack))
+        tail_centre = float(np.median(tail)) if len(tail) else body_centre
+        onset_c = round(attack_centre, 1)
+        body_c = round(body_centre, 1)
+
+        # The note must SETTLE for a discrete gesture to mean anything; an unsettled
+        # body is general instability/tremolo, which the grade/steadiness already own.
+        bcoef = np.polyfit(body_t, body, 1)
+        if float(np.std(body - np.polyval(bcoef, body_t))) > GESTURE_BODY_STEADY_MAX:
+            return _NO_GESTURE
+
+        # Vibrato / oscillation veto → steady (never a slide). Reuse the validated
+        # helper (SECONDS); the mean-crossing count also catches sub-8¢ wobble it skips.
+        if _vibrato(t / 1000.0, c)[0] is not None:
+            return GestureResult("steady", None, onset_c, body_c)
+        detr = c - np.polyval(np.polyfit(t, c, 1), t)
+        # Only count crossings when there's a real oscillation to count: a near-linear
+        # slide detrends to ~0, whose sign is pure float noise and would otherwise
+        # fake ≥XING crossings and veto a genuine scoop. Gate on the same extent floor
+        # vibrato uses, so the veto fires on wobble, not rounding.
+        osc_extent = float(np.percentile(detr, 95) - np.percentile(detr, 5))
+        if osc_extent >= VIBRATO_MIN_EXTENT_CENTS:
+            signs = np.sign(detr)
+            signs[signs == 0] = 1
+            if int(np.sum(np.diff(signs) != 0)) >= GESTURE_XING_MAX:
+                return GestureResult("steady", None, onset_c, body_c)
+
+        # Glide-vs-step via early/late ATTACK medians (slope is unusable — 150 ms
+        # pre-smoothing smears a step into a ramp).
+        au = u[att_m]
+        mid = 0.5 * (au.min() + au.max())
+        early = attack[au <= mid]
+        late = attack[au > mid]
+        early_lvl = float(np.median(early)) if len(early) else attack_centre
+        late_lvl = float(np.median(late)) if len(late) else attack_centre
+        attack_off = attack_centre - body_centre  # <0 flat onset → upward gesture
+        tail_off = tail_centre - body_centre
+        body_abs = abs(body_centre)
+        late_at_body = abs(late_lvl - body_centre) <= GESTURE_MID_TOL
+
+        # (a) RELEASE FALL → scoop_down. De-aliased: body settled in tune first AND the
+        #     tail slides monotonically down (an abrupt next-note step in the tail fails).
+        if tail_off <= -GESTURE_FALL_CENTS and body_abs <= GESTURE_SETTLED_ABS:
+            rd = np.diff(c[tail_m])
+            if len(rd) >= 2 and float((rd < 0).mean()) >= GESTURE_TAIL_MONO_FRAC:
+                return GestureResult("scoop_down", round(abs(tail_off), 1), onset_c, body_c)
+
+        # (b/c/d) ENTRY gestures, only when the onset is clearly off the body.
+        if abs(attack_off) >= GESTURE_SCOOP_CENTS:
+            up = attack_off < 0
+            if (
+                late_at_body
+                and abs(early_lvl - body_centre) >= GESTURE_CORR_CENTS
+                and body_abs <= GESTURE_SETTLED_ABS
+            ):
+                label = "land_flat_then_correct" if up else "land_sharp_then_correct"
+            else:
+                label = "scoop_up" if up else "scoop_down"
+            return GestureResult(label, round(abs(attack_off), 1), onset_c, body_c)
+
+        return GestureResult("steady", None, onset_c, body_c)
+    except Exception:
+        return _NO_GESTURE
 
 
 def _cents_series(points: list[PitchPoint], target_hz: float) -> tuple[np.ndarray, np.ndarray]:
@@ -158,8 +323,13 @@ def attach_note_metrics(
     points: list[PitchPoint],
     onsets: list[float] | None,
     audio_path: str,
+    engine: str | None = None,
 ) -> None:
-    """Compute + attach a ``NoteMetrics`` to every non-rest, detected note (in place)."""
+    """Compute + attach a ``NoteMetrics`` to every non-rest, detected note (in place).
+
+    ``engine`` is the active detector (for the gesture classifier's engine-correct
+    confidence floor); defaults to the auto-selected engine when omitted.
+    """
     windows = align_notes(expected, bpm, onsets or [])
     try:
         y, sr = load_trimmed(audio_path)
@@ -175,6 +345,18 @@ def attach_note_metrics(
         win_points = _points_in_window(points, start_ms, end_ms)
         target = res.target_hz or note.target_hz
         res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms)
+        # How the player reached the pitch (scoop / land-then-correct). Reads the FULL
+        # untrimmed window — the gesture lives in the attack the grader trims. Skip
+        # chords: a double stop's detected_hz is only its lowest pitch, so a single-
+        # pitch contour can't be classified meaningfully.
+        if note.is_chord:
+            continue
+        full_window = [p for p in points if start_ms <= p.timestamp_ms <= end_ms]
+        g = classify_gesture(full_window, target, start_ms, end_ms, engine)
+        res.metrics.intonation_gesture = g.label
+        res.metrics.gesture_magnitude_cents = g.magnitude_cents
+        res.metrics.onset_cents = g.onset_cents
+        res.metrics.body_cents = g.body_cents
 
 
 def build_analysis(report: PerformanceReport, engine: str | None = None) -> ReportAnalysis:
@@ -262,6 +444,14 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
     measure_scores.sort(key=lambda d: d["score"])
     analysis.weakest_measures = [d for d in measure_scores if d["score"] < 85.0][:3]
 
+    # --- Intonation-gesture tally (drives the recurrence cue) ---------------
+    counts: dict[str, int] = {}
+    for r in report.notes:
+        g = r.metrics.intonation_gesture if r.metrics else None
+        if g and g != "steady":
+            counts[g] = counts.get(g, 0) + 1
+    analysis.gesture_counts = counts or None
+
     analysis.recommendations = _recommendations(report, analysis)
     return analysis
 
@@ -291,6 +481,21 @@ def _recommendations(report: PerformanceReport, a: ReportAnalysis) -> list[str]:
         recs.append(
             f"Your pitch centre wavers within notes (~{a.steadiness_cents:.0f}¢). "
             f"Long-tone drills holding a steady centre will tighten this up."
+        )
+
+    # Recurring approach habits (scoops / land-then-correct). One cue, not per-note nags.
+    gc = a.gesture_counts or {}
+    slides = gc.get("scoop_up", 0) + gc.get("scoop_down", 0)
+    corrections = gc.get("land_flat_then_correct", 0) + gc.get("land_sharp_then_correct", 0)
+    if slides >= 3:
+        recs.append(
+            f"You slid into or off about {slides} notes — place the finger on the pitch "
+            f"from first contact instead of sliding in."
+        )
+    elif corrections >= 3:
+        recs.append(
+            f"You landed off and then corrected on about {corrections} notes — good ear. "
+            f"Aim to arrive in tune from the first instant so no correction is needed."
         )
 
     if a.vibrato_coverage is not None and a.vibrato_coverage < 0.34:
