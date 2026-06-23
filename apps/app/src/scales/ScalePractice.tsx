@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, type PerformanceReport } from "../api/client.ts";
 import { useLiveScore } from "../live/useLiveScore.ts";
 import { useWakeLock } from "../live/useWakeLock.ts";
-import { scaleToTimeline } from "../live/timeline.ts";
+import { countInBeatsFor, scaleToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
@@ -15,6 +15,7 @@ import {
   SCALE_TYPES,
   buildScale,
   instrumentById,
+  keyFifths,
   playableStartOctaves,
   rootByName,
   scaleLabel,
@@ -22,6 +23,7 @@ import {
   type ScaleDirection,
 } from "./scales.ts";
 import { scaleToMusicXml } from "./scaleMusicXml.ts";
+import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
@@ -29,6 +31,7 @@ import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
@@ -67,11 +70,15 @@ type Category = "scales" | "arpeggios";
  * real-time note-by-note feedback or record a take for the server grader. Built on
  * the same timeline scorer as the library play-along.
  */
-export function ScalePractice() {
-  const [rootName, setRootName] = useState("A");
+export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
+  // Default the instrument + starting root to the player's app-wide choice, so a
+  // cellist lands on cello-register C major, not violin A major.
+  const defaultInstrument = useInstrument.getState().instrument;
+  const [rootName, setRootName] = useState(defaultInstrument.defaultRoot);
   const [category, setCategory] = useState<Category>("scales");
   const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
-  const [instrumentId, setInstrumentId] = useState("violin");
+  // String, not InstrumentId — the scale picker also offers "any range".
+  const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
   const [startOctave, setStartOctave] = useState(4);
   const [octaves, setOctaves] = useState(1);
   const [direction, setDirection] = useState<ScaleDirection>("up");
@@ -87,6 +94,16 @@ export function ScalePractice() {
   const [audioError, setAudioError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  // Deep server report on the finished LIVE take ("Get full report"). Same server
+  // engine the upload path uses, but driven by the recorded live take — so a player
+  // who practiced live can still get tendency/vibrato/weakest-notes + an annotated
+  // sheet without re-recording. Separate from `report` (the upload-mode report).
+  const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  // Recording-playback position in beats, to drive the annotated-sheet cursor as
+  // you hear your live take back. null = not playing.
+  const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
   // Object URL of the uploaded recording, so you can hear your take back. (The
   // live take is recorded separately by the scorer and exposed as live.recordingUrl.)
   const [uploadUrl, setUploadUrl] = useState<string | null>(null);
@@ -108,6 +125,15 @@ export function ScalePractice() {
   const live = useLiveScore();
   const settings = useLiveSettings();
   const active = live.phase === "countin" || live.phase === "playing";
+
+  // Report a genuine start so a practice "Scales" step checks itself off — when
+  // the player actually plays live (count-in begins) or scores a recording, not
+  // merely by opening this screen.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (active || report) onStartedRef.current?.();
+  }, [active, report]);
   // Hands are on the instrument — don't let the screen lock mid-scale (also
   // held during the Listen preview, which the player follows on the notation).
   useWakeLock(active || previewing);
@@ -136,8 +162,11 @@ export function ScalePractice() {
     () => buildScale(root, type, startOctave, octaves, direction),
     [root, type, startOctave, octaves, direction],
   );
+  // Key signature for the notation: diatonic scales/arpeggios print their sharps
+  // or flats up front instead of accidental-per-note (0 = none). See keyFifths.
+  const fifths = useMemo(() => keyFifths(root, type), [root, type]);
   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
-  const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, false), [notes, label]); // eslint-disable-line react-hooks/exhaustive-deps
+  const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, fifths, false), [notes, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
   const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
 
   // Record completed scale runs into practice history (live + upload). The
@@ -171,6 +200,57 @@ export function ScalePractice() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.phase, live.overall]);
 
+  // A fresh live run invalidates the previous take's deep report + sheet cursor.
+  useEffect(() => {
+    if (live.phase === "countin") {
+      setFullReport(null);
+      setReportError(null);
+      setPlaybackBeat(null);
+    }
+  }, [live.phase]);
+
+  // Map a recording-playback time (seconds) onto a scale beat for the annotated
+  // sheet's cursor. The take opens with a lead of silence (audio_offset_ms) then
+  // the metronome count-in (one bar — see countInBeatsFor), so the scale's beat 0
+  // sits that far in. Played to the metronome at `bpm`, so that's the exact clock.
+  const playbackBeatFromTime = useCallback(
+    (t: number): number | null => {
+      if (!bpm) return null;
+      const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
+      const countInSec = (countInBeatsFor(timeline) * 60) / bpm;
+      const beats = ((t - offsetSec - countInSec) * bpm) / 60;
+      return Math.max(0, Math.min(beats, timeline.totalBeats));
+    },
+    [bpm, fullReport, timeline],
+  );
+
+  // Send the finished live take to the server engine for the deep coaching report
+  // (tendency, vibrato, weakest notes, annotated sheet) — the same engine the
+  // upload path uses, one take grading two ways. The recording opens with the
+  // metronome count-in, so tell the server how far in the scale's beat 0 falls
+  // (recordingLeadMs) or it would anchor the grid on the clicks (see PlayAlong).
+  const getFullReport = useCallback(async () => {
+    if (!live.recordingUrl) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      const blob = await fetch(live.recordingUrl).then((r) => r.blob());
+      const type = blob.type || "audio/webm";
+      const ext = type.includes("mp4") ? ".m4a" : type.includes("ogg") ? ".ogg" : ".webm";
+      const file = new File([blob], `scale-take${ext}`, { type });
+      // Grade against the tempo-bearing XML (auto_tempo still refits to the take),
+      // not the tempo-stripped notation copy used for on-screen rendering.
+      const xml = scaleToMusicXml(notes, bpm, label, fifths, true);
+      const lead = live.recordingLeadMs ?? undefined;
+      const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
+      setFullReport(rep);
+    } catch (e) {
+      setReportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReportBusy(false);
+    }
+  }, [live.recordingUrl, live.recordingLeadMs, notes, bpm, label, fifths, a4, expressive]);
+
   const analyze = useCallback(
     async (file: File) => {
       setAudioError(null);
@@ -179,7 +259,7 @@ export function ScalePractice() {
       // Keep the uploaded take so you can hear yourself back alongside the report.
       setUploadRecording(URL.createObjectURL(file));
       try {
-        const xml = scaleToMusicXml(notes, bpm, label, true);
+        const xml = scaleToMusicXml(notes, bpm, label, fifths, true);
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
         setReport(rep);
         const date = new Date().toISOString();
@@ -209,13 +289,13 @@ export function ScalePractice() {
         setBusy(false);
       }
     },
-    [notes, bpm, label, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
+    [notes, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
   );
 
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong>Scales</strong>
+        <strong>Scales &amp; arpeggios</strong>
         <button
           className={`advanced-toggle ${advanced ? "open" : ""}`}
           onClick={() => setAdvanced((a) => !a)}
@@ -374,22 +454,26 @@ export function ScalePractice() {
         </div>
       </div>
 
-      <Suspense
-        fallback={
-          <div className="omr-status">
-            <span className="spinner" /> Rendering notation…
-          </div>
-        }
-      >
-        <ScoreView
-          musicXml={displayXml}
-          flaggedMeasures={[]}
-          cursorBeat={listenBeat}
-          onSeekBeat={
-            active || busy ? undefined : (b) => listenRef.current?.playFrom(b)
+      {/* Reference notation. In Record-audio mode it sits here above the tabs; in
+          Play-live mode it moves into the live view's `.play-notation` region so
+          pressing Play live takes over the screen with the sheet — exactly like a
+          piece play-along (see the LivePlayView `stageOnPlay` below). */}
+      {mode === "audio" && (
+        <Suspense
+          fallback={
+            <div className="omr-status">
+              <span className="spinner" /> Rendering notation…
+            </div>
           }
-        />
-      </Suspense>
+        >
+          <ScoreView
+            musicXml={displayXml}
+            flaggedMeasures={[]}
+            cursorBeat={listenBeat}
+            onSeekBeat={busy ? undefined : (b) => listenRef.current?.playFrom(b)}
+          />
+        </Suspense>
+      )}
 
       <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
         <button
@@ -417,9 +501,39 @@ export function ScalePractice() {
           live={live}
           title={label}
           wrapperClass=""
+          // The moment you press Play live the sheet + metronome take over the
+          // whole screen (a `.live-stage` fixed overlay), so the scale is right
+          // there hands-free — exactly like a piece play-along. Collapses back to
+          // the inline view, with the score + report, when the run ends.
+          stageOnPlay
           controls={
             <>
-              <div className="row" style={{ marginTop: 12, gap: 8 }}>
+              {/* Notation fills the stage above the metronome; the cursor follows
+                  the live player (or the Listen preview when idle). It lives inside
+                  the live view so the takeover can expand it without remounting OSMD. */}
+              <div className="play-notation">
+                <Suspense
+                  fallback={
+                    <div className="omr-status">
+                      <span className="spinner" /> Rendering notation…
+                    </div>
+                  }
+                >
+                  <ScoreView
+                    musicXml={displayXml}
+                    flaggedMeasures={[]}
+                    cursorBeat={
+                      active
+                        ? live.index >= 0
+                          ? (timeline.notes[live.index]?.beatStart ?? null)
+                          : null
+                        : listenBeat
+                    }
+                    onSeekBeat={active ? undefined : (b) => listenRef.current?.playFrom(b)}
+                  />
+                </Suspense>
+              </div>
+              <div className="row play-transport" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
                   {notes.length} notes · {bpm} bpm
                 </span>
@@ -456,12 +570,75 @@ export function ScalePractice() {
                   </button>
                 )}
               </div>
-              {live.phase === "done" && live.recordingUrl && (
-                <RecordingPlayer url={live.recordingUrl} label="Hear your take" />
-              )}
+              {/* Post-run: hear your take, then optionally send it to the server
+                  engine for the deep report + annotated sheet (same flow as the
+                  library play-along). Hidden during the run; shown inline once the
+                  stage collapses back. Once the report loads the player moves down
+                  to sit above the sheet and drive its playback cursor. */}
+              <div className="play-results">
+                {live.phase === "done" && live.recordingUrl && !fullReport && (
+                  <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={label} />
+                )}
+                {live.phase === "done" && live.recordingUrl && !fullReport && (
+                  <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
+                    <button
+                      className="tonal"
+                      onClick={() => void getFullReport()}
+                      disabled={reportBusy}
+                    >
+                      {reportBusy ? "Analyzing…" : "Get full report"}
+                    </button>
+                    <span className="hint" style={{ flex: 1 }}>
+                      Send this take to the server engine for the deep report — tendency,
+                      vibrato, weakest notes, annotated sheet.
+                      {live.partial && " Stopped early, so unplayed notes count as missing."}
+                    </span>
+                  </div>
+                )}
+                {reportError && <p className="status-bad mono">{reportError}</p>}
+                {fullReport && (
+                  <>
+                    <div className="score-summary">
+                      <span className="big-score">{fullReport.overall_score}</span>
+                      <span className="hint">
+                        / 100 &nbsp;·&nbsp; pitch {fullReport.pitch_score} &nbsp;·&nbsp; rhythm{" "}
+                        {fullReport.rhythm_score ?? "n/a"}
+                      </span>
+                    </div>
+                    <ReportSummary report={fullReport} />
+                    {fullReport.analysis && <PracticePlan analysis={fullReport.analysis} />}
+                    {live.recordingUrl && (
+                      <RecordingPlayer
+                        url={live.recordingUrl}
+                        label="Hear your take"
+                        onProgress={(t, _dur, playing) =>
+                          setPlaybackBeat(playing || t > 0.05 ? playbackBeatFromTime(t) : null)
+                        }
+                      />
+                    )}
+                    <Suspense
+                      fallback={
+                        <div className="omr-status">
+                          <span className="spinner" /> Loading annotated sheet…
+                        </div>
+                      }
+                    >
+                      <AnnotatedScore
+                        musicXml={displayXml}
+                        notes={fullReport.notes}
+                        cursorBeat={playbackBeat}
+                      />
+                    </Suspense>
+                    <details className="note-list-details">
+                      <summary>Show every note</summary>
+                      <ReportNotes notes={fullReport.notes} />
+                    </details>
+                  </>
+                )}
+              </div>
             </>
           }
-          hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device."
+          hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device — or send your take for the full server report (tendency, vibrato, annotated sheet)."
         />
       ) : (
         <>
@@ -490,7 +667,7 @@ export function ScalePractice() {
             </button>
           </div>
 
-          {uploadUrl && <RecordingPlayer url={uploadUrl} label="Your recording" />}
+          {uploadUrl && <RecordingPlayer url={uploadUrl} label="Your recording" exportName={label} />}
 
           {report && (
             <>
@@ -509,7 +686,7 @@ export function ScalePractice() {
                   </div>
                 }
               >
-                <AnnotatedScore musicXml={displayXml} notes={report.notes} />
+                <AnnotatedScore musicXml={displayXml} notes={report.notes} exportName={label} />
               </Suspense>
               <details className="note-list-details">
                 <summary>Show every note</summary>

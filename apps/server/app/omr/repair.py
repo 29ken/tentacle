@@ -28,6 +28,7 @@ import os
 from dataclasses import dataclass, field
 
 from music21 import clef, key, meter
+from music21.chord import Chord
 from music21.note import Note, Rest
 from music21.stream import Measure
 
@@ -40,7 +41,8 @@ log = logging.getLogger("tentacle.omr")
 DEFAULT_REPAIR_MODEL = os.environ.get("TENTACLE_OMR_REPAIR_MODEL", "claude-opus-4-8")
 
 # JSON schema Claude's structured output must satisfy: the corrected measure as a
-# flat note list. midi=null means a rest. Durations are in quarterLengths.
+# flat note list. Each note is a list of MIDI ``pitches`` (one = single note, two+
+# = a double stop/chord, empty = a rest); durations are in quarterLengths.
 _REPAIR_SCHEMA = {
     "type": "object",
     "properties": {
@@ -49,10 +51,10 @@ _REPAIR_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "midi": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                    "pitches": {"type": "array", "items": {"type": "integer"}},
                     "duration_ql": {"type": "number"},
                 },
-                "required": ["midi", "duration_ql"],
+                "required": ["pitches", "duration_ql"],
                 "additionalProperties": False,
             },
         },
@@ -65,14 +67,15 @@ _REPAIR_SCHEMA = {
 
 _SYSTEM = (
     "You are an expert music engraver correcting a single measure of an optical "
-    "music recognition (OMR) transcription of monophonic string-instrument music. "
-    "You are given the measure's musical context and the specific problem detected. "
-    "Return the corrected measure as a flat list of notes and rests: each note's "
-    "MIDI pitch number (or null for a rest) and its duration in quarterLengths "
-    "(quarter=1.0, eighth=0.5, half=2.0, dotted-quarter=1.5). The durations MUST "
-    "sum to the measure's beat capacity. Prefer the smallest change that fixes the "
-    "problem; keep pitches you have no reason to doubt. Do not transpose or "
-    "reinterpret the whole measure."
+    "music recognition (OMR) transcription of single-staff string-instrument music "
+    "(which may include double stops). You are given the measure's musical context "
+    "and the specific problem detected. Return the corrected measure as a flat list "
+    "of events: each event's `pitches` (a list of MIDI numbers — one for a single "
+    "note, two or more low-to-high for a double stop/chord, empty for a rest) and its "
+    "`duration_ql` in quarterLengths (quarter=1.0, eighth=0.5, half=2.0, "
+    "dotted-quarter=1.5). The durations MUST sum to the measure's beat capacity. "
+    "Prefer the smallest change that fixes the problem; keep pitches you have no "
+    "reason to doubt. Do not transpose or reinterpret the whole measure."
 )
 
 
@@ -96,16 +99,28 @@ def _measure_notes_text(m: Measure) -> str:
     for el in m.notesAndRests:
         if isinstance(el, Rest):
             parts.append(f"rest({el.duration.quarterLength}ql)")
+        elif isinstance(el, Chord):
+            names = "+".join(p.nameWithOctave for p in el.pitches)
+            parts.append(f"{names}({el.duration.quarterLength}ql)")
         elif isinstance(el, Note):
             parts.append(f"{el.nameWithOctave}=midi{el.pitch.midi}({el.duration.quarterLength}ql)")
     return ", ".join(parts) or "(empty)"
+
+
+def _note_pitches(n: dict) -> list[int]:
+    """MIDI pitches of one corrected event: new ``pitches`` list, or legacy ``midi``."""
+    if n.get("pitches") is not None and "pitches" in n:
+        return [int(p) for p in n["pitches"]]
+    midi = n.get("midi")
+    return [] if midi is None else [int(midi)]
 
 
 def _build_measure(template: Measure, notes: list[dict]) -> Measure:
     """Construct a replacement measure from Claude's note list.
 
     Carries the template's leading clef/key/time signatures so the spliced
-    measure stays consistent with the rest of the part.
+    measure stays consistent with the rest of the part. Single pitch => Note,
+    two or more => Chord (double stop), none => Rest.
     """
     new = Measure(number=template.number)
     # Re-add fresh clef/key/time signature objects from the template's start.
@@ -117,17 +132,21 @@ def _build_measure(template: Measure, notes: list[dict]) -> Measure:
         elif isinstance(el, clef.Clef):
             new.append(el.__class__())
     for n in notes:
-        midi = n.get("midi")
         dur = float(n.get("duration_ql", 0) or 0)
         if dur <= 0:
             continue
-        if midi is None:
+        pitches = _note_pitches(n)
+        if not pitches:
             new.append(Rest(quarterLength=dur))
-        else:
+        elif len(pitches) == 1:
             note = Note()
-            note.pitch.midi = int(midi)
+            note.pitch.midi = pitches[0]
             note.quarterLength = dur
             new.append(note)
+        else:
+            ch = Chord(sorted(pitches))
+            ch.quarterLength = dur
+            new.append(ch)
     return new
 
 

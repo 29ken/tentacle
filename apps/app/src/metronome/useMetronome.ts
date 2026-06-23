@@ -113,6 +113,16 @@ const COUNT_LEAD_MS: Record<string, number> = {
   a: 3,
 };
 
+// Per-word loudness trim multiplied onto the beat-level gain, so individual
+// words can be balanced by ear without touching the clips. "one" is pushed (it
+// has ~3 dB of headroom and a soft "w" onset, so it needs help to read as the
+// downbeat accent); "two" is pulled back (its hard "t" still reads punchy).
+// Anything not listed plays at its plain beat-level gain.
+const COUNT_GAIN: Record<string, number> = {
+  one: 1.25,
+  two: 0.8,
+};
+
 /** A decoded count word: where its audio starts, and how far ahead of the beat to play it. */
 interface CountSample {
   buffer: AudioBuffer;
@@ -205,6 +215,8 @@ export interface Metronome {
   beat: number;
   /** Pendulum side (-1 | 1), flipped on every beat. */
   swing: number;
+  /** Beats elapsed since start (0 = resting, no beat yet); 1 marks the first swing. */
+  swingIndex: number;
   start: () => Promise<void>;
   stop: () => void;
 }
@@ -214,15 +226,20 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
   const [swing, setSwing] = useState(1);
+  const [swingIndex, setSwingIndex] = useState(0);
 
   // The scheduler runs outside React, so read live settings from a ref.
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
   const ctxRef = useRef<AudioContext | null>(null);
+  // Synchronous mirror of `running` (the React state flips a tick late) so the
+  // scheduler/draw loops and the re-entrancy guard can be trusted immediately.
+  const runningRef = useRef(false);
+  // Bumped by stop() and each start(); an in-flight start() whose generation is
+  // stale (a stop or restart happened during its async warm-up) bails out.
+  const startGenRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  // Guards start() against re-entry during its async warm-up (see start).
-  const startingRef = useRef(false);
   const rafRef = useRef(0);
   const nextTickRef = useRef(0); // audio-clock time of the next (sub)tick
   const tickRef = useRef(0); // running tick index (counts subdivisions)
@@ -253,7 +270,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     fallback: Level | "sub",
   ) => {
     const sample = countSamplesRef.current?.[name];
-    if (sample) playCount(ctx, when, sample, gain);
+    if (sample) playCount(ctx, when, sample, gain * (COUNT_GAIN[name] ?? 1));
     else {
       playTick(ctx, when, "click", fallback);
       void ensureCountSamples(ctx);
@@ -261,12 +278,14 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   };
 
   const drawLoop = () => {
+    if (!runningRef.current) return; // stopped — don't reschedule the rAF loop
     const ctx = ctxRef.current;
     if (ctx) {
       const q = queueRef.current;
       while (q.length && q[0].time <= ctx.currentTime) {
         setBeat(q[0].beat);
         setSwing((s) => -s);
+        setSwingIndex((n) => n + 1);
         q.shift();
       }
     }
@@ -275,7 +294,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
 
   const scheduler = () => {
     const ctx = ctxRef.current;
-    if (!ctx) return;
+    if (!ctx || !runningRef.current) return; // stopped — don't reschedule the timer
     const ahead = settingsRef.current.sound === "count" ? COUNT_SCHEDULE_AHEAD : SCHEDULE_AHEAD;
     while (nextTickRef.current < ctx.currentTime + ahead) {
       const { bpm, beatsPerBar, subdivision, sound, accents } = settingsRef.current;
@@ -297,7 +316,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       } else if (sound === "count") {
         // Off-beats speak the "1 e and a" syllable instead of a bare tick.
         const syllable = SUB_SYLLABLES[subdivision]?.[subIndex - 1];
-        if (syllable) playCountWord(ctx, when, syllable, 0.22, "sub");
+        if (syllable) playCountWord(ctx, when, syllable, 0.24, "sub");
         else playTick(ctx, when, "click", "sub");
       } else {
         playTick(ctx, when, sound, "sub");
@@ -309,6 +328,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   };
 
   const stop = () => {
+    runningRef.current = false;
+    startGenRef.current++; // abort any start() still in its async warm-up
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
     cancelAnimationFrame(rafRef.current);
@@ -318,52 +339,54 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   };
 
   const start = async () => {
-    // Re-entrancy guard. The Start button toggles on `running`, which only flips
-    // true after the awaits below (context resume + count-clip decode — the
-    // latter fetches/decodes a dozen files). A fast double tap in that window
-    // would otherwise launch a SECOND scheduler + draw loop; stop() only clears
-    // the one timer in timerRef, leaving the other running as an unstoppable
-    // double-time click. Bail if a start is in flight or the engine is running.
-    if (startingRef.current || timerRef.current !== null) return;
-    startingRef.current = true;
-    try {
-      let ctx = ctxRef.current;
-      if (!ctx) {
-        ctx = new AudioContext();
-        ctxRef.current = ctx;
-      }
-      if (ctx.state !== "running") {
-        try {
-          await ctx.resume();
-        } catch {
-          /* scheduling still works once it starts */
-        }
-      }
-      // Decode the count words before the first beat so the opening "one" is on time.
-      if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
-      tickRef.current = 0;
-      queueRef.current = [];
-      // Count words start up to ~150ms before their beat, so give the first beat
-      // enough lead-in to stay in the future rather than clamping to "now".
-      nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
-      setRunning(true);
-      scheduler();
-      rafRef.current = requestAnimationFrame(drawLoop);
-    } finally {
-      startingRef.current = false;
+    if (runningRef.current) return; // already running (or mid-start) — ignore re-taps
+    runningRef.current = true;
+    const gen = ++startGenRef.current;
+    setRunning(true);
+    // Reset the pendulum to rest at centre with no beat yet (beat = -1,
+    // swingIndex = 0): it holds there through the audio warm-up — no pre-beat
+    // jump — then swings out to a side on the first beat.
+    setBeat(-1);
+    setSwing(1);
+    setSwingIndex(0);
+
+    let ctx = ctxRef.current;
+    if (!ctx || ctx.state === "closed") {
+      ctx = new AudioContext();
+      ctxRef.current = ctx;
     }
+    if (ctx.state !== "running") {
+      try {
+        await ctx.resume();
+      } catch {
+        /* scheduling still works once it starts */
+      }
+      if (startGenRef.current !== gen) return;
+    }
+    // Decode the count words before the first beat so the opening "one" is on time.
+    if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
+    if (startGenRef.current !== gen) return;
+
+    tickRef.current = 0;
+    queueRef.current = [];
+    // Count words start up to ~150ms before their beat, so give the first beat
+    // enough lead-in to stay in the future rather than clamping to "now".
+    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
+    scheduler();
+    rafRef.current = requestAnimationFrame(drawLoop);
   };
 
   useEffect(
     () => () => {
+      runningRef.current = false;
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       cancelAnimationFrame(rafRef.current);
-      void ctxRef.current?.close();
+      void ctxRef.current?.close(); // our own context — release it on unmount
     },
     [],
   );
 
-  return { running, beat, swing, start, stop };
+  return { running, beat, swing, swingIndex, start, stop };
 }
 
 /** Resize the accent pattern to `n` beats, keeping existing levels; beat 1 accents. */

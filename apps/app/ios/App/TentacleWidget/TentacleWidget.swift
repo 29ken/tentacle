@@ -3,7 +3,8 @@
  *
  * Two widgets: Streak (Inky the octopus + day count + 7-day dots) and Daily
  * quests (level ring + today's three quests). Everything is drawn in code in
- * the app's identity (ink lines, round caps, one mint accent) — no assets.
+ * the app's identity (warm ink lines, round caps, one brass accent) — no
+ * assets. Colors mirror styles.css and adapt to light/dark.
  *
  * Data arrives from the web app through the App Group: the gamification
  * engine publishes a JSON snapshot via the WidgetBridge Capacitor plugin
@@ -12,13 +13,36 @@
  * 2+ day gap zeroes the shown streak — same semantics as the in-app logic.
  */
 import SwiftUI
+import UIKit
 import WidgetKit
 
 let appGroupId = "group.com.tentacle.app"
 let snapshotKey = "tentacle.widget.snapshot"
 
-/// The single mint accent (#78d6a9) from the app's gallery theme.
-let mint = Color(red: 120 / 255, green: 214 / 255, blue: 169 / 255)
+// MARK: - Theme (mirrors styles.css :root / [data-theme="dark"])
+
+/// One adaptive theme color that follows the system light/dark setting, so the
+/// widget wears the app's current warm "brass on cream" identity instead of the
+/// old mint-green gallery palette.
+private func themeColor(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+    Color(uiColor: UIColor { trait in
+        let (r, g, b) = trait.userInterfaceStyle == .dark ? dark : light
+        return UIColor(red: r / 255, green: g / 255, blue: b / 255, alpha: 1)
+    })
+}
+
+/// Brand accent — aged brass (#8f6a22) / gold (#cda24a)  (--accent).
+let accent = themeColor((143, 106, 34), (205, 162, 74))
+/// Contrast color drawn on top of `accent` (--on-accent).
+let onAccent = themeColor((244, 236, 219), (34, 26, 14))
+/// Primary text / line ink — warm ink (#241b12) / cream (#efe6d8)  (--md-on-surface).
+let ink = themeColor((36, 27, 18), (239, 230, 216))
+/// Muted secondary text (--md-on-surface-variant).
+let muted = themeColor((110, 95, 71), (169, 156, 137))
+/// Card / widget background (--md-surface).
+let surface = themeColor((232, 219, 192), (16, 12, 10))
+/// Hairline outline for empty dots and checkboxes (--md-outline-variant).
+let faint = themeColor((205, 191, 159), (70, 61, 49))
 
 // MARK: - Snapshot (mirrors state/widgetBridge.ts)
 
@@ -157,14 +181,11 @@ struct DisplayState {
 
 /// Inky the octopus — the same paths as the in-app SVG mascot
 /// (quests/widgets.tsx): solid-ink head, four curling tentacles in the logo's
-/// stroke style, mint cheeks, a smile when today's practice is done.
+/// stroke style, brass cheeks, a smile when today's practice is done.
 struct MascotView: View {
     var happy: Bool
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let ink = scheme == .dark ? Color.white : Color(red: 12 / 255, green: 12 / 255, blue: 12 / 255)
-        let surface = scheme == .dark ? Color(red: 12 / 255, green: 12 / 255, blue: 12 / 255) : Color.white
         GeometryReader { geo in
             let s = min(geo.size.width, geo.size.height) / 64
             let ox = (geo.size.width - 64 * s) / 2
@@ -176,8 +197,8 @@ struct MascotView: View {
                 Circle().fill(surface).frame(width: 7.4 * s, height: 7.4 * s).position(x: ox + 38.5 * s, y: oy + 24.5 * s)
                 Circle().fill(ink).frame(width: 3.4 * s, height: 3.4 * s).position(x: ox + 26.2 * s, y: oy + 25 * s)
                 Circle().fill(ink).frame(width: 3.4 * s, height: 3.4 * s).position(x: ox + 39.2 * s, y: oy + 25 * s)
-                Circle().fill(mint).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 21 * s, y: oy + 29.5 * s)
-                Circle().fill(mint).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 43 * s, y: oy + 29.5 * s)
+                Circle().fill(accent).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 21 * s, y: oy + 29.5 * s)
+                Circle().fill(accent).frame(width: 4.2 * s, height: 4.2 * s).position(x: ox + 43 * s, y: oy + 29.5 * s)
                 if happy {
                     smile(s, ox, oy).stroke(surface, style: StrokeStyle(lineWidth: 2.2 * s, lineCap: .round))
                 } else {
@@ -235,20 +256,18 @@ struct MascotView: View {
 
 struct WeekDotsView: View {
     var dots: [Bool]
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let off = scheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.18)
         HStack(spacing: 5) {
             ForEach(dots.indices, id: \.self) { i in
                 ZStack {
                     if dots[i] {
-                        Circle().fill(mint)
+                        Circle().fill(accent)
                     } else {
-                        Circle().strokeBorder(off, lineWidth: 1.3)
+                        Circle().strokeBorder(faint, lineWidth: 1.3)
                     }
                     if i == dots.count - 1 {
-                        Circle().strokeBorder(mint, lineWidth: 1.3).padding(-3)
+                        Circle().strokeBorder(accent, lineWidth: 1.3).padding(-3)
                     }
                 }
                 .frame(width: 7, height: 7)
@@ -261,20 +280,19 @@ struct LevelRingView: View {
     var level: Int
     var frac: Double
     var size: CGFloat = 40
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let track = scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.1)
         ZStack {
-            Circle().stroke(track, lineWidth: size / 9)
+            Circle().stroke(faint, lineWidth: size / 9)
             Circle()
                 .trim(from: 0, to: max(0.02, frac))
-                .stroke(mint, style: StrokeStyle(lineWidth: size / 9, lineCap: .round))
+                .stroke(accent, style: StrokeStyle(lineWidth: size / 9, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: -1) {
                 Text("LV").font(.system(size: size / 5.4, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(muted)
                 Text("\(level)").font(.system(size: size / 2.6, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink)
             }
         }
         .frame(width: size, height: size)
@@ -294,16 +312,17 @@ struct StreakWidgetView: View {
                 VStack(alignment: .leading, spacing: -2) {
                     Text("\(d.streak)")
                         .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .foregroundStyle(ink)
                     Text(d.streak == 1 ? "day" : "days")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(muted)
                 }
                 Spacer(minLength: 0)
             }
             WeekDotsView(dots: d.dots)
             Text(nudge(d))
                 .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(muted)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
@@ -322,26 +341,24 @@ struct StreakWidgetView: View {
 
 struct QuestRow: View {
     var quest: QuestLine
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let off = scheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.18)
         HStack(spacing: 7) {
             ZStack {
                 if quest.done {
-                    Circle().fill(mint)
+                    Circle().fill(accent)
                     Image(systemName: "checkmark")
                         .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                        .foregroundStyle(onAccent)
                 } else {
-                    Circle().strokeBorder(off, lineWidth: 1.4)
+                    Circle().strokeBorder(faint, lineWidth: 1.4)
                 }
             }
             .frame(width: 15, height: 15)
             Text(quest.title)
                 .font(.system(size: 12, weight: .medium, design: .rounded))
-                .strikethrough(quest.done, color: .secondary)
-                .foregroundStyle(quest.done ? Color.secondary : Color.primary)
+                .strikethrough(quest.done, color: muted)
+                .foregroundStyle(quest.done ? muted : ink)
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -360,25 +377,26 @@ struct QuestsWidgetView: View {
                     MascotView(happy: d.practicedToday).frame(width: 46, height: 46)
                     Text(d.streak == 1 ? "1 day" : "\(d.streak) days")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(ink)
                     WeekDotsView(dots: d.dots)
                 }
-                Divider()
+                Divider().overlay(faint)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("TODAY")
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                             .tracking(1.2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(muted)
                         Spacer()
                         Text("\(d.questsDone)/\(d.questsTotal)")
                             .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundStyle(d.questsDone >= d.questsTotal ? mint : Color.primary)
+                            .foregroundStyle(d.questsDone >= d.questsTotal ? accent : ink)
                     }
                     if d.quests.isEmpty {
                         Spacer(minLength: 0)
                         Text(d.isNewDay ? "New quests are ready —\nopen Tentacle to see them!" : "Open Tentacle to start\ntoday's quests")
                             .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(muted)
                         Spacer(minLength: 0)
                     } else {
                         ForEach(d.quests.indices, id: \.self) { i in
@@ -394,7 +412,7 @@ struct QuestsWidgetView: View {
                     Text("TODAY")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .tracking(1.2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(muted)
                     Spacer()
                     LevelRingView(level: d.level, frac: d.levelFrac, size: 30)
                 }
@@ -402,14 +420,15 @@ struct QuestsWidgetView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text("\(d.questsDone)/\(d.questsTotal)")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .foregroundStyle(ink)
                     Text("quests")
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(muted)
                 }
                 HStack(spacing: 4) {
                     ForEach(0..<max(1, d.questsTotal), id: \.self) { i in
                         Capsule()
-                            .fill(i < d.questsDone ? mint : Color.primary.opacity(0.12))
+                            .fill(i < d.questsDone ? accent : ink.opacity(0.12))
                             .frame(height: 5)
                     }
                 }
@@ -418,7 +437,7 @@ struct QuestsWidgetView: View {
                     ? "All done — bravo!"
                     : d.isNewDay ? "New quests are ready!" : "Inky believes in you")
                     .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(muted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -433,9 +452,9 @@ extension View {
     @ViewBuilder
     func widgetContainer() -> some View {
         if #available(iOSApplicationExtension 17.0, *) {
-            containerBackground(for: .widget) { Color(uiColor: .systemBackground) }
+            containerBackground(for: .widget) { surface }
         } else {
-            background(Color(uiColor: .systemBackground))
+            background(surface)
         }
     }
 }

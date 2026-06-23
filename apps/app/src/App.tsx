@@ -9,7 +9,7 @@ import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
-import type { PracticeStep } from "./state/usePracticeSet.ts";
+import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
 import type { LibraryScore } from "./api/client.ts";
 import {
   ArrowLeftIcon,
@@ -70,7 +70,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   tuner: { title: "Tuner", icon: <TuneIcon />, hue: "violet" },
   metronome: { title: "Metronome", icon: <MetronomeIcon />, hue: "cyan" },
   notifications: { title: "Notifications", icon: <BellIcon />, hue: "violet" },
-  scales: { title: "Scales", icon: <TargetIcon />, hue: "pink" },
+  scales: { title: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink" },
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
@@ -218,10 +218,19 @@ export function App() {
     push("play");
   };
 
+  // Resume an own-upload from history: hand its client-stored MusicXML to the
+  // play session as a pending piece (ScorePractice loads it on mount), the same
+  // baton a practice-set "piece" step uses.
+  const resumePiece = (xml: string, title: string) => {
+    setPendingPiece(xml, title);
+    push("play");
+  };
+
   // Start a step of the home practice set: tuning → Tuner, warm-up → bow control,
   // scales → Scales, piece → open the player's own MusicXML in the graded play
-  // view. We remember which step launched the activity so it gets checked off
-  // when the player comes back (see the effect below).
+  // view. We remember which step launched the activity so it can be checked off
+  // once the activity is actually *started* — see markRunningStepDone, which the
+  // activity calls when it genuinely begins (not just on open/close).
   const startStep = (step: PracticeStep) => {
     if (step.kind === "tuning") {
       runningStepId.current = step.id;
@@ -242,14 +251,31 @@ export function App() {
     }
   };
 
-  // When the activity a step launched closes (back, or switching tabs — `pushed`
-  // returns to null either way), mark that step done in today's set. The player
-  // can still uncheck it by hand from the practice-set list.
+  // A step is checked off only when its activity is actually STARTED — the
+  // activity reports that via onStarted (mic listening, live play begun, a
+  // reference tone, a scored recording…). Opening the screen and backing out no
+  // longer counts, and there's no manual check in the list, so the only way to
+  // complete a step is to genuinely do it.
+  //
+  // Two routes reach here:
+  //   • launched from the practice set — runningStepId names the exact step;
+  //   • reached directly (Home tuner button, a scale goal chip, playing any
+  //     score…) — nothing launched it, so check off the first not-yet-done step
+  //     of the matching KIND. That way doing the activity by ANY route ticks
+  //     today's set, not only the trip through the practice-set screen.
+  const markRunningStepDone = (kind?: StepKind) => {
+    const progress = useDailyProgress.getState();
+    if (runningStepId.current) return progress.markDone(runningStepId.current);
+    if (!kind) return;
+    const match = usePracticeSet.getState().steps.find((s) => s.kind === kind && !progress.done.includes(s.id));
+    if (match) progress.markDone(match.id);
+  };
+
+  // When the launched activity closes (back, or switching tabs — `pushed` returns
+  // to null either way), forget which step launched it. We do NOT mark it done
+  // here: leaving a step you only opened must leave it unchecked.
   useEffect(() => {
-    if (pushed === null && runningStepId.current) {
-      useDailyProgress.getState().markDone(runningStepId.current);
-      runningStepId.current = null;
-    }
+    if (pushed === null) runningStepId.current = null;
   }, [pushed]);
 
   // Sound Check (first-run onboarding) — nudged on practice pushes until done.
@@ -325,6 +351,7 @@ export function App() {
         pop();
       },
       onStartStep: startStep,
+      onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
     });
     return (
@@ -373,11 +400,18 @@ export function App() {
             onOpenCommunity={() => selectTab("community")}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
+            onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
           />
         );
       case "community":
-        return <CommunityView initialTab={communityTab} onSignIn={openWelcome} />;
+        return (
+          <CommunityView
+            initialTab={communityTab}
+            onSignIn={openWelcome}
+            onPlayScore={playScore}
+          />
+        );
       case "karaoke":
         return (
           <KaraokeView
@@ -422,24 +456,28 @@ function pushedNode(
     onReplayTour: () => void;
     onSoundCheckDone: () => void;
     onStartStep: (step: PracticeStep) => void;
+    // Fired by an activity when it genuinely starts; checks off the practice
+    // step that launched it, or — when reached directly — the first not-yet-done
+    // step of the given kind, so any route to the activity ticks today's set.
+    onActivityStarted: (kind?: StepKind) => void;
     onSignedOut: () => void;
   },
 ): ReactNode {
   switch (p) {
     case "tuner":
-      return <Tuner />;
+      return <Tuner onStarted={() => cb.onActivityStarted("tuning")} />;
     case "metronome":
       return <Metronome />;
     case "notifications":
       return <NotificationsView />;
     case "scales":
-      return <ScalePractice />;
+      return <ScalePractice onStarted={() => cb.onActivityStarted("scales")} />;
     case "bowcheck":
-      return <BowCheck />;
+      return <BowCheck onStarted={() => cb.onActivityStarted("warmup")} />;
     case "practiceset":
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
-      return <ScorePractice />;
+      return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
     case "import":
       return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":

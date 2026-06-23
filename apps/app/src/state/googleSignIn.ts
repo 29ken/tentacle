@@ -1,0 +1,109 @@
+/**
+ * Native Google Sign-In bridge. The "Continue with Google" button in Welcome
+ * calls signInWithGoogle(); we hand off to the native Google SDK, get back a
+ * Google ID token, and the server verifies it (POST /community/oauth/google).
+ *
+ * The plugin is loaded by *dynamic import* (same posture as audioRoute.ts /
+ * pickImage.ts) so the web build doesn't need the native package present: on the
+ * web — or before the plugin is installed and synced — the import fails and we
+ * surface a friendly "use the app" message instead of crashing.
+ *
+ * ── To make this live (one-time setup) ────────────────────────────────────────
+ *   1. Google Cloud Console → create OAuth 2.0 client IDs:
+ *        • an **iOS** client id (bundle id com.kenk.tentacles)
+ *        • a **Web** client id (used as the token *audience* the server verifies)
+ *   2. Install the native plugin and sync:
+ *        cd apps/app
+ *        npm i @capacitor-community/social-login
+ *        npx cap sync ios
+ *   3. iOS: add the reversed iOS client id as a URL scheme in
+ *        apps/app/ios/App/App/Info.plist (CFBundleURLTypes).
+ *   4. Fill in the two client ids below (or wire them to an env/Settings value),
+ *      and add the SAME ids to the server's TENTACLE_GOOGLE_CLIENT_IDS.
+ * ──────────────────────────────────────────────────────────────────────────────
+ */
+
+// TODO: paste your Google OAuth client ids here (or load from config). Leaving
+// the iOS id blank keeps the button visible but politely disables the flow.
+const GOOGLE_IOS_CLIENT_ID = "";
+const GOOGLE_WEB_CLIENT_ID = ""; // the server-side audience; optional but recommended
+
+// The native plugin we delegate to. Kept as a string so neither tsc nor Vite
+// tries to resolve it at build time (it's only present once installed + synced).
+const PLUGIN = "@capacitor-community/social-login";
+
+let initialized = false;
+
+/** True only on a native shell where a client id has been configured — the
+ *  Welcome screen uses this to decide whether to even offer the button. */
+export async function isGoogleSignInAvailable(): Promise<boolean> {
+  if (!GOOGLE_IOS_CLIENT_ID) return false;
+  try {
+    const { Capacitor } = await import("@capacitor/core");
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Run the native Google sign-in flow and return the Google ID token to send to
+ * the server. Throws a user-facing Error when Google sign-in isn't set up yet,
+ * isn't available on this platform, or the user cancels.
+ */
+export async function signInWithGoogle(): Promise<string> {
+  if (!GOOGLE_IOS_CLIENT_ID) {
+    throw new Error("Google sign-in isn't set up yet — add your Google client IDs (see README).");
+  }
+
+  let SocialLogin: {
+    initialize: (opts: unknown) => Promise<void>;
+    login: (opts: unknown) => Promise<unknown>;
+  };
+  try {
+    // Variable specifier + @vite-ignore: resolved at runtime on the device only.
+    const mod = (await import(/* @vite-ignore */ PLUGIN)) as { SocialLogin: typeof SocialLogin };
+    SocialLogin = mod.SocialLogin;
+  } catch {
+    throw new Error("Google sign-in is only available in the Tentacle app.");
+  }
+
+  if (!initialized) {
+    await SocialLogin.initialize({
+      google: {
+        iOSClientId: GOOGLE_IOS_CLIENT_ID,
+        webClientId: GOOGLE_WEB_CLIENT_ID || undefined,
+      },
+    });
+    initialized = true;
+  }
+
+  const res = await SocialLogin.login({
+    provider: "google",
+    options: { scopes: ["email", "profile"] },
+  });
+
+  const idToken = extractIdToken(res);
+  if (!idToken) throw new Error("Google didn't return a sign-in token. Please try again.");
+  return idToken;
+}
+
+/** Pull the ID token out of the plugin's result, tolerating shape differences
+ *  across plugin/SDK versions (idToken vs id_token, nested under .result). */
+function extractIdToken(res: unknown): string | null {
+  const seen = new Set<unknown>();
+  const walk = (v: unknown): string | null => {
+    if (!v || typeof v !== "object" || seen.has(v)) return null;
+    seen.add(v);
+    const obj = v as Record<string, unknown>;
+    for (const key of ["idToken", "id_token"]) {
+      if (typeof obj[key] === "string" && obj[key]) return obj[key] as string;
+    }
+    for (const nested of Object.values(obj)) {
+      const found = walk(nested);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(res);
+}

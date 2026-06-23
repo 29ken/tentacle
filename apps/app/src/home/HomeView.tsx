@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
-import { usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
+import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
-import { groupByPiece, type PieceGroup } from "../state/history.ts";
+import { groupByPiece, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { HomeWidgets } from "../quests/QuestsView.tsx";
 import { Logo } from "../ui/Logo.tsx";
@@ -34,6 +34,8 @@ interface HomeViewProps {
   onOpenKaraoke: () => void;
   /** Resume / launch a library piece in the play-along session. */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Resume an own-upload piece from its client-stored MusicXML. */
+  onResumePiece: (xml: string, title: string) => void;
   /** Open the full daily practice-set screen (start / edit / record). */
   onOpenPracticeSet: () => void;
 }
@@ -58,6 +60,18 @@ function libraryScoreFromGroup(group: PieceGroup): LibraryScore | null {
   };
 }
 
+/** MusicXML kept client-side for this piece (own uploads), so it can be reopened
+ *  directly in the play session. Returns null when the sheet was never stored or
+ *  has been evicted from the bounded sheet store. */
+function storedSheetXml(group: PieceGroup, sheets: SheetMap): string | null {
+  for (const r of group.runs) {
+    const key = r.detail?.sheetKey;
+    const xml = key ? sheets[key]?.xml : undefined;
+    if (xml) return xml;
+  }
+  return null;
+}
+
 /**
  * Home — the app's landing feed (Instagram / Tonic style): a streak + quests
  * hero, a daily-scales prompt, a peek at the community, and a "resume a piece"
@@ -76,9 +90,11 @@ export function HomeView({
   onOpenCommunity,
   onOpenKaraoke,
   onPlayScore,
+  onResumePiece,
   onOpenPracticeSet,
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
+  const sheets = useHistory((s) => s.sheets);
   const recent = groupByPiece(runs).slice(0, 8);
 
   return (
@@ -133,6 +149,8 @@ export function HomeView({
           const score = libraryScoreFromGroup(g);
           if (score) return onPlayScore(score, "live");
           if (g.key.startsWith("scale:")) return onOpenScales();
+          const xml = storedSheetXml(g, sheets);
+          if (xml) return onResumePiece(xml, g.title);
           return onOpenKaraoke();
         }}
       />
@@ -198,8 +216,8 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
                     {STEP_ICON[step.kind]}
                   </span>
                   <span className="practice-row-text">
-                    <span className="practice-row-title">{step.label}</span>
-                    {step.kind === "piece" && step.pieceTitle && (
+                    <span className="practice-row-title">{stepTitle(step)}</span>
+                    {step.kind === "piece" && step.pieceTitle && stepTitle(step) !== step.pieceTitle && (
                       <span className="practice-row-sub">{step.pieceTitle}</span>
                     )}
                   </span>

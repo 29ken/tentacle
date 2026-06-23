@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { DRILLS, drillById } from "../practice/drills.ts";
+import { useEffect, useMemo, useState } from "react";
+import { drillById, drillsForInstrument } from "../practice/drills.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { drillToTimeline } from "./timeline.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
@@ -13,9 +14,19 @@ const A4_OPTIONS = [440, 441, 442, 443];
  * this is the exercise surface. Both share `useLiveScore` + `LivePlayView`.
  */
 export function LiveScore() {
-  const [drillId, setDrillId] = useState(DRILLS[0].id);
+  // Drills follow the player's instrument (open-string scales in its register).
+  const instrumentId = useInstrument((s) => s.id);
+  const drills = useMemo(
+    () => drillsForInstrument(instrumentId).filter((d) => d.kind === "sequence"),
+    [instrumentId],
+  );
+  const [drillId, setDrillId] = useState(drills[0].id);
+  // Switching instrument changes the list — keep the selection valid.
+  useEffect(() => {
+    if (!drills.some((d) => d.id === drillId)) setDrillId(drills[0].id);
+  }, [drills, drillId]);
   const live = useLiveScore();
-  const drill = drillById(drillId)!;
+  const drill = drillById(drillId) ?? drills[0];
   const active = live.phase === "countin" || live.phase === "playing";
 
   return (
@@ -42,7 +53,7 @@ export function LiveScore() {
             className="drill-select"
             style={{ flex: 1 }}
             aria-label="Drill"
-            options={DRILLS.filter((d) => d.kind === "sequence").map((d) => ({
+            options={drills.map((d) => ({
               value: d.id,
               label: `${d.name} · ${d.bpm} bpm`,
             }))}
