@@ -21,7 +21,10 @@ export type Glyph =
   | "moon"
   | "sun"
   | "heart"
-  | "medal";
+  | "medal"
+  | "flame"
+  | "bolt"
+  | "crown";
 
 export interface QuestDef {
   id: string;

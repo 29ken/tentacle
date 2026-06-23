@@ -3,10 +3,12 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import type { NoteResult } from "../api/client.ts";
 import {
   type Arrow,
+  clientPointToWrapSpace,
   colorNotes,
   computeArrows,
   DRAGGING_COLOR,
   fetchXml,
+  makeBeatLookup,
   PITCH_COLOR,
   RUSHED_COLOR,
 } from "./annotate.ts";
@@ -16,11 +18,14 @@ import {
   placeCursorAtBeat,
   renderProgressively,
   useOsmdResize,
+  usePinchZoom,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { annotatedScoreToPng } from "./exportScore.ts";
+import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { describeCents, describeConfidence, describeGesture, describeTiming } from "./noteDetail.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -56,6 +61,15 @@ interface AnnotatedScoreProps {
   exportName?: string;
 }
 
+/** A tapped note's detail popup: the result + where to anchor it (wrap content
+ *  space). `flip` puts the card below the note instead of above (near the top edge). */
+interface SelectedNote {
+  res: NoteResult;
+  left: number;
+  top: number;
+  flip: boolean;
+}
+
 export function AnnotatedScore({
   musicXmlUrl,
   musicXml,
@@ -64,6 +78,7 @@ export function AnnotatedScore({
   exportName,
 }: AnnotatedScoreProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   // Latest results, so a zoom/resize re-render (no notes in scope) can re-place arrows.
   const notesRef = useRef<NoteResult[]>(notes);
@@ -71,8 +86,14 @@ export function AnnotatedScore({
   const loadedRef = useRef(false);
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [arrows, setArrows] = useState<Arrow[]>([]);
+  // The note whose detail popup is open (tap a note to inspect its cents/timing/
+  // confidence). Positioned in the wrap's content space, like the arrows.
+  const [selected, setSelected] = useState<SelectedNote | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // Beat → graded result, for turning a tap location into the note that was tapped.
+  const lookup = useMemo(() => makeBeatLookup(notes), [notes]);
 
   const zoomRef = useRef(zoom);
   // Host width the sheet was last laid out for — lets the resize handler skip
@@ -102,6 +123,7 @@ export function AnnotatedScore({
     if (!osmd || !host || !loadedRef.current) return;
     progressiveRef.current?.cancel();
     progressiveRef.current = null;
+    setSelected(null); // the layout (and thus popup anchors) is about to move
     try {
       osmd.zoom = zoomRef.current;
       osmd.render();
@@ -143,6 +165,45 @@ export function AnnotatedScore({
     }
   }, [arrows, exportName, loading]);
 
+  // Two-finger pinch to zoom the annotated sheet (commits one re-render at the end;
+  // the popup closes when a pinch starts so it doesn't float over a moving layout).
+  const pinch = usePinchZoom(wrapRef, hostRef, {
+    getZoom: () => zoomRef.current,
+    commit: changeZoom,
+    min: MIN_ZOOM,
+    max: MAX_ZOOM,
+    onStart: () => setSelected(null),
+  });
+
+  // Tap a note to open its detail popup (intonation, timing, confidence, approach);
+  // tapping empty staff space closes it. Anchored at the tap in wrap content space.
+  const handleTap = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (pinch.activeRef.current || loading) return;
+      const osmd = osmdRef.current;
+      const host = hostRef.current;
+      const wrap = wrapRef.current;
+      if (!osmd || !host || !wrap) return;
+      const beat = beatAtPoint(osmd, host, e.clientX, e.clientY);
+      const res = beat != null ? lookup(beat) : null;
+      if (!res) {
+        setSelected(null);
+        return;
+      }
+      const wrapRect = wrap.getBoundingClientRect();
+      const pt = clientPointToWrapSpace(e.clientX, e.clientY, wrapRect, wrap);
+      // Keep the card on-screen: clamp its centre, and flip it below the note when
+      // the tap is near the top edge (so it isn't clipped by the scroll container).
+      const half = 116; // ~half the card's max width
+      const minLeft = wrap.scrollLeft + half;
+      const maxLeft = wrap.scrollLeft + wrap.clientWidth - half;
+      const left = Math.max(minLeft, Math.min(maxLeft, pt.left));
+      const flip = e.clientY - wrapRect.top < 150;
+      setSelected({ res, left, top: pt.top, flip });
+    },
+    [lookup, loading, pinch],
+  );
+
   // Load → colour → render → place arrows, whenever the source or the results change.
   useEffect(() => {
     let cancelled = false;
@@ -151,6 +212,7 @@ export function AnnotatedScore({
     setLoading(true);
     setError(null);
     setArrows([]);
+    setSelected(null);
     loadedRef.current = false;
 
     const osmd =
@@ -294,7 +356,12 @@ export function AnnotatedScore({
         </button>
       </div>
 
-      <div className="score-wrap annotated-wrap">
+      <div
+        className="score-wrap annotated-wrap"
+        ref={wrapRef}
+        onClick={handleTap}
+        title="Tap a note to see how far off it was"
+      >
         {loading && (
           <div className="omr-status">
             <span className="spinner" /> Rendering notation…
@@ -312,9 +379,83 @@ export function AnnotatedScore({
             {a.dir === "up" ? "↑" : "↓"}
           </span>
         ))}
+        {selected && <NoteDetailPopup sel={selected} onClose={() => setSelected(null)} />}
       </div>
 
       <ScoreLegend />
+    </div>
+  );
+}
+
+/** The card shown when a note is tapped: its intonation, timing, the detector's
+ *  confidence, and how the player approached the pitch (scoop / correction). */
+function NoteDetailPopup({ sel, onClose }: { sel: SelectedNote; onClose: () => void }) {
+  const { res } = sel;
+  const cents = describeCents(res);
+  const timing = describeTiming(res);
+  const conf = describeConfidence(res);
+  const gesture = describeGesture(res);
+  const isChord = !!res.chord_notes && res.chord_notes.length > 0;
+  // For an undetected note only "Not detected" is meaningful — timing/confidence/
+  // approach would be stale or empty, so hide them.
+  const detected = res.detected_hz != null;
+  return (
+    <div
+      className={`note-popup${sel.flip ? " below" : ""}`}
+      style={{ left: sel.left, top: sel.top }}
+      role="dialog"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        className="note-popup-close"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        aria-label="Close"
+      >
+        ×
+      </button>
+      <div className="note-popup-title">
+        <span className="note-name">{res.pitch_name}</span>
+        <span className={`grade-tag grade-${res.grade}`}>{res.grade}</span>
+      </div>
+      {isChord && (
+        <div className="note-popup-chord">
+          {res.chord_notes!.map((p, i) => (
+            <span key={i} className={`chord-pitch grade-${p.grade}`}>
+              {p.pitch_name}{" "}
+              {p.cents_off == null ? "—" : `${p.cents_off > 0 ? "+" : ""}${Math.round(p.cents_off)}¢`}
+            </span>
+          ))}
+        </div>
+      )}
+      <dl className="note-popup-rows">
+        {!isChord && (
+          <div>
+            <dt>Intonation</dt>
+            <dd>{cents ? `${cents.value} ${cents.word}` : "Not detected"}</dd>
+          </div>
+        )}
+        {detected && timing && (
+          <div>
+            <dt>Timing</dt>
+            <dd>{timing}</dd>
+          </div>
+        )}
+        {detected && conf && (
+          <div>
+            <dt>Confidence</dt>
+            <dd>{conf}</dd>
+          </div>
+        )}
+        {detected && gesture && (
+          <div className="note-popup-gesture">
+            <dt>Approach</dt>
+            <dd>{gesture}</dd>
+          </div>
+        )}
+      </dl>
     </div>
   );
 }
@@ -351,7 +492,8 @@ function ScoreLegend() {
       </ul>
       <p className="hint" style={{ marginTop: 4 }}>
         Notehead colour = how far off · ↑/↓ = sharp/flat · stem colour = timing (black = on the
-        beat). Hover an arrow for its exact cents.
+        beat). Tap any note for its exact cents, timing, confidence, and how you reached the pitch;
+        pinch to zoom.
       </p>
     </>
   );

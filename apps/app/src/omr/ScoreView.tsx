@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { OpenSheetMusicDisplay, PointF2D } from "opensheetmusicdisplay";
+import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   defaultZoom,
   hideCursor,
   placeCursorAtBeat,
   renderProgressively,
   useOsmdResize,
+  usePinchZoom,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
+import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 
 interface Overlay {
@@ -86,29 +88,6 @@ function loadMusicXml(url: string): Promise<string> {
   return pending;
 }
 
-/** The beat of the note nearest a click/drag point on the rendered sheet. */
-function beatAtPoint(
-  osmd: OpenSheetMusicDisplay,
-  host: HTMLElement,
-  clientX: number,
-  clientY: number,
-): number | null {
-  try {
-    const rect = host.getBoundingClientRect();
-    // OSMD geometry is in "units": 10 px per unit, scaled by the current zoom.
-    const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
-    const pos = new PointF2D((clientX - rect.left) / unit, (clientY - rect.top) / unit);
-    const gs = (osmd as any).GraphicSheet ?? (osmd as any).graphic;
-    let gNote: any = null;
-    if (gs?.GetNearestNote) gNote = gs.GetNearestNote(pos, new PointF2D(15, 15));
-    else if (gs?.GetNearestVoiceEntry) gNote = gs.GetNearestVoiceEntry(pos)?.notes?.[0];
-    const ts = gNote?.sourceNote?.getAbsoluteTimestamp?.();
-    return ts ? ts.RealValue * 4 : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Renders MusicXML with OpenSheetMusicDisplay, with zoom controls and an overlay
  * highlight on flagged measures (used by the OMR review; library passes []).
@@ -129,6 +108,7 @@ export function ScoreView({
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
   const hostRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
   const [overlays, setOverlays] = useState<Overlay[]>([]);
@@ -200,7 +180,7 @@ export function ScoreView({
   }, [cursorBeat, zoom, loading]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!onSeekBeat || loading) return;
+    if (!onSeekBeat || loading || pinch.activeRef.current) return;
     // Only a grab ON (near) the cursor line starts a drag — anywhere else must
     // keep scrolling the sheet. Taps elsewhere seek via the click handler.
     const el: HTMLElement | undefined = (osmdRef.current as any)?.cursor?.cursorElement;
@@ -238,7 +218,7 @@ export function ScoreView({
   };
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!onSeekBeat || loading || !loadedRef.current) return;
+    if (!onSeekBeat || loading || !loadedRef.current || pinch.activeRef.current) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
@@ -259,6 +239,22 @@ export function ScoreView({
     },
     [renderSheet],
   );
+
+  // Two-finger pinch to zoom the sheet (commits one re-render at gesture end). A
+  // starting pinch cancels any in-progress tap-to-seek so the two don't collide.
+  const pinch = usePinchZoom(wrapRef, hostRef, {
+    getZoom: () => zoomRef.current,
+    commit: changeZoom,
+    min: MIN_ZOOM,
+    max: MAX_ZOOM,
+    // Cancel any nascent seek-drag. We do NOT set suppressClickRef here: a two-finger
+    // pinch emits no synthesized click to swallow (handleClick already bails while
+    // pinch.activeRef is set), and a sticky flag would outlive its one expected click
+    // and silently eat the next genuine tap-to-seek.
+    onStart: () => {
+      seekDragRef.current = null;
+    },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -355,6 +351,7 @@ export function ScoreView({
 
       <div
         className="score-wrap"
+        ref={wrapRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

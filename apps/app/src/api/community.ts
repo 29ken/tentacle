@@ -26,6 +26,9 @@ export interface Profile extends CommunityUser {
   xp: number;
   /** Unlocked achievement ids, mirrored from the device (mapped to defs client-side). */
   badges: string[];
+  /** The (≤3) badges the player chose to feature — an ordered subset of `badges`.
+   *  Empty when they haven't picked any yet (the profile then auto-shows a default). */
+  featured_badges: string[];
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
   is_me: boolean;
@@ -56,12 +59,6 @@ export interface NewRepertoireItem {
   musicxml_url: string;
 }
 
-export interface PostGrades {
-  green: number;
-  yellow: number;
-  red: number;
-}
-
 export interface Post {
   id: number;
   author: CommunityUser;
@@ -70,7 +67,6 @@ export interface Post {
   piece_title: string | null;
   score: number | null;
   kind: "live" | "upload" | null;
-  grades: PostGrades | null;
   created_at: string;
   like_count: number;
   comment_count: number;
@@ -90,9 +86,6 @@ export interface PostAttachment {
   piece_title: string;
   score: number;
   kind: "live" | "upload";
-  greens: number;
-  yellows: number;
-  reds: number;
 }
 
 export interface AuthResponse {
@@ -202,7 +195,14 @@ export const community = {
 
   editProfile(
     token: string,
-    edits: { display_name?: string; bio?: string; instrument?: string; avatar?: string },
+    edits: {
+      display_name?: string;
+      bio?: string;
+      instrument?: string;
+      avatar?: string;
+      /** Up to 3 badge ids to feature; `[]` clears the selection. */
+      featured_badges?: string[];
+    },
   ): Promise<Profile> {
     return request<Profile>("/community/me", token, { method: "PATCH", body: edits });
   },
@@ -273,6 +273,22 @@ export const community = {
     return request<Profile>(`/community/users/${encodeURIComponent(username)}/follow`, token, {
       method: "DELETE",
     });
+  },
+
+  /** Players who follow this user (newest first). Public read. */
+  followers(username: string, token: string | null): Promise<{ users: Profile[] }> {
+    return request<{ users: Profile[] }>(
+      `/community/users/${encodeURIComponent(username)}/followers`,
+      token,
+    );
+  },
+
+  /** Players this user follows (newest first). Public read. */
+  following(username: string, token: string | null): Promise<{ users: Profile[] }> {
+    return request<{ users: Profile[] }>(
+      `/community/users/${encodeURIComponent(username)}/following`,
+      token,
+    );
   },
 
   /** Your timeline: you + everyone you follow, newest first. */

@@ -90,6 +90,20 @@ class NoteMetrics:
     steadiness_cents: float | None = None     # how much the pitch centre wavers (std, detrended)
     drift_cents: float | None = None          # net pitch drift across the note (+sharp / -flat)
     loudness_db: float | None = None          # loudness relative to the take's loudest note (<= 0)
+    # How the player approached the note's pitch WITHIN it (a coaching cue, not a
+    # grade): "scoop_up" / "scoop_down" (slid into/off the note), "land_flat_then_
+    # correct" / "land_sharp_then_correct" (landed off, then fixed it), or "steady".
+    # None when too short / weak / uncertain to judge. Classified in
+    # ``analysis.classify_gesture`` from the FULL (untrimmed) note window; the grade
+    # math is untouched. Chords/double stops are not classified (stay None).
+    intonation_gesture: str | None = None
+    # The pitch swing the gesture moved through (|onset−body| for an entry slide,
+    # |tail−body| for a release fall), in cents — for the "≈30¢" hint in the popup.
+    gesture_magnitude_cents: float | None = None
+    # Robust attack-segment / body-segment median cents vs target. body_cents is the
+    # settled centre the gesture is measured against; onset_cents is where it began.
+    onset_cents: float | None = None
+    body_cents: float | None = None
 
 
 @dataclass
@@ -103,6 +117,10 @@ class NoteResult:
     cents_off: float | None      # signed: + sharp, - flat; None if no audio
     grade: str                   # "green" | "yellow" | "red" | "missing"
     timing_ms_off: float | None  # how early(-)/late(+) the note began
+    # Median detector confidence (0–1) over the note's graded window — how sure the
+    # engine is about this note's pitch reading. None when nothing was detected (and
+    # for chords, which are measured from the spectrum rather than per-frame).
+    confidence: float | None = None
     # Per-pitch breakdown for a double stop / chord (empty for single notes). The
     # parent fields above summarise it: grade = weakest pitch, detected/cents = the
     # lowest sounding pitch.
@@ -147,6 +165,9 @@ class ReportAnalysis:
     weakest_notes: list[dict] = field(default_factory=list)
     # The measures most worth drilling (worst first): {measure, score, note_count}.
     weakest_measures: list[dict] = field(default_factory=list)
+    # Take-level tally of intonation gestures, e.g. {"scoop_up": 4, "land_flat_then_
+    # correct": 2} — drives the one-line recurrence cue. None when nothing classified.
+    gesture_counts: dict[str, int] | None = None
     # Plain-language, actionable practice suggestions (ordered, most useful first).
     recommendations: list[str] = field(default_factory=list)
 

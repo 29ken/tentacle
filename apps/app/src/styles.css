@@ -2207,6 +2207,89 @@ input[type="file"]::file-selector-button {
   text-shadow: 0 0 2px #fff, 0 0 2px #fff;
 }
 
+/* While a two-finger pinch is in flight the host SVG is CSS-scaled for a smooth
+   preview; lock the page under it and hide the overlays (they're siblings of the
+   host, so they don't ride its transform and would otherwise float out of place). */
+.score-wrap.pinching {
+  touch-action: none;
+}
+.score-wrap.pinching .intonation-arrow,
+.score-wrap.pinching .score-flag,
+.score-wrap.pinching .note-popup {
+  opacity: 0;
+}
+
+/* Tap-a-note detail card on the annotated sheet. Anchored (left, top) at the tapped
+   notehead in the wrap's content space; sits above the note, or below when flipped. */
+.note-popup {
+  position: absolute;
+  z-index: 6;
+  transform: translate(-50%, calc(-100% - 14px));
+  min-width: 148px;
+  max-width: 224px;
+  padding: 9px 11px 10px;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  box-shadow: var(--elev-2);
+  font-size: 0.82rem;
+  pointer-events: auto;
+}
+.note-popup.below {
+  transform: translate(-50%, 14px);
+}
+
+.note-popup-close {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  border: none;
+  background: none;
+  color: var(--md-on-surface-variant);
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.note-popup-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 18px 6px 0;
+  font-weight: 600;
+}
+
+.note-popup-chord {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+}
+
+.note-popup-rows {
+  margin: 0;
+  display: grid;
+  gap: 3px;
+}
+.note-popup-rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.note-popup-rows dt {
+  color: var(--md-on-surface-variant);
+}
+.note-popup-rows dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.note-popup-gesture dd {
+  font-weight: 600;
+}
+
 .note-list-details {
   margin-top: 12px;
 }
@@ -3610,6 +3693,41 @@ html.dark .score-wrap {
   font-size: 0.66rem;
   color: var(--md-on-surface-variant);
   line-height: 1.3;
+}
+
+/* Favorites picker: every earned medal as a tappable pin toggle (max 3). */
+.badge-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 4px 2px;
+  border-radius: 14px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.15s var(--emph);
+}
+
+/* The pinned medals stand out with a tinted, ringed tile (the medal's own
+ *  ::before/::after already carry the tier metal + shine, so selection lives on
+ *  the surrounding button, not a medal pseudo-element). */
+.badge-picked .badge-pick {
+  background: var(--mint-container);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* At the cap, the still-unpinned medals dim to show they're not selectable. */
+.badge-dim {
+  opacity: 0.42;
+}
+
+.badge-dim .badge-pick {
+  cursor: default;
 }
 
 /* Celebration toast (quest done / badge earned / streak extended) */

@@ -259,6 +259,10 @@ def score_note(
     if analyzer is not None:
         detected_hz = analyzer.refine(start_ms, end_ms, detected_hz)
     cents = cents_between(detected_hz, target_hz)
+    # How sure the detector is about this note's reading (median frame confidence over
+    # the graded window) — surfaced per note so the report can show it and grey out
+    # low-confidence markers. Additive: does not affect the grade.
+    confidence = round(float(np.median([p.confidence for p in matched])), 2)
     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
     # Carry the note's raw leading-tone allowance so the pitch-score uses the same
     # leniency as the grade; label it only when it actually excused real sharpness.
@@ -272,6 +276,7 @@ def score_note(
         cents_off=round(cents, 1),
         grade=grade_cents(cents, target_hz, expressive, note_bonus),
         timing_ms_off=timing_off,
+        confidence=confidence,
         expressive_bonus=note_bonus,
         expressive_role=role,
         beat_start=note.beat_start,

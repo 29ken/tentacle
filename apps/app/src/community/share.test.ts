@@ -20,9 +20,6 @@ describe("runToAttachment", () => {
       piece_title: "Minuet in G",
       score: 88.5,
       kind: "live",
-      greens: 30,
-      yellows: 4,
-      reds: 1,
     });
   });
 });
