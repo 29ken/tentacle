@@ -4,9 +4,12 @@
  * A scale is produced as `ScaleNote[]` carrying everything the rest of the app
  * needs without re-parsing note names: `midi` (for intonation targets, robust to
  * spelling), `step`/`alter`/`octave` (for MusicXML notation), and a `display`
- * label. Diatonic (7-note) scales are spelled one letter per degree so the
- * notation reads correctly (A major shows C♯/F♯/G♯, not D♭…); non-diatonic
- * scales (pentatonic, blues, chromatic, whole-tone) use a sharp/flat spelling.
+ * label. Scales with a `letterSteps` pattern are spelled one letter per tone so
+ * the notation reads correctly (A major shows C♯/F♯/G♯, not D♭…; a C minor
+ * arpeggio shows E♭, not D♯); the inherently chromatic sets (pentatonic, blues,
+ * chromatic, whole-tone) use a sharp/flat spelling. Diatonic scales also carry a
+ * key signature (see `keyFifths`) so the notation shows the signature up front
+ * rather than repeating the accidental on every note.
  */
 
 export interface ScaleNote {
@@ -15,6 +18,13 @@ export interface ScaleNote {
   alter: number; // -2..+2 for MusicXML <alter>
   octave: number;
   display: string; // e.g. "C♯4"
+  /**
+   * Force the accidental glyph to be drawn even when the key signature would hide
+   * it (a cautionary accidental). Set on the descending tones of a scale that
+   * changes spelling on the way down — the melodic minor's 6th & 7th revert from
+   * raised to natural-minor, so we print the ♮/♭ to make the change visible.
+   */
+  showAccidental?: boolean;
 }
 
 export interface Root {
@@ -30,8 +40,30 @@ export interface ScaleType {
   group: string;
   /** Semitone offsets from the root within one octave (excluding the octave). */
   intervals: number[];
-  /** 7-note scales get letter-per-degree spelling. */
-  diatonic: boolean;
+  /**
+   * Letter offset above the root letter for each interval, enabling diatonic
+   * spelling (one distinct letter per tone). 7-note scales step by one letter;
+   * arpeggios stack in thirds, so a triad reads C–E–G, not C–E♯–G. Omit for
+   * inherently chromatic sets (pentatonic, blues, whole-tone, chromatic), which
+   * are spelled by sharp/flat instead.
+   */
+  letterSteps?: number[];
+  /**
+   * Key-signature offset, in fifths, from the parallel MAJOR — set when the scale
+   * reads naturally under a key signature. The church modes carry their own; the
+   * minor variants (harmonic/melodic) and the minor arpeggio use the natural-minor
+   * signature (−3) and draw their raised/altered tones as accidentals. Omit for
+   * types with no conventional signature (7th arpeggios, pentatonic, blues,
+   * whole-tone, chromatic), which keep explicit accidentals (fifths = 0).
+   */
+  keyOffset?: number;
+  /**
+   * Intervals to descend through in "up & down" mode, for a scale that comes
+   * down differently than it goes up. The classical melodic minor uses this:
+   * it ascends with a raised 6th & 7th and descends as the natural minor. Omit
+   * for scales that descend exactly as they ascend.
+   */
+  descendIntervals?: number[];
 }
 
 /** Ascending only, or ascending then back down to the root ("up & down"). */
@@ -48,6 +80,10 @@ export interface Instrument {
 
 const LETTERS = ["C", "D", "E", "F", "G", "A", "B"];
 const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+// Circle-of-fifths position of each natural letter (F=−1 … B=5); ±7 per accidental.
+// A note's position equals the number of sharps (or −flats) in the major key it
+// tonicizes, which is exactly what a key signature counts.
+const LETTER_FIFTHS: Record<string, number> = { F: -1, C: 0, G: 1, D: 2, A: 3, E: 4, B: 5 };
 const SHARP = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const FLAT = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
 
@@ -68,31 +104,43 @@ export const ROOTS: Root[] = [
   { name: "B", letter: "B", alter: 0, preferFlats: false },
 ];
 
+// Letter-offset patterns for diatonic spelling: scales step one letter per degree,
+// arpeggios stack in thirds (every other letter). `keyOffset` -3 = the natural-minor
+// signature (a major scale's relative minor sits three fifths flatward).
+const SCALE_STEPS = [0, 1, 2, 3, 4, 5, 6];
+const TRIAD_STEPS = [0, 2, 4];
+const SEVENTH_STEPS = [0, 2, 4, 6];
+
 export const SCALE_TYPES: ScaleType[] = [
-  // Church modes (the "different music modes").
-  { id: "ionian", name: "Major (Ionian)", group: "Modes", intervals: [0, 2, 4, 5, 7, 9, 11], diatonic: true },
-  { id: "dorian", name: "Dorian", group: "Modes", intervals: [0, 2, 3, 5, 7, 9, 10], diatonic: true },
-  { id: "phrygian", name: "Phrygian", group: "Modes", intervals: [0, 1, 3, 5, 7, 8, 10], diatonic: true },
-  { id: "lydian", name: "Lydian", group: "Modes", intervals: [0, 2, 4, 6, 7, 9, 11], diatonic: true },
-  { id: "mixolydian", name: "Mixolydian", group: "Modes", intervals: [0, 2, 4, 5, 7, 9, 10], diatonic: true },
-  { id: "aeolian", name: "Natural minor (Aeolian)", group: "Modes", intervals: [0, 2, 3, 5, 7, 8, 10], diatonic: true },
-  { id: "locrian", name: "Locrian", group: "Modes", intervals: [0, 1, 3, 5, 6, 8, 10], diatonic: true },
-  // Minor variants.
-  { id: "harmonic-minor", name: "Harmonic minor", group: "Minor", intervals: [0, 2, 3, 5, 7, 8, 11], diatonic: true },
-  { id: "melodic-minor", name: "Melodic minor (asc.)", group: "Minor", intervals: [0, 2, 3, 5, 7, 9, 11], diatonic: true },
-  // Pentatonic / blues.
-  { id: "major-pentatonic", name: "Major pentatonic", group: "Pentatonic & blues", intervals: [0, 2, 4, 7, 9], diatonic: false },
-  { id: "minor-pentatonic", name: "Minor pentatonic", group: "Pentatonic & blues", intervals: [0, 3, 5, 7, 10], diatonic: false },
-  { id: "blues", name: "Blues", group: "Pentatonic & blues", intervals: [0, 3, 5, 6, 7, 10], diatonic: false },
-  // Arpeggios — broken chords, the other half of the daily ritual.
-  { id: "major-arp", name: "Major arpeggio", group: "Arpeggios", intervals: [0, 4, 7], diatonic: false },
-  { id: "minor-arp", name: "Minor arpeggio", group: "Arpeggios", intervals: [0, 3, 7], diatonic: false },
-  { id: "dominant7-arp", name: "Dominant 7th arpeggio", group: "Arpeggios", intervals: [0, 4, 7, 10], diatonic: false },
-  { id: "diminished7-arp", name: "Diminished 7th arpeggio", group: "Arpeggios", intervals: [0, 3, 6, 9], diatonic: false },
+  // Major first — notated under its own key signature.
+  { id: "ionian", name: "Major (Ionian)", group: "Major", intervals: [0, 2, 4, 5, 7, 9, 11], letterSteps: SCALE_STEPS, keyOffset: 0 },
+  // Then the minors — notated with the natural-minor signature; the raised 6th/7th
+  // print as accidentals against it (exactly how a player reads them).
+  { id: "aeolian", name: "Natural minor (Aeolian)", group: "Minor", intervals: [0, 2, 3, 5, 7, 8, 10], letterSteps: SCALE_STEPS, keyOffset: -3 },
+  { id: "harmonic-minor", name: "Harmonic minor", group: "Minor", intervals: [0, 2, 3, 5, 7, 8, 11], letterSteps: SCALE_STEPS, keyOffset: -3 },
+  { id: "melodic-minor", name: "Melodic minor", group: "Minor", intervals: [0, 2, 3, 5, 7, 9, 11], letterSteps: SCALE_STEPS, keyOffset: -3, descendIntervals: [0, 2, 3, 5, 7, 8, 10] },
+  // Then the remaining church modes (the "different music modes") — each notated with
+  // its parent-major key signature (keyOffset is the mode's distance, in fifths, from Ionian).
+  { id: "dorian", name: "Dorian", group: "Modes", intervals: [0, 2, 3, 5, 7, 9, 10], letterSteps: SCALE_STEPS, keyOffset: -2 },
+  { id: "phrygian", name: "Phrygian", group: "Modes", intervals: [0, 1, 3, 5, 7, 8, 10], letterSteps: SCALE_STEPS, keyOffset: -4 },
+  { id: "lydian", name: "Lydian", group: "Modes", intervals: [0, 2, 4, 6, 7, 9, 11], letterSteps: SCALE_STEPS, keyOffset: 1 },
+  { id: "mixolydian", name: "Mixolydian", group: "Modes", intervals: [0, 2, 4, 5, 7, 9, 10], letterSteps: SCALE_STEPS, keyOffset: -1 },
+  { id: "locrian", name: "Locrian", group: "Modes", intervals: [0, 1, 3, 5, 6, 8, 10], letterSteps: SCALE_STEPS, keyOffset: -5 },
+  // Pentatonic / blues — chromatic spelling, no key signature.
+  { id: "major-pentatonic", name: "Major pentatonic", group: "Pentatonic & blues", intervals: [0, 2, 4, 7, 9] },
+  { id: "minor-pentatonic", name: "Minor pentatonic", group: "Pentatonic & blues", intervals: [0, 3, 5, 7, 10] },
+  { id: "blues", name: "Blues", group: "Pentatonic & blues", intervals: [0, 3, 5, 6, 7, 10] },
+  // Arpeggios — broken chords, the other half of the daily ritual. Major/minor read
+  // under a key signature; the 7th chords have no single conventional signature, so
+  // they keep accidentals (but still spell as stacked thirds).
+  { id: "major-arp", name: "Major arpeggio", group: "Arpeggios", intervals: [0, 4, 7], letterSteps: TRIAD_STEPS, keyOffset: 0 },
+  { id: "minor-arp", name: "Minor arpeggio", group: "Arpeggios", intervals: [0, 3, 7], letterSteps: TRIAD_STEPS, keyOffset: -3 },
+  { id: "dominant7-arp", name: "Dominant 7th arpeggio", group: "Arpeggios", intervals: [0, 4, 7, 10], letterSteps: SEVENTH_STEPS },
+  { id: "diminished7-arp", name: "Diminished 7th arpeggio", group: "Arpeggios", intervals: [0, 3, 6, 9], letterSteps: SEVENTH_STEPS },
 
   // Other.
-  { id: "whole-tone", name: "Whole tone", group: "Other", intervals: [0, 2, 4, 6, 8, 10], diatonic: false },
-  { id: "chromatic", name: "Chromatic", group: "Other", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], diatonic: false },
+  { id: "whole-tone", name: "Whole tone", group: "Other", intervals: [0, 2, 4, 6, 8, 10] },
+  { id: "chromatic", name: "Chromatic", group: "Other", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
 ];
 
 // MIDI ranges per instrument: `low` is the lowest open string, `high` a
@@ -162,13 +210,27 @@ function spellChromatic(midi: number, preferFlats: boolean): ScaleNote {
   return { midi, step, alter, octave, display: `${label}${octave}` };
 }
 
-function spellDiatonic(startLetterIdx: number, degree: number, midi: number): ScaleNote {
-  const letter = LETTERS[(startLetterIdx + degree) % 7];
+function spellDiatonic(startLetterIdx: number, letterOffset: number, midi: number): ScaleNote {
+  const letter = LETTERS[(startLetterIdx + letterOffset) % 7];
   const naturalPc = LETTER_PC[letter];
   const pc = ((midi % 12) + 12) % 12;
   const alter = (((pc - naturalPc + 6) % 12) - 6); // nearest signed accidental
   const octave = Math.round((midi - naturalPc - alter) / 12) - 1;
   return { midi, step: letter, alter, octave, display: `${letter}${accidentalGlyph(alter)}${octave}` };
+}
+
+/**
+ * MusicXML `<fifths>` for the key signature of `root` + `type`: a signed sharp
+ * (+) / flat (−) count in [-7, 7], or 0 for a scale type with no conventional key
+ * signature. Also 0 when the theoretical key would need a double accidental
+ * (|fifths| > 7, e.g. C♯ Lydian's F𝄪) — there is no standard signature for it, and
+ * `buildScale` likewise falls back to a chromatic spelling, so the signature and
+ * the printed notes always agree.
+ */
+export function keyFifths(root: Root, type: ScaleType): number {
+  if (type.keyOffset === undefined) return 0;
+  const fifths = LETTER_FIFTHS[root.letter] + 7 * root.alter + type.keyOffset;
+  return Math.abs(fifths) <= 7 ? fifths : 0;
 }
 
 /**
@@ -185,29 +247,49 @@ export function buildScale(
 ): ScaleNote[] {
   const rootMidi = rootMidiAt(root, startOctave);
   const startLetterIdx = LETTERS.indexOf(root.letter);
+  const letterSteps = type.letterSteps;
 
-  // Degree offsets across all requested octaves, plus the final tonic.
-  const offsets: number[] = [];
-  for (let o = 0; o < octaves; o++) {
-    for (const semi of type.intervals) offsets.push(o * 12 + semi);
-  }
-  offsets.push(octaves * 12); // top tonic
+  // Build one ascending run (root → top tonic) for a given interval set, spelled
+  // diatonically when the type defines letter steps, else chromatically.
+  const run = (intervals: number[]): ScaleNote[] => {
+    const offsets: number[] = [];
+    const letterOffsets: number[] = [];
+    for (let o = 0; o < octaves; o++) {
+      intervals.forEach((semi, t) => {
+        offsets.push(o * 12 + semi);
+        if (letterSteps) letterOffsets.push(o * 7 + letterSteps[t]);
+      });
+    }
+    offsets.push(octaves * 12); // top tonic
+    if (letterSteps) letterOffsets.push(octaves * 7);
 
-  let ascending: ScaleNote[] | null = null;
-  if (type.diatonic) {
-    const notes = offsets.map((off, i) => spellDiatonic(startLetterIdx, i, rootMidi + off));
-    // Safety: if a theoretical key forced a double accidental, fall back to a
-    // clean sharp/flat spelling (valid notation, single accidentals).
-    if (notes.every((n) => Math.abs(n.alter) <= 1)) ascending = notes;
-  }
-  if (!ascending) {
-    ascending = offsets.map((off) => spellChromatic(rootMidi + off, root.preferFlats));
-  }
+    if (letterSteps) {
+      const notes = offsets.map((off, i) => spellDiatonic(startLetterIdx, letterOffsets[i], rootMidi + off));
+      // Safety: if a theoretical key forced a double accidental, fall back to a
+      // clean sharp/flat spelling (valid notation, single accidentals). This is the
+      // same range where keyFifths() returns 0, so no signature is shown either.
+      if (notes.every((n) => Math.abs(n.alter) <= 1)) return notes;
+    }
+    return offsets.map((off) => spellChromatic(rootMidi + off, root.preferFlats));
+  };
 
-  // Up & down: ascend, then descend back to the root, without repeating the top tonic.
-  return direction === "updown"
-    ? [...ascending, ...ascending.slice(0, -1).reverse()]
-    : ascending;
+  const ascending = run(type.intervals);
+  if (direction !== "updown") return ascending;
+
+  // Up & down: descend back to the root without repeating the top tonic. A type
+  // with `descendIntervals` (melodic minor) comes down through a DIFFERENT scale
+  // — its natural-minor form — so build that run and mirror it; every other
+  // scale just reverses the notes it went up.
+  if (!type.descendIntervals) return [...ascending, ...ascending.slice(0, -1).reverse()];
+
+  // The descending run shares the ascending run's length & degree order (one entry
+  // per tone, same offsets), so a tone that changed spelling — the melodic minor's
+  // 6th & 7th, raised going up and natural coming down — has a different `alter` at
+  // the same index. Flag those to print a cautionary ♮/♭ so the reversion is visible.
+  const descSource = run(type.descendIntervals).map((n, i) =>
+    n.alter !== ascending[i].alter ? { ...n, showAccidental: true } : n,
+  );
+  return [...ascending, ...descSource.slice(0, -1).reverse()];
 }
 
 /** Human label for a built scale, e.g. "A Dorian" or "B♭ Major (Ionian)". */

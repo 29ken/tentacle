@@ -3,15 +3,32 @@
  * notation (OSMD) and to score a recorded take (the server `/analyze` endpoint
  * parses it with music21). One quarter note per scale degree, 4/4, with the
  * chosen tempo as a metronome mark so rhythm scoring lines up. The last measure
- * is padded with rests so every bar is complete.
+ * is padded with rests so every bar is complete. The key signature (`fifths`)
+ * lets diatonic scales print their sharps/flats once, up front, instead of on
+ * every note.
  */
 import type { ScaleNote } from "./scales.ts";
 
+// MusicXML accidental names by <alter>. Only used when a note opts in via
+// `showAccidental` (a cautionary glyph the key signature would otherwise hide).
+const ACCIDENTAL_NAMES: Record<number, string> = {
+  [-2]: "flat-flat",
+  [-1]: "flat",
+  0: "natural",
+  1: "sharp",
+  2: "double-sharp",
+};
+
 function noteXml(n: ScaleNote): string {
   const alter = n.alter !== 0 ? `<alter>${n.alter}</alter>` : "";
+  // The <accidental> is display-only (music21 reads <alter> for the pitch); it
+  // belongs after <type> in the MusicXML note order.
+  const accidental = n.showAccidental
+    ? `<accidental>${ACCIDENTAL_NAMES[n.alter] ?? "natural"}</accidental>`
+    : "";
   return (
     `<note><pitch><step>${n.step}</step>${alter}<octave>${n.octave}</octave></pitch>` +
-    `<duration>1</duration><type>quarter</type></note>`
+    `<duration>1</duration><type>quarter</type>${accidental}</note>`
   );
 }
 
@@ -21,6 +38,11 @@ export function scaleToMusicXml(
   notes: ScaleNote[],
   bpm: number,
   title: string,
+  // Key signature as a circle-of-fifths count (+sharps / −flats); 0 = none. The
+  // notes still carry their exact <alter>, so a renderer suppresses the accidentals
+  // the signature already implies and draws only the out-of-key ones, and music21
+  // scores the same pitches regardless. See scales.ts `keyFifths`.
+  fifths = 0,
   withTempo = true,
 ): string {
   const tempo = Math.round(bpm);
@@ -37,7 +59,7 @@ export function scaleToMusicXml(
     const number = i / 4 + 1;
     const attrs =
       number === 1
-        ? "<attributes><divisions>1</divisions><key><fifths>0</fifths></key>" +
+        ? `<attributes><divisions>1</divisions><key><fifths>${fifths}</fifths></key>` +
           "<time><beats>4</beats><beat-type>4</beat-type></time>" +
           "<clef><sign>G</sign><line>2</line></clef></attributes>" +
           tempoXml
