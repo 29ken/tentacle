@@ -25,6 +25,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { community } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { signInWithGoogle } from "../state/googleSignIn.ts";
 import { Logo } from "../ui/Logo.tsx";
 
 /* --- Seen flag (guarded localStorage, mirrors the tour's seen flag) --- */
@@ -81,6 +82,30 @@ const TERMINAL_LINES = [
 const NOTES = ["♪", "♫", "♩", "♬", "𝄞", "♪", "♫", "♩"];
 
 type Phase = "hello" | "account";
+
+/** The Google "G" mark, for the Continue-with-Google button. */
+function GoogleGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"
+      />
+      <path
+        fill="#34A853"
+        d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.81.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"
+      />
+      <path
+        fill="#EA4335"
+        d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"
+      />
+    </svg>
+  );
+}
 
 /** Splits a word into per-letter spans that rise in with a stagger. */
 function Letters({ text, from = 0 }: { text: string; from?: number }) {
@@ -158,6 +183,22 @@ export function Welcome({ onClose }: { onClose: () => void }) {
         mode === "join"
           ? await community.register(username.trim(), password, displayName.trim() || undefined)
           : await community.login(username.trim(), password);
+      signIn(res.token, res.user);
+      finish();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  // One-tap Google path — same for "New here" and "Returning"; the server
+  // find-or-creates the account from the verified Google identity.
+  const continueWithGoogle = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const idToken = await signInWithGoogle();
+      const res = await community.loginWithGoogle(idToken);
       signIn(res.token, res.user);
       finish();
     } catch (err) {
@@ -266,11 +307,14 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                 Username <span className="hint-inline">(the name you'll mildly regret)</span>
                 <input
                   type="text"
+                  name="username"
+                  id="welcome-username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="e.g. anna.violin"
                   autoCapitalize="none"
                   autoCorrect="off"
+                  autoComplete="username"
                   autoFocus
                   required
                 />
@@ -280,9 +324,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   Display name <span className="hint-inline">(what humans call you — optional)</span>
                   <input
                     type="text"
+                    name="name"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="Anna K"
+                    autoComplete="name"
                     maxLength={40}
                   />
                 </label>
@@ -293,11 +339,17 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
                 </span>
                 <input
+                  // Remount on mode switch so iOS re-reads the autocomplete hint
+                  // (new-password ⇒ Strong Password generator; current-password ⇒ AutoFill).
+                  key={mode}
                   type="password"
+                  name="password"
+                  id="welcome-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={mode === "join" ? "at least 15 — try a few random words" : ""}
                   minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
+                  autoComplete={mode === "join" ? "new-password" : "current-password"}
                   required
                 />
               </label>
@@ -324,6 +376,40 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                 </span>
               </button>
             </form>
+
+            <div
+              className="welcome-or reveal"
+              style={{
+                ["--i" as string]: 10,
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                margin: "14px 0",
+                opacity: 0.7,
+                fontSize: 13,
+              }}
+            >
+              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+              or
+              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+            </div>
+
+            <button
+              type="button"
+              className="tonal welcome-cta reveal"
+              style={{
+                ["--i" as string]: 10,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 10,
+              }}
+              onClick={continueWithGoogle}
+              disabled={busy}
+            >
+              <GoogleGlyph />
+              <span>Continue with Google</span>
+            </button>
 
             <div className="welcome-actions welcome-actions-row reveal" style={{ ["--i" as string]: 11 }}>
               <button className="text-btn" onClick={() => setPhase("hello")}>
