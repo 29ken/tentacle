@@ -130,6 +130,18 @@ def init_db(conn: sqlite3.Connection) -> None:
             data       TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        -- Studio practice TIME per user per local calendar day, mirrored from the
+        -- device. Feeds the weekly leaderboard and the "hours practised" profile
+        -- stat. `day` is the device's local "YYYY-MM-DD" (fixed-width, so a string
+        -- comparison is a correct chronological test for the leaderboard window).
+        CREATE TABLE IF NOT EXISTS practice_minutes (
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            day        TEXT NOT NULL,
+            minutes    INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, day)
+        );
+        CREATE INDEX IF NOT EXISTS idx_practice_minutes_day ON practice_minutes(day);
         """
     )
 
@@ -161,6 +173,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 def utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_day_cutoff(days_back: int) -> str:
+    """The 'YYYY-MM-DD' (UTC) day that is ``days_back`` days before today — the
+    inclusive start of the practice-time leaderboard window. Device day-keys are
+    local, so this rolling window is approximate at timezone boundaries (fine for
+    a leaderboard); stored keys are fixed-width, so ``day >= cutoff`` is correct."""
+    return (datetime.now(timezone.utc).date() - timedelta(days=days_back)).isoformat()
 
 
 # --- Passwords & tokens ------------------------------------------------------

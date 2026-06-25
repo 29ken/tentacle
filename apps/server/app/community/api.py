@@ -99,6 +99,12 @@ MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays 
 # Avatars are stored inline as a small (256px) JPEG data URL; the client resizes
 # before upload, so this cap mostly guards against a hand-rolled oversized request.
 MAX_AVATAR = 400_000
+# Practice-minutes sync: how many recent days the device may push at once, and the
+# per-day ceiling (a day can't hold more than 24h — a cheap anti-cheat on the
+# self-reported leaderboard).
+MAX_SYNC_DAYS = 90
+MAX_DAY_MINUTES = 24 * 60
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -233,6 +239,15 @@ class StateUpdate(BaseModel):
 MAX_STATE_BYTES = 6_000_000
 
 
+class PracticeMinutesUpdate(BaseModel):
+    """The Studio's per-day practised minutes, keyed by the device's local
+    'YYYY-MM-DD'. The device pushes its recent daily totals; the server keeps the
+    MAX per day so a second device with a smaller same-day total can't clobber a
+    bigger one. The day owns the truth — this only mirrors it for the leaderboard."""
+
+    minutes: dict[str, int] = Field(default_factory=dict)
+
+
 class NewRepertoireItem(BaseModel):
     source: str = Field(min_length=1, max_length=40)
     ext_id: str = Field(min_length=1, max_length=200)
@@ -264,6 +279,9 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
     ).fetchone()[0]
     posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
+    total_minutes = conn.execute(
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+    ).fetchone()[0]
     is_following = None
     if viewer_row is not None and viewer_row["id"] != uid:
         is_following = bool(
@@ -286,6 +304,9 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "featured_badges": _parse_badges(
             user["featured_badges"] if "featured_badges" in user.keys() else "[]"
         ),
+        # Lifetime Studio practice time (minutes), summed from practice_minutes —
+        # shown as "hours practised" on the profile and ranked on the leaderboard.
+        "total_minutes": total_minutes,
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
@@ -656,6 +677,80 @@ def update_stats(
     )
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     return _profile(conn, fresh, fresh)
+
+
+# --- Practice time (Studio) + leaderboard --------------------------------------
+# The Studio tracks how long the player practises. The device owns the per-day
+# totals; it mirrors them here (MAX-merged) so a weekly leaderboard and a
+# lifetime "hours practised" stat can show on profiles.
+
+@router.put("/me/practice-minutes")
+def update_practice_minutes(
+    update: PracticeMinutesUpdate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Upsert the device's recent per-day practised minutes (keep the MAX per day).
+    Returns the fresh lifetime total so the client can update the profile."""
+    now = cdb.utcnow_iso()
+    for day, mins in list(update.minutes.items())[:MAX_SYNC_DAYS]:
+        if not _DAY_RE.match(day):
+            continue
+        try:
+            m = max(0, min(int(mins), MAX_DAY_MINUTES))
+        except (TypeError, ValueError):
+            continue
+        conn.execute(
+            "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET "
+            "minutes = MAX(practice_minutes.minutes, excluded.minutes), "
+            "updated_at = excluded.updated_at",
+            (user["id"], day, m, now),
+        )
+    total = conn.execute(
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+    ).fetchone()[0]
+    return {"total_minutes": total}
+
+
+@router.get("/leaderboard")
+def leaderboard(
+    scope: str = Query(default="global", pattern="^(global|friends)$"),
+    window: str = Query(default="week", pattern="^(week|all)$"),
+    limit: int = Query(default=MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Practice-time leaderboard. ``window=week`` sums the last 7 days, ``all`` is
+    lifetime. ``scope=friends`` restricts to the people the viewer follows (+ self),
+    so it needs a signed-in viewer."""
+    where = ["pm.minutes > 0"]
+    params: list = []
+    if window == "week":
+        where.append("pm.day >= ?")
+        params.append(cdb.utc_day_cutoff(6))  # today + the 6 days before = 7-day window
+    if scope == "friends":
+        if viewer_row is None:
+            raise HTTPException(status_code=401, detail="sign in to see the friends leaderboard")
+        where.append(
+            "pm.user_id IN "
+            "(SELECT followee_id FROM follows WHERE follower_id = ? UNION SELECT ?)"
+        )
+        params.extend([viewer_row["id"], viewer_row["id"]])
+    rows = conn.execute(
+        "SELECT u.*, SUM(pm.minutes) AS total FROM practice_minutes pm "
+        "JOIN users u ON u.id = pm.user_id "
+        f"WHERE {' AND '.join(where)} "
+        "GROUP BY pm.user_id HAVING total > 0 "
+        "ORDER BY total DESC, u.username ASC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+    me_id = viewer_row["id"] if viewer_row is not None else None
+    entries = [
+        {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == me_id}
+        for r in rows
+    ]
+    return {"scope": scope, "window": window, "entries": entries}
 
 
 # --- Practice state backup -----------------------------------------------------

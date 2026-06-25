@@ -599,3 +599,90 @@ def test_change_username_to_same_handle_is_noop(client):
     auth, _ = register(client, "anna")
     r = client.post("/community/username", json={"username": "anna"}, headers=auth)
     assert r.status_code == 200 and r.json()["username"] == "anna"
+
+
+# --- Practice time (Studio) + leaderboard ------------------------------------
+
+def _today():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _days_ago(n):
+    from datetime import datetime, timedelta, timezone
+
+    return (datetime.now(timezone.utc).date() - timedelta(days=n)).isoformat()
+
+
+def test_practice_minutes_upsert_and_profile_total(client):
+    auth, _ = register(client, "anna")
+    r = client.put("/community/me/practice-minutes", json={"minutes": {_today(): 30}}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["total_minutes"] == 30
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 30
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(1): 15}}, headers=auth)
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 45
+
+
+def test_practice_minutes_keeps_the_max_per_day(client):
+    auth, _ = register(client, "anna")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 40}}, headers=auth)
+    # A smaller same-day total must NOT clobber the bigger one (multi-device guard).
+    r = client.put("/community/me/practice-minutes", json={"minutes": {today: 10}}, headers=auth)
+    assert r.json()["total_minutes"] == 40
+    r = client.put("/community/me/practice-minutes", json={"minutes": {today: 55}}, headers=auth)
+    assert r.json()["total_minutes"] == 55  # a bigger one wins
+
+
+def test_practice_minutes_validates_days_and_caps(client):
+    auth, _ = register(client, "anna")
+    r = client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {"not-a-day": 10, "06-25": 7, _today(): 99999}},
+        headers=auth,
+    )
+    assert r.status_code == 200
+    # Mis-shaped day-keys ignored; the valid day is capped at 24h (1440 min).
+    assert r.json()["total_minutes"] == 24 * 60
+
+
+def test_practice_minutes_requires_auth(client):
+    assert client.put("/community/me/practice-minutes", json={"minutes": {}}).status_code == 401
+
+
+def test_leaderboard_global_ranks_by_minutes(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 20}}, headers=auth_a)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 50}}, headers=auth_b)
+    entries = client.get("/community/leaderboard", headers=auth_a).json()["entries"]
+    assert [e["username"] for e in entries] == ["ben", "anna"]  # 50 outranks 20
+    assert entries[0]["minutes"] == 50
+    assert entries[1]["is_me"] is True  # anna is the viewer
+
+
+def test_leaderboard_week_window_excludes_old_days(client):
+    auth, _ = register(client, "anna")
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(30): 99}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth)
+    week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
+    assert week and week[0]["minutes"] == 12  # only the recent day is in the 7-day window
+    allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
+    assert allt[0]["minutes"] == 111  # lifetime sums both
+
+
+def test_leaderboard_friends_scope(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    auth_c, _ = register(client, "cara")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 10}}, headers=auth_a)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 99}}, headers=auth_b)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 50}}, headers=auth_c)
+    client.put("/community/users/ben/follow", headers=auth_a)  # anna follows ben only
+    friends = client.get("/community/leaderboard?scope=friends", headers=auth_a).json()["entries"]
+    assert {e["username"] for e in friends} == {"anna", "ben"}  # self + followed, NOT cara
+    assert client.get("/community/leaderboard?scope=friends").status_code == 401  # needs a viewer
