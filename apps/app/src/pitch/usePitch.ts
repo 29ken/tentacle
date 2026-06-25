@@ -34,6 +34,20 @@ interface WorkletMessage {
   rms: number;
 }
 
+/** One raw analysis hop, BEFORE the display gate (CLARITY_MIN). */
+export interface PitchFrame {
+  /** Raw MPM clarity (0..1); 0 when no periodic pitch was found this hop. Unlike
+   *  the `clarity` handed to onReading, this is NOT gated on CLARITY_MIN, so a
+   *  scratchy / noisy frame is visible here as a low value instead of vanishing. */
+  clarity: number;
+  /** Frame RMS (loudness) straight from the worklet — use to tell bowing from silence. */
+  rms: number;
+  /** Detected frequency (Hz); 0 when none was found. */
+  hz: number;
+  /** True when the frame passed the display gate (clarity ≥ CLARITY_MIN). */
+  voiced: boolean;
+}
+
 export interface UsePitchOptions {
   /**
    * Called for every analysis frame with the latest reading (or null when the
@@ -43,6 +57,13 @@ export interface UsePitchOptions {
    * latest callback is always used without re-subscribing the worklet.
    */
   onReading?: (reading: NoteReading | null, clarity: number) => void;
+  /**
+   * Like onReading, but the RAW, UNGATED per-hop stream — fires every frame with
+   * clarity/rms/hz even when the signal is below the display gate. The bow-control
+   * scorer needs this: a scratch drops clarity below CLARITY_MIN, and onReading
+   * would simply drop those frames, hiding exactly the bad bowing we want to grade.
+   */
+  onFrame?: (frame: PitchFrame) => void;
   /**
    * Also record the mic to a Blob (via MediaRecorder) so the take can be played
    * back afterwards. Exposed as `recordingUrl` once the run stops. Off by default.
@@ -102,6 +123,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   a4Ref.current = a4;
   const onReadingRef = useRef(options.onReading);
   onReadingRef.current = options.onReading;
+  const onFrameRef = useRef(options.onFrame);
+  onFrameRef.current = options.onFrame;
   const recordRef = useRef(options.record);
   recordRef.current = options.record;
   // Guards start() against re-entry during its async warm-up (see start).
@@ -210,6 +233,15 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         if (!engine) return;
         const { samples, rms } = event.data;
         const estimate = rms >= RMS_MIN && samples ? engine.detect(samples) : null;
+        // Raw, ungated per-hop stream first — consumers like the bow-control scorer
+        // must see scratch/low-clarity frames that the CLARITY_MIN display gate below
+        // would otherwise discard (a clarity of 0 here means a loud-but-aperiodic hop).
+        onFrameRef.current?.({
+          clarity: estimate ? estimate.clarity : 0,
+          rms,
+          hz: estimate ? estimate.hz : 0,
+          voiced: !!estimate && estimate.clarity >= CLARITY_MIN,
+        });
         if (estimate && estimate.clarity >= CLARITY_MIN) {
           silenceRef.current = 0;
           // A clean tone = the player is practising right now. Feed the Studio
