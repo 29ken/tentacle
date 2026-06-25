@@ -1,4 +1,7 @@
-import { MicIcon, ScanIcon, SearchIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
+import { ClockIcon, MicIcon, ScanIcon, SearchIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { formatDuration, todayMs } from "../state/studioTime.ts";
+import { StudioView } from "../studio/StudioView.tsx";
 
 interface KaraokeViewProps {
   /** "I have my own sheet music" → the OMR import wizard. */
@@ -9,14 +12,50 @@ interface KaraokeViewProps {
   onWarmup: () => void;
   /** Scales & arpeggios. */
   onScales: () => void;
+  /** Tuner (used inside the Studio). */
+  onOpenTuner: () => void;
+  /** Metronome (used inside the Studio). */
+  onOpenMetronome: () => void;
+  /** Daily practice set (used inside the Studio). */
+  onOpenPracticeSet: () => void;
 }
 
 /**
  * Karaoke — the "get a piece to play" funnel. Quick warm-up shortcuts (open
  * strings / scales & arpeggios) sit up top; below, the one question that forks
  * the flow: do you already have the sheet music, or want to find some?
+ *
+ * This tab also hosts the **Studio**: while a studio session is open the whole
+ * tab becomes the StudioView (its session lives in useStudioSession so it
+ * survives launching a tool, which unmounts this tab — see App.tsx).
  */
-export function KaraokeView({ onImport, onFindMusic, onWarmup, onScales }: KaraokeViewProps) {
+export function KaraokeView({
+  onImport,
+  onFindMusic,
+  onWarmup,
+  onScales,
+  onOpenTuner,
+  onOpenMetronome,
+  onOpenPracticeSet,
+}: KaraokeViewProps) {
+  const inStudio = useStudioSession((s) => s.session !== null);
+  const enterStudio = useStudioSession((s) => s.enter);
+  const today = useStudioSession((s) => todayMs(s.totals));
+
+  if (inStudio) {
+    return (
+      <StudioView
+        onOpenTuner={onOpenTuner}
+        onOpenMetronome={onOpenMetronome}
+        onOpenScales={onScales}
+        onOpenBowcheck={onWarmup}
+        onOpenPracticeSet={onOpenPracticeSet}
+        onFindMusic={onFindMusic}
+        onImport={onImport}
+      />
+    );
+  }
+
   return (
     <div className="karaoke-fork">
       <div className="karaoke-fork-head">
@@ -29,6 +68,21 @@ export function KaraokeView({ onImport, onFindMusic, onWarmup, onScales }: Karao
           find one?
         </p>
       </div>
+
+      {/* Studio: track your practice time and reach every tool in one place. */}
+      <button className="karaoke-studio hue-violet" onClick={() => enterStudio()}>
+        <span className="karaoke-studio-icon" aria-hidden="true">
+          <ClockIcon />
+        </span>
+        <span className="karaoke-studio-text">
+          <span className="karaoke-studio-title">Open your Studio</span>
+          <span className="karaoke-studio-sub">
+            {today > 0
+              ? `${formatDuration(today)} practised today — keep the streak going.`
+              : "Track your practice time with every tool in one place."}
+          </span>
+        </span>
+      </button>
 
       {/* Warm-up shortcuts, above the sheet-music fork. */}
       <div className="karaoke-warmups">

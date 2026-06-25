@@ -30,6 +30,7 @@ import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
+import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -106,6 +107,9 @@ export function App() {
   // Back up + restore practice history/streaks/badges to the account, so signing
   // in (after a reinstall or on a new device) brings everything back.
   usePracticeSync();
+  // Drive the Studio practice clock (accrual + break-on-silence) from the app
+  // root, so it keeps counting while a tool is open over the karaoke tab.
+  useStudioTicker();
   const [tab, setTab] = useState<RootTab>("home");
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
@@ -419,6 +423,9 @@ export function App() {
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
+            onOpenTuner={() => push("tuner")}
+            onOpenMetronome={() => push("metronome")}
+            onOpenPracticeSet={() => push("practiceset")}
           />
         );
       case "library":
