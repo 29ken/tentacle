@@ -6,22 +6,29 @@ import { renderProgressively } from "../ui/osmdView.ts";
 /**
  * Full-screen, swipe-paged sheet-music reader for a library piece.
  *
- * Renders the MusicXML in OSMD's *paged* mode — one `<svg id="osmdSvgPageN">` per
- * page — and lays those pages out in a horizontal CSS scroll-snap strip, so a
- * swipe flips one page at a time with no gesture code of our own. A single tap
- * toggles the chrome: an ✕ (top corner) to exit and the action bar (play along,
- * listen, download, score, record) along the bottom. The bar itself is built by
- * the caller and passed in, so this stays pure presentation.
+ * Renders the MusicXML in OSMD's *paged* mode and lays the pages out in a
+ * horizontal CSS scroll-snap strip, so a swipe flips one page at a time with no
+ * gesture code of our own. A single tap toggles the chrome: an ✕ (top-right) to
+ * exit, a scale button (top-left) to resize the notation, and the action bar
+ * (play along · listen · download · score · record) along the bottom. The bar is
+ * built by the caller and passed in, so this stays pure presentation.
  *
- * Pages are given the viewport's aspect ratio (PAGE_WIDTH_UNITS drives how many
- * measures land on a line, i.e. note size) and scaled to fill the screen via an
- * added SVG viewBox — OSMD draws at absolute px with none, so CSS width alone
- * wouldn't scale the content.
+ * OSMD wraps each page in a `div#osmdCanvasPageN` holding an `svg#osmdSvgPageN`.
+ * The wrapper divs are the flex items — we size THOSE to a full screen each
+ * (left unstyled they collapse to content and all pages tile onto one screen),
+ * and scale the inner svg to fit via an added viewBox (OSMD draws at absolute px
+ * with none, so CSS width alone wouldn't scale the content).
  */
 
-// ponytail: the one calibration knob — page width in OSMD layout units. Smaller =
-// fewer measures per line = bigger notes once a page is scaled to a phone screen.
-const PAGE_WIDTH_UNITS = 140;
+// Note-size presets: page width in OSMD layout units. Pages take the viewport's
+// aspect ratio, so a NARROWER page fits fewer measures and — scaled up to fill
+// the screen — draws bigger notes. Fewer units ⇒ bigger, more readable notes.
+const SCALES = [
+  { label: "A", units: 200 }, // most music per page (smallest notes)
+  { label: "AA", units: 140 },
+  { label: "AAA", units: 95 }, // biggest, most readable notes
+];
+const DEFAULT_SCALE = 1;
 
 export function FullscreenScore({
   musicXmlUrl,
@@ -35,19 +42,42 @@ export function FullscreenScore({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
+  const loadedRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
+  const [page, setPage] = useState(1);
   const [chrome, setChrome] = useState(true);
+  const [scaleIdx, setScaleIdx] = useState(DEFAULT_SCALE);
 
-  // Make each OSMD page-SVG fill one swipe slot. OSMD draws pages at absolute px
-  // with no viewBox, so we add one (from its width/height) and let
-  // preserveAspectRatio scale it. Re-run after every render — OSMD rebuilds the
-  // page <svg>s each time, dropping our inline styles.
+  // Page format string for a note-size preset: width in units, height scaled to
+  // the viewport's aspect ratio so each page fills the screen.
+  const fmtFor = (units: number) => {
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    return `${units}x${Math.round(units * (vh / vw))}`;
+  };
+
+  // Size each page wrapper to a full screen (the flex items) and scale the svg
+  // inside to fit. Re-run after every render — OSMD rebuilds these each time.
   const fitPages = () => {
     const host = hostRef.current;
     if (!host) return;
-    const svgs = host.querySelectorAll<SVGSVGElement>('svg[id^="osmdSvgPage"]');
+    host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]').forEach((w) => {
+      Object.assign(w.style, {
+        flex: "0 0 100%",
+        width: "100%",
+        height: "100%",
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        scrollSnapAlign: "center",
+        scrollSnapStop: "always",
+        background: "#fff",
+        overflow: "hidden",
+      });
+    });
+    const svgs = host.querySelectorAll<SVGSVGElement>('[id^="osmdSvgPage"]');
     svgs.forEach((svg) => {
       const w = svg.width.baseVal.value || parseFloat(svg.getAttribute("width") || "0");
       const h = svg.height.baseVal.value || parseFloat(svg.getAttribute("height") || "0");
@@ -55,16 +85,25 @@ export function FullscreenScore({
         svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
       }
       svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-      Object.assign(svg.style, {
-        flex: "0 0 100%",
-        width: "100%",
-        height: "100%",
-        scrollSnapAlign: "center",
-        scrollSnapStop: "always",
-        background: "#fff",
-      });
+      Object.assign(svg.style, { width: "100%", height: "100%", display: "block" });
     });
     setPages(svgs.length);
+  };
+
+  // Re-paginate at a new note size (the score is already loaded — no re-fetch).
+  const applyScale = (idx: number) => {
+    const osmd = osmdRef.current;
+    if (!osmd || !loadedRef.current) return;
+    setScaleIdx(idx);
+    try {
+      osmd.setOptions({ pageFormat: fmtFor(SCALES[idx].units) });
+      osmd.render();
+      fitPages();
+      if (hostRef.current) hostRef.current.scrollLeft = 0;
+      setPage(1);
+    } catch {
+      /* a render during teardown is harmless */
+    }
   };
 
   useEffect(() => {
@@ -73,15 +112,13 @@ export function FullscreenScore({
     if (!host) return;
     setLoading(true);
     setError(null);
-    const vw = window.innerWidth || 1;
-    const vh = window.innerHeight || 1;
+    loadedRef.current = false;
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
       drawTitle: false,
-      // Pages take the viewport's aspect ratio so each one fills the screen.
-      pageFormat: `${PAGE_WIDTH_UNITS}x${Math.round(PAGE_WIDTH_UNITS * (vh / vw))}`,
+      pageFormat: fmtFor(SCALES[DEFAULT_SCALE].units),
     });
     osmdRef.current = osmd;
 
@@ -96,6 +133,7 @@ export function FullscreenScore({
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;
+        loadedRef.current = true;
         const prog = renderProgressively(osmd, fitPages);
         await prog.done;
         if (cancelled) return;
@@ -126,13 +164,20 @@ export function FullscreenScore({
     };
   }, [onClose]);
 
+  const onScroll = () => {
+    const host = hostRef.current;
+    if (!host || !host.clientWidth) return;
+    const p = Math.round(host.scrollLeft / host.clientWidth) + 1;
+    setPage((cur) => (cur === p ? cur : p));
+  };
+
   const hidden = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
 
   return createPortal(
-    // Tapping anywhere (that isn't a swipe, the ✕, or the bar) toggles the chrome.
+    // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle} />
+      <div ref={hostRef} style={pagesStyle} onScroll={onScroll} />
 
       {loading && (
         <div style={centerStyle} className="omr-status">
@@ -145,8 +190,22 @@ export function FullscreenScore({
         </p>
       )}
 
+      <button
+        aria-label="Change notation size"
+        title="Notation size"
+        style={hidden(scaleBtnStyle)}
+        onClick={(e) => {
+          e.stopPropagation();
+          applyScale((scaleIdx + 1) % SCALES.length);
+        }}
+      >
+        {SCALES[scaleIdx].label}
+      </button>
+
       {pages > 1 && (
-        <span style={hidden(pageCountStyle)}>{pages} pages · swipe ↔</span>
+        <span style={hidden(pageCountStyle)}>
+          {page} / {pages}
+        </span>
       )}
 
       <button
@@ -194,13 +253,12 @@ const centerStyle: CSSProperties = {
   zIndex: 1001,
 };
 
-const closeStyle: CSSProperties = {
+const roundBtn: CSSProperties = {
   position: "absolute",
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
   zIndex: 1002,
-  width: 44,
+  minWidth: 44,
   height: 44,
+  padding: "0 12px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -208,10 +266,25 @@ const closeStyle: CSSProperties = {
   border: "none",
   background: "rgba(0,0,0,.6)",
   color: "#fff",
-  fontSize: 20,
+  fontSize: 16,
   lineHeight: 1,
   cursor: "pointer",
   transition: "opacity .2s",
+};
+
+const closeStyle: CSSProperties = {
+  ...roundBtn,
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
+  fontSize: 20,
+};
+
+const scaleBtnStyle: CSSProperties = {
+  ...roundBtn,
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  left: "calc(env(safe-area-inset-left, 0px) + 10px)",
+  fontWeight: 700,
+  letterSpacing: 1,
 };
 
 const barStyle: CSSProperties = {
@@ -237,10 +310,10 @@ const pageCountStyle: CSSProperties = {
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1001,
-  fontSize: 12,
+  fontSize: 13,
   color: "#fff",
   background: "rgba(0,0,0,.5)",
-  padding: "4px 10px",
+  padding: "4px 12px",
   borderRadius: 999,
   pointerEvents: "none",
   transition: "opacity .2s",
