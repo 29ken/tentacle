@@ -82,9 +82,13 @@ interface StudioState {
   /** True while the practice clock is paused for inactivity (see useStudioTicker). */
   onBreak: boolean;
   totals: StudioTotals;
+  /** What the player is practising right now ("" in the lobby) — reported to
+   *  anyone watching a public/friends studio (see useStudioPresence). */
+  activeTool: string;
 
   /** Open the studio and start a practice session. */
   enter: (visibility?: StudioVisibility) => void;
+  setActiveTool: (tool: string) => void;
   /** Close the studio; flushes totals to disk. */
   leave: () => void;
   setVisibility: (v: StudioVisibility) => void;
@@ -99,16 +103,20 @@ export const useStudioSession = create<StudioState>((set, get) => ({
   session: null,
   onBreak: false,
   totals: loadTotals(),
+  activeTool: "",
 
   enter: (visibility = "private") =>
     set({
       session: { startedAt: new Date().toISOString(), visibility },
       onBreak: false,
+      activeTool: "",
     }),
+
+  setActiveTool: (activeTool) => set((s) => (s.activeTool === activeTool ? s : { activeTool })),
 
   leave: () => {
     persistTotals(get().totals, true);
-    set({ session: null, onBreak: false });
+    set({ session: null, onBreak: false, activeTool: "" });
   },
 
   setVisibility: (visibility) =>

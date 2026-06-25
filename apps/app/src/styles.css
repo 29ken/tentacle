@@ -6312,6 +6312,167 @@ input[type="password"]:focus {
   white-space: nowrap;
 }
 
+/* --- Studio entry visibility picker (karaoke/KaraokeView.tsx) ------------ */
+.karaoke-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--shape-xl);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.karaoke-studio-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.karaoke-studio-q {
+  font-size: 0.85rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+.karaoke-studio-vis {
+  display: flex;
+  gap: 8px;
+}
+.vis-opt {
+  flex: 1;
+  padding: 11px 8px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+  font-weight: 700;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: transform 150ms var(--spring);
+}
+.vis-opt:active {
+  transform: scale(0.97);
+}
+
+/* --- Studio room: visibility chip, roster, comments (studio/StudioRoom) -- */
+.studio-vis {
+  align-self: center;
+  padding: 3px 12px;
+  border-radius: var(--shape-full);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+}
+.studio-vis.vis-private {
+  opacity: 0.6;
+}
+.studio-room {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.studio-room-head {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+}
+.studio-room-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.studio-room-person {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 4px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.studio-room-person:disabled {
+  cursor: default;
+}
+.studio-room-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.studio-comment {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.studio-comment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.studio-comment-meta {
+  font-size: 0.74rem;
+  color: var(--md-on-surface-variant);
+}
+.studio-comment-text {
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.studio-room-composer {
+  display: flex;
+  gap: 8px;
+}
+.studio-room-composer input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font: inherit;
+}
+
+/* --- Live studios list (community Studios tab) -------------------------- */
+.live-studio-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 6px;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.live-studio-row .post-names {
+  flex: 1;
+  min-width: 0;
+}
+.live-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--md-primary);
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+.studio-room-bar {
+  align-items: center;
+  gap: 10px;
+}
+
 /* --- Bow control (practice/BowCheck.tsx) --------------------------------- */
 .bow-score {
   display: flex;

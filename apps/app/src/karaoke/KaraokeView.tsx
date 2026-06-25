@@ -1,5 +1,6 @@
 import { ClockIcon, MicIcon, ScanIcon, SearchIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { formatDuration, todayMs } from "../state/studioTime.ts";
 import { StudioView } from "../studio/StudioView.tsx";
 
@@ -41,6 +42,7 @@ export function KaraokeView({
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
   const today = useStudioSession((s) => todayMs(s.totals));
+  const signedIn = useCommunityAuth((s) => s.token !== null);
 
   if (inStudio) {
     return (
@@ -69,20 +71,45 @@ export function KaraokeView({
         </p>
       </div>
 
-      {/* Studio: track your practice time and reach every tool in one place. */}
-      <button className="karaoke-studio hue-violet" onClick={() => enterStudio()}>
-        <span className="karaoke-studio-icon" aria-hidden="true">
-          <ClockIcon />
-        </span>
-        <span className="karaoke-studio-text">
-          <span className="karaoke-studio-title">Open your Studio</span>
-          <span className="karaoke-studio-sub">
-            {today > 0
-              ? `${formatDuration(today)} practised today — keep the streak going.`
-              : "Track your practice time with every tool in one place."}
+      {/* Studio: track your practice time and reach every tool in one place.
+          Pick who can drop in before you open it. */}
+      <div className="karaoke-studio-card hue-violet">
+        <div className="karaoke-studio-head">
+          <span className="karaoke-studio-icon" aria-hidden="true">
+            <ClockIcon />
           </span>
-        </span>
-      </button>
+          <span className="karaoke-studio-text">
+            <span className="karaoke-studio-title">Open your Studio</span>
+            <span className="karaoke-studio-sub">
+              {today > 0
+                ? `${formatDuration(today)} practised today — keep the streak going.`
+                : "Track your practice time with every tool in one place."}
+            </span>
+          </span>
+        </div>
+        {signedIn ? (
+          <>
+            <span className="karaoke-studio-q">Who can drop in?</span>
+            <div className="karaoke-studio-vis">
+              <button className="vis-opt" onClick={() => enterStudio("public")}>
+                Public
+              </button>
+              <button className="vis-opt" onClick={() => enterStudio("friends")}>
+                Friends
+              </button>
+              <button className="vis-opt" onClick={() => enterStudio("private")}>
+                Private
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="karaoke-studio-vis">
+            <button className="vis-opt vis-opt-wide" onClick={() => enterStudio("private")}>
+              Start a private session
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Warm-up shortcuts, above the sheet-music fork. */}
       <div className="karaoke-warmups">

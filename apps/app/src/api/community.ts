@@ -44,6 +44,45 @@ export interface LeaderboardEntry extends CommunityUser {
   is_me: boolean;
 }
 
+export type StudioVisibility = "public" | "friends" | "private";
+
+/** A live studio in the browse/join list. */
+export interface LiveStudio {
+  owner: CommunityUser;
+  name: string;
+  visibility: StudioVisibility;
+  /** What the owner is practising right now ("" when between activities). */
+  current_tool: string;
+  on_break: boolean;
+  /** How many people are in the room (owner + visitors). */
+  occupants: number;
+}
+
+/** One person currently in a studio room. */
+export interface StudioOccupant {
+  user: CommunityUser;
+  role: "owner" | "visitor";
+  current_tool: string;
+  on_break: boolean;
+}
+
+export interface StudioComment {
+  id: number;
+  author: CommunityUser;
+  text: string;
+  created_at: string;
+}
+
+/** The full state of a studio room (returned by open/heartbeat/join/comment). */
+export interface StudioRoomState {
+  owner: CommunityUser;
+  name: string;
+  visibility: StudioVisibility;
+  live: boolean;
+  occupants: StudioOccupant[];
+  comments: StudioComment[];
+}
+
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
 export interface RepertoireItem {
   id: number;
@@ -247,6 +286,82 @@ export const community = {
     return request<{ scope: string; window: string; entries: LeaderboardEntry[] }>(
       `/community/leaderboard?scope=${scope}&window=${window}`,
       token,
+    );
+  },
+
+  // --- Studio rooms (presence + comments) ---
+
+  /** Your studio's saved name + last visibility, to pre-fill the open dialog. */
+  myStudio(token: string): Promise<{ name: string; visibility: StudioVisibility }> {
+    return request<{ name: string; visibility: StudioVisibility }>("/community/me/studio", token);
+  },
+
+  /** Open (or re-open) your studio at a visibility and go live. */
+  openStudio(
+    token: string,
+    visibility: StudioVisibility,
+    name = "",
+  ): Promise<StudioRoomState> {
+    return request<StudioRoomState>("/community/me/studio/open", token, {
+      method: "POST",
+      body: { visibility, name },
+    });
+  },
+
+  /** Keep your studio live + report what you're doing; returns the room state. */
+  studioHeartbeat(
+    token: string,
+    currentTool: string,
+    onBreak: boolean,
+  ): Promise<StudioRoomState> {
+    return request<StudioRoomState>("/community/me/studio/heartbeat", token, {
+      method: "POST",
+      body: { current_tool: currentTool, on_break: onBreak },
+    });
+  },
+
+  /** Close your studio (removes your presence — the room is no longer live). */
+  closeStudio(token: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/me/studio/close", token, { method: "POST" });
+  },
+
+  /** Studios that are live right now and visible to you. */
+  liveStudios(token: string | null): Promise<{ studios: LiveStudio[] }> {
+    return request<{ studios: LiveStudio[] }>("/community/studios/live", token);
+  },
+
+  /** Drop into someone's live studio; returns the room state. */
+  joinStudio(token: string, username: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/join`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Stay in the room + pull the latest roster/comments (visitor poll). */
+  studioRoomHeartbeat(token: string, username: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/heartbeat`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  leaveStudio(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/studios/${encodeURIComponent(username)}/leave`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Post a comment in a studio room; returns the fresh room state. */
+  addStudioComment(token: string, username: string, text: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/comments`,
+      token,
+      { method: "POST", body: { text } },
     );
   },
 
