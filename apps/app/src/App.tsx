@@ -30,6 +30,9 @@ import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
+import { useStudioTicker } from "./state/useStudioTicker.ts";
+import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
+import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -41,6 +44,8 @@ import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundChe
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
+import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
+import { useStudioSession } from "./state/useStudioSession.ts";
 
 /** Full-screen views pushed over the tab shell (own app bar + back; no nav bar). */
 type Push =
@@ -106,6 +111,17 @@ export function App() {
   // Back up + restore practice history/streaks/badges to the account, so signing
   // in (after a reinstall or on a new device) brings everything back.
   usePracticeSync();
+  // Drive the Studio practice clock (accrual + break-on-silence) from the app
+  // root, so it keeps counting while a tool is open over the karaoke tab.
+  useStudioTicker();
+  // Mirror Studio practice minutes up to the account (leaderboard + profile stat).
+  useStudioStatsSync();
+  // Publish live presence while a public/friends studio session is open, so
+  // others can find, join and watch it (no-op for private / signed-out).
+  useStudioPresence();
+  // A studio session is live (so the "in the studio" mini-bar can follow the
+  // player onto other tabs). Only flips on enter/leave, not every clock tick.
+  const studioActive = useStudioSession((s) => s.session !== null);
   const [tab, setTab] = useState<RootTab>("home");
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
@@ -419,6 +435,9 @@ export function App() {
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
+            onOpenTuner={() => push("tuner")}
+            onOpenMetronome={() => push("metronome")}
+            onOpenPracticeSet={() => push("practiceset")}
           />
         );
       case "library":
@@ -439,6 +458,9 @@ export function App() {
         >
           <ErrorBoundary key={tab}>{tabNode}</ErrorBoundary>
         </main>
+        {studioActive && tab !== "karaoke" && (
+          <StudioMiniBar onReturn={() => selectTab("karaoke")} />
+        )}
         <BottomNav active={tab} onSelect={selectTab} />
       </div>
       {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}

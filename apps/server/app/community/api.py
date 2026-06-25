@@ -99,6 +99,16 @@ MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays 
 # Avatars are stored inline as a small (256px) JPEG data URL; the client resizes
 # before upload, so this cap mostly guards against a hand-rolled oversized request.
 MAX_AVATAR = 400_000
+# Practice-minutes sync: how many recent days the device may push at once, and the
+# per-day ceiling (a day can't hold more than 24h — a cheap anti-cheat on the
+# self-reported leaderboard).
+MAX_SYNC_DAYS = 90
+MAX_DAY_MINUTES = 24 * 60
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A studio is "live" while its owner's heartbeat is newer than this. The client
+# heartbeats well inside it (~12s); a missed couple of beats = the room ended.
+PRESENCE_TTL_S = 35
+MAX_STUDIO_NAME = 60
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -233,6 +243,31 @@ class StateUpdate(BaseModel):
 MAX_STATE_BYTES = 6_000_000
 
 
+class PracticeMinutesUpdate(BaseModel):
+    """The Studio's per-day practised minutes, keyed by the device's local
+    'YYYY-MM-DD'. The device pushes its recent daily totals; the server keeps the
+    MAX per day so a second device with a smaller same-day total can't clobber a
+    bigger one. The day owns the truth — this only mirrors it for the leaderboard."""
+
+    minutes: dict[str, int] = Field(default_factory=dict)
+
+
+class StudioOpen(BaseModel):
+    visibility: str = Field(default="private", pattern="^(public|friends|private)$")
+    name: str = Field(default="", max_length=MAX_STUDIO_NAME)
+
+
+class StudioHeartbeat(BaseModel):
+    """What the owner is doing right now, shown to people watching the room."""
+
+    current_tool: str = Field(default="", max_length=MAX_STUDIO_NAME)
+    on_break: bool = False
+
+
+class StudioCommentNew(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
 class NewRepertoireItem(BaseModel):
     source: str = Field(min_length=1, max_length=40)
     ext_id: str = Field(min_length=1, max_length=200)
@@ -264,6 +299,9 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
     ).fetchone()[0]
     posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
+    total_minutes = conn.execute(
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+    ).fetchone()[0]
     is_following = None
     if viewer_row is not None and viewer_row["id"] != uid:
         is_following = bool(
@@ -286,6 +324,9 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
         "featured_badges": _parse_badges(
             user["featured_badges"] if "featured_badges" in user.keys() else "[]"
         ),
+        # Lifetime Studio practice time (minutes), summed from practice_minutes —
+        # shown as "hours practised" on the profile and ranked on the leaderboard.
+        "total_minutes": total_minutes,
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
@@ -656,6 +697,375 @@ def update_stats(
     )
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     return _profile(conn, fresh, fresh)
+
+
+# --- Practice time (Studio) + leaderboard --------------------------------------
+# The Studio tracks how long the player practises. The device owns the per-day
+# totals; it mirrors them here (MAX-merged) so a weekly leaderboard and a
+# lifetime "hours practised" stat can show on profiles.
+
+@router.put("/me/practice-minutes")
+def update_practice_minutes(
+    update: PracticeMinutesUpdate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Upsert the device's recent per-day practised minutes (keep the MAX per day).
+    Returns the fresh lifetime total so the client can update the profile."""
+    now = cdb.utcnow_iso()
+    for day, mins in list(update.minutes.items())[:MAX_SYNC_DAYS]:
+        if not _DAY_RE.match(day):
+            continue
+        try:
+            m = max(0, min(int(mins), MAX_DAY_MINUTES))
+        except (TypeError, ValueError):
+            continue
+        conn.execute(
+            "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET "
+            "minutes = MAX(practice_minutes.minutes, excluded.minutes), "
+            "updated_at = excluded.updated_at",
+            (user["id"], day, m, now),
+        )
+    total = conn.execute(
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+    ).fetchone()[0]
+    return {"total_minutes": total}
+
+
+@router.get("/leaderboard")
+def leaderboard(
+    scope: str = Query(default="global", pattern="^(global|friends)$"),
+    window: str = Query(default="week", pattern="^(week|all)$"),
+    limit: int = Query(default=MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Practice-time leaderboard. ``window=week`` sums the last 7 days, ``all`` is
+    lifetime. ``scope=friends`` restricts to the people the viewer follows (+ self),
+    so it needs a signed-in viewer."""
+    where = ["pm.minutes > 0"]
+    params: list = []
+    if window == "week":
+        where.append("pm.day >= ?")
+        params.append(cdb.utc_day_cutoff(6))  # today + the 6 days before = 7-day window
+    if scope == "friends":
+        if viewer_row is None:
+            raise HTTPException(status_code=401, detail="sign in to see the friends leaderboard")
+        where.append(
+            "pm.user_id IN "
+            "(SELECT followee_id FROM follows WHERE follower_id = ? UNION SELECT ?)"
+        )
+        params.extend([viewer_row["id"], viewer_row["id"]])
+    rows = conn.execute(
+        "SELECT u.*, SUM(pm.minutes) AS total FROM practice_minutes pm "
+        "JOIN users u ON u.id = pm.user_id "
+        f"WHERE {' AND '.join(where)} "
+        "GROUP BY pm.user_id HAVING total > 0 "
+        "ORDER BY total DESC, u.username ASC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+    me_id = viewer_row["id"] if viewer_row is not None else None
+    entries = [
+        {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == me_id}
+        for r in rows
+    ]
+    return {"scope": scope, "window": window, "entries": entries}
+
+
+# --- Studios (rooms + presence + comments) -------------------------------------
+# A studio is a user's practice room. Public/friends rooms publish live presence
+# so others can drop in and watch + comment; private ones publish nothing. The
+# device opens its studio, heartbeats while practising, and closes on leaving;
+# stale heartbeats (PRESENCE_TTL_S) self-heal, so a crash or lost network just
+# drops the player out of the room.
+
+def _are_friends(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Mutual follow — the definition of 'friends' for a friends-only studio."""
+    n = conn.execute(
+        "SELECT COUNT(*) FROM follows "
+        "WHERE (follower_id = ? AND followee_id = ?) OR (follower_id = ? AND followee_id = ?)",
+        (a, b, b, a),
+    ).fetchone()[0]
+    return n == 2
+
+
+def _can_view_studio(
+    conn: sqlite3.Connection, owner_id: int, visibility: str, viewer_row: sqlite3.Row | None
+) -> bool:
+    if viewer_row is not None and viewer_row["id"] == owner_id:
+        return True
+    if visibility == "public":
+        return True
+    if visibility == "friends":
+        return viewer_row is not None and _are_friends(conn, owner_id, viewer_row["id"])
+    return False  # private
+
+
+def _studio_live(conn: sqlite3.Connection, studio: sqlite3.Row) -> bool:
+    cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
+    return (
+        conn.execute(
+            "SELECT 1 FROM studio_presence WHERE studio_id = ? AND user_id = ? "
+            "AND role = 'owner' AND last_seen_at >= ?",
+            (studio["id"], studio["owner_id"], cutoff),
+        ).fetchone()
+        is not None
+    )
+
+
+def _studio_for_owner(conn: sqlite3.Connection, owner_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM studios WHERE owner_id = ?", (owner_id,)).fetchone()
+
+
+def _prune_presence(conn: sqlite3.Connection) -> None:
+    """Drop long-abandoned presence rows (well past the freshness window) so the
+    table can't grow without bound from crashes that never sent a close."""
+    conn.execute(
+        "DELETE FROM studio_presence WHERE last_seen_at < ?", (cdb.seconds_ago_iso(3600),)
+    )
+
+
+def _room_state(conn: sqlite3.Connection, studio: sqlite3.Row, viewer_row: sqlite3.Row | None) -> dict:
+    cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (studio["owner_id"],)).fetchone()
+    occ = conn.execute(
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, "
+        "p.role, p.current_tool, p.on_break "
+        "FROM studio_presence p JOIN users u ON u.id = p.user_id "
+        "WHERE p.studio_id = ? AND p.last_seen_at >= ? "
+        "ORDER BY (p.role = 'owner') DESC, p.joined_at ASC",
+        (studio["id"], cutoff),
+    ).fetchall()
+    occupants = [
+        {
+            "user": _mini_user(r),
+            "role": r["role"],
+            "current_tool": r["current_tool"],
+            "on_break": bool(r["on_break"]),
+        }
+        for r in occ
+    ]
+    com = conn.execute(
+        "SELECT c.id, c.text, c.created_at, u.username, u.display_name, u.instrument, u.avatar "
+        "FROM studio_comments c JOIN users u ON u.id = c.user_id "
+        "WHERE c.studio_id = ? ORDER BY c.id DESC LIMIT 40",
+        (studio["id"],),
+    ).fetchall()
+    comments = [
+        {"id": r["id"], "text": r["text"], "created_at": r["created_at"], "author": _mini_user(r)}
+        for r in reversed(com)
+    ]
+    return {
+        "owner": _mini_user(owner),
+        "name": studio["name"],
+        "visibility": studio["visibility"],
+        "live": _studio_live(conn, studio),
+        "occupants": occupants,
+        "comments": comments,
+    }
+
+
+def _require_studio_access(
+    conn: sqlite3.Connection, username: str, viewer_row: sqlite3.Row | None
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    """Resolve a studio by owner handle, 404 if it isn't live, 403 if not visible
+    to the viewer. Returns (owner_row, studio_row)."""
+    owner = _user_or_404(conn, username)
+    studio = _studio_for_owner(conn, owner["id"])
+    if studio is None or not _studio_live(conn, studio):
+        raise HTTPException(status_code=404, detail="that studio isn't live right now")
+    if not _can_view_studio(conn, owner["id"], studio["visibility"], viewer_row):
+        raise HTTPException(status_code=403, detail="this studio is private")
+    return owner, studio
+
+
+@router.get("/me/studio")
+def my_studio(
+    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Your studio's saved name + last visibility, to pre-fill the open dialog."""
+    studio = _studio_for_owner(conn, user["id"])
+    if studio is None:
+        return {"name": "", "visibility": "private"}
+    return {"name": studio["name"], "visibility": studio["visibility"]}
+
+
+@router.post("/me/studio/open")
+def open_studio(
+    body: StudioOpen,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Open (or re-open) your studio at the chosen visibility and go live."""
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO studios (owner_id, name, visibility, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_id) DO UPDATE SET "
+        "visibility = excluded.visibility, "
+        "name = CASE WHEN excluded.name != '' THEN excluded.name ELSE studios.name END, "
+        "updated_at = excluded.updated_at",
+        (user["id"], body.name, body.visibility, now, now),
+    )
+    studio = _studio_for_owner(conn, user["id"])
+    _prune_presence(conn)
+    conn.execute(
+        "INSERT INTO studio_presence (studio_id, user_id, role, current_tool, on_break, joined_at, last_seen_at) "
+        "VALUES (?, ?, 'owner', '', 0, ?, ?) ON CONFLICT(studio_id, user_id) DO UPDATE SET "
+        "role = 'owner', last_seen_at = excluded.last_seen_at",
+        (studio["id"], user["id"], now, now),
+    )
+    return _room_state(conn, studio, user)
+
+
+@router.post("/me/studio/heartbeat")
+def owner_heartbeat(
+    body: StudioHeartbeat,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Keep your studio live + report what you're doing; returns the room state."""
+    studio = _studio_for_owner(conn, user["id"])
+    if studio is None:
+        raise HTTPException(status_code=404, detail="open your studio first")
+    now = cdb.utcnow_iso()
+    cur = conn.execute(
+        "UPDATE studio_presence SET last_seen_at = ?, current_tool = ?, on_break = ? "
+        "WHERE studio_id = ? AND user_id = ?",
+        (now, body.current_tool, 1 if body.on_break else 0, studio["id"], user["id"]),
+    )
+    if cur.rowcount == 0:  # row was pruned after a long gap — re-establish it
+        conn.execute(
+            "INSERT INTO studio_presence "
+            "(studio_id, user_id, role, current_tool, on_break, joined_at, last_seen_at) "
+            "VALUES (?, ?, 'owner', ?, ?, ?, ?)",
+            (studio["id"], user["id"], body.current_tool, 1 if body.on_break else 0, now, now),
+        )
+    return _room_state(conn, studio, user)
+
+
+@router.post("/me/studio/close")
+def close_studio(
+    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Leave your studio — removes your presence so the room is no longer live."""
+    studio = _studio_for_owner(conn, user["id"])
+    if studio is not None:
+        conn.execute(
+            "DELETE FROM studio_presence WHERE studio_id = ? AND user_id = ?",
+            (studio["id"], user["id"]),
+        )
+    return {"ok": True}
+
+
+@router.get("/studios/live")
+def live_studios(
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Studios that are live right now and visible to you — the browse/join list."""
+    cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
+    rows = conn.execute(
+        "SELECT s.id AS studio_id, s.name, s.visibility, s.owner_id, "
+        "o.username, o.display_name, o.instrument, o.avatar, "
+        "p.current_tool, p.on_break "
+        "FROM studios s "
+        "JOIN users o ON o.id = s.owner_id "
+        "JOIN studio_presence p ON p.studio_id = s.id AND p.user_id = s.owner_id "
+        "WHERE p.role = 'owner' AND p.last_seen_at >= ? "
+        "ORDER BY p.last_seen_at DESC LIMIT 100",
+        (cutoff,),
+    ).fetchall()
+    vid = viewer_row["id"] if viewer_row is not None else None
+    out = []
+    for r in rows:
+        if r["owner_id"] == vid:
+            continue  # your own studio — you open it from your Studio, not by joining
+        if not _can_view_studio(conn, r["owner_id"], r["visibility"], viewer_row):
+            continue
+        occupants = conn.execute(
+            "SELECT COUNT(*) FROM studio_presence WHERE studio_id = ? AND last_seen_at >= ?",
+            (r["studio_id"], cutoff),
+        ).fetchone()[0]
+        out.append(
+            {
+                "owner": _mini_user(r),
+                "name": r["name"],
+                "visibility": r["visibility"],
+                "current_tool": r["current_tool"],
+                "on_break": bool(r["on_break"]),
+                "occupants": occupants,
+            }
+        )
+    return {"studios": out}
+
+
+@router.post("/studios/{username}/join")
+def join_studio(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    owner, studio = _require_studio_access(conn, username, user)
+    if owner["id"] != user["id"]:
+        now = cdb.utcnow_iso()
+        conn.execute(
+            "INSERT INTO studio_presence "
+            "(studio_id, user_id, role, current_tool, on_break, joined_at, last_seen_at) "
+            "VALUES (?, ?, 'visitor', '', 0, ?, ?) ON CONFLICT(studio_id, user_id) DO UPDATE SET "
+            "last_seen_at = excluded.last_seen_at",
+            (studio["id"], user["id"], now, now),
+        )
+    return _room_state(conn, studio, user)
+
+
+@router.post("/studios/{username}/heartbeat")
+def visitor_heartbeat(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    owner, studio = _require_studio_access(conn, username, user)
+    if owner["id"] != user["id"]:
+        conn.execute(
+            "UPDATE studio_presence SET last_seen_at = ? WHERE studio_id = ? AND user_id = ?",
+            (cdb.utcnow_iso(), studio["id"], user["id"]),
+        )
+    return _room_state(conn, studio, user)
+
+
+@router.post("/studios/{username}/leave")
+def leave_studio(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    owner = _user_or_404(conn, username)
+    studio = _studio_for_owner(conn, owner["id"])
+    if studio is not None and owner["id"] != user["id"]:
+        conn.execute(
+            "DELETE FROM studio_presence WHERE studio_id = ? AND user_id = ?",
+            (studio["id"], user["id"]),
+        )
+    return {"ok": True}
+
+
+@router.post("/studios/{username}/comments")
+def add_studio_comment(
+    username: str,
+    body: StudioCommentNew,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _owner, studio = _require_studio_access(conn, username, user)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="comment can't be empty")
+    conn.execute(
+        "INSERT INTO studio_comments (studio_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
+        (studio["id"], user["id"], text[:MAX_COMMENT], cdb.utcnow_iso()),
+    )
+    return _room_state(conn, studio, user)
 
 
 # --- Practice state backup -----------------------------------------------------

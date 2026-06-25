@@ -599,3 +599,169 @@ def test_change_username_to_same_handle_is_noop(client):
     auth, _ = register(client, "anna")
     r = client.post("/community/username", json={"username": "anna"}, headers=auth)
     assert r.status_code == 200 and r.json()["username"] == "anna"
+
+
+# --- Practice time (Studio) + leaderboard ------------------------------------
+
+def _today():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _days_ago(n):
+    from datetime import datetime, timedelta, timezone
+
+    return (datetime.now(timezone.utc).date() - timedelta(days=n)).isoformat()
+
+
+def test_practice_minutes_upsert_and_profile_total(client):
+    auth, _ = register(client, "anna")
+    r = client.put("/community/me/practice-minutes", json={"minutes": {_today(): 30}}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["total_minutes"] == 30
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 30
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(1): 15}}, headers=auth)
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 45
+
+
+def test_practice_minutes_keeps_the_max_per_day(client):
+    auth, _ = register(client, "anna")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 40}}, headers=auth)
+    # A smaller same-day total must NOT clobber the bigger one (multi-device guard).
+    r = client.put("/community/me/practice-minutes", json={"minutes": {today: 10}}, headers=auth)
+    assert r.json()["total_minutes"] == 40
+    r = client.put("/community/me/practice-minutes", json={"minutes": {today: 55}}, headers=auth)
+    assert r.json()["total_minutes"] == 55  # a bigger one wins
+
+
+def test_practice_minutes_validates_days_and_caps(client):
+    auth, _ = register(client, "anna")
+    r = client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {"not-a-day": 10, "06-25": 7, _today(): 99999}},
+        headers=auth,
+    )
+    assert r.status_code == 200
+    # Mis-shaped day-keys ignored; the valid day is capped at 24h (1440 min).
+    assert r.json()["total_minutes"] == 24 * 60
+
+
+def test_practice_minutes_requires_auth(client):
+    assert client.put("/community/me/practice-minutes", json={"minutes": {}}).status_code == 401
+
+
+def test_leaderboard_global_ranks_by_minutes(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 20}}, headers=auth_a)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 50}}, headers=auth_b)
+    entries = client.get("/community/leaderboard", headers=auth_a).json()["entries"]
+    assert [e["username"] for e in entries] == ["ben", "anna"]  # 50 outranks 20
+    assert entries[0]["minutes"] == 50
+    assert entries[1]["is_me"] is True  # anna is the viewer
+
+
+def test_leaderboard_week_window_excludes_old_days(client):
+    auth, _ = register(client, "anna")
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(30): 99}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth)
+    week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
+    assert week and week[0]["minutes"] == 12  # only the recent day is in the 7-day window
+    allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
+    assert allt[0]["minutes"] == 111  # lifetime sums both
+
+
+def test_leaderboard_friends_scope(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    auth_c, _ = register(client, "cara")
+    today = _today()
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 10}}, headers=auth_a)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 99}}, headers=auth_b)
+    client.put("/community/me/practice-minutes", json={"minutes": {today: 50}}, headers=auth_c)
+    client.put("/community/users/ben/follow", headers=auth_a)  # anna follows ben only
+    friends = client.get("/community/leaderboard?scope=friends", headers=auth_a).json()["entries"]
+    assert {e["username"] for e in friends} == {"anna", "ben"}  # self + followed, NOT cara
+    assert client.get("/community/leaderboard?scope=friends").status_code == 401  # needs a viewer
+
+
+# --- Studios (rooms + presence + comments) -----------------------------------
+
+def test_studio_open_makes_it_live_and_browsable(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    r = client.post(
+        "/community/me/studio/open",
+        json={"visibility": "public", "name": "Anna's room"},
+        headers=auth_a,
+    )
+    assert r.status_code == 200, r.text
+    state = r.json()
+    assert state["live"] is True and state["visibility"] == "public"
+    assert state["owner"]["username"] == "anna"
+    assert [o["role"] for o in state["occupants"]] == ["owner"]
+    live = client.get("/community/studios/live", headers=auth_b).json()["studios"]
+    assert any(s["owner"]["username"] == "anna" for s in live)
+    # Prefill reflects the saved visibility.
+    assert client.get("/community/me/studio", headers=auth_a).json()["visibility"] == "public"
+
+
+def test_private_studio_is_not_browsable_or_joinable(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "private"}, headers=auth_a)
+    assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 403
+
+
+def test_friends_studio_visible_only_to_mutual_follows(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "friends"}, headers=auth_a)
+    # One-way follow is not friendship → hidden + not joinable.
+    client.put("/community/users/anna/follow", headers=auth_b)
+    assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 403
+    # Mutual follow → visible + joinable.
+    client.put("/community/users/ben/follow", headers=auth_a)
+    live = client.get("/community/studios/live", headers=auth_b).json()["studios"]
+    assert any(s["owner"]["username"] == "anna" for s in live)
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 200
+
+
+def test_join_occupants_and_comment_flow(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_a)
+    joined = client.post("/community/studios/anna/join", headers=auth_b).json()
+    assert {o["user"]["username"] for o in joined["occupants"]} == {"anna", "ben"}
+    r = client.post(
+        "/community/studios/anna/comments", json={"text": "sounding great!"}, headers=auth_b
+    )
+    assert r.status_code == 200
+    assert r.json()["comments"][-1]["text"] == "sounding great!"
+    assert r.json()["comments"][-1]["author"]["username"] == "ben"
+    # Ben leaves → drops out of the owner's room view; owner's tool is reported.
+    client.post("/community/studios/anna/leave", headers=auth_b)
+    owner_state = client.post(
+        "/community/me/studio/heartbeat", json={"current_tool": "Scales"}, headers=auth_a
+    ).json()
+    assert {o["user"]["username"] for o in owner_state["occupants"]} == {"anna"}
+    assert owner_state["occupants"][0]["current_tool"] == "Scales"
+
+
+def test_close_studio_ends_live(client):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_a)
+    client.post("/community/me/studio/close", headers=auth_a)
+    assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 404
+
+
+def test_studio_endpoints_require_auth(client):
+    assert client.post("/community/me/studio/open", json={"visibility": "public"}).status_code == 401
+    assert client.post("/community/studios/whoever/join").status_code == 401

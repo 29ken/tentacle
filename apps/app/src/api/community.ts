@@ -29,9 +29,58 @@ export interface Profile extends CommunityUser {
   /** The (≤3) badges the player chose to feature — an ordered subset of `badges`.
    *  Empty when they haven't picked any yet (the profile then auto-shows a default). */
   featured_badges: string[];
+  /** Lifetime Studio practice time in minutes (summed server-side). Optional so
+   *  an older server that predates the leaderboard degrades gracefully. */
+  total_minutes?: number;
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
   is_me: boolean;
+}
+
+/** One row of the practice-time leaderboard. */
+export interface LeaderboardEntry extends CommunityUser {
+  /** Practised minutes in the requested window. */
+  minutes: number;
+  is_me: boolean;
+}
+
+export type StudioVisibility = "public" | "friends" | "private";
+
+/** A live studio in the browse/join list. */
+export interface LiveStudio {
+  owner: CommunityUser;
+  name: string;
+  visibility: StudioVisibility;
+  /** What the owner is practising right now ("" when between activities). */
+  current_tool: string;
+  on_break: boolean;
+  /** How many people are in the room (owner + visitors). */
+  occupants: number;
+}
+
+/** One person currently in a studio room. */
+export interface StudioOccupant {
+  user: CommunityUser;
+  role: "owner" | "visitor";
+  current_tool: string;
+  on_break: boolean;
+}
+
+export interface StudioComment {
+  id: number;
+  author: CommunityUser;
+  text: string;
+  created_at: string;
+}
+
+/** The full state of a studio room (returned by open/heartbeat/join/comment). */
+export interface StudioRoomState {
+  owner: CommunityUser;
+  name: string;
+  visibility: StudioVisibility;
+  live: boolean;
+  occupants: StudioOccupant[];
+  comments: StudioComment[];
 }
 
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
@@ -213,6 +262,107 @@ export const community = {
       method: "PUT",
       body: { xp, badges },
     });
+  },
+
+  /** Mirror the Studio's recent per-day practised minutes (keyed by local
+   *  "YYYY-MM-DD"); returns the fresh lifetime total. Feeds the leaderboard. */
+  syncPracticeMinutes(
+    token: string,
+    minutes: Record<string, number>,
+  ): Promise<{ total_minutes: number }> {
+    return request<{ total_minutes: number }>("/community/me/practice-minutes", token, {
+      method: "PUT",
+      body: { minutes },
+    });
+  },
+
+  /** The practice-time leaderboard. `scope` "friends" ranks you + who you follow;
+   *  `window` "week" sums the last 7 days. Public read for the global board. */
+  leaderboard(
+    token: string | null,
+    scope: "global" | "friends" = "global",
+    window: "week" | "all" = "week",
+  ): Promise<{ scope: string; window: string; entries: LeaderboardEntry[] }> {
+    return request<{ scope: string; window: string; entries: LeaderboardEntry[] }>(
+      `/community/leaderboard?scope=${scope}&window=${window}`,
+      token,
+    );
+  },
+
+  // --- Studio rooms (presence + comments) ---
+
+  /** Your studio's saved name + last visibility, to pre-fill the open dialog. */
+  myStudio(token: string): Promise<{ name: string; visibility: StudioVisibility }> {
+    return request<{ name: string; visibility: StudioVisibility }>("/community/me/studio", token);
+  },
+
+  /** Open (or re-open) your studio at a visibility and go live. */
+  openStudio(
+    token: string,
+    visibility: StudioVisibility,
+    name = "",
+  ): Promise<StudioRoomState> {
+    return request<StudioRoomState>("/community/me/studio/open", token, {
+      method: "POST",
+      body: { visibility, name },
+    });
+  },
+
+  /** Keep your studio live + report what you're doing; returns the room state. */
+  studioHeartbeat(
+    token: string,
+    currentTool: string,
+    onBreak: boolean,
+  ): Promise<StudioRoomState> {
+    return request<StudioRoomState>("/community/me/studio/heartbeat", token, {
+      method: "POST",
+      body: { current_tool: currentTool, on_break: onBreak },
+    });
+  },
+
+  /** Close your studio (removes your presence — the room is no longer live). */
+  closeStudio(token: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/me/studio/close", token, { method: "POST" });
+  },
+
+  /** Studios that are live right now and visible to you. */
+  liveStudios(token: string | null): Promise<{ studios: LiveStudio[] }> {
+    return request<{ studios: LiveStudio[] }>("/community/studios/live", token);
+  },
+
+  /** Drop into someone's live studio; returns the room state. */
+  joinStudio(token: string, username: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/join`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Stay in the room + pull the latest roster/comments (visitor poll). */
+  studioRoomHeartbeat(token: string, username: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/heartbeat`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  leaveStudio(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/studios/${encodeURIComponent(username)}/leave`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Post a comment in a studio room; returns the fresh room state. */
+  addStudioComment(token: string, username: string, text: string): Promise<StudioRoomState> {
+    return request<StudioRoomState>(
+      `/community/studios/${encodeURIComponent(username)}/comments`,
+      token,
+      { method: "POST", body: { text } },
+    );
   },
 
   /** The account's practice backup (history + sheets + gamification), or

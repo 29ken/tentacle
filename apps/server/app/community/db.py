@@ -130,6 +130,52 @@ def init_db(conn: sqlite3.Connection) -> None:
             data       TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        -- Studio practice TIME per user per local calendar day, mirrored from the
+        -- device. Feeds the weekly leaderboard and the "hours practised" profile
+        -- stat. `day` is the device's local "YYYY-MM-DD" (fixed-width, so a string
+        -- comparison is a correct chronological test for the leaderboard window).
+        CREATE TABLE IF NOT EXISTS practice_minutes (
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            day        TEXT NOT NULL,
+            minutes    INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, day)
+        );
+        CREATE INDEX IF NOT EXISTS idx_practice_minutes_day ON practice_minutes(day);
+        -- A user's Studio room (one per owner). `visibility` gates who can find +
+        -- join it while it's live: public (anyone), friends (mutual follows), or
+        -- private (solo — no presence is published at all).
+        CREATE TABLE IF NOT EXISTS studios (
+            id          INTEGER PRIMARY KEY,
+            owner_id    INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL DEFAULT '',
+            visibility  TEXT NOT NULL DEFAULT 'private',
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        );
+        -- Who is currently in a studio (owner + visitors), with a heartbeat
+        -- (`last_seen_at`). A studio is "live" while its owner row is fresh; rows
+        -- whose heartbeat goes stale are treated as departed (self-healing presence).
+        CREATE TABLE IF NOT EXISTS studio_presence (
+            studio_id    INTEGER NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role         TEXT NOT NULL DEFAULT 'visitor',
+            current_tool TEXT NOT NULL DEFAULT '',
+            on_break     INTEGER NOT NULL DEFAULT 0,
+            joined_at    TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            PRIMARY KEY (studio_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_studio_presence_seen ON studio_presence(last_seen_at);
+        -- The live comment wall inside a studio room.
+        CREATE TABLE IF NOT EXISTS studio_comments (
+            id         INTEGER PRIMARY KEY,
+            studio_id  INTEGER NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            text       TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_studio_comments_studio ON studio_comments(studio_id, id);
         """
     )
 
@@ -161,6 +207,20 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 def utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_day_cutoff(days_back: int) -> str:
+    """The 'YYYY-MM-DD' (UTC) day that is ``days_back`` days before today — the
+    inclusive start of the practice-time leaderboard window. Device day-keys are
+    local, so this rolling window is approximate at timezone boundaries (fine for
+    a leaderboard); stored keys are fixed-width, so ``day >= cutoff`` is correct."""
+    return (datetime.now(timezone.utc).date() - timedelta(days=days_back)).isoformat()
+
+
+def seconds_ago_iso(seconds: int) -> str:
+    """ISO-UTC timestamp ``seconds`` in the past — the freshness cutoff for studio
+    presence (a heartbeat older than this = the user has left the room)."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # --- Passwords & tokens ------------------------------------------------------

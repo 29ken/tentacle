@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
 import {
   community,
+  type LeaderboardEntry,
+  type LiveStudio,
   type Post,
   type PostComment,
   type Profile,
   type RepertoireItem,
+  type StudioRoomState,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
+import { StudioRoom } from "../studio/StudioRoom.tsx";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achievements.ts";
@@ -43,9 +48,11 @@ export function CommunityView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
-  const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
+  const [tab, setTab] = useState<"feed" | "people" | "studios" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
+  // Drill-in studio room (joining a live studio). null = the tab view.
+  const [viewingStudio, setViewingStudio] = useState<string | null>(null);
 
   // Re-validate a restored session, but no more than once a minute — the tab
   // remounts on every visit, so an unconditional call here would hit the server
@@ -71,6 +78,18 @@ export function CommunityView({
   if (!token || !user) return <AuthPanel onSignIn={onSignIn} />;
 
   const openUser = (username: string) => setViewing(username);
+  const openStudio = (username: string) => setViewingStudio(username);
+
+  if (viewingStudio) {
+    return (
+      <StudioRoomView
+        username={viewingStudio}
+        token={token}
+        onBack={() => setViewingStudio(null)}
+        onOpenUser={openUser}
+      />
+    );
+  }
 
   if (viewing) {
     return (
@@ -92,6 +111,7 @@ export function CommunityView({
           [
             ["feed", "Feed"],
             ["people", "Players"],
+            ["studios", "Studios"],
             ["profile", "Profile"],
           ] as const
         ).map(([id, label]) => (
@@ -109,6 +129,9 @@ export function CommunityView({
 
       {tab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
       {tab === "people" && <PeopleView token={token} onOpenUser={openUser} />}
+      {tab === "studios" && (
+        <StudiosTab token={token} onOpenUser={openUser} onOpenStudio={openStudio} />
+      )}
       {tab === "profile" && (
         <ProfileView
           username={user.username}
@@ -588,6 +611,202 @@ function PeopleView({
       )}
       </div>
     </PullToRefresh>
+  );
+}
+
+/** The Studios tab — live rooms to drop into, above the weekly practice-time
+ *  leaderboard (Everyone, or just who you follow). One pull refreshes both. */
+function StudiosTab({
+  token,
+  onOpenUser,
+  onOpenStudio,
+}: {
+  token: string;
+  onOpenUser: (username: string) => void;
+  onOpenStudio: (username: string) => void;
+}) {
+  const [scope, setScope] = useState<"global" | "friends">("global");
+
+  const live = useCachedResource<LiveStudio[]>(
+    "community:studios:live",
+    () => community.liveStudios(token).then((r) => r.studios),
+    { ttl: 15_000 },
+  );
+  const board = useCachedResource<LeaderboardEntry[]>(
+    `community:leaderboard:${scope}`,
+    () => community.leaderboard(token, scope, "week").then((r) => r.entries),
+  );
+  const studios = live.data ?? [];
+  const entries = board.data ?? [];
+  const refresh = () => Promise.all([live.refresh(), board.refresh()]);
+
+  return (
+    <PullToRefresh onRefresh={refresh}>
+      <div className="panel">
+        <div className="row">
+          <strong>Live now</strong>
+        </div>
+        {live.error && (
+          <p className="hint" style={{ margin: 0 }}>
+            Live studios aren't available yet — check back soon.
+          </p>
+        )}
+        {!live.error && studios.length === 0 && (
+          <p className="hint" style={{ margin: 0 }}>
+            No one's practising live right now. Open yours from the Karaoke tab!
+          </p>
+        )}
+        {studios.map((s) => (
+          <button
+            key={s.owner.username}
+            className="live-studio-row"
+            onClick={() => onOpenStudio(s.owner.username)}
+          >
+            <Avatar name={s.owner.display_name} size={40} url={s.owner.avatar} />
+            <span className="post-names">
+              <span className="post-display">
+                {s.owner.display_name}
+                {s.visibility === "friends" ? " · friends" : ""}
+              </span>
+              <span className="post-handle mono">
+                {s.on_break
+                  ? "on a break"
+                  : s.current_tool
+                    ? `practising · ${s.current_tool}`
+                    : "warming up"}{" "}
+                · {s.occupants} here
+              </span>
+            </span>
+            <span className="live-dot" aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+
+      <div className="panel">
+        <div className="segmented" role="tablist">
+          {(
+            [
+              ["global", "Everyone"],
+              ["friends", "Following"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={scope === id}
+              className={["segment", scope === id ? "segment-active" : ""].join(" ")}
+              onClick={() => setScope(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="hint leaderboard-caption">Practice time · last 7 days</p>
+        {board.error && (
+          <p className="hint" style={{ margin: 0 }}>
+            The leaderboard isn't available yet — check back soon.
+          </p>
+        )}
+        {!board.error &&
+          entries.map((e, i) => (
+            <button
+              key={e.username}
+              className={["leaderboard-row", e.is_me ? "is-me" : ""].join(" ")}
+              onClick={() => onOpenUser(e.username)}
+            >
+              <span className="leaderboard-rank">{i + 1}</span>
+              <Avatar name={e.display_name} size={36} url={e.avatar} />
+              <span className="post-names">
+                <span className="post-display">{e.display_name}</span>
+                <span className="post-handle mono">@{e.username}</span>
+              </span>
+              <span className="leaderboard-mins">{formatPractisedTime(e.minutes)}</span>
+            </button>
+          ))}
+        {!board.error && entries.length === 0 && (
+          <p className="hint" style={{ margin: 0 }}>
+            {scope === "friends"
+              ? "No one you follow has practised this week yet."
+              : "No practice logged this week yet — be the first!"}
+          </p>
+        )}
+      </div>
+    </PullToRefresh>
+  );
+}
+
+/** A visitor's view of a live studio: join on open, poll the room every few
+ *  seconds, comment, and leave when you back out. */
+function StudioRoomView({
+  username,
+  token,
+  onBack,
+  onOpenUser,
+}: {
+  username: string;
+  token: string;
+  onBack: () => void;
+  onOpenUser: (username: string) => void;
+}) {
+  const [room, setRoom] = useState<StudioRoomState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    community
+      .joinStudio(token, username)
+      .then((r) => !cancelled && setRoom(r))
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+    const id = window.setInterval(() => {
+      community
+        .studioRoomHeartbeat(token, username)
+        .then((r) => {
+          if (!cancelled) {
+            setRoom(r);
+            setError(null);
+          }
+        })
+        .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      community.leaveStudio(token, username).catch(() => {});
+    };
+  }, [token, username]);
+
+  const blocked = !!error && /private|sign in/i.test(error);
+  const ended = !blocked && (!!error || (room != null && !room.live));
+
+  return (
+    <div className="panel">
+      <div className="row studio-room-bar">
+        <button className="text-btn" onClick={onBack}>
+          ‹ Back
+        </button>
+        <strong>{room ? `${room.owner.display_name}'s studio` : "Studio"}</strong>
+      </div>
+      {blocked && (
+        <p className="hint" style={{ margin: 0 }}>
+          {error}
+        </p>
+      )}
+      {ended && (
+        <p className="hint" style={{ margin: 0 }}>
+          This session has ended.
+        </p>
+      )}
+      {room && room.live && !error && (
+        <StudioRoom
+          room={room}
+          onOpenUser={onOpenUser}
+          onComment={async (text) => {
+            const fresh = await community.addStudioComment(token, username, text);
+            setRoom(fresh);
+          }}
+        />
+      )}
+    </div>
   );
 }
 
