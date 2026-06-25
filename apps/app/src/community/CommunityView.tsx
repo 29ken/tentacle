@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   community,
+  type LeaderboardEntry,
   type Post,
   type PostComment,
   type Profile,
   type RepertoireItem,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achievements.ts";
@@ -43,7 +45,7 @@ export function CommunityView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
-  const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
+  const [tab, setTab] = useState<"feed" | "people" | "leaderboard" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
 
@@ -92,6 +94,7 @@ export function CommunityView({
           [
             ["feed", "Feed"],
             ["people", "Players"],
+            ["leaderboard", "Leaders"],
             ["profile", "Profile"],
           ] as const
         ).map(([id, label]) => (
@@ -109,6 +112,7 @@ export function CommunityView({
 
       {tab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
       {tab === "people" && <PeopleView token={token} onOpenUser={openUser} />}
+      {tab === "leaderboard" && <LeaderboardView token={token} onOpenUser={openUser} />}
       {tab === "profile" && (
         <ProfileView
           username={user.username}
@@ -586,6 +590,78 @@ function PeopleView({
           No players found{q ? ` for “${q}”` : " yet"}.
         </p>
       )}
+      </div>
+    </PullToRefresh>
+  );
+}
+
+/** Weekly practice-time leaderboard — Everyone, or just who you follow (+ you). */
+function LeaderboardView({
+  token,
+  onOpenUser,
+}: {
+  token: string;
+  onOpenUser: (username: string) => void;
+}) {
+  const [scope, setScope] = useState<"global" | "friends">("global");
+
+  const { data, error, refresh } = useCachedResource<LeaderboardEntry[]>(
+    `community:leaderboard:${scope}`,
+    () => community.leaderboard(token, scope, "week").then((r) => r.entries),
+  );
+  const entries = data ?? [];
+
+  return (
+    <PullToRefresh onRefresh={refresh}>
+      <div className="panel">
+        <div className="segmented" role="tablist">
+          {(
+            [
+              ["global", "Everyone"],
+              ["friends", "Following"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={scope === id}
+              className={["segment", scope === id ? "segment-active" : ""].join(" ")}
+              onClick={() => setScope(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="hint leaderboard-caption">Practice time · last 7 days</p>
+
+        {error && (
+          <p className="hint" style={{ margin: 0 }}>
+            The leaderboard isn't available yet — check back soon.
+          </p>
+        )}
+        {!error &&
+          entries.map((e, i) => (
+            <button
+              key={e.username}
+              className={["leaderboard-row", e.is_me ? "is-me" : ""].join(" ")}
+              onClick={() => onOpenUser(e.username)}
+            >
+              <span className="leaderboard-rank">{i + 1}</span>
+              <Avatar name={e.display_name} size={36} url={e.avatar} />
+              <span className="post-names">
+                <span className="post-display">{e.display_name}</span>
+                <span className="post-handle mono">@{e.username}</span>
+              </span>
+              <span className="leaderboard-mins">{formatPractisedTime(e.minutes)}</span>
+            </button>
+          ))}
+        {!error && entries.length === 0 && (
+          <p className="hint" style={{ margin: 0 }}>
+            {scope === "friends"
+              ? "No one you follow has practised this week yet."
+              : "No practice logged this week yet — be the first!"}
+          </p>
+        )}
       </div>
     </PullToRefresh>
   );

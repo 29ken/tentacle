@@ -6268,6 +6268,50 @@ input[type="password"]:focus {
   }
 }
 
+/* --- Practice-time leaderboard (community/CommunityView.tsx) ------------- */
+.leaderboard-caption {
+  margin: 10px 2px 6px;
+}
+.leaderboard-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.leaderboard-row:active {
+  background: var(--md-surface-container-high);
+}
+.leaderboard-row.is-me {
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.leaderboard-rank {
+  min-width: 1.4rem;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.leaderboard-row.is-me .leaderboard-rank {
+  color: inherit;
+}
+.leaderboard-row .post-names {
+  flex: 1;
+  min-width: 0;
+}
+.leaderboard-mins {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* --- Bow control (practice/BowCheck.tsx) --------------------------------- */
 .bow-score {
   display: flex;

@@ -31,6 +31,7 @@ import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
+import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -112,6 +113,8 @@ export function App() {
   // Drive the Studio practice clock (accrual + break-on-silence) from the app
   // root, so it keeps counting while a tool is open over the karaoke tab.
   useStudioTicker();
+  // Mirror Studio practice minutes up to the account (leaderboard + profile stat).
+  useStudioStatsSync();
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);

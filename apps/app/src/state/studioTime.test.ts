@@ -4,6 +4,7 @@ import {
   dayKey,
   emptyTotals,
   formatDuration,
+  formatPractisedTime,
   pruneDaily,
   todayMs,
   weekDayKeys,
@@ -76,5 +77,13 @@ describe("studioTime — prune + format", () => {
     expect(formatDuration(23 * 60_000 + 30_000)).toBe("23:30");
     expect(formatDuration(83 * 60_000 + 5_000)).toBe("1:23:05");
     expect(formatDuration(120 * 60_000)).toBe("2:00:00");
+  });
+
+  it("formatPractisedTime is a coarse total", () => {
+    expect(formatPractisedTime(0)).toBe("0m");
+    expect(formatPractisedTime(45)).toBe("45m");
+    expect(formatPractisedTime(60)).toBe("1h");
+    expect(formatPractisedTime(90)).toBe("1h 30m");
+    expect(formatPractisedTime(750)).toBe("12h 30m");
   });
 });

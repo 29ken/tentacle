@@ -84,3 +84,13 @@ export function formatDuration(ms: number): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
+
+/** Coarse total for profiles / the leaderboard: "45m", "3h", "12h 30m". Whole
+ *  minutes (seconds don't matter for a lifetime/weekly total). */
+export function formatPractisedTime(totalMinutes: number): string {
+  const total = Math.max(0, Math.floor(totalMinutes));
+  if (total < 60) return `${total}m`;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}

@@ -29,8 +29,18 @@ export interface Profile extends CommunityUser {
   /** The (≤3) badges the player chose to feature — an ordered subset of `badges`.
    *  Empty when they haven't picked any yet (the profile then auto-shows a default). */
   featured_badges: string[];
+  /** Lifetime Studio practice time in minutes (summed server-side). Optional so
+   *  an older server that predates the leaderboard degrades gracefully. */
+  total_minutes?: number;
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
+  is_me: boolean;
+}
+
+/** One row of the practice-time leaderboard. */
+export interface LeaderboardEntry extends CommunityUser {
+  /** Practised minutes in the requested window. */
+  minutes: number;
   is_me: boolean;
 }
 
@@ -213,6 +223,31 @@ export const community = {
       method: "PUT",
       body: { xp, badges },
     });
+  },
+
+  /** Mirror the Studio's recent per-day practised minutes (keyed by local
+   *  "YYYY-MM-DD"); returns the fresh lifetime total. Feeds the leaderboard. */
+  syncPracticeMinutes(
+    token: string,
+    minutes: Record<string, number>,
+  ): Promise<{ total_minutes: number }> {
+    return request<{ total_minutes: number }>("/community/me/practice-minutes", token, {
+      method: "PUT",
+      body: { minutes },
+    });
+  },
+
+  /** The practice-time leaderboard. `scope` "friends" ranks you + who you follow;
+   *  `window` "week" sums the last 7 days. Public read for the global board. */
+  leaderboard(
+    token: string | null,
+    scope: "global" | "friends" = "global",
+    window: "week" | "all" = "week",
+  ): Promise<{ scope: string; window: string; entries: LeaderboardEntry[] }> {
+    return request<{ scope: string; window: string; entries: LeaderboardEntry[] }>(
+      `/community/leaderboard?scope=${scope}&window=${window}`,
+      token,
+    );
   },
 
   /** The account's practice backup (history + sheets + gamification), or
