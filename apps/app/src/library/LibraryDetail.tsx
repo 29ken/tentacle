@@ -10,6 +10,10 @@ import type { ScoreMode } from "./useActiveScore.ts";
 const ScoreView = lazy(() =>
   import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })),
 );
+// Full-screen swipe-paged reader; lazy too — it pulls in its own OSMD.
+const FullscreenScore = lazy(() =>
+  import("./FullscreenScore.tsx").then((m) => ({ default: m.FullscreenScore })),
+);
 
 /** The result of toggling a piece's repertoire membership from the detail view —
  *  lets a caller showing a repertoire list keep it in sync. */
@@ -44,6 +48,7 @@ export function LibraryDetail({
   // otherwise adopted from the timeline the ListenButton fetches on first press.
   const tempo = useTempo();
   const [previewing, setPreviewing] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   // Playback line on the notation + tap/drag-to-seek (starts the preview there).
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
@@ -96,6 +101,12 @@ export function LibraryDetail({
         </div>
       ) : (
         <>
+          <div className="row">
+            <button className="text-btn" onClick={() => setFullscreen(true)}>
+              ⛶ Full screen
+            </button>
+          </div>
+
           <Suspense
             fallback={
               <div className="omr-status">
@@ -110,6 +121,44 @@ export function LibraryDetail({
               onSeekBeat={(b) => listenRef.current?.playFrom(b)}
             />
           </Suspense>
+
+          {fullscreen && (
+            <Suspense fallback={null}>
+              <FullscreenScore
+                musicXmlUrl={url}
+                onClose={() => setFullscreen(false)}
+                bar={
+                  <>
+                    <button className="primary" onClick={() => onPractice(score, "live")}>
+                      ▶ Play along
+                    </button>
+                    <ListenButton
+                      target={{ source: score.source, id: score.ext_id }}
+                      title={score.title}
+                      tempoMap={tempo.tempoMap ?? undefined}
+                      label="Listen"
+                    />
+                    <a
+                      className="text-btn"
+                      style={{ color: "#fff" }}
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      download
+                    >
+                      Download
+                    </a>
+                    <button className="tonal" onClick={() => onPractice(score, "upload")}>
+                      Score
+                    </button>
+                    <button className="tonal" onClick={() => onPractice(score, "upload")}>
+                      Record
+                    </button>
+                  </>
+                }
+              />
+            </Suspense>
+          )}
 
           {tempo.sections?.map((s, i) => (
             <TempoSlider
