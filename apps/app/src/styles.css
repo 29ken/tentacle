@@ -3564,6 +3564,89 @@ html.dark .score-wrap {
   cursor: default;
 }
 
+/* Favorites slot tray: three ordered slots the owner fills from the grid below.
+ *  Tap a slot to target it (the active one is ringed), then tap a badge to drop
+ *  it in; ✕ empties a slot. The slot order is the on-profile order. */
+.badge-slots {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.badge-slot {
+  position: relative;
+  border-radius: 16px;
+  background: var(--md-surface-container);
+  box-shadow: inset 0 0 0 2px transparent;
+  transition:
+    box-shadow 0.15s var(--emph),
+    background 0.15s var(--emph);
+}
+
+.badge-slot-active {
+  background: var(--mint-container);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.badge-slot-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 4px;
+  background: none;
+  border: none;
+  border-radius: 16px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Empty slot: a dashed placeholder ring carrying the slot number. */
+.badge-slot-empty .badge-slot-num {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px dashed var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+  font-size: 1.4rem;
+  font-weight: 800;
+}
+
+.badge-slot-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* In the grid below, a badge already placed wears its slot number. */
+.badge-slot-tag {
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+}
+
 /* Celebration toast (quest done / badge earned / streak extended) */
 .celebrate {
   position: fixed;

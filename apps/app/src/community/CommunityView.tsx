@@ -1295,32 +1295,50 @@ function ProfileBadges({
   const display = chosen.length > 0 ? chosen : topByTier(earned, MAX_FEATURED);
 
   const [editing, setEditing] = useState(false);
-  const [picks, setPicks] = useState<string[]>([]);
+  // The owner arranges favorites into MAX_FEATURED ordered slots; null = empty.
+  // The slot order IS the on-profile order, so featured_badges = slots minus gaps.
+  const [slots, setSlots] = useState<(string | null)[]>(() => Array(MAX_FEATURED).fill(null));
+  // The slot a freshly-tapped badge drops into; tapping a slot retargets it.
+  const [activeSlot, setActiveSlot] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const startEditing = () => {
-    // Seed from the pinned set, or the default showcase — so "Save" with no change
-    // pins exactly what was already on screen.
-    setPicks((chosen.length > 0 ? chosen : display).map((a) => a.id));
+    // Seed the slots from the pinned set, or the default showcase — so "Save" with
+    // no change keeps exactly what was already on screen, in the same order.
+    const seed = (chosen.length > 0 ? chosen : display).map((a) => a.id);
+    const next: (string | null)[] = Array(MAX_FEATURED).fill(null);
+    seed.slice(0, MAX_FEATURED).forEach((id, i) => (next[i] = id));
+    setSlots(next);
+    // Land on the first empty slot so the next tap fills a gap, not slot 1.
+    const firstEmpty = next.indexOf(null);
+    setActiveSlot(firstEmpty === -1 ? 0 : firstEmpty);
     setError(null);
     setEditing(true);
   };
 
-  const toggle = (id: string) =>
-    setPicks((cur) =>
-      cur.includes(id)
-        ? cur.filter((x) => x !== id)
-        : cur.length < MAX_FEATURED
-          ? [...cur, id]
-          : cur, // already at the cap — ignore (the unselected medals are disabled too)
-    );
+  // Drop a badge into the active slot; if it already sits in another slot, move it
+  // (a badge can't occupy two slots), then advance to the next still-empty slot.
+  const place = (id: string) => {
+    const next = slots.map((s) => (s === id ? null : s));
+    next[activeSlot] = id;
+    setSlots(next);
+    const after = Array.from({ length: MAX_FEATURED }, (_, k) => (activeSlot + 1 + k) % MAX_FEATURED);
+    const nextEmpty = after.find((k) => next[k] === null);
+    if (nextEmpty !== undefined) setActiveSlot(nextEmpty);
+  };
+
+  const clearSlot = (i: number) => {
+    setSlots((cur) => cur.map((s, k) => (k === i ? null : s)));
+    setActiveSlot(i);
+  };
 
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      const updated = await community.editProfile(token, { featured_badges: picks });
+      const featured = slots.filter((s): s is string => !!s);
+      const updated = await community.editProfile(token, { featured_badges: featured });
       onChanged(updated);
       setEditing(false);
     } catch (err) {
@@ -1330,35 +1348,88 @@ function ProfileBadges({
     }
   };
 
-  // The owner's picker: every earned badge, tap to pin/unpin up to MAX_FEATURED.
+  // The owner's picker: pick a slot, then tap an earned badge to drop it there.
   if (editing) {
+    const filled = slots.filter(Boolean).length;
     return (
       <section className="profile-section">
         <div className="row">
-          <strong>Choose up to {MAX_FEATURED} favorites</strong>
+          <strong>Arrange your {MAX_FEATURED} favorites</strong>
           <span className="hint" style={{ margin: 0 }}>
-            {picks.length}/{MAX_FEATURED}
+            {filled}/{MAX_FEATURED}
           </span>
         </div>
+
+        {/* The slot tray: tap a slot to target it, ✕ to empty it. */}
+        <ol className="badge-slots">
+          {slots.map((id, i) => {
+            const a = id ? byId.get(id) : undefined;
+            const active = i === activeSlot;
+            return (
+              <li
+                key={i}
+                className={[
+                  "badge-slot",
+                  active ? "badge-slot-active" : "",
+                  a ? `badge-${a.tier} badge-on` : "badge-slot-empty",
+                ].join(" ")}
+              >
+                <button
+                  type="button"
+                  className="badge-slot-btn"
+                  onClick={() => setActiveSlot(i)}
+                  aria-pressed={active}
+                  aria-label={
+                    a
+                      ? `Slot ${i + 1}: ${a.title}. Tap to choose a different badge.`
+                      : `Slot ${i + 1}: empty. Tap, then pick a badge below.`
+                  }
+                >
+                  {a ? <BadgeMedal glyph={a.glyph} /> : <span className="badge-slot-num">{i + 1}</span>}
+                  <span className="badge-title">{a ? a.title : `Slot ${i + 1}`}</span>
+                </button>
+                {a && (
+                  <button
+                    type="button"
+                    className="badge-slot-clear"
+                    onClick={() => clearSlot(i)}
+                    aria-label={`Empty slot ${i + 1}`}
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+          Tap a badge to put it in <strong>slot {activeSlot + 1}</strong>.
+        </p>
+
         <ul className="badge-grid badge-pick-grid">
           {earned.map((a) => {
-            const on = picks.includes(a.id);
-            const full = !on && picks.length >= MAX_FEATURED;
+            const slotOf = slots.indexOf(a.id);
+            const on = slotOf !== -1;
             return (
               <li
                 key={a.id}
-                className={["badge", `badge-${a.tier}`, "badge-on", on ? "badge-picked" : "", full ? "badge-dim" : ""].join(" ")}
+                className={["badge", `badge-${a.tier}`, "badge-on", on ? "badge-picked" : ""].join(" ")}
               >
                 <button
                   type="button"
                   className="badge-pick"
-                  onClick={() => toggle(a.id)}
+                  onClick={() => place(a.id)}
                   aria-pressed={on}
-                  aria-label={`${on ? "Unpin" : "Pin"} ${a.title}`}
-                  disabled={full}
+                  aria-label={
+                    on
+                      ? `${a.title}, in slot ${slotOf + 1}. Move to slot ${activeSlot + 1}.`
+                      : `Put ${a.title} in slot ${activeSlot + 1}`
+                  }
                 >
                   <BadgeMedal glyph={a.glyph} />
                   <span className="badge-title">{a.title}</span>
+                  {on && <span className="badge-slot-tag">Slot {slotOf + 1}</span>}
                 </button>
               </li>
             );
