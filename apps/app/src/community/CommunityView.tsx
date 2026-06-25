@@ -1410,26 +1410,32 @@ function ProfileBadges({
         <ul className="badge-grid badge-pick-grid">
           {earned.map((a) => {
             const slotOf = slots.indexOf(a.id);
-            const on = slotOf !== -1;
+            // Box only the badge held by the active slot; a badge already taken by
+            // another slot fades and locks (can't put the same badge in two slots).
+            const inActive = slotOf === activeSlot;
+            const inOther = slotOf !== -1 && slotOf !== activeSlot;
             return (
               <li
                 key={a.id}
-                className={["badge", `badge-${a.tier}`, "badge-on", on ? "badge-picked" : ""].join(" ")}
+                className={["badge", `badge-${a.tier}`, "badge-on", inActive ? "badge-picked" : "", inOther ? "badge-dim" : ""].join(" ")}
               >
                 <button
                   type="button"
                   className="badge-pick"
                   onClick={() => place(a.id)}
-                  aria-pressed={on}
+                  aria-pressed={inActive}
+                  disabled={inOther}
                   aria-label={
-                    on
-                      ? `${a.title}, in slot ${slotOf + 1}. Move to slot ${activeSlot + 1}.`
-                      : `Put ${a.title} in slot ${activeSlot + 1}`
+                    inOther
+                      ? `${a.title}, already in slot ${slotOf + 1}`
+                      : inActive
+                        ? `${a.title}, in slot ${activeSlot + 1}`
+                        : `Put ${a.title} in slot ${activeSlot + 1}`
                   }
                 >
                   <BadgeMedal glyph={a.glyph} />
                   <span className="badge-title">{a.title}</span>
-                  {on && <span className="badge-slot-tag">Slot {slotOf + 1}</span>}
+                  {slotOf !== -1 && <span className="badge-slot-tag">Slot {slotOf + 1}</span>}
                 </button>
               </li>
             );
