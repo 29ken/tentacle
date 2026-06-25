@@ -109,6 +109,13 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # heartbeats well inside it (~12s); a missed couple of beats = the room ended.
 PRESENCE_TTL_S = 35
 MAX_STUDIO_NAME = 60
+# Classrooms: field caps + a ceiling on classes a teacher can own and assignments
+# per class, so one account can't grow either table without bound.
+MAX_CLASS_NAME = 60
+MAX_ASSIGN_TITLE = 120
+MAX_ASSIGN_BODY = 2000
+MAX_CLASSROOMS_OWNED = 50
+MAX_ASSIGNMENTS = 500
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -266,6 +273,27 @@ class StudioHeartbeat(BaseModel):
 
 class StudioCommentNew(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
+class ClassroomCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=MAX_CLASS_NAME)
+
+
+class ClassroomJoin(BaseModel):
+    # Normalized (trim + uppercase) in the endpoint before lookup, so a code typed
+    # in lower case or with stray spaces still matches.
+    code: str = Field(min_length=1, max_length=40)
+
+
+class AssignmentNew(BaseModel):
+    title: str = Field(min_length=1, max_length=MAX_ASSIGN_TITLE)
+    body: str = Field(default="", max_length=MAX_ASSIGN_BODY)
+    # Optional piece to practise (free text — a library piece name, an etude
+    # number, whatever the teacher writes).
+    piece_title: str | None = Field(default=None, max_length=120)
+    # Optional due date as a plain "YYYY-MM-DD" (the client sends a date, not a
+    # time); stored as-is and shown back, not parsed.
+    due_at: str | None = Field(default=None, max_length=40)
 
 
 class NewRepertoireItem(BaseModel):
@@ -1066,6 +1094,335 @@ def add_studio_comment(
         (studio["id"], user["id"], text[:MAX_COMMENT], cdb.utcnow_iso()),
     )
     return _room_state(conn, studio, user)
+
+
+# --- Classrooms ----------------------------------------------------------------
+# A teacher creates a class and shares its join code; students join with the code.
+# The teacher posts assignments; students see them and tick them done. Membership
+# gates every read/write — you must be in a class to see it, and a teacher to edit
+# it. Codes are unique and case-insensitive (stored upper-case, see new_class_code).
+
+def _classroom_or_404(conn: sqlite3.Connection, class_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM classrooms WHERE id = ?", (class_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="that class doesn't exist")
+    return row
+
+
+def _membership(conn: sqlite3.Connection, class_id: int, user_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
+        (class_id, user_id),
+    ).fetchone()
+
+
+def _require_member(
+    conn: sqlite3.Connection, class_id: int, user: sqlite3.Row
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    """Resolve a class you belong to, or raise (404 if missing, 403 if not yours).
+    Returns (classroom_row, your_membership_row)."""
+    classroom = _classroom_or_404(conn, class_id)
+    member = _membership(conn, class_id, user["id"])
+    if member is None:
+        raise HTTPException(status_code=403, detail="you're not in this class")
+    return classroom, member
+
+
+def _require_teacher(conn: sqlite3.Connection, class_id: int, user: sqlite3.Row) -> sqlite3.Row:
+    classroom, member = _require_member(conn, class_id, user)
+    if member["role"] != "teacher":
+        raise HTTPException(status_code=403, detail="only the teacher can do that")
+    return classroom
+
+
+def _unique_class_code(conn: sqlite3.Connection) -> str:
+    """A join code not already taken. Generates and re-rolls on the rare clash so
+    the INSERT never trips the UNIQUE constraint."""
+    for _ in range(20):
+        code = cdb.new_class_code()
+        if conn.execute("SELECT 1 FROM classrooms WHERE code = ?", (code,)).fetchone() is None:
+            return code
+    # 20 collisions in a ~1e9 space is effectively impossible; widen if it ever happens.
+    return cdb.new_class_code(8)
+
+
+def _assignments_payload(
+    conn: sqlite3.Connection, class_id: int, user_id: int
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT a.id, a.title, a.body, a.piece_title, a.due_at, a.created_at, "
+        "u.username, u.display_name, u.instrument, u.avatar "
+        "FROM assignments a JOIN users u ON u.id = a.author_id "
+        "WHERE a.classroom_id = ? ORDER BY a.id DESC",
+        (class_id,),
+    ).fetchall()
+    # Two aggregate reads instead of one per assignment: who-many ticked each, and
+    # which ones *you* ticked.
+    counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ad.assignment_id, COUNT(*) AS n FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id WHERE a.classroom_id = ? "
+            "GROUP BY ad.assignment_id",
+            (class_id,),
+        )
+    }
+    mine = {
+        r["assignment_id"]
+        for r in conn.execute(
+            "SELECT ad.assignment_id FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id "
+            "WHERE a.classroom_id = ? AND ad.user_id = ?",
+            (class_id, user_id),
+        )
+    }
+    return [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "body": r["body"],
+            "piece_title": r["piece_title"],
+            "due_at": r["due_at"],
+            "created_at": r["created_at"],
+            "author": _mini_user(r),
+            "done": r["id"] in mine,
+            "done_count": counts.get(r["id"], 0),
+        }
+        for r in rows
+    ]
+
+
+def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sqlite3.Row) -> dict:
+    member = _membership(conn, classroom["id"], user["id"])
+    role = member["role"] if member is not None else "student"
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    member_rows = conn.execute(
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.joined_at "
+        "FROM classroom_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.classroom_id = ? ORDER BY (m.role = 'teacher') DESC, m.joined_at ASC",
+        (classroom["id"],),
+    ).fetchall()
+    members = [{"user": _mini_user(r), "role": r["role"]} for r in member_rows]
+    return {
+        "id": classroom["id"],
+        "name": classroom["name"],
+        "code": classroom["code"],
+        "created_at": classroom["created_at"],
+        "owner": _mini_user(owner),
+        "role": role,
+        "is_owner": classroom["owner_id"] == user["id"],
+        "member_count": len(members),
+        "members": members,
+        "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
+    }
+
+
+def _classroom_summary(conn: sqlite3.Connection, classroom: sqlite3.Row, role: str) -> dict:
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    member_count = conn.execute(
+        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ?", (classroom["id"],)
+    ).fetchone()[0]
+    assignment_count = conn.execute(
+        "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (classroom["id"],)
+    ).fetchone()[0]
+    return {
+        "id": classroom["id"],
+        "name": classroom["name"],
+        "code": classroom["code"],
+        "role": role,
+        "owner": _mini_user(owner),
+        "member_count": member_count,
+        "assignment_count": assignment_count,
+    }
+
+
+@router.get("/classrooms")
+def my_classrooms(
+    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Classes you're in (as teacher or student), most-recently-joined first."""
+    rows = conn.execute(
+        "SELECT c.*, m.role AS my_role FROM classroom_members m "
+        "JOIN classrooms c ON c.id = m.classroom_id "
+        "WHERE m.user_id = ? ORDER BY m.joined_at DESC, c.id DESC",
+        (user["id"],),
+    ).fetchall()
+    return {"classrooms": [_classroom_summary(conn, r, r["my_role"]) for r in rows]}
+
+
+@router.post("/classrooms")
+def create_classroom(
+    body: ClassroomCreate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Create a class — you become its teacher — and get a shareable join code."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="give the class a name")
+    owned = conn.execute(
+        "SELECT COUNT(*) FROM classrooms WHERE owner_id = ?", (user["id"],)
+    ).fetchone()[0]
+    if owned >= MAX_CLASSROOMS_OWNED:
+        raise HTTPException(status_code=400, detail="you've created too many classes")
+    now = cdb.utcnow_iso()
+    code = _unique_class_code(conn)
+    cur = conn.execute(
+        "INSERT INTO classrooms (owner_id, name, code, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (user["id"], name[:MAX_CLASS_NAME], code, now, now),
+    )
+    class_id = cur.lastrowid
+    conn.execute(
+        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
+        "VALUES (?, ?, 'teacher', ?)",
+        (class_id, user["id"], now),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/join")
+def join_classroom(
+    body: ClassroomJoin,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Join a class by its code. Already a member? Returns the class either way."""
+    code = body.code.strip().upper()
+    if not code:
+        raise HTTPException(status_code=400, detail="enter a class code")
+    classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
+    if classroom is None:
+        raise HTTPException(status_code=404, detail="no class has that code")
+    # ON CONFLICT keeps re-joining a no-op (and never demotes the teacher's row).
+    conn.execute(
+        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
+        "VALUES (?, ?, 'student', ?) ON CONFLICT(classroom_id, user_id) DO NOTHING",
+        (classroom["id"], user["id"], cdb.utcnow_iso()),
+    )
+    return _classroom_detail(conn, classroom, user)
+
+
+@router.get("/classrooms/{class_id}")
+def get_classroom(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Full class view — roster + assignments — for a member."""
+    classroom, _ = _require_member(conn, class_id, user)
+    return _classroom_detail(conn, classroom, user)
+
+
+@router.delete("/classrooms/{class_id}")
+def delete_classroom(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Delete a class (teacher only) — removes its members + assignments (cascade)."""
+    _require_teacher(conn, class_id, user)
+    conn.execute("DELETE FROM classrooms WHERE id = ?", (class_id,))
+    return {"ok": True}
+
+
+@router.post("/classrooms/{class_id}/leave")
+def leave_classroom(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Leave a class. The teacher can't leave their own class — delete it instead."""
+    _classroom, member = _require_member(conn, class_id, user)
+    if member["role"] == "teacher":
+        raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
+    conn.execute(
+        "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
+        (class_id, user["id"]),
+    )
+    return {"ok": True}
+
+
+@router.post("/classrooms/{class_id}/assignments")
+def add_assignment(
+    class_id: int,
+    body: AssignmentNew,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Post an assignment to the class (teacher only)."""
+    _require_teacher(conn, class_id, user)
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="the assignment needs a title")
+    count = conn.execute(
+        "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (class_id,)
+    ).fetchone()[0]
+    if count >= MAX_ASSIGNMENTS:
+        raise HTTPException(status_code=400, detail="this class has too many assignments")
+    piece = (body.piece_title or "").strip() or None
+    due = (body.due_at or "").strip() or None
+    conn.execute(
+        "INSERT INTO assignments (classroom_id, author_id, title, body, piece_title, due_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (class_id, user["id"], title[:MAX_ASSIGN_TITLE], body.body[:MAX_ASSIGN_BODY], piece, due, cdb.utcnow_iso()),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.delete("/classrooms/{class_id}/assignments/{assignment_id}")
+def delete_assignment(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Remove an assignment from the class (teacher only)."""
+    _require_teacher(conn, class_id, user)
+    conn.execute(
+        "DELETE FROM assignments WHERE id = ? AND classroom_id = ?",
+        (assignment_id, class_id),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/done")
+def mark_assignment_done(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Tick an assignment done (any member). Re-ticking is a no-op."""
+    _require_member(conn, class_id, user)
+    exists = conn.execute(
+        "SELECT 1 FROM assignments WHERE id = ? AND classroom_id = ?",
+        (assignment_id, class_id),
+    ).fetchone()
+    if exists is None:
+        raise HTTPException(status_code=404, detail="that assignment doesn't exist")
+    conn.execute(
+        "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(assignment_id, user_id) DO NOTHING",
+        (assignment_id, user["id"], cdb.utcnow_iso()),
+    )
+    return {"ok": True, "done": True}
+
+
+@router.delete("/classrooms/{class_id}/assignments/{assignment_id}/done")
+def unmark_assignment_done(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Un-tick an assignment (any member)."""
+    _require_member(conn, class_id, user)
+    conn.execute(
+        "DELETE FROM assignment_done WHERE assignment_id = ? AND user_id = ?",
+        (assignment_id, user["id"]),
+    )
+    return {"ok": True, "done": False}
 
 
 # --- Practice state backup -----------------------------------------------------

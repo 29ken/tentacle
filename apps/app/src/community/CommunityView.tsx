@@ -12,6 +12,7 @@ import {
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { formatPractisedTime } from "../state/studioTime.ts";
 import { StudioRoom } from "../studio/StudioRoom.tsx";
+import { ClassroomsTab, ClassroomScreen } from "../classroom/ClassroomsView.tsx";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achievements.ts";
@@ -48,11 +49,13 @@ export function CommunityView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
-  const [tab, setTab] = useState<"feed" | "people" | "studios" | "profile">(initialTab);
+  const [tab, setTab] = useState<"feed" | "people" | "studios" | "classes" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
   // Drill-in studio room (joining a live studio). null = the tab view.
   const [viewingStudio, setViewingStudio] = useState<string | null>(null);
+  // Drill-in classroom (opening one of your classes). null = the tab view.
+  const [viewingClass, setViewingClass] = useState<number | null>(null);
 
   // Re-validate a restored session, but no more than once a minute — the tab
   // remounts on every visit, so an unconditional call here would hit the server
@@ -79,6 +82,17 @@ export function CommunityView({
 
   const openUser = (username: string) => setViewing(username);
   const openStudio = (username: string) => setViewingStudio(username);
+
+  if (viewingClass !== null) {
+    return (
+      <ClassroomScreen
+        token={token}
+        classId={viewingClass}
+        onBack={() => setViewingClass(null)}
+        onOpenUser={openUser}
+      />
+    );
+  }
 
   if (viewingStudio) {
     return (
@@ -112,6 +126,7 @@ export function CommunityView({
             ["feed", "Feed"],
             ["people", "Players"],
             ["studios", "Studios"],
+            ["classes", "Classes"],
             ["profile", "Profile"],
           ] as const
         ).map(([id, label]) => (
@@ -132,6 +147,7 @@ export function CommunityView({
       {tab === "studios" && (
         <StudiosTab token={token} onOpenUser={openUser} onOpenStudio={openStudio} />
       )}
+      {tab === "classes" && <ClassroomsTab token={token} onOpen={setViewingClass} />}
       {tab === "profile" && (
         <ProfileView
           username={user.username}

@@ -83,6 +83,65 @@ export interface StudioRoomState {
   comments: StudioComment[];
 }
 
+export type ClassRole = "teacher" | "student";
+
+/** A class in your list — the summary shown before you open it. */
+export interface ClassroomSummary {
+  id: number;
+  name: string;
+  /** The shareable join code (visible to every member). */
+  code: string;
+  /** Your role in this class. */
+  role: ClassRole;
+  owner: CommunityUser;
+  member_count: number;
+  assignment_count: number;
+}
+
+export interface ClassroomMember {
+  user: CommunityUser;
+  role: ClassRole;
+}
+
+/** One assignment the teacher posted to a class. */
+export interface Assignment {
+  id: number;
+  title: string;
+  body: string;
+  /** Optional piece to practise (free text), or null. */
+  piece_title: string | null;
+  /** Optional due date "YYYY-MM-DD", or null. */
+  due_at: string | null;
+  created_at: string;
+  author: CommunityUser;
+  /** Whether you (the viewer) have ticked this done. */
+  done: boolean;
+  /** How many members have ticked it done (the teacher's turn-in count). */
+  done_count: number;
+}
+
+/** The full view of a class — roster + assignments (create/join/get all return this). */
+export interface ClassroomDetail {
+  id: number;
+  name: string;
+  code: string;
+  created_at: string;
+  owner: CommunityUser;
+  role: ClassRole;
+  is_owner: boolean;
+  member_count: number;
+  members: ClassroomMember[];
+  assignments: Assignment[];
+}
+
+/** The optional extras on a new assignment (title is required separately). */
+export interface NewAssignment {
+  title: string;
+  body?: string;
+  piece_title?: string | null;
+  due_at?: string | null;
+}
+
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
 export interface RepertoireItem {
   id: number;
@@ -362,6 +421,80 @@ export const community = {
       `/community/studios/${encodeURIComponent(username)}/comments`,
       token,
       { method: "POST", body: { text } },
+    );
+  },
+
+  // --- Classrooms (teacher posts assignments, students join by code) ---
+
+  /** Classes you're in (as teacher or student), most-recently-joined first. */
+  myClassrooms(token: string): Promise<{ classrooms: ClassroomSummary[] }> {
+    return request<{ classrooms: ClassroomSummary[] }>("/community/classrooms", token);
+  },
+
+  /** Create a class (you become its teacher); returns the class + its join code. */
+  createClassroom(token: string, name: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>("/community/classrooms", token, {
+      method: "POST",
+      body: { name },
+    });
+  },
+
+  /** Join a class by its code; returns the class (re-joining is a no-op). */
+  joinClassroom(token: string, code: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>("/community/classrooms/join", token, {
+      method: "POST",
+      body: { code },
+    });
+  },
+
+  /** Full class view — roster + assignments (members only). */
+  getClassroom(token: string, id: number): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}`, token);
+  },
+
+  /** Delete a class (teacher only) — removes its members + assignments. */
+  deleteClassroom(token: string, id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/community/classrooms/${id}`, token, { method: "DELETE" });
+  },
+
+  /** Leave a class (students only — the teacher deletes instead). */
+  leaveClassroom(token: string, id: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/community/classrooms/${id}/leave`, token, { method: "POST" });
+  },
+
+  /** Post an assignment to a class (teacher only); returns the fresh class view. */
+  addAssignment(token: string, id: number, a: NewAssignment): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/assignments`, token, {
+      method: "POST",
+      body: {
+        title: a.title,
+        body: a.body ?? "",
+        piece_title: a.piece_title ?? null,
+        due_at: a.due_at ?? null,
+      },
+    });
+  },
+
+  /** Remove an assignment (teacher only); returns the fresh class view. */
+  deleteAssignment(token: string, id: number, assignmentId: number): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/assignments/${assignmentId}`,
+      token,
+      { method: "DELETE" },
+    );
+  },
+
+  /** Tick / un-tick an assignment done (any member). */
+  setAssignmentDone(
+    token: string,
+    id: number,
+    assignmentId: number,
+    done: boolean,
+  ): Promise<{ ok: boolean; done: boolean }> {
+    return request<{ ok: boolean; done: boolean }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/done`,
+      token,
+      { method: done ? "POST" : "DELETE" },
     );
   },
 

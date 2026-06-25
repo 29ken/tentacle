@@ -6893,3 +6893,56 @@ input[type="password"]:focus {
   to { transform: translateY(0); opacity: 1; }
 }
 
+
+/* --- Classrooms ----------------------------------------------------------- */
+/* The tap-to-copy join code on a class page. */
+.class-code {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  cursor: pointer;
+  text-align: left;
+}
+.class-code-value {
+  flex: 1;
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--md-on-surface);
+}
+
+.assignment-card {
+  padding: 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+}
+.assignment-card:first-of-type {
+  border-top: none;
+}
+.assignment-body {
+  margin: 4px 0 6px;
+  color: var(--md-on-surface-variant);
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+}
+.assignment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+/* Destructive text actions (delete an assignment / a class, leave a class). */
+.text-btn.danger {
+  color: var(--md-error);
+}
+@media (hover: hover) {
+  .text-btn.danger:hover {
+    background: color-mix(in srgb, var(--md-error) 10%, transparent);
+  }
+}
