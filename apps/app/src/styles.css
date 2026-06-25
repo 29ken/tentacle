@@ -6201,6 +6201,73 @@ input[type="password"]:focus {
   margin-top: 2px;
 }
 
+/* "In the studio" mini-bar — follows the player above the bottom nav onto
+   other tabs while a session is open (like a music app's mini-player). */
+.studio-minibar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: var(--shape-l);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  animation: studio-minibar-in 280ms var(--spring);
+}
+.studio-minibar:active {
+  transform: scale(0.99);
+}
+.studio-minibar-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+.studio-minibar.is-break .studio-minibar-dot {
+  animation: none;
+  opacity: 0.4;
+}
+.studio-minibar-label {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.studio-minibar-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.studio-minibar-chev {
+  display: grid;
+  place-items: center;
+  opacity: 0.7;
+}
+.studio-minibar-chev svg {
+  width: 18px;
+  height: 18px;
+}
+@keyframes studio-minibar-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-minibar {
+    animation: none;
+  }
+}
+
 /* --- Bow control (practice/BowCheck.tsx) --------------------------------- */
 .bow-score {
   display: flex;

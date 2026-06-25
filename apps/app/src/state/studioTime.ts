@@ -74,14 +74,13 @@ export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS):
   return { daily, lifetimeMs: totals.lifetimeMs };
 }
 
-/** Compact human duration: "45s", "23m", "1h 23m" (rounds to whole minutes
- *  once past a minute, since the practice display doesn't need second-precision). */
+/** Clock-style duration so the live practice clock visibly ticks the seconds:
+ *  "0:45", "1:00", "23:30" under an hour; "1:23:05" once past an hour. */
 export function formatDuration(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
-  if (totalSec < 60) return `${totalSec}s`;
-  const totalMin = Math.floor(totalSec / 60);
-  if (totalMin < 60) return `${totalMin}m`;
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return m ? `${h}h ${m}m` : `${h}h`;
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }

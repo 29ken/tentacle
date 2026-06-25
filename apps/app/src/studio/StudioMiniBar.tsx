@@ -1,0 +1,29 @@
+import { ChevronRightIcon } from "../ui/icons.tsx";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { formatDuration, todayMs } from "../state/studioTime.ts";
+
+/**
+ * "You're in the Studio" bar — shown above the bottom nav whenever a studio
+ * session is open but you've navigated to another tab, like a music app's
+ * mini-player. Surfaces the live practice clock (or a break state) so the
+ * session is never forgotten, and taps straight back into the Studio.
+ */
+export function StudioMiniBar({ onReturn }: { onReturn: () => void }) {
+  const onBreak = useStudioSession((s) => s.onBreak);
+  const today = useStudioSession((s) => todayMs(s.totals));
+
+  return (
+    <button
+      className={["studio-minibar", onBreak ? "is-break" : ""].join(" ")}
+      onClick={onReturn}
+      aria-label="Return to your studio"
+    >
+      <span className="studio-minibar-dot" aria-hidden="true" />
+      <span className="studio-minibar-label">{onBreak ? "On a break" : "In the studio"}</span>
+      <span className="studio-minibar-time">{formatDuration(today)}</span>
+      <span className="studio-minibar-chev" aria-hidden="true">
+        <ChevronRightIcon />
+      </span>
+    </button>
+  );
+}

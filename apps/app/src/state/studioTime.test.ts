@@ -68,12 +68,13 @@ describe("studioTime — prune + format", () => {
     expect(p.lifetimeMs).toBe(5000); // total survives the prune
   });
 
-  it("formatDuration is compact across magnitudes", () => {
-    expect(formatDuration(0)).toBe("0s");
-    expect(formatDuration(45_000)).toBe("45s");
-    expect(formatDuration(90_000)).toBe("1m");
-    expect(formatDuration(23 * 60_000)).toBe("23m");
-    expect(formatDuration(83 * 60_000)).toBe("1h 23m");
-    expect(formatDuration(120 * 60_000)).toBe("2h");
+  it("formatDuration is a clock that always shows seconds", () => {
+    expect(formatDuration(0)).toBe("0:00");
+    expect(formatDuration(45_000)).toBe("0:45");
+    expect(formatDuration(65_000)).toBe("1:05");
+    expect(formatDuration(90_000)).toBe("1:30");
+    expect(formatDuration(23 * 60_000 + 30_000)).toBe("23:30");
+    expect(formatDuration(83 * 60_000 + 5_000)).toBe("1:23:05");
+    expect(formatDuration(120 * 60_000)).toBe("2:00:00");
   });
 });
