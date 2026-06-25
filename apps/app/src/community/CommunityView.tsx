@@ -1218,9 +1218,26 @@ function AvatarPicker({
 /** "June 2026" from an ISO timestamp; falls back to the raw value if unparseable. */
 function joinedLabel(createdAt: string): string {
   const d = new Date(createdAt);
-  return isNaN(d.getTime())
-    ? createdAt
-    : d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  if (isNaN(d.getTime())) return createdAt;
+  const month = d.toLocaleDateString(undefined, { month: "long" });
+  const day = d.getDate();
+  return `${month} ${day}${ordinalSuffix(day)}, ${d.getFullYear()}`;
+}
+
+/** "st"/"nd"/"rd"/"th" for a day-of-month (1→st, 2→nd, 11→th, 21→st). */
+function ordinalSuffix(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return "th";
+  switch (n % 10) {
+    case 1:
+      return "st";
+    case 2:
+      return "nd";
+    case 3:
+      return "rd";
+    default:
+      return "th";
+  }
 }
 
 /** The earned-medal artwork (scalloped ring + tier core + glyph), shared by the
