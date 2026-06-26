@@ -126,36 +126,15 @@ export function LibraryDetail({
             <Suspense fallback={null}>
               <FullscreenScore
                 musicXmlUrl={url}
+                downloadUrl={url}
+                listen={{
+                  target: { source: score.source, id: score.ext_id },
+                  title: score.title,
+                  tempoMap: tempo.tempoMap ?? undefined,
+                }}
+                onPlayAlong={() => onPractice(score, "live")}
+                onScore={() => onPractice(score, "upload")}
                 onClose={() => setFullscreen(false)}
-                bar={
-                  <>
-                    <button className="primary" onClick={() => onPractice(score, "live")}>
-                      ▶ Play along
-                    </button>
-                    <ListenButton
-                      target={{ source: score.source, id: score.ext_id }}
-                      title={score.title}
-                      tempoMap={tempo.tempoMap ?? undefined}
-                      label="Listen"
-                    />
-                    <a
-                      className="text-btn"
-                      style={{ color: "#fff" }}
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      download
-                    >
-                      Download
-                    </a>
-                    <button className="tonal" onClick={() => onPractice(score, "upload")}>
-                      Score
-                    </button>
-                    <button className="tonal" onClick={() => onPractice(score, "upload")}>
-                      Record
-                    </button>
-                  </>
-                }
               />
             </Suspense>
           )}

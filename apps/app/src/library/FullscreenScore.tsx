@@ -1,43 +1,54 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { renderProgressively } from "../ui/osmdView.ts";
+import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
+import { ListenButton } from "../live/ListenButton.tsx";
+import type { AnalyzeTarget } from "../api/client.ts";
 
 /**
- * Full-screen, swipe-paged sheet-music reader for a library piece.
+ * Full-screen, page-flipping sheet-music reader for a library piece.
  *
- * Renders the MusicXML in OSMD's *paged* mode and lays the pages out in a
- * horizontal CSS scroll-snap strip, so a swipe flips one page at a time with no
- * gesture code of our own. A single tap toggles the chrome: an ✕ (top-right) to
- * exit, a scale button (top-left) to resize the notation, and the action bar
- * (play along · listen · download · score · record) along the bottom. The bar is
- * built by the caller and passed in, so this stays pure presentation.
+ * Each page is sized to exactly fill the screen via OSMD's zoom (page-width units
+ * decide note size; zoom maps that page to the viewport in pixels), so nothing is
+ * scaled by CSS and nothing is clipped. OSMD stacks its pages vertically and pins
+ * its playback cursor to the *container's* coordinate space, so we page VERTICALLY
+ * with scroll-snap — that keeps the cursor correctly placed and lets playback
+ * auto-flip to the next page by scrolling to the cursor's page.
  *
- * OSMD wraps each page in a `div#osmdCanvasPageN` holding an `svg#osmdSvgPageN`.
- * The wrapper divs are the flex items — we size THOSE to a full screen each
- * (left unstyled they collapse to content and all pages tile onto one screen),
- * and scale the inner svg to fit via an added viewBox (OSMD draws at absolute px
- * with none, so CSS width alone wouldn't scale the content).
+ * A single tap toggles the chrome: ✕ (top-right) to exit, an A/AA/AAA button
+ * (top-left) to resize the notation, a page counter, and the action bar
+ * (play along · listen · download · score · record) along the bottom. Pressing
+ * Listen plays the melody with a moving bar and turns pages as it goes.
  */
 
-// Note-size presets: page width in OSMD layout units. Pages take the viewport's
-// aspect ratio, so a NARROWER page fits fewer measures and — scaled up to fill
-// the screen — draws bigger notes. Fewer units ⇒ bigger, more readable notes.
+// Note-size presets: page width in OSMD units. Pages fill the screen, so a
+// NARROWER page fits fewer measures and draws bigger notes. Fewer units ⇒ bigger.
 const SCALES = [
   { label: "A", units: 200 }, // most music per page (smallest notes)
   { label: "AA", units: 140 },
   { label: "AAA", units: 95 }, // biggest, most readable notes
 ];
 const DEFAULT_SCALE = 1;
+// OSMD's cursor positions itself at 10px·zoom per unit, so the page→pixel mapping
+// must use the same 10 for the cursor to land on the notation.
+const UNIT_PX = 10;
 
 export function FullscreenScore({
   musicXmlUrl,
-  bar,
+  listen,
+  downloadUrl,
+  onPlayAlong,
+  onScore,
   onClose,
 }: {
   musicXmlUrl: string;
-  /** The bottom action bar (built by the caller from its own handlers). */
-  bar: ReactNode;
+  /** What the in-reader Listen button should play. */
+  listen: { target: AnalyzeTarget; title: string; tempoMap?: [number, number][] };
+  downloadUrl: string;
+  /** Leave the reader for the live play-along screen. */
+  onPlayAlong: () => void;
+  /** Leave the reader for the score-a-recording screen (upload or record a take). */
+  onScore: () => void;
   onClose: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -50,44 +61,31 @@ export function FullscreenScore({
   const [chrome, setChrome] = useState(true);
   const [scaleIdx, setScaleIdx] = useState(DEFAULT_SCALE);
 
-  // Page format string for a note-size preset: width in units, height scaled to
-  // the viewport's aspect ratio so each page fills the screen.
-  const fmtFor = (units: number) => {
+  // Page format + zoom for a note-size preset: page takes the viewport's aspect
+  // ratio (in units), zoom maps that page to exactly the viewport in pixels.
+  const layoutFor = (units: number) => {
     const vw = window.innerWidth || 1;
     const vh = window.innerHeight || 1;
-    return `${units}x${Math.round(units * (vh / vw))}`;
+    return {
+      pageFormat: `${units}x${Math.round(units * (vh / vw))}`,
+      zoom: vw / (units * UNIT_PX),
+    };
   };
 
-  // Size each page wrapper to a full screen (the flex items) and scale the svg
-  // inside to fit. Re-run after every render — OSMD rebuilds these each time.
+  // Snap each page (OSMD's wrapper divs) to a screenful. Re-run after every
+  // render — OSMD rebuilds the page divs each time.
   const fitPages = () => {
     const host = hostRef.current;
     if (!host) return;
-    host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]').forEach((w) => {
+    const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
+    wraps.forEach((w) => {
       Object.assign(w.style, {
-        flex: "0 0 100%",
-        width: "100%",
-        height: "100%",
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
-        scrollSnapAlign: "center",
+        scrollSnapAlign: "start",
         scrollSnapStop: "always",
-        background: "#fff",
-        overflow: "hidden",
+        margin: "0 auto",
       });
     });
-    const svgs = host.querySelectorAll<SVGSVGElement>('[id^="osmdSvgPage"]');
-    svgs.forEach((svg) => {
-      const w = svg.width.baseVal.value || parseFloat(svg.getAttribute("width") || "0");
-      const h = svg.height.baseVal.value || parseFloat(svg.getAttribute("height") || "0");
-      if (w > 0 && h > 0 && !svg.getAttribute("viewBox")) {
-        svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-      }
-      svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-      Object.assign(svg.style, { width: "100%", height: "100%", display: "block" });
-    });
-    setPages(svgs.length);
+    setPages(wraps.length);
   };
 
   // Re-paginate at a new note size (the score is already loaded — no re-fetch).
@@ -96,10 +94,12 @@ export function FullscreenScore({
     if (!osmd || !loadedRef.current) return;
     setScaleIdx(idx);
     try {
-      osmd.setOptions({ pageFormat: fmtFor(SCALES[idx].units) });
+      const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
+      osmd.setOptions({ pageFormat });
+      osmd.zoom = zoom;
       osmd.render();
       fitPages();
-      if (hostRef.current) hostRef.current.scrollLeft = 0;
+      if (hostRef.current) hostRef.current.scrollTop = 0;
       setPage(1);
     } catch {
       /* a render during teardown is harmless */
@@ -113,12 +113,13 @@ export function FullscreenScore({
     setLoading(true);
     setError(null);
     loadedRef.current = false;
+    const init = layoutFor(SCALES[DEFAULT_SCALE].units);
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
       drawTitle: false,
-      pageFormat: fmtFor(SCALES[DEFAULT_SCALE].units),
+      pageFormat: init.pageFormat,
     });
     osmdRef.current = osmd;
 
@@ -134,6 +135,7 @@ export function FullscreenScore({
         await osmd.load(xml);
         if (cancelled) return;
         loadedRef.current = true;
+        osmd.zoom = init.zoom;
         const prog = renderProgressively(osmd, fitPages);
         await prog.done;
         if (cancelled) return;
@@ -164,10 +166,31 @@ export function FullscreenScore({
     };
   }, [onClose]);
 
+  // Move the playback bar to `beat` and turn to the page it's on, so the reader
+  // can keep playing without scrolling by hand. null = playback stopped.
+  const followBeat = (beat: number | null) => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !loadedRef.current) return;
+    if (beat == null) {
+      hideCursor(osmd);
+      return;
+    }
+    placeCursorAtBeat(osmd, beat, false);
+    const el = (osmd as unknown as { cursor?: { cursorElement?: HTMLElement } }).cursor
+      ?.cursorElement;
+    if (el && host && host.clientHeight) {
+      const top = parseFloat(el.style.top) || 0;
+      const ph = host.clientHeight;
+      const target = Math.floor(top / ph) * ph;
+      if (Math.abs(host.scrollTop - target) > 4) host.scrollTo({ top: target, behavior: "smooth" });
+    }
+  };
+
   const onScroll = () => {
     const host = hostRef.current;
-    if (!host || !host.clientWidth) return;
-    const p = Math.round(host.scrollLeft / host.clientWidth) + 1;
+    if (!host || !host.clientHeight) return;
+    const p = Math.round(host.scrollTop / host.clientHeight) + 1;
     setPage((cur) => (cur === p ? cur : p));
   };
 
@@ -220,7 +243,32 @@ export function FullscreenScore({
       </button>
 
       <div style={hidden(barStyle)} onClick={(e) => e.stopPropagation()}>
-        {bar}
+        <button className="primary" onClick={onPlayAlong}>
+          ▶ Play along
+        </button>
+        <ListenButton
+          target={listen.target}
+          title={listen.title}
+          tempoMap={listen.tempoMap}
+          label="Listen"
+          onBeat={followBeat}
+        />
+        <a
+          className="text-btn"
+          style={{ color: "#fff" }}
+          href={downloadUrl}
+          target="_blank"
+          rel="noreferrer"
+          download
+        >
+          Download
+        </a>
+        <button className="tonal" onClick={onScore}>
+          Score
+        </button>
+        <button className="tonal" onClick={onScore}>
+          Record
+        </button>
       </div>
     </div>,
     document.body,
@@ -238,10 +286,9 @@ const overlayStyle: CSSProperties = {
 const pagesStyle: CSSProperties = {
   position: "absolute",
   inset: 0,
-  display: "flex",
-  overflowX: "auto",
-  overflowY: "hidden",
-  scrollSnapType: "x mandatory",
+  overflowX: "hidden",
+  overflowY: "auto",
+  scrollSnapType: "y mandatory",
   WebkitOverflowScrolling: "touch",
 };
 
