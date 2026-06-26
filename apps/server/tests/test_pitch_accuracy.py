@@ -8,8 +8,12 @@ grade. Thresholds sit a margin below the measured numbers so they catch real
 regressions without being flaky.
 
 Measured at tuning time (see scripts/eval_pitch_bench.py):
-    yin     RPA50 98.0  RPA10 96.1  oct 0.1%  Vrec 98.6  med 1.5¢
+    yin     RPA50 99.3  RPA10 97.4  oct 0.1%  Vrec 99.9  med 1.5¢   (periodicity voicing)
     swiftf0 RPA50 93.4  RPA10 70.4  oct 0.4%  Vrec 95.2  med 6.8¢
+
+The YIN voicing gate is frame PERIODICITY, not loudness — that lifted the soft-note
+`dynamics` condition from 82% to ~99% (a pp note under a loud peak no longer falls
+below the floor); see app/scoring/pitch_detectors._detect_yin.
 
 Only yin + swiftf0 ship; the dropped baselines (pyin, crepe) are graded separately
 by scripts/eval_pitch_bench.py --include-dropped, not here.
@@ -62,11 +66,15 @@ def test_yin_overall_accuracy():
 
 def test_yin_handles_the_hard_conditions():
     """The short-frame tune specifically fixed fast notes and heavy noise (both
-    were ~70-78% RPA50 with the old 2048-sample frame)."""
+    were ~70-78% RPA50 with the old 2048-sample frame); the periodicity voicing gate
+    then fixed soft notes (`dynamics` was 82% under the old loudness floor)."""
     cond = _aggregate("yin")["per_cond"]
     assert cond["very_fast_60ms"]["rpa50"] >= 0.85
     assert cond["noise_snr5"]["rpa50"] >= 0.85
     assert cond["weak_fundamental"]["rpa50"] >= 0.90
+    # Soft pp notes must survive a loud peak — guards the periodicity voicing gate
+    # against a regression back to loudness-relative gating.
+    assert cond["dynamics"]["rpa50"] >= 0.95
 
 
 def test_yin_is_fast():
