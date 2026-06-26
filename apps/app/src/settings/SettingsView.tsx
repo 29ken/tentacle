@@ -19,6 +19,10 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Dark" },
 ];
 
+// Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
+// client-side nudge only — the server is the authority on length + blocklist.
+const MIN_PASSWORD_LENGTH = 15;
+
 /**
  * Where the app finds its backend. On a phone the build default (localhost) is
  * the device itself, so pointing at the computer running the server — e.g.
@@ -27,8 +31,8 @@ const MODES: { id: ThemeMode; label: string }[] = [
 /**
  * Picks the pitch detector used to grade UPLOADED recordings. Uploads run on the
  * server and can afford a heavier, more accurate engine than the on-device live
- * path — so this is a quality/speed trade the player chooses. CREPE needs the
- * server to have its packages; if not, the server falls back to YIN.
+ * path — so this is a quality/speed trade the player chooses. SwiftF0 needs its
+ * package on the server; if absent, the server falls back to YIN.
  */
 function AnalysisEngineRow() {
   const engine = useAnalysisEngine((s) => s.engine);
@@ -38,7 +42,7 @@ function AnalysisEngineRow() {
       <div className="settings-row-text">
         <span className="settings-row-title">Analysis accuracy</span>
         <span className="settings-row-sub">
-          Detector for graded recordings. More accurate = slower. CREPE needs server support.
+          Detector for graded recordings. More accurate = slower (SwiftF0 needs server support).
         </span>
       </div>
       <Select
@@ -176,6 +180,78 @@ function ServerRow() {
  * hands control back to the shell via onSignedOut (which returns to Welcome).
  * Renders nothing when signed out — there's no account to act on.
  */
+/** Change-password sub-form: current + new, with the same 15-char passphrase floor
+ *  the server enforces. On success the server revokes this account's other sessions. */
+function ChangePassword({ token }: { token: string }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    setDone(false);
+    try {
+      await community.changePassword(token, current, next);
+      setDone(true);
+      setCurrent("");
+      setNext("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remaining = MIN_PASSWORD_LENGTH - next.length;
+
+  return (
+    <div className="auth-form" style={{ marginTop: 14 }}>
+      <strong>Change password</strong>
+      <label>
+        Current password
+        <input
+          type="password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+          autoComplete="current-password"
+        />
+      </label>
+      <label>
+        New password <span className="hint-inline">(a passphrase — a few random words)</span>
+        <input
+          type="password"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+          autoComplete="new-password"
+          minLength={MIN_PASSWORD_LENGTH}
+          placeholder="at least 15 characters"
+        />
+      </label>
+      {next.length > 0 && remaining > 0 && (
+        <p className="hint-inline">
+          {remaining} more character{remaining === 1 ? "" : "s"} — random words get there fastest.
+        </p>
+      )}
+      {error && <p className="form-error">{error}</p>}
+      {done && (
+        <p className="hint" style={{ margin: 0 }}>
+          Password changed — other devices were signed out.
+        </p>
+      )}
+      <button
+        className="tonal"
+        onClick={submit}
+        disabled={busy || !current || next.length < MIN_PASSWORD_LENGTH}
+      >
+        {busy ? "Changing…" : "Change password"}
+      </button>
+    </div>
+  );
+}
+
 function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
   const user = useCommunityAuth((s) => s.user);
@@ -209,6 +285,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
           {busy ? "Signing out…" : "Sign out"}
         </button>
       </div>
+      <ChangePassword token={token} />
     </div>
   );
 }

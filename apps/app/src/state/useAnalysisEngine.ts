@@ -5,10 +5,13 @@
  *
  *   yin     — fastest; good. The default (matches the server's instant-scoring path).
  *   swiftf0 — neural (ONNX CNN), accurate and noise-robust without TensorFlow;
- *             needs `swift-f0` on the server, else falls back to pYIN.
- *   pyin    — more accurate than YIN (real voicing, fewer octave slips); slower.
- *   crepe   — neural, accurate but pulls in TensorFlow; only if installed, else
- *             falls back to YIN. (Kept until SwiftF0 is validated on real violin.)
+ *             needs `swift-f0` on the server, else falls back to YIN.
+ *
+ * Only the two engines the server can actually run are offered. (pYIN and CREPE were
+ * evaluated and dropped — too slow / undeployable; the server rejects them and falls
+ * back to YIN, so offering them here only misled. They survive as research-bench
+ * baselines: scripts/eval_pitch_bench.py --include-dropped.) A previously-saved
+ * pyin/crepe choice self-heals to the default below.
  *
  * The report's `detector_engine` shows which engine ACTUALLY ran (after fallback).
  *
@@ -16,13 +19,11 @@
  */
 import { create } from "zustand";
 
-export type AnalysisEngine = "yin" | "swiftf0" | "pyin" | "crepe";
+export type AnalysisEngine = "yin" | "swiftf0";
 
 export const ENGINE_OPTIONS: { value: AnalysisEngine; label: string }[] = [
   { value: "yin", label: "Fast (YIN)" },
   { value: "swiftf0", label: "Accurate (SwiftF0)" },
-  { value: "pyin", label: "pYIN" },
-  { value: "crepe", label: "CREPE (if installed)" },
 ];
 export const ENGINE_DEFAULT: AnalysisEngine = "yin";
 
