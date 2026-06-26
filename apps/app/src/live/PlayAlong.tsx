@@ -361,7 +361,9 @@ export function PlayAlong({
       }
       controls={
         <>
-          {(musicXmlUrl || musicXml) && (
+          {/* Once the deep report loads, drop the live follow-along sheet so only
+              the graded annotated sheet remains — no two sheets stacked. */}
+          {(musicXmlUrl || musicXml) && !fullReport && (
             <div className="play-notation">
               <Suspense
                 fallback={
