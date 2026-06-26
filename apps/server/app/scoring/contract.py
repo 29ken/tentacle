@@ -65,6 +65,13 @@ class PitchResult:
     detected_hz: float | None
     cents_off: float | None
     grade: str                   # "green" | "yellow" | "red" | "missing"
+    # "What did you actually play?" — when the expected pitch isn't found in its tight
+    # window, ChordAnalyzer.identify() hunts wider to name the note that WAS played here
+    # (a neighbour misread, e.g. F instead of E). Feedback only — does not affect the
+    # grade. All None when the expected note was found, or nothing identifiable was.
+    played_name: str | None = None     # nearest note actually heard, e.g. "F4"
+    played_hz: float | None = None
+    played_cents: float | None = None  # signed cents of the played note vs played_name
 
 
 @dataclass
