@@ -21,11 +21,11 @@ import {
   usePinchZoom,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
+import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { describeCents, describeConfidence, describeGesture, describeTiming } from "./noteDetail.ts";
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { annotatedScoreToPng } from "./exportScore.ts";
-import { beatAtPoint } from "../ui/osmdGeom.ts";
-import { describeCents, describeConfidence, describeGesture, describeTiming } from "./noteDetail.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -59,6 +59,13 @@ interface AnnotatedScoreProps {
   cursorBeat?: number | null;
   /** Base name for the exported PNG (e.g. the piece title). */
   exportName?: string;
+  /**
+   * Whether the per-note `confidence` from the server is a real detector confidence
+   * (report.analysis.confidence_calibrated). Older servers sent a loudness proxy
+   * there — meaningless as "confidence" — so the tap popup hides the Confidence row
+   * unless this is true. Defaults to hidden.
+   */
+  confidenceCalibrated?: boolean;
 }
 
 /** A tapped note's detail popup: the result + where to anchor it (wrap content
@@ -76,6 +83,7 @@ export function AnnotatedScore({
   notes,
   cursorBeat,
   exportName,
+  confidenceCalibrated = false,
 }: AnnotatedScoreProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -144,27 +152,6 @@ export function AnnotatedScore({
     [renderSheet],
   );
 
-  const [exporting, setExporting] = useState(false);
-  // Flatten OSMD's coloured engraving + the ↑/↓ arrow overlays into one PNG and
-  // hand it to the OS share sheet (Files / AirDrop / Messages) — or download it
-  // on the web. Exports the whole sheet, not just the on-screen window.
-  const exportSheet = useCallback(async () => {
-    const host = hostRef.current;
-    if (!host || loading) return;
-    const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement;
-    if (!wrap) return;
-    setExporting(true);
-    try {
-      const blob = await annotatedScoreToPng(host, wrap, arrows);
-      const name = `${fileStem(exportName, "annotated-score")}.png`;
-      await shareOrSaveFile(new File([blob], name, { type: "image/png" }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  }, [arrows, exportName, loading]);
-
   // Two-finger pinch to zoom the annotated sheet (commits one re-render at the end;
   // the popup closes when a pinch starts so it doesn't float over a moving layout).
   const pinch = usePinchZoom(wrapRef, hostRef, {
@@ -203,6 +190,43 @@ export function AnnotatedScore({
     },
     [lookup, loading, pinch],
   );
+
+  const [exporting, setExporting] = useState(false);
+  // Flatten OSMD's coloured engraving + the ↑/↓ arrow overlays into one PNG and
+  // hand it to the OS share sheet (Files / AirDrop / Messages) — or download it
+  // on the web. Exports the whole sheet, not just the on-screen window.
+  const exportSheet = useCallback(async () => {
+    const host = hostRef.current;
+    if (!host || loading) return;
+    const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement;
+    if (!wrap) return;
+    setExporting(true);
+    try {
+      // Rendering is now content-first (viewport drawn, spinner dropped, rest of the
+      // score finishing in the background). Wait for that finish so the PNG captures
+      // the WHOLE sheet, not just the measures drawn above the fold. No-op once done.
+      await progressiveRef.current?.complete;
+      // Recompute the ↑/↓ overlays from the now-complete geometry: the `arrows`
+      // state in scope may predate the background finish (it's refreshed a tick
+      // later), and we want every below-the-fold note's arrow in the image.
+      const osmd = osmdRef.current;
+      let fullArrows = arrows;
+      if (osmd) {
+        try {
+          fullArrows = computeArrows(osmd, notesRef.current, host);
+        } catch {
+          /* fall back to the on-screen arrows */
+        }
+      }
+      const blob = await annotatedScoreToPng(host, wrap, fullArrows);
+      const name = `${fileStem(exportName, "annotated-score")}.png`;
+      await shareOrSaveFile(new File([blob], name, { type: "image/png" }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [arrows, exportName, loading]);
 
   // Load → colour → render → place arrows, whenever the source or the results change.
   useEffect(() => {
@@ -245,19 +269,26 @@ export function AnnotatedScore({
         // zoom/resize) makes the initial render lay out correctly instead of only
         // snapping into place on the first manual zoom.
         osmd.zoom = zoomRef.current;
-        // Draw in widening measure windows, yielding between them, so a score with
-        // thousands of notes doesn't freeze taps/scrolling during its initial draw.
-        const prog = renderProgressively(osmd);
+        // Content first: draw enough to fill the viewport, drop the spinner and let
+        // the user read/scroll, then finish the rest of the score in the background.
+        // On a thousand-note piece this makes the sheet interactive in a frame or two
+        // instead of after a multi-second whole-score layout.
+        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
-        progressiveRef.current = null;
+        setLoading(false);
         renderedWidthRef.current = host.clientWidth;
         refreshArrows();
+        await prog.complete; // background finish — everything below the fold lays out
+        if (cancelled) return;
+        progressiveRef.current = null;
+        refreshArrows(); // re-place arrows now the full score's geometry is settled
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
       }
     })();
 
@@ -379,7 +410,13 @@ export function AnnotatedScore({
             {a.dir === "up" ? "↑" : "↓"}
           </span>
         ))}
-        {selected && <NoteDetailPopup sel={selected} onClose={() => setSelected(null)} />}
+        {selected && (
+          <NoteDetailPopup
+            sel={selected}
+            showConfidence={confidenceCalibrated}
+            onClose={() => setSelected(null)}
+          />
+        )}
       </div>
 
       <ScoreLegend />
@@ -389,11 +426,21 @@ export function AnnotatedScore({
 
 /** The card shown when a note is tapped: its intonation, timing, the detector's
  *  confidence, and how the player approached the pitch (scoop / correction). */
-function NoteDetailPopup({ sel, onClose }: { sel: SelectedNote; onClose: () => void }) {
+function NoteDetailPopup({
+  sel,
+  showConfidence,
+  onClose,
+}: {
+  sel: SelectedNote;
+  showConfidence: boolean;
+  onClose: () => void;
+}) {
   const { res } = sel;
   const cents = describeCents(res);
   const timing = describeTiming(res);
-  const conf = describeConfidence(res);
+  // Only meaningful when the server calibrated it (see AnnotatedScore prop); older
+  // servers sent a loudness proxy, so we suppress the row rather than mislead.
+  const conf = showConfidence ? describeConfidence(res) : null;
   const gesture = describeGesture(res);
   const isChord = !!res.chord_notes && res.chord_notes.length > 0;
   // For an undetected note only "Not detected" is meaningful — timing/confidence/

@@ -286,6 +286,16 @@ export const api = {
     return request<LibrarySearchResponse>(`/library/search?${params.toString()}`, { signal });
   },
 
+  /** Every movement of a split multi-movement work, in performance order. */
+  async workMovements(workUid: string, signal?: AbortSignal): Promise<LibraryScore[]> {
+    const params = new URLSearchParams({ work_uid: workUid });
+    const res = await request<{ work_uid: string; movements: LibraryScore[] }>(
+      `/library/work-movements?${params.toString()}`,
+      { signal },
+    );
+    return res.movements;
+  },
+
   /** Absolute URL to a library score's MusicXML (for OSMD / download). */
   libraryMusicXmlUrl(score: LibraryScore): string {
     return `${apiBaseUrl()}${score.musicxml_url}`;
@@ -330,6 +340,10 @@ export interface LibraryScore {
   kind?: "musicxml" | "external";
   external_url?: string | null;
   musicxml_url: string;
+  /** When this score is one movement of a split multi-movement work: movements of
+   *  the same work share `work_uid` and order by `movement_number`. */
+  work_uid?: string | null;
+  movement_number?: number | null;
 }
 
 export type LibrarySort = "relevance" | "composer" | "title";
@@ -467,8 +481,10 @@ export interface NoteResult {
   cents_off: number | null;
   grade: NoteGrade;
   timing_ms_off: number | null;
-  /** Mean detector confidence (0–1) over the note's window — how sure the engine is
-   *  about this note's pitch reading. Absent on older servers. */
+  /** Detector confidence (0–1): frame-to-frame pitch agreement over the note's
+   *  window — how reliable this reading is. Only shown when the report is
+   *  `confidence_calibrated` (older servers sent a loudness proxy here). Absent on
+   *  older servers. */
   confidence?: number | null;
   /** Per-pitch breakdown for a double stop / chord (empty for single notes). */
   chord_notes?: PitchResult[];
@@ -486,6 +502,10 @@ export interface NoteResult {
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */
 export interface ReportAnalysis {
   detector_engine: string;
+  /** True when per-note `confidence` is a real detector confidence (frame pitch-
+   *  agreement) rather than the old loudness proxy. Absent on older servers, which
+   *  is exactly why the client hides the per-note Confidence stat until present. */
+  confidence_calibrated?: boolean;
   pitch_tendency_cents: number | null;
   sharp_note_count: number;
   flat_note_count: number;

@@ -76,6 +76,7 @@ export function RunDetail({ run, sheets }: { run: PracticeRun; sheets: SheetMap 
             musicXmlUrl={sheet.url}
             notes={d.notes}
             exportName={run.title}
+            confidenceCalibrated={report.analysis?.confidence_calibrated}
           />
         </Suspense>
       ) : (

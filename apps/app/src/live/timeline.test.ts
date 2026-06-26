@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  countInBeatsFor,
   drillToTimeline,
   effectiveTempoMap,
   makePerfClock,
@@ -39,6 +40,37 @@ describe("drillToTimeline", () => {
     // Drills are a pickup-free 4/4 grid, so the metronome accents every 4th beat.
     expect(tl.beatsPerMeasure).toBe(4);
     expect(tl.pickupBeats).toBe(0);
+  });
+});
+
+describe("countInBeatsFor", () => {
+  it("counts a full bar when there is no pickup", () => {
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 0 })).toBe(4);
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 0 })).toBe(3);
+  });
+
+  it("falls back to 4 when the bar length is unknown", () => {
+    expect(countInBeatsFor({ beatsPerMeasure: 0, pickupBeats: 0 })).toBe(4);
+  });
+
+  it("subtracts the pickup so the downbeat lands one bar after the count's '1'", () => {
+    // 4/4, 1-beat pickup: count "1 2 3", pickup on "4", downbeat next "1".
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 1 })).toBe(3);
+    // 3/4 waltz with a 1-beat pickup: count "1 2", pickup on "3".
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 1 })).toBe(2);
+    // A 2-beat (half-note) pickup in 4/4.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 2 })).toBe(2);
+  });
+
+  it("keeps a fractional lead for an off-beat (eighth-note) pickup", () => {
+    // The downbeat then sits at pickup + k from the count, on the metrical grid.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 0.5 })).toBe(3.5);
+  });
+
+  it("prepends a full bar when the pickup nearly fills the bar (real lead-in)", () => {
+    // bar − pickup < 1 would be too short to count off; add another bar.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 3.5 })).toBe(4.5);
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 3 })).toBe(3);
   });
 });
 

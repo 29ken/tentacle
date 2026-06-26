@@ -361,7 +361,9 @@ export function PlayAlong({
       }
       controls={
         <>
-          {(musicXmlUrl || musicXml) && (
+          {/* Once the deep report loads, drop the live follow-along sheet so only
+              the graded annotated sheet remains — no two sheets stacked. */}
+          {(musicXmlUrl || musicXml) && !fullReport && (
             <div className="play-notation">
               <Suspense
                 fallback={
@@ -373,6 +375,11 @@ export function PlayAlong({
                 <ScoreView
                   musicXmlUrl={musicXml ? undefined : musicXmlUrl}
                   musicXml={musicXml}
+                  // While the run takes over the screen (`.live-stage`), fill the
+                  // now-tall notation section: scale the sheet up so it's large and
+                  // readable instead of sitting small at the top. Collapses back to
+                  // the manual zoom when the run ends.
+                  autoFit={active}
                   // Follow the player on the notation. The current note's beat is
                   // mapped from the (possibly sliced) play timeline back onto the
                   // full score via the slice offset.
@@ -544,6 +551,7 @@ export function PlayAlong({
                     notes={fullReport.notes}
                     cursorBeat={playbackBeat}
                     exportName={title}
+                    confidenceCalibrated={fullReport.analysis?.confidence_calibrated}
                   />
                 </Suspense>
               )}

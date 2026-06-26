@@ -22,8 +22,9 @@ function LiveMetronome({
 }) {
   const bar = Math.max(1, beatsPerMeasure);
   const pieceBeat = beat - countInBeats;
-  // Position within the current bar (0-based). The count-in is one full bar, so
-  // before the piece the beat index already is the position in the bar.
+  // Position within the current bar (0-based). This metronome only shows once the
+  // piece is playing (pieceBeat ≥ 0); the count-in branch is a defensive fallback,
+  // offsetting by the pickup so beat one sits on the barline.
   const posInBar =
     pieceBeat < 0
       ? ((beat % bar) + bar) % bar
@@ -152,7 +153,11 @@ export function LivePlayView({
       {live.phase === "countin" && (
         <div className="tuner-note">
           <span className="tuner-name">{live.countdown}</span>
-          <span className="tuner-cents mono">get ready — play on the downbeat</span>
+          <span className="tuner-cents mono">
+            {live.pickupBeats > 0
+              ? "get ready — come in on the pickup"
+              : "get ready — play on the downbeat"}
+          </span>
         </div>
       )}
 

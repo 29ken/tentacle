@@ -41,7 +41,9 @@ export function describeTiming(n: NoteResult): string | null {
   return t > 0 ? `${ms} ms late` : `${ms} ms early`;
 }
 
-/** Detector confidence as a percentage string ("92%"), or null if absent. */
+/** Detector confidence (frame-to-frame pitch agreement) as a percentage string
+ *  ("92%"), or null if absent. The popup only calls this when the server reports the
+ *  value is calibrated — older servers sent a loudness proxy here. */
 export function describeConfidence(n: NoteResult): string | null {
   const c = n.confidence;
   if (c == null) return null;
