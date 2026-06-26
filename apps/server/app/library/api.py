@@ -56,6 +56,11 @@ class LibraryScore(BaseModel):
     kind: str = "musicxml"
     external_url: str | None = None
     musicxml_url: str = ""
+    # Set when this score is one movement of a split multi-movement work: movements
+    # of the same work share ``work_uid`` and order by ``movement_number`` so the UI
+    # can group them under the work.
+    work_uid: str | None = None
+    movement_number: int | None = None
 
 
 class LibrarySearchResponse(BaseModel):
@@ -92,6 +97,8 @@ def _to_score(row: dict) -> LibraryScore:
         kind=kind,
         external_url=row.get("external_url"),
         musicxml_url=musicxml_url,
+        work_uid=row.get("work_uid"),
+        movement_number=row.get("movement_number"),
     )
 
 
@@ -204,6 +211,22 @@ def search(
         per_page=per_page,
         sources=list(REGISTRY),
     )
+
+
+class WorkMovementsResponse(BaseModel):
+    work_uid: str
+    movements: list[LibraryScore]
+
+
+@router.get("/work-movements", response_model=WorkMovementsResponse)
+def work_movements(work_uid: str = Query(..., description="uid shared by a work's movements")) -> WorkMovementsResponse:
+    """Every movement of a split multi-movement work, in performance order.
+
+    The library list collapses a work's scattered movement rows into one card; the
+    UI calls this to fill that card with the complete, ordered movement list.
+    """
+    rows = catalog.movements_of_work(catalog.reader(), work_uid)
+    return WorkMovementsResponse(work_uid=work_uid, movements=[_to_score(r) for r in rows])
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
