@@ -1,0 +1,2 @@
+# Synthetic audio is regenerable via scripts/export_synthetic_corpus.py — keep labels, not the big WAVs.
+*.wav
