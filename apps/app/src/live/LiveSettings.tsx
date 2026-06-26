@@ -12,7 +12,7 @@ import {
   needsHeadphones,
   type AccompanimentOptions,
 } from "./accompaniment.ts";
-import { detectHeadphones, type HeadphoneStatus } from "./headphones.ts";
+import { detectHeadphones, guideAllowed, knownOnSpeaker, type HeadphoneStatus } from "./headphones.ts";
 import { measureRoundTripLatency } from "./latency.ts";
 import { useLatency } from "./useLatency.ts";
 
@@ -26,6 +26,9 @@ export interface LiveSettings {
   setConfirmed: (on: boolean) => void;
   /** Whether guide audio (the melody) is allowed (detected or confirmed). */
   canGuide: boolean;
+  /** True when iOS authoritatively reports the loudspeaker — the confirmation is
+   *  then disabled and the guide hard-blocked (it would bleed into the mic). */
+  onSpeaker: boolean;
 }
 
 export function useLiveSettings(): LiveSettings {
@@ -41,7 +44,8 @@ export function useLiveSettings(): LiveSettings {
     recheck();
   }, [recheck]);
 
-  const canGuide = (headphones?.likely ?? false) || confirmed;
+  const canGuide = guideAllowed(headphones, confirmed);
+  const onSpeaker = knownOnSpeaker(headphones);
 
   // If headphones become unavailable, silence the guide audio to protect grading.
   useEffect(() => {
@@ -59,6 +63,7 @@ export function useLiveSettings(): LiveSettings {
     confirmed,
     setConfirmed,
     canGuide,
+    onSpeaker,
   };
 }
 
@@ -90,21 +95,26 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
         </label>
       </div>
       <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
-        <label className="check">
+        <label
+          className="check"
+          title={settings.onSpeaker ? "Audio is on the speaker — connect headphones" : undefined}
+        >
           <input
             type="checkbox"
-            checked={settings.confirmed}
-            disabled={disabled}
+            checked={settings.confirmed && !settings.onSpeaker}
+            disabled={disabled || settings.onSpeaker}
             onChange={(e) => settings.setConfirmed(e.target.checked)}
           />
           I'm using headphones
         </label>
         <span className="hint" style={{ fontSize: 12 }}>
-          {settings.headphones?.likely
-            ? `headphones detected (${settings.headphones.reason})`
-            : canGuide
-              ? "guide audio enabled"
-              : "guide audio needs headphones (would bleed into the mic)"}
+          {settings.onSpeaker
+            ? "audio is on the speaker — guide off so it can't bleed into the mic"
+            : settings.headphones?.likely
+              ? `headphones detected (${settings.headphones.reason})`
+              : canGuide
+                ? "guide audio enabled"
+                : "guide audio needs headphones (would bleed into the mic)"}
         </span>
         <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={settings.recheck}>
           Re-check

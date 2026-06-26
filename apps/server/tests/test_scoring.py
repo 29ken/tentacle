@@ -549,6 +549,29 @@ def test_effective_cents_scales_with_register():
     assert high == pytest.approx(5.0)   # 20 - 15
 
 
+def test_note_confidence_is_frame_pitch_agreement():
+    from app.scoring.scoring import note_confidence
+
+    # A cleanly tracked note: every frame at the reading → full confidence. Crucially
+    # NOT loudness-based, so a quiet-but-steady note still reads ~1.0 (the old proxy
+    # would have dragged it down toward ~0.5).
+    steady = [PitchPoint(timestamp_ms=t, detected_hz=440.0, confidence=0.3)
+              for t in range(0, 1000, 100)]
+    assert note_confidence(steady, 440.0) == 1.0
+
+    # 3 of 10 frames slip an octave: a RAW (non-folded) cents distance must count
+    # those as disagreement (1200¢), so confidence drops to 0.7 — if cents_between's
+    # octave folding leaked in here, the slips would fold to 0¢ and hide the problem.
+    slipped = [PitchPoint(timestamp_ms=t, detected_hz=440.0, confidence=0.9)
+               for t in range(0, 700, 100)]
+    slipped += [PitchPoint(timestamp_ms=t, detected_hz=880.0, confidence=0.9)
+                for t in range(700, 1000, 100)]
+    assert note_confidence(slipped, 440.0) == 0.7
+
+    # No frames → 0 (an undetected note never reaches here, but be defensive).
+    assert note_confidence([], 440.0) == 0.0
+
+
 def _flat_points(target_hz, cents, n=7):
     """Pitch points all `cents` off `target_hz`, spread across a 1000ms window."""
     hz = target_hz * (2 ** (cents / 1200.0))

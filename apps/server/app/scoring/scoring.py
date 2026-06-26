@@ -100,6 +100,36 @@ def cents_between(detected_hz: float, target_hz: float) -> float:
     return ((raw + 600.0) % 1200.0) - 600.0
 
 
+# Per-note detector confidence: the fraction of a note's graded frames whose pitch
+# sits within a whole tone of the note's own settled reading. ~1.0 when the detector
+# tracked one clean pitch the whole way; it falls when frames scatter across octaves
+# or noise (e.g. a soft high note the detector half-octaves on). This REPLACES the
+# old "median frame confidence", which for the energy-gated engines (YIN) was each
+# frame's loudness relative to the take's single loudest frame — so a perfectly
+# tracked note at a normal dynamic read ~0.5 and looked alarmingly "unsure". We use
+# a RAW (non-octave-folded) cents distance here, NOT cents_between, so an octave slip
+# counts as disagreement instead of folding to 0.
+CONFIDENCE_AGREE_CENTS = 200.0   # within a whole tone of the note's reading = agrees
+
+
+def note_confidence(matched: list[PitchPoint], detected_hz: float) -> float:
+    """How consistently the detector tracked ONE pitch across the note, in [0, 1].
+
+    Measures agreement against the note's OWN reading (``detected_hz``), not the
+    target, so a cleanly-but-flatly-played note still reads as high confidence —
+    confidence is "is this reading reliable", not "is it in tune".
+    """
+    if not matched or detected_hz <= 0:
+        return 0.0
+    agree = sum(
+        1
+        for p in matched
+        if p.detected_hz > 0
+        and abs(1200.0 * math.log2(p.detected_hz / detected_hz)) <= CONFIDENCE_AGREE_CENTS
+    )
+    return round(agree / len(matched), 2)
+
+
 def beats_to_ms(beat: float, bpm: float) -> float:
     return beat * (60.0 / bpm) * 1000.0
 
@@ -276,10 +306,10 @@ def score_note(
     if analyzer is not None:
         detected_hz = analyzer.refine(start_ms, end_ms, detected_hz)
     cents = cents_between(detected_hz, target_hz)
-    # How sure the detector is about this note's reading (median frame confidence over
-    # the graded window) — surfaced per note so the report can show it and grey out
-    # low-confidence markers. Additive: does not affect the grade.
-    confidence = round(float(np.median([p.confidence for p in matched])), 2)
+    # How sure the detector is about this note's reading — frame-to-frame pitch
+    # agreement over the graded window (see note_confidence). Surfaced per note so the
+    # report can show it; additive, does not affect the grade.
+    confidence = note_confidence(matched, detected_hz)
     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
     # Carry the note's raw leading-tone allowance so the pitch-score uses the same
     # leniency as the grade; label it only when it actually excused real sharpness.

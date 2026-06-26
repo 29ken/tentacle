@@ -3,6 +3,7 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   defaultZoom,
   hideCursor,
+  nextFitZoom,
   placeCursorAtBeat,
   renderProgressively,
   useOsmdResize,
@@ -38,6 +39,19 @@ interface ScoreViewProps {
    * this with the beat that was landed on. Omit to disable seeking.
    */
   onSeekBeat?: (beat: number) => void;
+  /**
+   * Auto-fit the engraving to fill the available section instead of holding the
+   * manual zoom. Turned on while a piece plays live (the notation takes over the
+   * screen — `.live-stage`): the sheet scales up so a short etude fills the big
+   * section with large, readable notes rather than sitting tiny at the top. We grow
+   * the zoom until the engraving is about to overflow EITHER dimension (a 2-bar
+   * piece like Twinkle then spreads big across the full width and most of the
+   * height, instead of sitting small in the corner), then settle on the largest
+   * zoom that still fits without scrolling. The pre-fit zoom is restored when this
+   * turns back off (the run ends). Long scores that already overflow at their zoom
+   * are left alone and scroll, cursor-followed, as before.
+   */
+  autoFit?: boolean;
 }
 
 // Stable default so callers passing nothing don't churn the load effect.
@@ -49,6 +63,18 @@ const ZOOM_STEP = 0.2;
 // Phones start further out — the desktop default oversizes the engraving there.
 const DEFAULT_ZOOM = defaultZoom(0.5, 0.35);
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
+
+// Auto-fit (live stage) can zoom well past the manual MAX so a tiny score (2-bar
+// Twinkle) grows large enough to spread across the screen — its own ceiling and
+// clamp. FIT_MAX_STEPS bounds the growth re-renders, FIT_BISECT_STEPS the refine
+// passes that settle on the largest zoom that fits without scrolling; both only
+// multiply for the short scores that are cheap to lay out (a long score that
+// already overflows stops on the first measurement).
+const FIT_MAX_ZOOM = 4.0;
+const FIT_MAX_STEPS = 6;
+const FIT_BISECT_STEPS = 4;
+const clampFit = (z: number) =>
+  Math.min(FIT_MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -103,6 +129,7 @@ export function ScoreView({
   flaggedMeasures = NO_FLAGS,
   cursorBeat,
   onSeekBeat,
+  autoFit = false,
 }: ScoreViewProps) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
@@ -129,6 +156,11 @@ export function ScoreView({
   // In-flight progressive (chunked) render of the initial load, so a zoom/resize
   // render or an unmount can supersede it instead of racing it.
   const progressiveRef = useRef<ProgressiveRender | null>(null);
+  // Auto-fit (live stage): read live so the resize handler picks the fit path, and
+  // remember the manual zoom from before the stage so it can be restored after.
+  const autoFitRef = useRef(autoFit);
+  const prevAutoFitRef = useRef(autoFit);
+  const preFitZoomRef = useRef<number | null>(null);
 
   /** Geometry-dependent decoration applied after any render: flag overlays + the
    * cursor line. Both read OSMD's laid-out geometry, so they must run post-render. */
@@ -159,10 +191,132 @@ export function ScoreView({
     decorate();
   }, [decorate]);
 
+  /** Scale the engraving up to spread across the section it's in (live stage).
+   * Grow the zoom (driven by the height slack — see nextFitZoom) until the drawn
+   * notation is about to overflow EITHER dimension, then binary-search back to the
+   * largest zoom that still fits both without scrolling. The width bound is what
+   * lets a 2-bar piece blow up to fill the screen (its one short system can't wrap,
+   * so height alone would never stop it short of comically huge); the height bound
+   * stops a taller score. Only ever ENLARGES — a score that already overflows at
+   * its entry zoom is long, so we leave it and it scrolls, cursor-followed, as
+   * before. Synchronous re-renders, but bounded and only multiplied for the short
+   * scores that are cheap to lay out (a long one stops on the first measurement). */
+  const fitToSection = useCallback(() => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    const wrap = wrapRef.current;
+    if (!osmd || !host || !wrap || !loadedRef.current) return;
+    progressiveRef.current?.cancel();
+    progressiveRef.current = null;
+    const cs = window.getComputedStyle(wrap);
+    const availH =
+      wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    const availW =
+      wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    if (availH <= 0 || availW <= 0) {
+      renderSheet(); // can't measure the section — fall back to a plain render
+      return;
+    }
+
+    let renderedZ = NaN;
+    // Render at `z` and return the drawn notation's size (px), or null on a failed
+    // render (teardown). A 2px slack absorbs sub-pixel rounding at the boundary.
+    const measure = (z: number): { h: number; w: number } | null => {
+      osmd.zoom = z;
+      try {
+        osmd.render();
+      } catch {
+        return null;
+      }
+      renderedZ = z;
+      const r = host.querySelector("svg")?.getBoundingClientRect();
+      return r ? { h: r.height, w: r.width } : null;
+    };
+    const fits = (m: { h: number; w: number }) => m.h <= availH + 2 && m.w <= availW + 2;
+
+    let z = clampFit(zoomRef.current);
+    let m = measure(z);
+    if (!m) return;
+    // Already overflowing at the entry zoom → a long score: keep its zoom, it
+    // scrolls. (Place the cursor; the stage layout may have shifted geometry.)
+    if (!fits(m)) {
+      zoomRef.current = z;
+      setZoom(z);
+      decorate();
+      return;
+    }
+
+    // Grow while it fits, remembering the largest fitting zoom and the first one
+    // that overflows (the bisection bracket).
+    let best = z;
+    let over = NaN;
+    for (let step = 0; step < FIT_MAX_STEPS && Number.isNaN(over); step++) {
+      const next = nextFitZoom(z, m.h, availH, MIN_ZOOM, FIT_MAX_ZOOM);
+      if (next == null) break; // the height filled, or we hit the auto-fit ceiling
+      z = next;
+      m = measure(z);
+      if (!m) break;
+      if (fits(m)) best = z;
+      else over = z;
+    }
+    // Bisect between the largest fitting zoom and the first overflowing one to get
+    // as close to a full screen as the discrete system breaks allow, no scrollbar.
+    if (!Number.isNaN(over)) {
+      let lo = best;
+      let hi = over;
+      for (let i = 0; i < FIT_BISECT_STEPS && hi - lo > 0.02; i++) {
+        const mid = clampFit((lo + hi) / 2);
+        if (mid <= lo || mid >= hi) break;
+        const mm = measure(mid);
+        if (mm && fits(mm)) {
+          lo = mid;
+          best = mid;
+        } else {
+          hi = mid;
+        }
+      }
+    }
+
+    if (renderedZ !== best && !measure(best)) return; // settle on the chosen zoom
+    zoomRef.current = best;
+    setZoom(best);
+    decorate();
+  }, [decorate, renderSheet]);
+
   // Re-layout once per settled width change (rotation, split-screen) instead of
   // OSMD's autoResize, which re-rendered the whole score per resize burst and
-  // froze playback for seconds on phones. Width unchanged → no work at all.
-  useOsmdResize(hostRef, renderedWidthRef, renderSheet);
+  // froze playback for seconds on phones. Width unchanged → no work at all. On the
+  // live stage we re-fit instead of a plain re-render so a rotation refills the
+  // section.
+  const relayout = useCallback(() => {
+    if (autoFitRef.current) fitToSection();
+    else renderSheet();
+  }, [fitToSection, renderSheet]);
+  useOsmdResize(hostRef, renderedWidthRef, relayout);
+
+  // Enter/leave the live stage: fit the sheet to the (now much taller) section when
+  // `autoFit` turns on, and restore the manual zoom when it turns off. Also re-runs
+  // when `loading` clears, so a piece that opens already on the stage fits as soon
+  // as it's laid out. The width-change resize path handles fits triggered by
+  // rotation; this one handles the stage toggle, which often changes only height.
+  useEffect(() => {
+    const wasFit = prevAutoFitRef.current;
+    prevAutoFitRef.current = autoFit;
+    autoFitRef.current = autoFit;
+    if (!loadedRef.current || loading) return;
+    if (autoFit) {
+      if (!wasFit) preFitZoomRef.current = zoomRef.current; // remember to restore later
+      fitToSection();
+    } else if (wasFit) {
+      const z = preFitZoomRef.current ?? DEFAULT_ZOOM;
+      preFitZoomRef.current = null;
+      if (z !== zoomRef.current) {
+        zoomRef.current = z;
+        setZoom(z);
+      }
+      renderSheet();
+    }
+  }, [autoFit, loading, fitToSection, renderSheet]);
 
   // ---- playback cursor line + tap/drag-to-seek -------------------------------
   const seekDragRef = useRef<{ pointerId: number; beat: number | null } | null>(null);
@@ -295,18 +449,25 @@ export function ScoreView({
         // zoom/resize) makes the initial render lay out correctly instead of only
         // snapping into place on the first manual zoom.
         osmd.zoom = zoomRef.current;
-        // Draw in widening measure windows, yielding between them, so a score with
-        // thousands of notes doesn't freeze taps/scrolling during its initial draw.
-        const prog = renderProgressively(osmd);
+        // Content first: draw enough to fill the viewport, drop the spinner and let
+        // the user read/scroll, then finish the rest of the score in the background.
+        // On a thousand-note piece this makes the sheet interactive in a frame or two
+        // instead of after a multi-second whole-score layout.
+        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
-        progressiveRef.current = null;
+        setLoading(false);
         decorate();
+        await prog.complete; // background finish — everything below the fold lays out
+        if (cancelled) return;
+        progressiveRef.current = null;
+        decorate(); // re-decorate now the full score's geometry is settled
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
       }
     })();
 
