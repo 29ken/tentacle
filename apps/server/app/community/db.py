@@ -176,6 +176,49 @@ def init_db(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_studio_comments_studio ON studio_comments(studio_id, id);
+        -- A classroom: a teacher (owner) gathers students who join with `code`.
+        -- The code is a short, human-typable handle (see new_class_code) the
+        -- teacher shares; it's unique so a join request resolves to one class.
+        CREATE TABLE IF NOT EXISTS classrooms (
+            id          INTEGER PRIMARY KEY,
+            owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL,
+            code        TEXT NOT NULL UNIQUE,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_classrooms_owner ON classrooms(owner_id, id DESC);
+        -- Who is in a classroom and in what role. The teacher (owner) gets a
+        -- 'teacher' row at creation; everyone who joins by code is a 'student'.
+        CREATE TABLE IF NOT EXISTS classroom_members (
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role         TEXT NOT NULL DEFAULT 'student',
+            joined_at    TEXT NOT NULL,
+            PRIMARY KEY (classroom_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_classroom_members_user ON classroom_members(user_id);
+        -- An assignment the teacher posts to a class. `piece_title` optionally
+        -- names a piece to practise; `due_at` is an optional ISO date/time.
+        CREATE TABLE IF NOT EXISTS assignments (
+            id           INTEGER PRIMARY KEY,
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            author_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title        TEXT NOT NULL,
+            body         TEXT NOT NULL DEFAULT '',
+            piece_title  TEXT,
+            due_at       TEXT,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignments_class ON assignments(classroom_id, id DESC);
+        -- A student's "done" tick on an assignment (turn-in is just a checkbox —
+        -- one row per student per assignment, removed when they un-tick it).
+        CREATE TABLE IF NOT EXISTS assignment_done (
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            done_at       TEXT NOT NULL,
+            PRIMARY KEY (assignment_id, user_id)
+        );
         """
     )
 
@@ -262,6 +305,17 @@ def random_password_hash() -> bytes:
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+# Classroom join codes are read aloud / typed by hand, so they draw from an
+# alphabet with the look-alikes removed (no 0/O, 1/I/L) — a 6-char code is easy
+# to share and gives ~1.07e9 possibilities, so collisions are vanishingly rare
+# (and the caller retries on the UNIQUE constraint anyway).
+_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def new_class_code(length: int = 6) -> str:
+    return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(length))
 
 
 def token_digest(token: str) -> str:

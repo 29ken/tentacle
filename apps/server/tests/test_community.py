@@ -765,3 +765,148 @@ def test_close_studio_ends_live(client):
 def test_studio_endpoints_require_auth(client):
     assert client.post("/community/me/studio/open", json={"visibility": "public"}).status_code == 401
     assert client.post("/community/studios/whoever/join").status_code == 401
+
+
+# --- Classrooms --------------------------------------------------------------
+
+def _make_class(client, auth, name="Strings 101"):
+    r = client.post("/community/classrooms", json={"name": name}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_create_class_makes_you_teacher_with_code(client):
+    auth, _ = register(client, "teacher")
+    cls = _make_class(client, auth)
+    assert cls["name"] == "Strings 101"
+    assert cls["role"] == "teacher"
+    assert cls["is_owner"] is True
+    assert len(cls["code"]) >= 6
+    # The teacher is the sole (teacher-role) member at creation.
+    assert cls["member_count"] == 1
+    assert cls["members"][0]["role"] == "teacher"
+    # Codes avoid look-alike characters (no 0/O/1/I/L).
+    assert not (set(cls["code"]) & set("01OIL"))
+
+
+def test_join_by_code_adds_student(client):
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    # Code is case-insensitive + tolerant of stray spaces.
+    joined = client.post(
+        "/community/classrooms/join",
+        json={"code": f"  {cls['code'].lower()} "},
+        headers=auth_s,
+    )
+    assert joined.status_code == 200, joined.text
+    body = joined.json()
+    assert body["role"] == "student"
+    assert body["is_owner"] is False
+    assert body["member_count"] == 2
+    # The student now sees the class in their list; the teacher sees it too.
+    mine = client.get("/community/classrooms", headers=auth_s).json()["classrooms"]
+    assert [c["id"] for c in mine] == [cls["id"]]
+    assert mine[0]["role"] == "student"
+
+
+def test_join_bad_code_404_and_rejoin_is_idempotent(client):
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    assert client.post("/community/classrooms/join", json={"code": "NOPEXX"}, headers=auth_s).status_code == 404
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    again = client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    assert again.status_code == 200
+    assert again.json()["member_count"] == 2  # not 3 — re-joining doesn't duplicate
+
+
+def test_teacher_posts_assignment_students_see_and_tick_it(client):
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Bach Minuet", "body": "Slow practice, hands separate.",
+              "piece_title": "Minuet in G", "due_at": "2026-07-01"},
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    assignments = posted.json()["assignments"]
+    assert len(assignments) == 1
+    a = assignments[0]
+    assert a["title"] == "Bach Minuet"
+    assert a["piece_title"] == "Minuet in G"
+    assert a["due_at"] == "2026-07-01"
+    assert a["done"] is False and a["done_count"] == 0
+    aid = a["id"]
+
+    # The student sees it and ticks it done.
+    seen = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()
+    assert seen["assignments"][0]["id"] == aid
+    assert client.post(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s).status_code == 200
+
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["done"] is True
+    # The teacher sees the turned-in count rise, but it's not "done" for them.
+    t_view = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["assignments"][0]
+    assert t_view["done_count"] == 1 and t_view["done"] is False
+
+    # Un-tick brings it back.
+    client.delete(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s)
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]["done"] is False
+
+
+def test_only_teacher_can_post_or_delete_assignments(client):
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    # A student can't post.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Sneaky"}, headers=auth_s
+    ).status_code == 403
+    aid = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Real"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    # A student can't delete it either.
+    assert client.delete(
+        f"/community/classrooms/{cid}/assignments/{aid}", headers=auth_s
+    ).status_code == 403
+    left = client.delete(f"/community/classrooms/{cid}/assignments/{aid}", headers=auth_t)
+    assert left.status_code == 200 and left.json()["assignments"] == []
+
+
+def test_non_member_cannot_view_class(client):
+    auth_t, _ = register(client, "teacher")
+    auth_x, _ = register(client, "stranger")
+    cls = _make_class(client, auth_t)
+    assert client.get(f"/community/classrooms/{cls['id']}", headers=auth_x).status_code == 403
+    assert client.get("/community/classrooms/99999", headers=auth_t).status_code == 404
+
+
+def test_leave_and_delete_class(client):
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    # The teacher can't "leave" — they delete instead.
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_t).status_code == 400
+    # The student can leave, and then no longer sees the class.
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
+    assert client.get("/community/classrooms", headers=auth_s).json()["classrooms"] == []
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
+    # The teacher deletes the class; it's gone for everyone.
+    assert client.delete(f"/community/classrooms/{cid}", headers=auth_t).status_code == 200
+    assert client.get("/community/classrooms", headers=auth_t).json()["classrooms"] == []
+
+
+def test_classroom_endpoints_require_auth(client):
+    assert client.get("/community/classrooms").status_code == 401
+    assert client.post("/community/classrooms", json={"name": "x"}).status_code == 401
+    assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
