@@ -1,9 +1,11 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { api, type LibraryScore } from "../api/client.ts";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { api, type LibraryScore, type ScorePart } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
+import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
+import { Select } from "../ui/Select.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
@@ -44,15 +46,84 @@ export function LibraryDetail({
   savedRepertoireId,
   onRepertoireChange,
 }: LibraryDetailProps) {
-  // Listen-preview tempo: seeded from the catalog's tempo when it has one,
-  // otherwise adopted from the timeline the ListenButton fetches on first press.
+  // Listen preview is a disclosure: the "Listen" button reveals a panel with the
+  // tempo slider(s), an instrument-part picker, and a Play button. Opening it (or
+  // switching parts) fetches that part's notes from the server.
   const tempo = useTempo();
-  const [previewing, setPreviewing] = useState(false);
+  const [previewing, setPreviewing] = useState(false); // Play is sounding
   const [fullscreen, setFullscreen] = useState(false);
+  const [listenOpen, setListenOpen] = useState(false); // panel revealed
+  const [parts, setParts] = useState<ScorePart[] | null>(null);
+  const [selectedPart, setSelectedPart] = useState<number | null>(null);
+  const [partTimeline, setPartTimeline] = useState<PlayTimeline | null>(null);
+  const [partLoading, setPartLoading] = useState(false);
+  const [partError, setPartError] = useState<string | null>(null);
   // Playback line on the notation + tap/drag-to-seek (starts the preview there).
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
+  // Per-part timeline cache so flipping parts (or reopening the panel) doesn't refetch.
+  const partCacheRef = useRef<Map<number, PlayTimeline>>(new Map());
+
   useEffect(() => tempo.reset(score.tempo_bpm), [score.uid, score.tempo_bpm, tempo.reset]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset the Listen panel when the piece changes (the detail view is reused).
+  useEffect(() => {
+    listenRef.current?.stop();
+    setListenOpen(false);
+    setParts(null);
+    setSelectedPart(null);
+    setPartTimeline(null);
+    setPartError(null);
+    partCacheRef.current.clear();
+  }, [score.uid]);
+
+  // Fetch a part's notes (omit `part` for the default soloist on first open), seed
+  // the tempo sliders from it, and cache it. The Play button plays this timeline.
+  const loadPart = useCallback(
+    async (part?: number) => {
+      setPartError(null);
+      if (part != null) {
+        const cached = partCacheRef.current.get(part);
+        if (cached) {
+          setSelectedPart(part);
+          setPartTimeline(cached);
+          tempo.adopt(cached);
+          return;
+        }
+      }
+      setPartLoading(true);
+      try {
+        const data = await api.getTimeline({ source: score.source, id: score.ext_id }, part);
+        const tl = playTimelineFromResponse(score.title, data);
+        if (data.parts) setParts(data.parts);
+        const idx = data.part_index ?? part ?? 0;
+        setSelectedPart(idx);
+        partCacheRef.current.set(idx, tl);
+        setPartTimeline(tl);
+        tempo.adopt(tl);
+      } catch (e) {
+        setPartError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setPartLoading(false);
+      }
+    },
+    [score.source, score.ext_id, score.title, tempo.adopt],
+  );
+
+  const toggleListen = () => {
+    if (listenOpen) {
+      listenRef.current?.stop();
+      setListenOpen(false);
+    } else {
+      setListenOpen(true);
+      if (!partTimeline && !partLoading) void loadPart(); // default soloist part
+    }
+  };
+
+  const changePart = (part: number) => {
+    listenRef.current?.stop();
+    void loadPart(part);
+  };
 
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
@@ -118,7 +189,8 @@ export function LibraryDetail({
               musicXmlUrl={url}
               flaggedMeasures={[]}
               cursorBeat={listenBeat}
-              onSeekBeat={(b) => listenRef.current?.playFrom(b)}
+              // Tap/drag a note to play from there — only once the panel's loaded a part.
+              onSeekBeat={partTimeline ? (b) => listenRef.current?.playFrom(b) : undefined}
             />
           </Suspense>
 
@@ -139,34 +211,14 @@ export function LibraryDetail({
             </Suspense>
           )}
 
-          {tempo.sections?.map((s, i) => (
-            <TempoSlider
-              key={s.beat}
-              bpm={s.bpm}
-              onChange={(b) => tempo.setSectionBpm(i, b)}
-              scoreBpm={s.scoreBpm}
-              label={
-                tempo.sections!.length > 1
-                  ? sectionLabel(i, s.beat, tempo.meter.beatsPerMeasure, tempo.meter.pickupBeats)
-                  : "Tempo"
-              }
-              disabled={previewing}
-            />
-          ))}
           <div className="library-actions">
             <button className="primary library-play" onClick={() => onPractice(score, "live")}>
               Play along live
             </button>
             <div className="library-actions-secondary">
-              <ListenButton
-                ref={listenRef}
-                target={{ source: score.source, id: score.ext_id }}
-                title={score.title}
-                tempoMap={tempo.tempoMap ?? undefined}
-                onTimeline={tempo.adopt}
-                onBeat={setListenBeat}
-                onPlayingChange={setPreviewing}
-              />
+              <button className="tonal" aria-expanded={listenOpen} onClick={toggleListen}>
+                {listenOpen ? "Hide listen" : "Listen"}
+              </button>
               <button className="tonal" onClick={() => onPractice(score, "upload")}>
                 Score a recording
               </button>
@@ -175,9 +227,87 @@ export function LibraryDetail({
               </a>
             </div>
           </div>
+
+          {listenOpen && (
+            <div className="listen-panel">
+              {partLoading && !partTimeline ? (
+                <div className="omr-status">
+                  <span className="spinner" /> Loading preview…
+                </div>
+              ) : partError ? (
+                <span className="status-bad">{partError}</span>
+              ) : (
+                <>
+                  {tempo.sections?.map((s, i) => (
+                    <TempoSlider
+                      key={s.beat}
+                      bpm={s.bpm}
+                      onChange={(b) => tempo.setSectionBpm(i, b)}
+                      scoreBpm={s.scoreBpm}
+                      label={
+                        tempo.sections!.length > 1
+                          ? sectionLabel(i, s.beat, tempo.meter.beatsPerMeasure, tempo.meter.pickupBeats)
+                          : "Tempo"
+                      }
+                      disabled={previewing}
+                    />
+                  ))}
+                  <PartPicker
+                    parts={parts}
+                    selected={selectedPart}
+                    disabled={previewing || partLoading}
+                    onChange={changePart}
+                  />
+                  <ListenButton
+                    ref={listenRef}
+                    timeline={partTimeline}
+                    title={score.title}
+                    label="Play"
+                    tempoMap={tempo.tempoMap ?? undefined}
+                    onBeat={setListenBeat}
+                    onPlayingChange={setPreviewing}
+                    disabled={!partTimeline}
+                  />
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
+  );
+}
+
+/** The Listen panel's "what part plays" control: a dropdown when the piece has
+ *  several instrument parts (violin part, piano part, …), or a plain label when
+ *  it's a single part. Hidden until the parts list has loaded. */
+function PartPicker({
+  parts,
+  selected,
+  disabled,
+  onChange,
+}: {
+  parts: ScorePart[] | null;
+  selected: number | null;
+  disabled?: boolean;
+  onChange: (part: number) => void;
+}) {
+  if (!parts || parts.length === 0) return null;
+  const current = parts.find((p) => p.index === selected) ?? parts[0];
+  if (parts.length === 1) {
+    return <p className="hint">Playing: {current.name} part</p>;
+  }
+  return (
+    <label className="listen-part">
+      <span className="hint">Part</span>
+      <Select
+        value={String(current.index)}
+        options={parts.map((p) => ({ value: String(p.index), label: `${p.name} part` }))}
+        onChange={(v) => onChange(Number(v))}
+        disabled={disabled}
+        aria-label="Instrument part to play"
+      />
+    </label>
   );
 }
 

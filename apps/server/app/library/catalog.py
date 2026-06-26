@@ -31,7 +31,14 @@ def _resolve_db_path(db_path: str | Path | None) -> Path:
 # UNINDEXED (stored, returned, but not tokenized). ``instrument`` is indexed so a
 # search for "violin" matches; ``is_solo`` is a 0/1 filter flag.
 _INDEXED = ("title", "composer", "genre", "instrument")
-_UNINDEXED = ("uid", "source", "ext_id", "n_notes", "tempo_bpm", "rel_path", "license", "is_solo")
+# ``work_uid`` groups the movements of one multi-movement work (a partita/sonata/
+# suite that ships as one file gets split at ingest into one row per movement, all
+# sharing the parent file's uid here); ``movement_number`` is their 1-based order.
+# Both NULL for ordinary single-movement scores.
+_UNINDEXED = (
+    "uid", "source", "ext_id", "n_notes", "tempo_bpm", "rel_path", "license", "is_solo",
+    "work_uid", "movement_number",
+)
 COLUMNS = _INDEXED + _UNINDEXED
 
 
@@ -281,6 +288,19 @@ def search(
 # one piece is fetched repeatedly across detail/notes/musicxml/analyze requests.
 _get_cache: dict[tuple, dict | None] = {}
 _GET_CACHE_MAX = 512
+
+
+def movements_of_work(conn: sqlite3.Connection, work_uid: str) -> list[dict]:
+    """All movements of a split multi-movement work, in performance order.
+
+    ``work_uid`` is the parent file's uid that every movement row carries; ordered
+    by ``movement_number`` (CAST so text-typed values still sort numerically).
+    """
+    cur = conn.execute(
+        "SELECT * FROM scores WHERE work_uid = ? ORDER BY CAST(movement_number AS INTEGER)",
+        (work_uid,),
+    )
+    return [dict(r) for r in cur.fetchall()]
 
 
 def get(conn: sqlite3.Connection, uid: str) -> dict | None:
