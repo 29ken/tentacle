@@ -46,6 +46,13 @@ const EVENNESS_SPAN = 0.25;
 // Below this rms the bow isn't really sounding the string (silence / between-stroke
 // gap), so the frame is ignored rather than graded — we don't penalise the rests.
 const BOW_RMS_MIN = 0.01;
+// With AEC on, the echo canceller spends its first seconds ADAPTING its filter to
+// the speaker→mic path; until it converges the mic is suppressed/distorted and
+// clarity reads artificially low, which (with the ~3s rolling window) shows as the
+// score ramping up from ~30. So when AEC is on we discard frames for this long
+// before grading begins — the metronome still clicks through it so AEC adapts to
+// the real signal. Zero when AEC is off (the raw capture is clean from frame one).
+const AEC_WARMUP_MS = 3000;
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
@@ -89,6 +96,16 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const samplesRef = useRef<Sample[]>([]);
   const [metrics, setMetrics] = useState<ReturnType<typeof score>>(null);
   const [liveClarity, setLiveClarity] = useState(0);
+  // EXPERIMENT: try the browser/OS echo canceller so the metronome click the phone
+  // plays through its own speaker doesn't bleed into the mic and tank the clarity
+  // score. Read at mic open, so it only applies on the next Start (the checkbox is
+  // locked while running). On by default here so the test exercises it immediately;
+  // flip it off to A/B the same bow with AEC vs the raw (current) capture.
+  const [echoCancel, setEchoCancel] = useState(true);
+  // performance.now() before which frames are dropped (AEC convergence — see
+  // AEC_WARMUP_MS). `warming` drives the on-screen "Warming up…" hint.
+  const gradeFromRef = useRef(0);
+  const [warming, setWarming] = useState(false);
 
   // Built-in metronome to pace the bows.
   const [bpm, setBpm] = useState(60);
@@ -98,6 +115,8 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const metro = useMetronome({ bpm, beatsPerBar, subdivision, sound: "click", accents });
 
   const { status, reading, error, start, stop } = usePitch({
+    // EXPERIMENT (bow control only): let AEC try to subtract the metronome click.
+    echoCancellation: echoCancel,
     // Grade off the RAW frame stream, not the gated reading: a scratch drops
     // clarity below the display gate, and onReading would silently drop exactly
     // those frames — so the score must come from onFrame to see the bad bowing.
@@ -105,6 +124,8 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
       // Live meter shows raw clarity while bowing, so it dives on a scratch.
       setLiveClarity(rms >= BOW_RMS_MIN ? clarity : 0);
       if (rms < BOW_RMS_MIN) return; // ignore silence / between-stroke gaps
+      // Drop frames while AEC is still converging — they'd drag the score down.
+      if (performance.now() < gradeFromRef.current) return;
       const buf = samplesRef.current;
       buf.push({ clarity });
       if (buf.length > WINDOW) buf.shift();
@@ -120,16 +141,23 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     if (running) onStartedRef.current?.();
   }, [running]);
 
-  // Recompute the rolling score a few times a second while bowing.
+  // Recompute the rolling score a few times a second while bowing. Also clears the
+  // AEC warm-up flag once its window has elapsed (frames start being graded then).
   useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => setMetrics(score(samplesRef.current)), 200);
+    const id = window.setInterval(() => {
+      if (warming && performance.now() >= gradeFromRef.current) setWarming(false);
+      setMetrics(score(samplesRef.current));
+    }, 200);
     return () => window.clearInterval(id);
-  }, [running]);
+  }, [running, warming]);
 
   const begin = () => {
     samplesRef.current = [];
     setMetrics(null);
+    // Hold grading through the AEC convergence window (none when AEC is off).
+    gradeFromRef.current = performance.now() + (echoCancel ? AEC_WARMUP_MS : 0);
+    setWarming(echoCancel);
     void start();
     void metro.start();
   };
@@ -137,6 +165,7 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     stop();
     metro.stop();
     setLiveClarity(0);
+    setWarming(false);
   };
 
   const changeBeats = (n: number) => {
@@ -169,10 +198,23 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
         stays. Pitch is not graded here.
       </p>
 
+      {/* EXPERIMENT: A/B the echo canceller (does it remove the metronome bleed?). */}
+      <label className="hint bow-echo-toggle">
+        <input
+          type="checkbox"
+          checked={echoCancel}
+          disabled={running}
+          onChange={(e) => setEchoCancel(e.target.checked)}
+        />{" "}
+        Cancel metronome echo (AEC){running ? " — stop to change" : ""}
+      </label>
+
       <div className={`bow-score ${v?.cls ?? ""}`}>
         <span className="bow-score-num mono">{metrics ? metrics.bow : "—"}</span>
         <span className="bow-score-unit">/ 100 bow control</span>
       </div>
+
+      {warming && <p className="hint">Warming up the echo canceller… keep bowing.</p>}
 
       {/* Live tone meter (clarity, tone-mapped) — keep it high and steady. */}
       <div className="tuner-signal" aria-label="Tone cleanliness">

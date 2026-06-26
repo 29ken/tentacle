@@ -5,13 +5,26 @@
  * persisted gamification store; nothing here talks to the server.
  */
 import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../state/quests.ts";
-import { ACHIEVEMENTS, closestAchievement } from "../state/achievements.ts";
+import {
+  ACHIEVEMENTS,
+  closestAchievement,
+  TIER_LABEL,
+  TIER_ORDER,
+  type Tier,
+} from "../state/achievements.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { PersonIcon } from "../ui/icons.tsx";
 import { Badge, GlyphIcon, LevelRing, Mascot, QuestCard, StreakWidget, WeekDots } from "./widgets.tsx";
+
+/** One-line "what this tier is" caption under each group heading. */
+const TIER_BLURB: Record<Tier, string> = {
+  bronze: "Easy wins to get you going",
+  silver: "Intermediate goals",
+  gold: "The long-haul mastery badges",
+};
 
 export function QuestsView() {
   const runs = useHistory((s) => s.runs);
@@ -86,16 +99,27 @@ export function QuestsView() {
             </span>
           </div>
         )}
-        <ul className="badge-grid">
-          {ACHIEVEMENTS.map((a) => (
-            <Badge
-              key={a.id}
-              def={a}
-              unlockedDate={unlocked[a.id]}
-              progress={a.progress?.(ctx)}
-            />
-          ))}
-        </ul>
+        {TIER_ORDER.map((tier) => {
+          const defs = ACHIEVEMENTS.filter((a) => a.tier === tier);
+          const got = defs.filter((a) => a.id in unlocked).length;
+          return (
+            <section key={tier} className={`badge-tier badge-tier-${tier}`}>
+              <div className="badge-tier-head">
+                <span className={`tier-pip tier-${tier}`} aria-hidden="true" />
+                <span className="badge-tier-name">{TIER_LABEL[tier]}</span>
+                <span className="badge-tier-blurb hint">{TIER_BLURB[tier]}</span>
+                <span className="streak-chip">
+                  {got}/{defs.length}
+                </span>
+              </div>
+              <ul className="badge-grid">
+                {defs.map((a) => (
+                  <Badge key={a.id} def={a} unlockedDate={unlocked[a.id]} progress={a.progress?.(ctx)} />
+                ))}
+              </ul>
+            </section>
+          );
+        })}
       </div>
     </>
   );

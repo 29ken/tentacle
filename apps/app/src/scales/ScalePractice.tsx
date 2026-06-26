@@ -522,6 +522,9 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
                   <ScoreView
                     musicXml={displayXml}
                     flaggedMeasures={[]}
+                    // On the live stage, scale the scale (sic) up to fill the
+                    // taken-over notation section instead of sitting tiny at the top.
+                    autoFit={active}
                     cursorBeat={
                       active
                         ? live.index >= 0
@@ -627,6 +630,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
                         musicXml={displayXml}
                         notes={fullReport.notes}
                         cursorBeat={playbackBeat}
+                        confidenceCalibrated={fullReport.analysis?.confidence_calibrated}
                       />
                     </Suspense>
                     <details className="note-list-details">
@@ -686,7 +690,12 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
                   </div>
                 }
               >
-                <AnnotatedScore musicXml={displayXml} notes={report.notes} exportName={label} />
+                <AnnotatedScore
+                  musicXml={displayXml}
+                  notes={report.notes}
+                  exportName={label}
+                  confidenceCalibrated={report.analysis?.confidence_calibrated}
+                />
               </Suspense>
               <details className="note-list-details">
                 <summary>Show every note</summary>
