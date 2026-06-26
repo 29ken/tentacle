@@ -59,12 +59,25 @@ CHORD_HARMONICS = 6          # harmonics summed to locate each fundamental
 FUND_SEARCH_CENTS = 80       # how far around the expected pitch to hunt the peak
 HARMONIC_SEARCH_CENTS = 40   # tighter search for each harmonic
 COLLISION_CENTS = 35         # two partials this close are "the same" (shared)
-OCTAVE_SEP_CENTS = 15        # guard band when separating an octave double stop
+OCTAVE_SEP_CENTS = 4         # floor for the octave-separation guard; the real guard is
+                             # max(this, the FFT main-lobe width) so it tracks the actual
+                             # resolution limit (wide in cents low, narrow high) instead of
+                             # abstaining on detunes the spectrum could resolve
 GUARD_LOBE_BINS = 2.5        # FFT main-lobe width to exclude around a shared peak
 OCTAVE_MIN_REL = 0.1         # an upper octave must be >=10% of the shared peak
 CHORD_EDGE_TRIM = 0.15       # ignore attack/release edges of the chord window
 CHORD_EDGE_MAX_S = 0.05      # ...but trim at most this much (rolled chords speak low strings early)
 CHORD_PRESENCE_RATIO = 4.0   # a real partial must stand this far above the noise
+CHORD_FUND_DOMINANT_RATIO = 12.0  # a fundamental this far above noise confirms a voice
+                                  # on its own (real high notes whose harmonics all
+                                  # collide); leakage never reaches it
+
+# "What did you actually play?" — when the tight per-target search finds nothing at a
+# scored pitch (a neighbour MISREAD, e.g. E read as F), hunt wider to NAME the note the
+# player really played, staying clear of the other stops so it can't re-detect a
+# correctly-played voice. Feedback only — never changes the grade.
+IDENTIFY_MAX_CENTS = 400.0   # hunt this far around a missing target (up to a major 3rd)
+IDENTIFY_GUARD_CENTS = 60.0  # stay this far from another stop / its harmonics
 
 # --- TIME-AWARE chord analysis (3-4 note string chords) -------------------------
 # A violin can't sound 3-4 strings at once: the bow rolls G->D->A->E, so notes
@@ -530,6 +543,85 @@ class ChordAnalyzer:
                 lower_funds.append(val)
         return measured
 
+    def identify(self, start_ms, end_ms, expected_hz: float,
+                 avoid_hzs: list[float]) -> float | None:
+        """Find the note the player ACTUALLY played near a missing target — the
+        "what did you play instead?" pass. Returns its Hz, or None.
+
+        ``measure()`` only searches ±FUND_SEARCH_CENTS around each EXPECTED pitch, so a
+        neighbour misread (E read as F, a semitone+ away) returns None there. This hunts
+        wider (±IDENTIFY_MAX_CENTS) to recover the played note's identity for feedback,
+        while staying clear of the other stops (``avoid_hzs``) and their harmonics — so
+        it can't simply re-detect a voice that WAS played correctly — and requires
+        harmonic support, like ``measure()``, so it names a real note, not leakage.
+        """
+        bounds = self._window_bounds(start_ms, end_ms)
+        if bounds is None:
+            return None
+        spectrum = self._spectrum_of(self._y[bounds[0]:bounds[1]])
+        df = self._freqs[1] - self._freqs[0]
+        noise = float(np.median(spectrum)) + 1e-12
+
+        # Never hunt past (almost) the way to another stop, or we'd just grab it.
+        search = IDENTIFY_MAX_CENTS
+        for o in avoid_hzs:
+            if o > 0:
+                gap = abs(1200.0 * math.log2(o / expected_hz))
+                if gap > 1e-6:
+                    search = min(search, max(IDENTIFY_GUARD_CENTS, gap - IDENTIFY_GUARD_CENTS))
+        lo = expected_hz * 2 ** (-search / 1200.0)
+        hi = expected_hz * 2 ** (search / 1200.0)
+        mags = np.where((self._freqs >= lo) & (self._freqs <= hi), spectrum, 0.0)
+
+        floor = noise * CHORD_PRESENCE_RATIO
+        for _ in range(6):  # walk the few strongest peaks in the band, loudest first
+            k = int(np.argmax(mags))
+            if mags[k] < floor:
+                return None
+            cand_hz, _ = self._parabolic(spectrum, k, df)
+            mags[max(0, k - 3):k + 4] = 0.0  # blank this lobe so argmax finds the next peak
+            if self._is_other_stop(cand_hz, avoid_hzs):
+                continue
+            if self._has_harmonic_support(spectrum, cand_hz, noise, df, avoid_hzs):
+                return cand_hz
+        return None
+
+    @staticmethod
+    def _is_other_stop(freq: float, avoid_hzs: list[float]) -> bool:
+        """True if ``freq`` is one of the avoid notes, a harmonic of one, or a
+        sub-harmonic of one (either octave/fifth direction) — i.e. not a new note."""
+        for o in avoid_hzs:
+            if o <= 0:
+                continue
+            for a, b in ((freq, o), (o, freq)):
+                m = round(a / b)
+                if m >= 1 and abs(1200.0 * math.log2(a / (m * b))) < COLLISION_CENTS:
+                    return True
+        return False
+
+    def _has_harmonic_support(self, spectrum, f_hz, noise, df, avoid_hzs) -> bool:
+        """Real-note test (mirrors ``_measure_one``'s gate): a dominant fundamental, or
+        at least two partials above the presence floor — counting only harmonics that
+        DON'T coincide with another stop, so we never borrow its energy as support. The
+        floor is the louder of global noise and the LOCAL background, so a peak on a
+        neighbour's skirt (a semitone misread that's really the other note) is rejected."""
+        _, f_mag = self._refine_peak(spectrum, f_hz, df, 8.0)
+        ref = max(noise, self._local_floor(spectrum, f_hz))
+        floor = ref * CHORD_PRESENCE_RATIO
+        if f_mag >= ref * CHORD_FUND_DOMINANT_RATIO:
+            return True
+        strong = 1 if f_mag >= floor else 0
+        for h in range(2, CHORD_HARMONICS + 1):
+            ideal = f_hz * h
+            if ideal >= self._freqs[-1]:
+                break
+            if self._collides(ideal, avoid_hzs):
+                continue
+            _, mag = self._refine_peak(spectrum, ideal, df, HARMONIC_SEARCH_CENTS)
+            if mag >= floor:
+                strong += 1
+        return strong >= 2
+
     def _measure_one(self, spectrum, noise, f0, other_hzs, lower_funds) -> float | None:
         df = self._freqs[1] - self._freqs[0]
 
@@ -553,7 +645,7 @@ class ChordAnalyzer:
         if shared_hz is not None:
             return self._measure_hidden(spectrum, noise, f0, shared_hz, search, df)
 
-        f_hz, f_mag = self._refine_peak(spectrum, f0, df, search)
+        f_hz, f_mag = self._refine_peak(spectrum, f0, df, search, require_local_max=True)
         if f_hz is None:
             return None
 
@@ -570,7 +662,22 @@ class ChordAnalyzer:
                 ests.append(peak_hz / h)
                 weights.append(mag)
 
-        if max(weights) < noise * CHORD_PRESENCE_RATIO:
+        # A real bowed note shows a HARMONIC SERIES — several partials standing above
+        # the noise. A single spurious peak (spectral leakage from the other stop, or
+        # the coincident partial of a note that was never played) clears one bar but has
+        # no supporting harmonics. So require harmonic support: at least TWO partials
+        # above the presence floor. The escape hatch is a clearly DOMINANT fundamental —
+        # a real high note (e.g. the top of a rolled chord) can have all its harmonics
+        # collide with the lower stops (skipped above) or sit too high to matter, leaving
+        # only a strong fundamental; leakage never produces one. The floor is the LOUDER
+        # of the global noise and the LOCAL background, so a peak riding a loud
+        # neighbour's skirt (a note adjacent to a played one, omitted) is rejected.
+        # (Floors tuned on the synthetic bench; revalidate on real audio.)
+        ref = max(noise, self._local_floor(spectrum, f_hz))
+        floor = ref * CHORD_PRESENCE_RATIO
+        supported = sum(w >= floor for w in weights) >= 2
+        dominant = f_mag >= ref * CHORD_FUND_DOMINANT_RATIO
+        if not (supported or dominant):
             return None
 
         ests = np.array(ests)
@@ -595,7 +702,25 @@ class ChordAnalyzer:
             and peak_mag >= OCTAVE_MIN_REL * shared_mag
         ):
             return peak_hz
-        return float(shared_hz)
+        # No independent evidence of this voice — its energy is fully masked by the
+        # lower stop's coincident partial (an in-tune octave/unison/fifth, OR a voice
+        # that was never played). From one channel those are indistinguishable, so we
+        # ABSTAIN (None) rather than fall back to ``shared_hz`` and report it perfectly
+        # in tune. For a coaching tool an honest "can't assess this voice" beats a
+        # confident false "in tune" on a note that may not have been played.
+        return None
+
+    def _local_floor(self, spectrum, f_hz, half_cents: float = 200.0) -> float:
+        """Median spectral magnitude in a band around ``f_hz`` — the LOCAL background.
+
+        A real fundamental towers over this; a peak riding the spectral SKIRT of a loud
+        neighbour (the false-positive when a note adjacent to a played one is omitted)
+        does not. Median over the whole band ignores the handful of real peaks in it, so
+        a genuine neighbour a semitone away doesn't inflate the floor."""
+        lo = f_hz * 2 ** (-half_cents / 1200.0)
+        hi = f_hz * 2 ** (half_cents / 1200.0)
+        band = (self._freqs >= lo) & (self._freqs <= hi)
+        return float(np.median(spectrum[band])) if band.any() else 0.0
 
     @staticmethod
     def _collides(freq, other_hzs) -> bool:
@@ -605,7 +730,8 @@ class ChordAnalyzer:
                 return True
         return False
 
-    def _refine_peak(self, spectrum, ideal_hz, df, search_cents, exclude_hz=None, exclude_cents=0.0):
+    def _refine_peak(self, spectrum, ideal_hz, df, search_cents, exclude_hz=None,
+                     exclude_cents=0.0, require_local_max=False):
         lo = ideal_hz * 2 ** (-search_cents / 1200.0)
         hi = ideal_hz * 2 ** (search_cents / 1200.0)
         in_range = (self._freqs >= lo) & (self._freqs <= hi)
@@ -617,6 +743,16 @@ class ChordAnalyzer:
         if len(idx) == 0:
             return None, 0.0
         k = int(idx[np.argmax(spectrum[idx])])
+        # A real note's fundamental is a genuine local MAXIMUM. When the strongest bin in
+        # the band is the band's own edge climbing toward a louder neighbour outside it
+        # (e.g. the skirt of another stop's harmonic), it isn't a peak — reject it so we
+        # don't grade a neighbour's skirt as a note that was never played.
+        if require_local_max and not (
+            0 < k < len(spectrum) - 1
+            and spectrum[k] >= spectrum[k - 1]
+            and spectrum[k] >= spectrum[k + 1]
+        ):
+            return None, 0.0
         return self._parabolic(spectrum, k, df)
 
     def _parabolic(self, spectrum, k, df):

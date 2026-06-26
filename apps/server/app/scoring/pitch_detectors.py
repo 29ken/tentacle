@@ -10,10 +10,12 @@ and real takes (``scripts/eval_pitch_bench.py`` / ``scripts/eval_engines.py``):
 
 * **YIN** (librosa) — the default. Resampled to 16 kHz and run with a SHORT
   analysis frame, it tracks within ~1.5¢ median at ~1 ms per second of audio and is
-  the most accurate engine on the synthetic bench (RPA50 ~98%, octave errors ~0%)
-  while needing no model download — it installs everywhere and runs on CPU. It only
-  needs the ROUGH note: sub-cent precision is recovered downstream by
-  ``ChordAnalyzer.refine()``.
+  the most accurate engine on the synthetic bench (RPA50 ~99%, octave errors ~0%)
+  while needing no model download — it installs everywhere and runs on CPU. Voicing
+  is gated on frame PERIODICITY (normalised autocorrelation at the detected lag), not
+  loudness, so soft pp notes under a loud peak survive (lifted the `dynamics` bench
+  82%→99%). It only needs the ROUGH note: sub-cent precision is recovered downstream
+  by ``ChordAnalyzer.refine()``.
 * **SwiftF0** — a small neural (ONNX) f0 estimator. A cross-check that can
   generalise better to unusual real timbres; comparable accuracy at ~20x YIN's cost
   but still far under realtime. **Optional and self-disabling**: it needs the
@@ -68,9 +70,17 @@ YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
 # solid. (Chosen empirically; see scripts/eval_pitch_bench.py.)
 YIN_FRAME = 512
 
-# Per-engine voicing floor. YIN has no voicing probability, so we gate on frame
-# energy (RMS relative to the loudest frame); SwiftF0 gives a real 0..1 confidence.
-_FLOORS = {"yin": 0.12, "swiftf0": 0.5}
+# Per-engine voicing floor. YIN's confidence is now frame PERIODICITY (normalised
+# autocorrelation at the detected lag, ~1 for a clean tone at any loudness, ~0 for
+# noise/silence — see _detect_yin); SwiftF0 gives a real 0..1 confidence.
+_FLOORS = {"yin": 0.4, "swiftf0": 0.5}
+
+# Dead-silence gate for YIN: frames below this fraction of the loudest frame are forced
+# unvoiced regardless of periodicity, so rests / lead-in noise (where YIN still emits a
+# pitch and faint noise can spuriously correlate) don't become phantom notes. Kept far
+# below the OLD 0.12 voicing floor that cut soft notes — a crescendo's pp note sits ~4x
+# above this but ~6x above the noise floor, so it survives while true silence gates out.
+YIN_SILENCE_REL = 0.03
 _VALID = {"yin", "swiftf0", "auto"}
 
 
@@ -108,14 +118,53 @@ def active_floor(requested: str | None = None) -> float:
     return _FLOORS.get(active_engine(requested), 0.12)
 
 
+def _frame_periodicity(
+    y: np.ndarray, f0: np.ndarray, sr: int, frame_length: int, hop_length: int
+) -> np.ndarray:
+    """Per-frame normalised autocorrelation at each frame's DETECTED period.
+
+    A loudness-independent voicing confidence in [0, 1]: ~1 when the frame is a clean
+    periodic tone (at ANY amplitude), ~0 for noise/silence (white noise decorrelates,
+    so its autocorrelation at the lag is near zero). This is what lets a soft pp note
+    survive while true silence still gates out — the thing pure energy could not do.
+
+    Frames are centre-padded to line up with ``librosa.yin``'s ``center=True`` grid,
+    so periodicity[i] corresponds to f0[i].
+    """
+    import librosa
+
+    yp = np.pad(y, frame_length // 2, mode="reflect")
+    frames = librosa.util.frame(yp, frame_length=frame_length, hop_length=hop_length)
+    nf = frames.shape[1]
+    f0 = f0[:nf]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lags = np.where(f0 > 0, np.rint(sr / f0), 0).astype(int)
+    out = np.zeros(nf)
+    for i in range(nf):
+        tau = int(lags[i])
+        if tau <= 0 or tau >= frame_length:
+            continue
+        col = frames[:, i]
+        a = col[: frame_length - tau]
+        b = col[tau:]
+        denom = float(np.sqrt(np.dot(a, a) * np.dot(b, b)))
+        if denom > 1e-12:
+            out[i] = float(np.dot(a, b)) / denom
+    return np.clip(out, 0.0, 1.0)
+
+
 def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
-    """Fast monophonic f0 via librosa.yin + an RMS voicing proxy.
+    """Fast monophonic f0 via librosa.yin + a periodicity voicing confidence.
 
     Resamples to PITCH_SR first (most of the speed win), then runs YIN with a short
     analysis frame (YIN_FRAME) — short frames track fast notes without smearing and
     are far faster than the librosa default. YIN always returns a pitch (even in
-    silence), so we gate "is a note sounding" on per-frame energy normalised to the
-    loudest frame.
+    silence), so we gate "is a note sounding" on each frame's PERIODICITY (normalised
+    autocorrelation at the detected lag) rather than its loudness. Loudness gating
+    (rms / rms.max()) silently dropped soft-but-pitched notes under a loud peak — a
+    crescendo's pp notes fell below the floor (the `dynamics` bench's weak 82% RPA).
+    Periodicity is ~1 for a clean tone at any amplitude, so those notes now survive,
+    and it is a REAL detector confidence (loudness never was).
     """
     import librosa
 
@@ -129,11 +178,16 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     f0 = librosa.yin(
         y, sr=sr, fmin=YIN_FMIN_HZ, fmax=FMAX_HZ, hop_length=hop, frame_length=frame,
     )
+    periodicity = _frame_periodicity(y, np.nan_to_num(f0, nan=0.0), sr, frame, hop)
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
-    n = min(len(f0), len(rms))
-    f0, rms = f0[:n], rms[:n]
-    confs = rms / (float(rms.max()) + 1e-9)
-    freqs = np.nan_to_num(f0, nan=0.0)
+    n = min(len(f0), len(periodicity), len(rms))
+    periodicity, rms = periodicity[:n], rms[:n]
+    # Periodicity is loudness-blind, so faint noise/rests can still correlate above the
+    # floor — gate out only DEAD silence with a low absolute-relative energy cut (this
+    # does NOT reintroduce the soft-note problem: the cut is ~4x below the softest note).
+    silent = rms < (YIN_SILENCE_REL * float(rms.max()) + 1e-9)
+    confs = np.where(silent, 0.0, periodicity)
+    freqs = np.nan_to_num(f0[:n], nan=0.0)
     return freqs, confs
 
 

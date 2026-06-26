@@ -1,4 +1,8 @@
-# Engine eval samples
+# Engine eval samples — REAL recordings
+
+This folder is for your **real violin recordings** only. Synthetic/generated test audio
+lives in [`../samples_synthetic/`](../samples_synthetic/) — keep the two strictly apart so a
+"real vs synthetic" comparison is never muddled.
 
 Drop **matching pairs** here — a score and a recording of *that same piece*, with
 the **same base name**:

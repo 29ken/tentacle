@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react";
 import {
   community,
+  type LeaderboardEntry,
+  type LiveStudio,
   type Post,
   type PostComment,
   type Profile,
   type RepertoireItem,
+  type StudioRoomState,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
+import { StudioRoom } from "../studio/StudioRoom.tsx";
+import { ClassroomsTab, ClassroomScreen } from "../classroom/ClassroomsView.tsx";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achievements.ts";
@@ -43,9 +49,13 @@ export function CommunityView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
-  const [tab, setTab] = useState<"feed" | "people" | "profile">(initialTab);
+  const [tab, setTab] = useState<"feed" | "people" | "studios" | "classes" | "profile">(initialTab);
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
+  // Drill-in studio room (joining a live studio). null = the tab view.
+  const [viewingStudio, setViewingStudio] = useState<string | null>(null);
+  // Drill-in classroom (opening one of your classes). null = the tab view.
+  const [viewingClass, setViewingClass] = useState<number | null>(null);
 
   // Re-validate a restored session, but no more than once a minute — the tab
   // remounts on every visit, so an unconditional call here would hit the server
@@ -71,6 +81,29 @@ export function CommunityView({
   if (!token || !user) return <AuthPanel onSignIn={onSignIn} />;
 
   const openUser = (username: string) => setViewing(username);
+  const openStudio = (username: string) => setViewingStudio(username);
+
+  if (viewingClass !== null) {
+    return (
+      <ClassroomScreen
+        token={token}
+        classId={viewingClass}
+        onBack={() => setViewingClass(null)}
+        onOpenUser={openUser}
+      />
+    );
+  }
+
+  if (viewingStudio) {
+    return (
+      <StudioRoomView
+        username={viewingStudio}
+        token={token}
+        onBack={() => setViewingStudio(null)}
+        onOpenUser={openUser}
+      />
+    );
+  }
 
   if (viewing) {
     return (
@@ -92,6 +125,8 @@ export function CommunityView({
           [
             ["feed", "Feed"],
             ["people", "Players"],
+            ["studios", "Studios"],
+            ["classes", "Classes"],
             ["profile", "Profile"],
           ] as const
         ).map(([id, label]) => (
@@ -109,6 +144,10 @@ export function CommunityView({
 
       {tab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
       {tab === "people" && <PeopleView token={token} onOpenUser={openUser} />}
+      {tab === "studios" && (
+        <StudiosTab token={token} onOpenUser={openUser} onOpenStudio={openStudio} />
+      )}
+      {tab === "classes" && <ClassroomsTab token={token} onOpen={setViewingClass} />}
       {tab === "profile" && (
         <ProfileView
           username={user.username}
@@ -588,6 +627,202 @@ function PeopleView({
       )}
       </div>
     </PullToRefresh>
+  );
+}
+
+/** The Studios tab — live rooms to drop into, above the weekly practice-time
+ *  leaderboard (Everyone, or just who you follow). One pull refreshes both. */
+function StudiosTab({
+  token,
+  onOpenUser,
+  onOpenStudio,
+}: {
+  token: string;
+  onOpenUser: (username: string) => void;
+  onOpenStudio: (username: string) => void;
+}) {
+  const [scope, setScope] = useState<"global" | "friends">("global");
+
+  const live = useCachedResource<LiveStudio[]>(
+    "community:studios:live",
+    () => community.liveStudios(token).then((r) => r.studios),
+    { ttl: 15_000 },
+  );
+  const board = useCachedResource<LeaderboardEntry[]>(
+    `community:leaderboard:${scope}`,
+    () => community.leaderboard(token, scope, "week").then((r) => r.entries),
+  );
+  const studios = live.data ?? [];
+  const entries = board.data ?? [];
+  const refresh = () => Promise.all([live.refresh(), board.refresh()]);
+
+  return (
+    <PullToRefresh onRefresh={refresh}>
+      <div className="panel">
+        <div className="row">
+          <strong>Live now</strong>
+        </div>
+        {live.error && (
+          <p className="hint" style={{ margin: 0 }}>
+            Live studios aren't available yet — check back soon.
+          </p>
+        )}
+        {!live.error && studios.length === 0 && (
+          <p className="hint" style={{ margin: 0 }}>
+            No one's practising live right now. Open yours from the Karaoke tab!
+          </p>
+        )}
+        {studios.map((s) => (
+          <button
+            key={s.owner.username}
+            className="live-studio-row"
+            onClick={() => onOpenStudio(s.owner.username)}
+          >
+            <Avatar name={s.owner.display_name} size={40} url={s.owner.avatar} />
+            <span className="post-names">
+              <span className="post-display">
+                {s.owner.display_name}
+                {s.visibility === "friends" ? " · friends" : ""}
+              </span>
+              <span className="post-handle mono">
+                {s.on_break
+                  ? "on a break"
+                  : s.current_tool
+                    ? `practising · ${s.current_tool}`
+                    : "warming up"}{" "}
+                · {s.occupants} here
+              </span>
+            </span>
+            <span className="live-dot" aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+
+      <div className="panel">
+        <div className="segmented" role="tablist">
+          {(
+            [
+              ["global", "Everyone"],
+              ["friends", "Following"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={scope === id}
+              className={["segment", scope === id ? "segment-active" : ""].join(" ")}
+              onClick={() => setScope(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="hint leaderboard-caption">Practice time · last 7 days</p>
+        {board.error && (
+          <p className="hint" style={{ margin: 0 }}>
+            The leaderboard isn't available yet — check back soon.
+          </p>
+        )}
+        {!board.error &&
+          entries.map((e, i) => (
+            <button
+              key={e.username}
+              className={["leaderboard-row", e.is_me ? "is-me" : ""].join(" ")}
+              onClick={() => onOpenUser(e.username)}
+            >
+              <span className="leaderboard-rank">{i + 1}</span>
+              <Avatar name={e.display_name} size={36} url={e.avatar} />
+              <span className="post-names">
+                <span className="post-display">{e.display_name}</span>
+                <span className="post-handle mono">@{e.username}</span>
+              </span>
+              <span className="leaderboard-mins">{formatPractisedTime(e.minutes)}</span>
+            </button>
+          ))}
+        {!board.error && entries.length === 0 && (
+          <p className="hint" style={{ margin: 0 }}>
+            {scope === "friends"
+              ? "No one you follow has practised this week yet."
+              : "No practice logged this week yet — be the first!"}
+          </p>
+        )}
+      </div>
+    </PullToRefresh>
+  );
+}
+
+/** A visitor's view of a live studio: join on open, poll the room every few
+ *  seconds, comment, and leave when you back out. */
+function StudioRoomView({
+  username,
+  token,
+  onBack,
+  onOpenUser,
+}: {
+  username: string;
+  token: string;
+  onBack: () => void;
+  onOpenUser: (username: string) => void;
+}) {
+  const [room, setRoom] = useState<StudioRoomState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    community
+      .joinStudio(token, username)
+      .then((r) => !cancelled && setRoom(r))
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+    const id = window.setInterval(() => {
+      community
+        .studioRoomHeartbeat(token, username)
+        .then((r) => {
+          if (!cancelled) {
+            setRoom(r);
+            setError(null);
+          }
+        })
+        .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      community.leaveStudio(token, username).catch(() => {});
+    };
+  }, [token, username]);
+
+  const blocked = !!error && /private|sign in/i.test(error);
+  const ended = !blocked && (!!error || (room != null && !room.live));
+
+  return (
+    <div className="panel">
+      <div className="row studio-room-bar">
+        <button className="text-btn" onClick={onBack}>
+          ‹ Back
+        </button>
+        <strong>{room ? `${room.owner.display_name}'s studio` : "Studio"}</strong>
+      </div>
+      {blocked && (
+        <p className="hint" style={{ margin: 0 }}>
+          {error}
+        </p>
+      )}
+      {ended && (
+        <p className="hint" style={{ margin: 0 }}>
+          This session has ended.
+        </p>
+      )}
+      {room && room.live && !error && (
+        <StudioRoom
+          room={room}
+          onOpenUser={onOpenUser}
+          onComment={async (text) => {
+            const fresh = await community.addStudioComment(token, username, text);
+            setRoom(fresh);
+          }}
+        />
+      )}
+    </div>
   );
 }
 
@@ -1218,9 +1453,26 @@ function AvatarPicker({
 /** "June 2026" from an ISO timestamp; falls back to the raw value if unparseable. */
 function joinedLabel(createdAt: string): string {
   const d = new Date(createdAt);
-  return isNaN(d.getTime())
-    ? createdAt
-    : d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  if (isNaN(d.getTime())) return createdAt;
+  const month = d.toLocaleDateString(undefined, { month: "long" });
+  const day = d.getDate();
+  return `${month} ${day}${ordinalSuffix(day)}, ${d.getFullYear()}`;
+}
+
+/** "st"/"nd"/"rd"/"th" for a day-of-month (1→st, 2→nd, 11→th, 21→st). */
+function ordinalSuffix(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return "th";
+  switch (n % 10) {
+    case 1:
+      return "st";
+    case 2:
+      return "nd";
+    case 3:
+      return "rd";
+    default:
+      return "th";
+  }
 }
 
 /** The earned-medal artwork (scalloped ring + tier core + glyph), shared by the
@@ -1278,32 +1530,50 @@ function ProfileBadges({
   const display = chosen.length > 0 ? chosen : topByTier(earned, MAX_FEATURED);
 
   const [editing, setEditing] = useState(false);
-  const [picks, setPicks] = useState<string[]>([]);
+  // The owner arranges favorites into MAX_FEATURED ordered slots; null = empty.
+  // The slot order IS the on-profile order, so featured_badges = slots minus gaps.
+  const [slots, setSlots] = useState<(string | null)[]>(() => Array(MAX_FEATURED).fill(null));
+  // The slot a freshly-tapped badge drops into; tapping a slot retargets it.
+  const [activeSlot, setActiveSlot] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const startEditing = () => {
-    // Seed from the pinned set, or the default showcase — so "Save" with no change
-    // pins exactly what was already on screen.
-    setPicks((chosen.length > 0 ? chosen : display).map((a) => a.id));
+    // Seed the slots from the pinned set, or the default showcase — so "Save" with
+    // no change keeps exactly what was already on screen, in the same order.
+    const seed = (chosen.length > 0 ? chosen : display).map((a) => a.id);
+    const next: (string | null)[] = Array(MAX_FEATURED).fill(null);
+    seed.slice(0, MAX_FEATURED).forEach((id, i) => (next[i] = id));
+    setSlots(next);
+    // Land on the first empty slot so the next tap fills a gap, not slot 1.
+    const firstEmpty = next.indexOf(null);
+    setActiveSlot(firstEmpty === -1 ? 0 : firstEmpty);
     setError(null);
     setEditing(true);
   };
 
-  const toggle = (id: string) =>
-    setPicks((cur) =>
-      cur.includes(id)
-        ? cur.filter((x) => x !== id)
-        : cur.length < MAX_FEATURED
-          ? [...cur, id]
-          : cur, // already at the cap — ignore (the unselected medals are disabled too)
-    );
+  // Drop a badge into the active slot; if it already sits in another slot, move it
+  // (a badge can't occupy two slots), then advance to the next still-empty slot.
+  const place = (id: string) => {
+    const next = slots.map((s) => (s === id ? null : s));
+    next[activeSlot] = id;
+    setSlots(next);
+    const after = Array.from({ length: MAX_FEATURED }, (_, k) => (activeSlot + 1 + k) % MAX_FEATURED);
+    const nextEmpty = after.find((k) => next[k] === null);
+    if (nextEmpty !== undefined) setActiveSlot(nextEmpty);
+  };
+
+  const clearSlot = (i: number) => {
+    setSlots((cur) => cur.map((s, k) => (k === i ? null : s)));
+    setActiveSlot(i);
+  };
 
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      const updated = await community.editProfile(token, { featured_badges: picks });
+      const featured = slots.filter((s): s is string => !!s);
+      const updated = await community.editProfile(token, { featured_badges: featured });
       onChanged(updated);
       setEditing(false);
     } catch (err) {
@@ -1313,35 +1583,94 @@ function ProfileBadges({
     }
   };
 
-  // The owner's picker: every earned badge, tap to pin/unpin up to MAX_FEATURED.
+  // The owner's picker: pick a slot, then tap an earned badge to drop it there.
   if (editing) {
+    const filled = slots.filter(Boolean).length;
     return (
       <section className="profile-section">
         <div className="row">
-          <strong>Choose up to {MAX_FEATURED} favorites</strong>
+          <strong>Arrange your {MAX_FEATURED} favorites</strong>
           <span className="hint" style={{ margin: 0 }}>
-            {picks.length}/{MAX_FEATURED}
+            {filled}/{MAX_FEATURED}
           </span>
         </div>
+
+        {/* The slot tray: tap a slot to target it, ✕ to empty it. */}
+        <ol className="badge-slots">
+          {slots.map((id, i) => {
+            const a = id ? byId.get(id) : undefined;
+            const active = i === activeSlot;
+            return (
+              <li
+                key={i}
+                className={[
+                  "badge-slot",
+                  active ? "badge-slot-active" : "",
+                  a ? `badge-${a.tier} badge-on` : "badge-slot-empty",
+                ].join(" ")}
+              >
+                <button
+                  type="button"
+                  className="badge-slot-btn"
+                  onClick={() => setActiveSlot(i)}
+                  aria-pressed={active}
+                  aria-label={
+                    a
+                      ? `Slot ${i + 1}: ${a.title}. Tap to choose a different badge.`
+                      : `Slot ${i + 1}: empty. Tap, then pick a badge below.`
+                  }
+                >
+                  {a ? <BadgeMedal glyph={a.glyph} /> : <span className="badge-slot-num">{i + 1}</span>}
+                  <span className="badge-title">{a ? a.title : `Slot ${i + 1}`}</span>
+                </button>
+                {a && (
+                  <button
+                    type="button"
+                    className="badge-slot-clear"
+                    onClick={() => clearSlot(i)}
+                    aria-label={`Empty slot ${i + 1}`}
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+          Tap a badge to put it in <strong>slot {activeSlot + 1}</strong>.
+        </p>
+
         <ul className="badge-grid badge-pick-grid">
           {earned.map((a) => {
-            const on = picks.includes(a.id);
-            const full = !on && picks.length >= MAX_FEATURED;
+            const slotOf = slots.indexOf(a.id);
+            // Box only the badge held by the active slot; a badge already taken by
+            // another slot fades and locks (can't put the same badge in two slots).
+            const inActive = slotOf === activeSlot;
+            const inOther = slotOf !== -1 && slotOf !== activeSlot;
             return (
               <li
                 key={a.id}
-                className={["badge", `badge-${a.tier}`, "badge-on", on ? "badge-picked" : "", full ? "badge-dim" : ""].join(" ")}
+                className={["badge", `badge-${a.tier}`, "badge-on", inActive ? "badge-picked" : "", inOther ? "badge-dim" : ""].join(" ")}
               >
                 <button
                   type="button"
                   className="badge-pick"
-                  onClick={() => toggle(a.id)}
-                  aria-pressed={on}
-                  aria-label={`${on ? "Unpin" : "Pin"} ${a.title}`}
-                  disabled={full}
+                  onClick={() => place(a.id)}
+                  aria-pressed={inActive}
+                  disabled={inOther}
+                  aria-label={
+                    inOther
+                      ? `${a.title}, already in slot ${slotOf + 1}`
+                      : inActive
+                        ? `${a.title}, in slot ${activeSlot + 1}`
+                        : `Put ${a.title} in slot ${activeSlot + 1}`
+                  }
                 >
                   <BadgeMedal glyph={a.glyph} />
                   <span className="badge-title">{a.title}</span>
+                  {slotOf !== -1 && <span className="badge-slot-tag">Slot {slotOf + 1}</span>}
                 </button>
               </li>
             );

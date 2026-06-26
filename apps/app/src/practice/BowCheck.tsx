@@ -6,35 +6,46 @@ import { resizeAccents, useMetronome, type Level } from "../metronome/useMetrono
 /**
  * Open-strings / bow-control warm-up — graded on-device, no server.
  *
- * What makes a good open-string stroke is TONE QUALITY, not which note (the
- * string fixes the pitch). So we measure three things the detector gives us per
- * frame:
+ * Bow control is purely about HOW the bow is drawn, not WHICH note sounds — the
+ * open string fixes the pitch, and pitch accuracy has no bearing on bow quality,
+ * so it is deliberately NOT part of the score. We grade two things off the raw
+ * per-frame detector stream (`onFrame`, which — unlike the gated reading — keeps
+ * the scratchy low-clarity frames that ARE the bad bowing):
  *   • cleanliness — the clarity (periodicity ≈ harmonic-to-noise) of the tone.
  *     A controlled bow gives a clean, periodic tone (high clarity); scratch,
- *     surface noise and crushed sound drop it.
+ *     surface noise and crushed sound drop it (down to ~0 on a hard crunch).
  *   • evenness — how STEADY that clarity stays across the stroke. A smooth, even
- *     bow holds a constant tone; bumps at the bow change, swells and dropouts
- *     show up as variance.
- *   • pitch steadiness — a rough bow disturbs the string, so the open-string
- *     pitch wanders. We penalise that wobble too.
- * The three combine MULTIPLICATIVELY, so a stroke can't coast on one good trait
- * while another is rough — every part of the bow has to behave.
+ *     bow holds a constant tone; scratches, bumps at the bow change, swells and
+ *     dropouts show up as variance.
+ * The two combine MULTIPLICATIVELY, so a stroke can't coast on one good trait
+ * while the other is rough. A deliberately scratchy bow craters the score (the
+ * raw scratch frames pull cleanliness and evenness down together) while a clean,
+ * even bow reaches the 90s.
+ *
+ * The constants below are calibrated against the real pitch engine run over an
+ * actual violin recording (apps/server/samples/minuet.wav): clean sustained
+ * bowing sits at mean clarity ~0.96-0.98 with a frame-to-frame clarity sd ~0.03-
+ * 0.07. An earlier cut also graded loudness steadiness, but real bowing's rms
+ * swings wildly (coefficient of variation 0.3-0.76 just from normal bow changes),
+ * so that term punished good playing and was dropped.
  *
  * A built-in metronome (same engine as the Metronome panel) runs alongside, so
  * the player can pace long down/up bows to a click while watching their control.
  */
 
 const WINDOW = 160; // ~frames kept for the rolling read (a few seconds at ~50fps)
-// Tone cleanliness ramp. Below the floor reads as scratch/unvoiced; an open
-// string under a controlled bow sits near "clean". The floor is deliberately
-// high so a so-so tone doesn't already read as 100%.
-const CLARITY_FLOOR = 0.8;
-const CLARITY_CLEAN = 0.985;
-// Frame-to-frame clarity spread (sd) that zeroes the evenness factor — tightened
-// so a bumpy, scratchy bow is clearly marked down.
-const EVENNESS_SPAN = 0.12;
-// Pitch wander (sd, cents) that zeroes the steadiness factor.
-const PITCH_SPAN = 35;
+// Tone cleanliness ramp over the rolling MEAN clarity. Clean bowing measures ~0.96+
+// (so it saturates to full marks); a scratchy bow mixes in low-clarity and aperiodic
+// (clarity≈0) frames that drag the mean toward the floor, where tone hits 0.
+const CLARITY_FLOOR = 0.7;
+const CLARITY_CLEAN = 0.96;
+// Frame-to-frame clarity spread (sd) that zeroes the evenness factor. Real clean
+// bowing runs ~0.03-0.07, so the span is wide enough that good playing still reads
+// as even; a scratchy bow (sd ~0.16+) drops it hard.
+const EVENNESS_SPAN = 0.25;
+// Below this rms the bow isn't really sounding the string (silence / between-stroke
+// gap), so the frame is ignored rather than graded — we don't penalise the rests.
+const BOW_RMS_MIN = 0.01;
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
@@ -51,27 +62,21 @@ const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n
 
 interface Sample {
   clarity: number;
-  cents: number;
 }
 
-function score(
-  samples: Sample[],
-): { bow: number; tone: number; evenness: number; pitch: number; centsSd: number } | null {
+function score(samples: Sample[]): { bow: number; tone: number; evenness: number } | null {
   if (samples.length < 12) return null;
   const cl = samples.map((s) => s.clarity);
   const mean = cl.reduce((a, b) => a + b, 0) / cl.length;
   const sd = Math.sqrt(cl.reduce((a, b) => a + (b - mean) ** 2, 0) / cl.length);
-  const cents = samples.map((s) => s.cents);
-  const cMean = cents.reduce((a, b) => a + b, 0) / cents.length;
-  const centsSd = Math.sqrt(cents.reduce((a, b) => a + (b - cMean) ** 2, 0) / cents.length);
 
   const tone = clamp01((mean - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR)); // cleanliness
   const evenness = clamp01(1 - sd / EVENNESS_SPAN); // steadiness of the tone
-  const pitch = clamp01(1 - centsSd / PITCH_SPAN); // steadiness of the pitch
-  // Multiplicative: tone leads, but an uneven bow or a wandering pitch each pull
-  // the score down hard — no single good trait can carry a rough stroke.
-  const bow = Math.round(100 * tone * (0.35 + 0.65 * evenness) * (0.8 + 0.2 * pitch));
-  return { bow, tone, evenness, pitch, centsSd: Math.round(centsSd) };
+  // Multiplicative: cleanliness leads, but a wobbly, scratchy tone pulls it down
+  // hard — neither trait can carry a rough stroke. Pitch is intentionally absent:
+  // it doesn't reflect bow control on an open string.
+  const bow = Math.round(100 * tone * (0.4 + 0.6 * evenness));
+  return { bow, tone, evenness };
 }
 
 function verdict(bow: number): { label: string; cls: string } {
@@ -93,11 +98,15 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const metro = useMetronome({ bpm, beatsPerBar, subdivision, sound: "click", accents });
 
   const { status, reading, error, start, stop } = usePitch({
-    onReading: (r, clarity) => {
-      setLiveClarity(clarity);
-      if (!r) return; // only score voiced frames
+    // Grade off the RAW frame stream, not the gated reading: a scratch drops
+    // clarity below the display gate, and onReading would silently drop exactly
+    // those frames — so the score must come from onFrame to see the bad bowing.
+    onFrame: ({ clarity, rms }) => {
+      // Live meter shows raw clarity while bowing, so it dives on a scratch.
+      setLiveClarity(rms >= BOW_RMS_MIN ? clarity : 0);
+      if (rms < BOW_RMS_MIN) return; // ignore silence / between-stroke gaps
       const buf = samplesRef.current;
-      buf.push({ clarity, cents: r.cents });
+      buf.push({ clarity });
       if (buf.length > WINDOW) buf.shift();
     },
   });
@@ -156,8 +165,8 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
 
       <p className="hint">
         Bow long, even open strings (G, D, A, E) to the click. Aim for a clean, steady tone — keep
-        the meter high and still. Scored on tone cleanliness, how even your bow stays, and pitch
-        steadiness.
+        the meter high and still. Scored purely on bowing — how clean your tone is and how even it
+        stays. Pitch is not graded here.
       </p>
 
       <div className={`bow-score ${v?.cls ?? ""}`}>
@@ -174,11 +183,9 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
         <span className="hint">
           {running
             ? reading
-              ? `${reading.name}${reading.octave} · tone ${Math.round(
+              ? `${reading.name}${reading.octave} · cleanliness ${Math.round(
                   (metrics?.tone ?? 0) * 100,
-                )}% · evenness ${Math.round((metrics?.evenness ?? 0) * 100)}% · pitch ±${
-                  metrics?.centsSd ?? 0
-                }¢`
+                )}% · evenness ${Math.round((metrics?.evenness ?? 0) * 100)}%`
               : "Bow a string…"
             : "Tap Start and bow a long open string."}
         </span>

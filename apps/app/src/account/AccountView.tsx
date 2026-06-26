@@ -1,6 +1,8 @@
 import { levelFromXp } from "../state/quests.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
@@ -30,6 +32,10 @@ export function AccountView({
   const user = useCommunityAuth((s) => s.user);
   const token = useCommunityAuth((s) => s.token);
   const signedIn = token != null && user != null;
+  // Practised time: prefer the server's lifetime total (cross-device), fall back
+  // to this device's local Studio total until the account has synced.
+  const localMinutes = useStudioSession((s) => Math.round(s.totals.lifetimeMs / 60_000));
+  const practisedMinutes = user?.total_minutes ?? localMinutes;
 
   // Signed out: no personal data — just an invitation to sign in.
   if (!signedIn) {
@@ -70,6 +76,7 @@ export function AccountView({
           <span className="post-handle mono">@{user.username}</span>
           <span className="hint" style={{ margin: 0 }}>
             Level {level} · {xp.toLocaleString()} XP
+            {practisedMinutes > 0 && ` · ${formatPractisedTime(practisedMinutes)} practised`}
           </span>
         </div>
         <span className="account-head-go" aria-hidden="true">

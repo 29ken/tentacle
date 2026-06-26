@@ -57,6 +57,7 @@ from app.scoring.audio_pipeline import (  # noqa: E402
     clear_decoded_audio_cache,
 )
 from app.scoring.pitch_detectors import active_engine, active_floor, detect_f0  # noqa: E402
+from app.scoring.scoring import hz_to_note_name  # noqa: E402
 from tests.synth import _harmonic_gains, note_hz  # noqa: E402
 
 SR = 44100
@@ -117,6 +118,31 @@ def _measure_score_informed(y: np.ndarray, score_hzs: list[float]) -> list[float
         os.unlink(path)
 
 
+def _measure_and_identify(y: np.ndarray, score_hzs: list[float]):
+    """measure() each scored pitch, and for any that's missing, identify() what was
+    played there instead. Returns (measured_hzs, identified_names) — exactly what
+    score_chord does in the real report."""
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        sf.write(f.name, y, SR)
+        path = f.name
+    try:
+        clear_decoded_audio_cache()
+        ca = ChordAnalyzer(path)
+        end = 1000.0 * len(y) / SR
+        measured = ca.measure(0.0, end, score_hzs)
+        ident: list[str | None] = []
+        for i, (tgt, d) in enumerate(zip(score_hzs, measured)):
+            if d is None:
+                avoid = [t for j, t in enumerate(score_hzs) if j != i]
+                got = ca.identify(0.0, end, tgt, avoid)
+                ident.append(hz_to_note_name(got)[0] if got else None)
+            else:
+                ident.append(None)
+        return measured, ident
+    finally:
+        os.unlink(path)
+
+
 def _blind_voices(y: np.ndarray, engine: str, played_hzs: list[float]) -> tuple[int, list[float]]:
     """Run a blind monophonic engine over the chord; return how many of the PLAYED
     voices it tracked (>=10% of voiced frames within 50c) and the cents error on each.
@@ -158,17 +184,17 @@ def main() -> int:
     intune_err: dict[str, list[float]] = {n: [] for n, _ in INTERVALS}
     # omitted-upper false positives: name -> (n_hallucinated, n_total, reported_cents...)
     omit_fp: dict[str, list[float | None]] = {n: [] for n, _ in INTERVALS}
-    # misread: per (interval, offset) -> outcome label for the upper voice
-    misread: dict[str, dict[float, str]] = {n: {} for n, _ in INTERVALS}
+    # misread: per (interval, offset) -> (status, named_note, true_note, correct?)
+    misread: dict[str, dict[float, tuple]] = {n: {} for n, _ in INTERVALS}
     # blind baselines: engine -> list of (recovered, total) and cents errs
     blind_rec: dict[str, list[float]] = {e: [] for e in blind_engines}
     blind_err: dict[str, list[float]] = {e: [] for e in blind_engines}
     si_rec: list[float] = []  # score-informed recovery fraction on truly-played voices
 
-    for name, notes in INTERVALS:
+    for idx, (name, notes) in enumerate(INTERVALS):
         nominal = [note_hz(n) for n in notes]
         lo_nom, hi_nom = nominal[0], nominal[1]
-        seedbase = abs(hash(name)) % 1000
+        seedbase = 100 + 50 * idx   # deterministic across runs (hash() is randomised)
 
         # --- in-tune (audio == score == nominal): sanity + recovery -------------
         y = synth_chord(nominal, seed=seedbase)
@@ -211,17 +237,17 @@ def main() -> int:
         # --- MISREAD: both notes played, upper voice is a neighbour off score ----
         for off in MISREAD_SWEEP:
             played_hi = hi_nom * 2 ** (off / 1200.0)
+            true_name = hz_to_note_name(played_hi)[0]
             y = synth_chord([lo_nom, played_hi], seed=seedbase + 9 + int(off))
-            det = _measure_score_informed(y, [lo_nom, hi_nom])
-            d_hi = det[1]
-            if d_hi is None:
-                misread[name][off] = "flag(miss)"               # safe: upper voice flagged
-            elif abs(_cents(d_hi, hi_nom)) <= 25.0:
-                misread[name][off] = "FALSE-in-tune"            # DANGER: praises a misread
-            elif abs(_cents(d_hi, played_hi)) <= 30.0:
-                misread[name][off] = "caught-actual"           # good: reads the played note (graded off-pitch)
+            measured, ident = _measure_and_identify(y, [lo_nom, hi_nom])
+            d_hi = measured[1]
+            if d_hi is not None and abs(_cents(d_hi, hi_nom)) <= 25.0:
+                status, named = "FALSE-in-tune", None          # DANGER: praises a misread
+            elif d_hi is not None:
+                status, named = "measured", hz_to_note_name(d_hi)[0]   # found within window, graded off
             else:
-                misread[name][off] = "mis-measured"
+                status, named = ("identified" if ident[1] else "no-id"), ident[1]  # named the wrong note
+            misread[name][off] = (status, named, true_name, named == true_name)
 
     # ---- report -----------------------------------------------------------------
     print(f"\nL1 polyphony bench · {len(INTERVALS)} interval classes · sr={SR} · window {DUR_S}s")
@@ -254,21 +280,30 @@ def main() -> int:
             print(f"  {name:12} {'HALLUCINATED':18} {v:+.1f}c vs the note that was never played")
 
     print("\n=== 3. REALISTIC MISREAD — both notes played, upper read as a neighbour ===")
-    print("    (e.g. E misread as F). FALSE-in-tune = praises a wrong note (the danger).")
-    hdr = f"  {'interval':12}" + "".join(f"{int(o):>+6}c" for o in MISREAD_SWEEP)
+    print("    (e.g. E misread as F). Cell = the note the engine says you played "
+          "(✓ = matches what was actually played).")
+    print("    FALSE! = praised a wrong note as in tune (the danger we must avoid).")
+    hdr = f"  {'interval':12}" + "".join(f"{int(o):>+8}c" for o in MISREAD_SWEEP)
     print(hdr)
-    abbr = {"flag(miss)": "flag", "FALSE-in-tune": "FALSE!", "caught-actual": "caught", "mis-measured": "mis"}
-    n_false = 0
+    n_false = n_named = n_named_ok = 0
     for name, _ in INTERVALS:
         row = f"  {name:12}"
         for off in MISREAD_SWEEP:
-            lab = misread[name][off]
-            n_false += lab == "FALSE-in-tune"
-            row += f"{abbr[lab]:>7}"
+            status, named, true_name, ok = misread[name][off]
+            if status == "FALSE-in-tune":
+                n_false += 1
+                cell = "FALSE!"
+            elif named:
+                n_named += 1
+                n_named_ok += ok
+                cell = f"{named}{'✓' if ok else '✗'}"  # named the played note
+            else:
+                cell = "—"
+            row += f"{cell:>9}"
         print(row)
     total = len(INTERVALS) * len(MISREAD_SWEEP)
-    print(f"    FALSE-in-tune (praised a misread): {n_false}/{total}   "
-          f"flag/caught = the misread was surfaced")
+    print(f"    FALSE-in-tune (praised a misread): {n_false}/{total}")
+    print(f"    named the played note correctly:   {n_named_ok}/{n_named}")
 
     print("\n=== 4. POLYPHONIC RECOVERY by system (mean voices recovered / total) ===")
     print(f"  {'system':22} {'recovery':>9} {'med|cents|':>11}  (on recovered voices, vs AUDIO)")

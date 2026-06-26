@@ -8,8 +8,12 @@ grade. Thresholds sit a margin below the measured numbers so they catch real
 regressions without being flaky.
 
 Measured at tuning time (see scripts/eval_pitch_bench.py):
-    yin     RPA50 98.0  RPA10 96.1  oct 0.1%  Vrec 98.6  med 1.5¢
+    yin     RPA50 99.3  RPA10 97.4  oct 0.1%  Vrec 99.9  med 1.5¢   (periodicity voicing)
     swiftf0 RPA50 93.4  RPA10 70.4  oct 0.4%  Vrec 95.2  med 6.8¢
+
+The YIN voicing gate is frame PERIODICITY, not loudness — that lifted the soft-note
+`dynamics` condition from 82% to ~99% (a pp note under a loud peak no longer falls
+below the floor); see app/scoring/pitch_detectors._detect_yin.
 
 Only yin + swiftf0 ship; the dropped baselines (pyin, crepe) are graded separately
 by scripts/eval_pitch_bench.py --include-dropped, not here.
@@ -62,11 +66,15 @@ def test_yin_overall_accuracy():
 
 def test_yin_handles_the_hard_conditions():
     """The short-frame tune specifically fixed fast notes and heavy noise (both
-    were ~70-78% RPA50 with the old 2048-sample frame)."""
+    were ~70-78% RPA50 with the old 2048-sample frame); the periodicity voicing gate
+    then fixed soft notes (`dynamics` was 82% under the old loudness floor)."""
     cond = _aggregate("yin")["per_cond"]
     assert cond["very_fast_60ms"]["rpa50"] >= 0.85
     assert cond["noise_snr5"]["rpa50"] >= 0.85
     assert cond["weak_fundamental"]["rpa50"] >= 0.90
+    # Soft pp notes must survive a loud peak — guards the periodicity voicing gate
+    # against a regression back to loudness-relative gating.
+    assert cond["dynamics"]["rpa50"] >= 0.95
 
 
 def test_yin_is_fast():
@@ -90,7 +98,16 @@ def test_swiftf0_overall_accuracy():
 def test_double_stops_measured_accurately():
     """ChordAnalyzer reads every expected pitch of a double stop / rolled chord
     straight from the spectrum, independent of the f0 engine. On clean synthetic
-    chords every stop should land within a few cents."""
+    chords every detected stop should land within a few cents.
+
+    A voice may legitimately ABSTAIN (None) when it is fully masked — every one of its
+    partials coincides with the lower stop's harmonics, so a single mic cannot tell an
+    in-tune coincident voice from a missing one. ChordAnalyzer abstains there rather
+    than report a false "in tune" (see audio_pipeline._measure_hidden). In this idealised
+    additive-sine bench that happens for the perfect octave and the unison; on real
+    violin tone (inharmonicity, vibrato, independent bowing) those voices are usually
+    observable. So abstention is allowed ONLY for the fully-coincident intervals; every
+    other stop must still be detected, and anything detected must be accurate."""
     import math
     import os
     import tempfile
@@ -99,6 +116,8 @@ def test_double_stops_measured_accurately():
 
     from app.scoring.audio_pipeline import ChordAnalyzer, clear_decoded_audio_cache
 
+    # Intervals whose upper voice has no unshared partial in pure additive synth.
+    MAY_ABSTAIN = {"octave", "unison_ish"}
     worst = 0.0
     for case in double_stop_cases():
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
@@ -108,7 +127,10 @@ def test_double_stops_measured_accurately():
             clear_decoded_audio_cache()
             got = ChordAnalyzer(path).measure(case["start_ms"], case["end_ms"], case["true_hzs"])
             for true_hz, det in zip(case["true_hzs"], got):
-                assert det is not None, f"{case['name']}: missed a stop ({true_hz:.0f} Hz)"
+                if det is None:
+                    assert case["name"] in MAY_ABSTAIN, \
+                        f"{case['name']}: missed a stop ({true_hz:.0f} Hz)"
+                    continue
                 worst = max(worst, abs(1200.0 * math.log2(det / true_hz)))
         finally:
             os.unlink(path)

@@ -3730,6 +3730,89 @@ html.dark .score-wrap {
   cursor: default;
 }
 
+/* Favorites slot tray: three ordered slots the owner fills from the grid below.
+ *  Tap a slot to target it (the active one is ringed), then tap a badge to drop
+ *  it in; ✕ empties a slot. The slot order is the on-profile order. */
+.badge-slots {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.badge-slot {
+  position: relative;
+  border-radius: 16px;
+  background: var(--md-surface-container);
+  box-shadow: inset 0 0 0 2px transparent;
+  transition:
+    box-shadow 0.15s var(--emph),
+    background 0.15s var(--emph);
+}
+
+.badge-slot-active {
+  background: var(--mint-container);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.badge-slot-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 4px;
+  background: none;
+  border: none;
+  border-radius: 16px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Empty slot: a dashed placeholder ring carrying the slot number. */
+.badge-slot-empty .badge-slot-num {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px dashed var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+  font-size: 1.4rem;
+  font-weight: 800;
+}
+
+.badge-slot-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* In the grid below, a badge already placed wears its slot number. */
+.badge-slot-tag {
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+}
+
 /* Celebration toast (quest done / badge earned / streak extended) */
 .celebrate {
   position: fixed;
@@ -6021,6 +6104,458 @@ input[type="password"]:focus {
   font-size: 0.92rem;
 }
 
+/* --- Studio (studio/StudioView.tsx) ------------------------------------- */
+/* Entry card on the karaoke fork. */
+.karaoke-studio {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 18px;
+  border: none;
+  border-radius: var(--shape-xl);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), box-shadow 280ms var(--emph);
+}
+.karaoke-studio:active {
+  transform: scale(0.98);
+}
+@media (hover: hover) {
+  .karaoke-studio:hover {
+    box-shadow: var(--elev-2);
+  }
+}
+.karaoke-studio-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--shape-m);
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+}
+.karaoke-studio-icon svg {
+  width: 24px;
+  height: 24px;
+}
+.karaoke-studio-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.karaoke-studio-title {
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+.karaoke-studio-sub {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+/* The studio surface (replaces the karaoke fork while a session is open). */
+.studio {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-top: 8px;
+}
+.studio-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 20px 20px;
+  border-radius: var(--shape-xl);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  text-align: center;
+}
+.studio-clock-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.studio-clock-label {
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+.studio-clock {
+  font-size: 2.7rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 300ms ease;
+}
+.studio-clock.is-break {
+  opacity: 0.45;
+}
+.studio-clock-sub {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+.studio-live,
+.studio-break {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.studio-break {
+  opacity: 0.75;
+}
+.studio-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+@keyframes studio-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-live-dot {
+    animation: none;
+    opacity: 1;
+  }
+}
+.studio-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.studio-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), border-color 200ms;
+}
+.studio-tool:active {
+  transform: scale(0.98);
+}
+@media (hover: hover) {
+  .studio-tool:hover {
+    border-color: var(--md-on-surface);
+  }
+}
+.studio-tool-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--shape-m);
+  background: var(--hc, var(--mint-container));
+  color: var(--on-hc, var(--on-mint-container));
+}
+.studio-tool-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.studio-tool-label {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.studio-leave {
+  align-self: center;
+  margin-top: 2px;
+}
+
+/* "In the studio" mini-bar — follows the player above the bottom nav onto
+   other tabs while a session is open (like a music app's mini-player). */
+.studio-minibar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: var(--shape-l);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  animation: studio-minibar-in 280ms var(--spring);
+}
+.studio-minibar:active {
+  transform: scale(0.99);
+}
+.studio-minibar-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+.studio-minibar.is-break .studio-minibar-dot {
+  animation: none;
+  opacity: 0.4;
+}
+.studio-minibar-label {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.studio-minibar-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.studio-minibar-chev {
+  display: grid;
+  place-items: center;
+  opacity: 0.7;
+}
+.studio-minibar-chev svg {
+  width: 18px;
+  height: 18px;
+}
+@keyframes studio-minibar-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-minibar {
+    animation: none;
+  }
+}
+
+/* --- Practice-time leaderboard (community/CommunityView.tsx) ------------- */
+.leaderboard-caption {
+  margin: 10px 2px 6px;
+}
+.leaderboard-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.leaderboard-row:active {
+  background: var(--md-surface-container-high);
+}
+.leaderboard-row.is-me {
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.leaderboard-rank {
+  min-width: 1.4rem;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.leaderboard-row.is-me .leaderboard-rank {
+  color: inherit;
+}
+.leaderboard-row .post-names {
+  flex: 1;
+  min-width: 0;
+}
+.leaderboard-mins {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* --- Studio entry visibility picker (karaoke/KaraokeView.tsx) ------------ */
+.karaoke-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--shape-xl);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.karaoke-studio-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.karaoke-studio-q {
+  font-size: 0.85rem;
+  font-weight: 600;
+  opacity: 0.85;
+}
+.karaoke-studio-vis {
+  display: flex;
+  gap: 8px;
+}
+.vis-opt {
+  flex: 1;
+  padding: 11px 8px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+  font-weight: 700;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: transform 150ms var(--spring);
+}
+.vis-opt:active {
+  transform: scale(0.97);
+}
+
+/* --- Studio room: visibility chip, roster, comments (studio/StudioRoom) -- */
+.studio-vis {
+  align-self: center;
+  padding: 3px 12px;
+  border-radius: var(--shape-full);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+}
+.studio-vis.vis-private {
+  opacity: 0.6;
+}
+.studio-room {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.studio-room-head {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+}
+.studio-room-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.studio-room-person {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 4px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.studio-room-person:disabled {
+  cursor: default;
+}
+.studio-room-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.studio-comment {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.studio-comment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.studio-comment-meta {
+  font-size: 0.74rem;
+  color: var(--md-on-surface-variant);
+}
+.studio-comment-text {
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.studio-room-composer {
+  display: flex;
+  gap: 8px;
+}
+.studio-room-composer input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font: inherit;
+}
+
+/* --- Live studios list (community Studios tab) -------------------------- */
+.live-studio-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 6px;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.live-studio-row .post-names {
+  flex: 1;
+  min-width: 0;
+}
+.live-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--md-primary);
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+.studio-room-bar {
+  align-items: center;
+  gap: 10px;
+}
+
 /* --- Bow control (practice/BowCheck.tsx) --------------------------------- */
 .bow-score {
   display: flex;
@@ -6358,3 +6893,56 @@ input[type="password"]:focus {
   to { transform: translateY(0); opacity: 1; }
 }
 
+
+/* --- Classrooms ----------------------------------------------------------- */
+/* The tap-to-copy join code on a class page. */
+.class-code {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  cursor: pointer;
+  text-align: left;
+}
+.class-code-value {
+  flex: 1;
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--md-on-surface);
+}
+
+.assignment-card {
+  padding: 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+}
+.assignment-card:first-of-type {
+  border-top: none;
+}
+.assignment-body {
+  margin: 4px 0 6px;
+  color: var(--md-on-surface-variant);
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+}
+.assignment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+/* Destructive text actions (delete an assignment / a class, leave a class). */
+.text-btn.danger {
+  color: var(--md-error);
+}
+@media (hover: hover) {
+  .text-btn.danger:hover {
+    background: color-mix(in srgb, var(--md-error) 10%, transparent);
+  }
+}

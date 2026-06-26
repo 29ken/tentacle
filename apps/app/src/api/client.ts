@@ -431,6 +431,12 @@ export interface PitchResult {
   detected_hz: number | null;
   cents_off: number | null;
   grade: NoteGrade;
+  /** When the expected pitch wasn't found, the note actually played here instead
+   *  (a neighbour misread, e.g. "F4" for an expected E4). Feedback only — older
+   *  servers omit these, so they're optional. */
+  played_name?: string | null;
+  played_hz?: number | null;
+  played_cents?: number | null;
 }
 
 /** Expressive/tone metrics for one note (vibrato, steadiness, dynamics). */
