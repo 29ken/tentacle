@@ -13,17 +13,20 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 
 | Section | Branch | Code area (under `apps/app/src/` unless noted) |
 |---------|--------|------------------------------------------------|
-| Library | `library` | `library/` |
-| Profile | `profile` | `account/` |
-| Community | `community` | `community/`, `apps/server/_community/` |
-| Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/` |
-| UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, skins |
+| Library | `library` | `library/`, `omr/` |
+| Profile | `account-security` | `account/` |
+| Community | `community` | `community/`, `classroom/`, `apps/server/_community/` |
+| Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/` |
+| UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins |
 | Tuner | `tuner` | `tuner/`, `pitch/` |
 | Metronome | `metronome` | `metronome/` |
 | Practice | `practice` | `practice/`, `scales/`, `quests/`, `history/` |
+| Studio | `studio` | `studio/`, studio state hooks |
 | Home | `home` | `home/` |
 | Settings | `settings` | `settings/` |
 | Infra | `infra` | native/Capacitor build config (`android/**`, `ios/**`), tooling |
+
+Section branches are long-lived; topic/feature/`worktree-*` branches are deleted once their PR merges.
 
 ## Monorepo layout
 

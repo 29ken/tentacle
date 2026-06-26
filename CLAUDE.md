@@ -17,27 +17,32 @@ per app section. Follow this process every session.
 
 | Section    | Branch      | Code area (under `apps/app/src/` unless noted)                   |
 |------------|-------------|------------------------------------------------------------------|
-| Library    | `library`   | `library/`                                                       |
-| Profile    | `profile`   | `account/` (profile picture, account/data sync)                  |
-| Community  | `community` | `community/`, `apps/server/_community/`                          |
-| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`                      |
-| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, skins/appearance       |
+| Library    | `library`   | `library/`, `omr/`                                               |
+| Profile    | `account-security` | `account/` (profile picture, account/data sync)          |
+| Community  | `community` | `community/`, `classroom/`, `apps/server/_community/`            |
+| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/`           |
+| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins/appearance |
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
 | Metronome  | `metronome` | `metronome/`                                                     |
 | Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
+| Studio     | `studio`    | `studio/`, `state/useStudio*`, `state/studioTime*`              |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
 | Infra      | `infra`     | *intentional* native source (Info.plist/manifest/icons), tooling, deps — **not** per-machine Xcode/`cap sync` churn (see below) |
 
-- Branch names are the **bare section name**; branches are **long-lived** — reused next time that
-  section changes, not deleted after a merge.
+- Branch names are the **bare section name**; the section branches above are **long-lived** —
+  reused next time that section changes, not deleted after a merge.
+- **Only the section branches are long-lived.** Topic / feature / `worktree-*` branches (anything
+  not a section in the table above) are **deleted once their PR merges** — their work is in `main`,
+  so keeping them only grows clutter. Steady state on the remote is *these sections + `main`*.
 - `infra` is the catch-all for *intentional* native source + tooling/deps changes; per-machine
   Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
-- The list is a starting set, not a ceiling — a new section gets a new bare-named branch.
+- The list is a starting set, not a ceiling — a genuinely new section gets a new bare-named branch
+  (that's how `studio` was added). But fold sub-features into the closest existing section rather
+  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`).
 - **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
-  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) because the remote
-  already has a `ui/…` namespace (`ui/bottom-nav-redesign`), and git can't create a `ui` ref
-  alongside `ui/*`.
+  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) to avoid ever colliding
+  with a `ui/<topic>` namespace.
 
 ## Daily routine
 
