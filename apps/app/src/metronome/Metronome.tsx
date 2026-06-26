@@ -14,8 +14,6 @@ import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetr
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
-const PEND_ANGLE = 24; // pendulum swing, degrees each side
-const FIRST_SWING_SEC = 0.12; // first beat: a quick dash to the side, not an instant warp
 
 const BEATS_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const SUBDIVISIONS = [
@@ -54,7 +52,7 @@ export function Metronome() {
   const [sound, setSound] = useState<SoundId>("click");
   const [accents, setAccents] = useState<Level[]>(() => resizeAccents([], 4));
 
-  const { running, beat, swing, swingIndex, start, stop } = useMetronome({
+  const { running, beat, pendulumRef, start, stop } = useMetronome({
     bpm,
     beatsPerBar,
     subdivision,
@@ -99,8 +97,6 @@ export function Metronome() {
     setAccents((prev) => resizeAccents(prev, n));
   };
 
-  const beatSec = 60 / bpm;
-
   return (
     <div className="panel metronome">
       <div className="row">
@@ -127,26 +123,12 @@ export function Metronome() {
         </p>
       )}
 
-      {/* Pendulum: rests at centre, dashes to one side fast on the first beat, then
-          swings a full beat per side — locked to the click from the second beat on. */}
+      {/* Pendulum: winds up to one side during the lead-in, then swings a full beat
+          per side — locked to the click from the very first beat. The arm's
+          `transform` is driven straight off the audio clock by the engine (see
+          useMetronome), so its turning point lands on the click instead of trailing it. */}
       <div className="metro-pendulum" aria-hidden="true">
-        <span
-          className={["metro-arm", running ? "swinging" : ""].join(" ")}
-          style={{
-            // Stay centred until the first beat fires (swingIndex 0 → no pre-beat
-            // jump), then rotate out to the swung side.
-            transform: `rotate(${(running && swingIndex > 0 ? swing : 0) * PEND_ANGLE}deg)`,
-            // First beat dashes across fast (FIRST_SWING_SEC) to catch the side
-            // without warping; every beat after takes a full beat, so the arm rides
-            // the click from the second beat onward.
-            transitionDuration:
-              !running || swingIndex === 0
-                ? "0.4s"
-                : swingIndex === 1
-                  ? `${FIRST_SWING_SEC}s`
-                  : `${beatSec}s`,
-          }}
-        >
+        <span ref={pendulumRef} className={["metro-arm", running ? "swinging" : ""].join(" ")}>
           <span className="metro-bob" />
         </span>
       </div>

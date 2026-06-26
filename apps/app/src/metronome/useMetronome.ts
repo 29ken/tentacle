@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 /**
  * Shared metronome engine — the sample-accurate audio scheduler behind both the
@@ -29,6 +29,12 @@ const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
 // scheduler horizon is wider than the clicks' to never clamp that early start.
 const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
+
+const PEND_ANGLE = 24; // pendulum swing, degrees each side
+// The arm winds up to its start side over the half-beat before the first click —
+// half a beat covers centre→side at exactly the swing's speed, so the first move
+// matches the swings that follow. Capped so very slow tempos don't stall the start.
+const MAX_WINDUP = 0.5;
 
 const LEVEL_GAIN: Record<Exclude<Level, 0>, number> & { sub: number } = {
   1: 0.32,
@@ -195,8 +201,13 @@ function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: n
   src.start(startAt, sample.offset + skip);
 }
 
-/** Play one tick for `sound` at `level` ("sub" for subdivision ticks). */
-function playTick(ctx: AudioContext, when: number, sound: SoundId, level: Level | "sub"): void {
+/**
+ * Play one tick for `sound` at `level` ("sub" for subdivision ticks).
+ *
+ * Exported so the live play-along metronome (see live/accompaniment.ts) can sound
+ * the exact same click as this standalone panel instead of its own thinner voice.
+ */
+export function playTick(ctx: AudioContext, when: number, sound: SoundId, level: Level | "sub"): void {
   if (level === 0) return;
   const gain = level === "sub" ? LEVEL_GAIN.sub : LEVEL_GAIN[level];
   const tier = level === "sub" ? "sub" : level === 2 ? "accent" : "normal";
@@ -213,10 +224,12 @@ export interface Metronome {
   running: boolean;
   /** The currently lit beat index, or -1 when idle. */
   beat: number;
-  /** Pendulum side (-1 | 1), flipped on every beat. */
-  swing: number;
-  /** Beats elapsed since start (0 = resting, no beat yet); 1 marks the first swing. */
-  swingIndex: number;
+  /**
+   * Attach to the pendulum arm element. The engine drives its `transform`
+   * directly off the audio clock each frame (see {@link useMetronome}), so the
+   * swing stays phase-locked to the click instead of trailing it.
+   */
+  pendulumRef: RefObject<HTMLSpanElement>;
   start: () => Promise<void>;
   stop: () => void;
 }
@@ -225,8 +238,6 @@ export interface Metronome {
 export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
-  const [swing, setSwing] = useState(1);
-  const [swingIndex, setSwingIndex] = useState(0);
 
   // The scheduler runs outside React, so read live settings from a ref.
   const settingsRef = useRef(settings);
@@ -243,8 +254,17 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const rafRef = useRef(0);
   const nextTickRef = useRef(0); // audio-clock time of the next (sub)tick
   const tickRef = useRef(0); // running tick index (counts subdivisions)
-  // {beat, time} for main beats only, so the lit dot + pendulum flip on the beat.
+  // {beat, time} for main beats only, so the lit dot lights on the beat.
   const queueRef = useRef<{ beat: number; time: number }[]>([]);
+  // Pendulum visual, driven straight off the audio clock (not React state) so it
+  // stays phase-locked to the click. We track the most recent main beat's audio
+  // time and how many have fired; the arm angle is then a function of `now`.
+  const pendulumRef = useRef<HTMLSpanElement>(null);
+  const pendBeatTimeRef = useRef(0); // audio-clock time of the most recent main beat
+  const pendBeatRef = useRef(0); // main beats fired since start (0 = winding up, no beat yet)
+  const pendSideRef = useRef(-1); // side the arm starts the current beat's swing from
+  const pendFirstBeatRef = useRef(0); // audio time of the first beat (end of the wind-up)
+  const pendWindupRef = useRef(0); // wind-up duration (half a beat), set at start
   // Decoded count words + syllables, keyed by name; null until the voice is used.
   const countSamplesRef = useRef<CountBank | null>(null);
   const countLoadingRef = useRef<Promise<void> | null>(null);
@@ -277,6 +297,28 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     }
   };
 
+  // Pendulum arm angle (degrees) at audio-clock time `now`. During the lead-in
+  // (before the first beat) the arm winds up from centre out to the start side,
+  // arriving there exactly as the first click fires — so the very first beat is
+  // already a full swing and the pendulum is locked to the click from beat one.
+  // After that it follows a true pendulum (sinusoidal) swing of one side per beat,
+  // reaching the far extreme as the next click fires. Re-anchoring every beat keeps
+  // it locked even if the tempo changes.
+  const pendulumAngle = (now: number): number => {
+    if (pendBeatRef.current === 0) {
+      // Wind-up: rest at centre, then ease out to the start side over the half-beat
+      // before the first click — same speed as the swings that follow.
+      const windup = pendWindupRef.current;
+      const tw = pendFirstBeatRef.current - windup; // when the wind-up begins
+      const p = windup > 0 ? Math.min(1, Math.max(0, (now - tw) / windup)) : 1;
+      return -PEND_ANGLE * (0.5 - 0.5 * Math.cos(Math.PI * p));
+    }
+    // From this beat's side to the opposite, arriving on the next beat.
+    const beatSec = 60 / settingsRef.current.bpm;
+    const p = Math.min(1, Math.max(0, (now - pendBeatTimeRef.current) / beatSec));
+    return pendSideRef.current * PEND_ANGLE * Math.cos(Math.PI * p);
+  };
+
   const drawLoop = () => {
     if (!runningRef.current) return; // stopped — don't reschedule the rAF loop
     const ctx = ctxRef.current;
@@ -284,10 +326,16 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       const q = queueRef.current;
       while (q.length && q[0].time <= ctx.currentTime) {
         setBeat(q[0].beat);
-        setSwing((s) => -s);
-        setSwingIndex((n) => n + 1);
+        // Re-anchor the pendulum on each main beat: record its audio time and set
+        // the side the swing starts from. Beat 1 starts at the left (where it wound
+        // up to), then it alternates — so every beat is a full side-to-side swing.
+        pendBeatTimeRef.current = q[0].time;
+        pendBeatRef.current += 1;
+        pendSideRef.current = pendBeatRef.current % 2 === 1 ? -1 : 1;
         q.shift();
       }
+      const arm = pendulumRef.current;
+      if (arm) arm.style.transform = `rotate(${pendulumAngle(ctx.currentTime)}deg)`;
     }
     rafRef.current = requestAnimationFrame(drawLoop);
   };
@@ -336,6 +384,13 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     queueRef.current = [];
     setRunning(false);
     setBeat(-1);
+    // Glide the arm back to centre (the rAF loop is no longer touching it).
+    pendBeatRef.current = 0;
+    const arm = pendulumRef.current;
+    if (arm) {
+      arm.style.transition = "transform 0.4s ease-in-out";
+      arm.style.transform = "rotate(0deg)";
+    }
   };
 
   const start = async () => {
@@ -343,12 +398,18 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     runningRef.current = true;
     const gen = ++startGenRef.current;
     setRunning(true);
-    // Reset the pendulum to rest at centre with no beat yet (beat = -1,
-    // swingIndex = 0): it holds there through the audio warm-up — no pre-beat
-    // jump — then swings out to a side on the first beat.
+    // Reset the pendulum to centre with no beat yet. It holds there through the
+    // audio warm-up (no pre-beat jump), then winds up to a side over the lead-in
+    // and is swinging in time from the first beat. Clear the stop glide so the rAF
+    // loop drives it crisply.
     setBeat(-1);
-    setSwing(1);
-    setSwingIndex(0);
+    pendBeatRef.current = 0;
+    pendSideRef.current = -1;
+    const arm = pendulumRef.current;
+    if (arm) {
+      arm.style.transition = "none";
+      arm.style.transform = "rotate(0deg)";
+    }
 
     let ctx = ctxRef.current;
     if (!ctx || ctx.state === "closed") {
@@ -369,9 +430,14 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
 
     tickRef.current = 0;
     queueRef.current = [];
-    // Count words start up to ~150ms before their beat, so give the first beat
-    // enough lead-in to stay in the future rather than clamping to "now".
-    nextTickRef.current = ctx.currentTime + (settingsRef.current.sound === "count" ? 0.2 : 0.06);
+    // Lead-in before the first beat. The pendulum winds up to its start side over a
+    // half-beat (so the first move matches the swing speed); count voice needs at
+    // least ~0.2s so its first word (which begins up to ~150ms early) stays ahead.
+    const windup = Math.min(60 / settingsRef.current.bpm / 2, MAX_WINDUP);
+    const lead = settingsRef.current.sound === "count" ? Math.max(windup, 0.2) : windup;
+    nextTickRef.current = ctx.currentTime + lead;
+    pendFirstBeatRef.current = nextTickRef.current;
+    pendWindupRef.current = windup;
     scheduler();
     rafRef.current = requestAnimationFrame(drawLoop);
   };
@@ -386,7 +452,7 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     [],
   );
 
-  return { running, beat, swing, swingIndex, start, stop };
+  return { running, beat, pendulumRef, start, stop };
 }
 
 /** Resize the accent pattern to `n` beats, keeping existing levels; beat 1 accents. */
