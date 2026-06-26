@@ -98,7 +98,16 @@ def test_swiftf0_overall_accuracy():
 def test_double_stops_measured_accurately():
     """ChordAnalyzer reads every expected pitch of a double stop / rolled chord
     straight from the spectrum, independent of the f0 engine. On clean synthetic
-    chords every stop should land within a few cents."""
+    chords every detected stop should land within a few cents.
+
+    A voice may legitimately ABSTAIN (None) when it is fully masked — every one of its
+    partials coincides with the lower stop's harmonics, so a single mic cannot tell an
+    in-tune coincident voice from a missing one. ChordAnalyzer abstains there rather
+    than report a false "in tune" (see audio_pipeline._measure_hidden). In this idealised
+    additive-sine bench that happens for the perfect octave and the unison; on real
+    violin tone (inharmonicity, vibrato, independent bowing) those voices are usually
+    observable. So abstention is allowed ONLY for the fully-coincident intervals; every
+    other stop must still be detected, and anything detected must be accurate."""
     import math
     import os
     import tempfile
@@ -107,6 +116,8 @@ def test_double_stops_measured_accurately():
 
     from app.scoring.audio_pipeline import ChordAnalyzer, clear_decoded_audio_cache
 
+    # Intervals whose upper voice has no unshared partial in pure additive synth.
+    MAY_ABSTAIN = {"octave", "unison_ish"}
     worst = 0.0
     for case in double_stop_cases():
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
@@ -116,7 +127,10 @@ def test_double_stops_measured_accurately():
             clear_decoded_audio_cache()
             got = ChordAnalyzer(path).measure(case["start_ms"], case["end_ms"], case["true_hzs"])
             for true_hz, det in zip(case["true_hzs"], got):
-                assert det is not None, f"{case['name']}: missed a stop ({true_hz:.0f} Hz)"
+                if det is None:
+                    assert case["name"] in MAY_ABSTAIN, \
+                        f"{case['name']}: missed a stop ({true_hz:.0f} Hz)"
+                    continue
                 worst = max(worst, abs(1200.0 * math.log2(det / true_hz)))
         finally:
             os.unlink(path)

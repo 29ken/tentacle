@@ -205,6 +205,23 @@ def points_in_window(start_ms: float, end_ms: float, points: list[PitchPoint]) -
     return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
 
 
+_PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def hz_to_note_name(hz: float, tuning_a: float = 440.0) -> tuple[str, float]:
+    """Nearest equal-tempered note name + signed cents from it (+ sharp / - flat).
+
+    e.g. 349 Hz at A440 -> ("F4", +0.2). Used to NAME a misread note for feedback
+    ("you played F4, expected E4"), so tuning_a anchors the grid to the player's A.
+    """
+    if hz <= 0 or tuning_a <= 0:
+        return "", 0.0
+    midi = 69.0 + 12.0 * math.log2(hz / tuning_a)
+    m = int(round(midi))
+    cents = (midi - m) * 100.0
+    return f"{_PITCH_CLASSES[m % 12]}{m // 12 - 1}", cents
+
+
 def snap_to_octave(detected_hz: float, target_hz: float) -> float:
     """Shift detected pitch by whole octaves to the one nearest the target.
 
@@ -304,9 +321,22 @@ def score_chord(
     measured = analyzer.measure(start_ms, end_ms, targets) if analyzer is not None else [None] * len(targets)
 
     pitches: list[PitchResult] = []
-    for name, target_hz, det in zip(note.chord_names, targets, measured):
+    for i, (name, target_hz, det) in enumerate(zip(note.chord_names, targets, measured)):
         if det is None:
-            pitches.append(PitchResult(name, round(target_hz, 2), None, None, "missing"))
+            # Expected pitch not found in its tight window. Try to NAME what was played
+            # here instead (a neighbour misread), avoiding the other stops so we don't
+            # just re-detect a correctly-played voice. Feedback only — grade stays
+            # "missing"; the client can show "played F4, expected E4".
+            played_name = played_hz = played_cents = None
+            if analyzer is not None:
+                avoid = [t for j, t in enumerate(targets) if j != i]
+                got = analyzer.identify(start_ms, end_ms, target_hz, avoid)
+                if got is not None:
+                    pn, pc = hz_to_note_name(got, tuning_a)
+                    played_name, played_hz, played_cents = pn, round(got, 2), round(pc, 1)
+            pitches.append(PitchResult(name, round(target_hz, 2), None, None, "missing",
+                                       played_name=played_name, played_hz=played_hz,
+                                       played_cents=played_cents))
             continue
         det = snap_to_octave(det, target_hz)
         cents = cents_between(det, target_hz)

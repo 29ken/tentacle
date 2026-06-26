@@ -1,0 +1,619 @@
+[
+  {
+    "category": "double_stops",
+    "name": "perfect_fifth",
+    "pitches": [
+      "D4",
+      "A4"
+    ],
+    "true_hz": [
+      293.66,
+      440.0
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "major_third",
+    "pitches": [
+      "C4",
+      "E4"
+    ],
+    "true_hz": [
+      261.63,
+      329.63
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "octave",
+    "pitches": [
+      "G3",
+      "G4"
+    ],
+    "true_hz": [
+      196.0,
+      392.0
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "minor_sixth",
+    "pitches": [
+      "E4",
+      "C5"
+    ],
+    "true_hz": [
+      329.63,
+      523.25
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "unison_ish",
+    "pitches": [
+      "A4",
+      "A4"
+    ],
+    "true_hz": [
+      440.0,
+      440.0
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "fifth_weakfund",
+    "pitches": [
+      "G3",
+      "D4"
+    ],
+    "true_hz": [
+      196.0,
+      293.66
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "rolled_triad",
+    "pitches": [
+      "G3",
+      "D4",
+      "B4"
+    ],
+    "true_hz": [
+      196.0,
+      293.66,
+      493.88
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "double_stops",
+    "name": "rolled_quad",
+    "pitches": [
+      "G3",
+      "D4",
+      "A4",
+      "E5"
+    ],
+    "true_hz": [
+      196.0,
+      293.66,
+      440.0,
+      659.26
+    ],
+    "sr": 44100,
+    "duration_s": 1.2
+  },
+  {
+    "category": "intervals",
+    "name": "unison",
+    "pitches": [
+      "D4",
+      "D4"
+    ],
+    "true_hz": [
+      293.66,
+      293.66
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "minor2",
+    "pitches": [
+      "D4",
+      "D#4"
+    ],
+    "true_hz": [
+      293.66,
+      311.13
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "major2",
+    "pitches": [
+      "D4",
+      "E4"
+    ],
+    "true_hz": [
+      293.66,
+      329.63
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "minor3",
+    "pitches": [
+      "D4",
+      "F4"
+    ],
+    "true_hz": [
+      293.66,
+      349.23
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "major3",
+    "pitches": [
+      "D4",
+      "F#4"
+    ],
+    "true_hz": [
+      293.66,
+      369.99
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "perfect4",
+    "pitches": [
+      "D4",
+      "G4"
+    ],
+    "true_hz": [
+      293.66,
+      392.0
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "tritone",
+    "pitches": [
+      "D4",
+      "G#4"
+    ],
+    "true_hz": [
+      293.66,
+      415.3
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "perfect5",
+    "pitches": [
+      "D4",
+      "A4"
+    ],
+    "true_hz": [
+      293.66,
+      440.0
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "minor6",
+    "pitches": [
+      "D4",
+      "A#4"
+    ],
+    "true_hz": [
+      293.66,
+      466.16
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "major6",
+    "pitches": [
+      "D4",
+      "B4"
+    ],
+    "true_hz": [
+      293.66,
+      493.88
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "minor7",
+    "pitches": [
+      "D4",
+      "C5"
+    ],
+    "true_hz": [
+      293.66,
+      523.25
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "major7",
+    "pitches": [
+      "D4",
+      "C#5"
+    ],
+    "true_hz": [
+      293.66,
+      554.37
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "intervals",
+    "name": "octave",
+    "pitches": [
+      "D4",
+      "D5"
+    ],
+    "true_hz": [
+      293.66,
+      587.33
+    ],
+    "sr": 44100,
+    "duration_s": 1.4
+  },
+  {
+    "category": "chords",
+    "name": "g_major_G3D4B4",
+    "pitches": [
+      "G3",
+      "D4",
+      "B4"
+    ],
+    "true_hz": [
+      196.0,
+      293.66,
+      493.88
+    ],
+    "sr": 44100,
+    "duration_s": 1.4,
+    "rolled_s": 0.06
+  },
+  {
+    "category": "chords",
+    "name": "d_major_D4A4Fs5",
+    "pitches": [
+      "D4",
+      "A4",
+      "F#5"
+    ],
+    "true_hz": [
+      293.66,
+      440.0,
+      739.99
+    ],
+    "sr": 44100,
+    "duration_s": 1.4,
+    "rolled_s": 0.06
+  },
+  {
+    "category": "chords",
+    "name": "open4_G3D4A4E5",
+    "pitches": [
+      "G3",
+      "D4",
+      "A4",
+      "E5"
+    ],
+    "true_hz": [
+      196.0,
+      293.66,
+      440.0,
+      659.26
+    ],
+    "sr": 44100,
+    "duration_s": 1.4,
+    "rolled_s": 0.05
+  },
+  {
+    "category": "chords",
+    "name": "cmaj4_C4E4G4C5",
+    "pitches": [
+      "C4",
+      "E4",
+      "G4",
+      "C5"
+    ],
+    "true_hz": [
+      261.63,
+      329.63,
+      392.0,
+      523.25
+    ],
+    "sr": 44100,
+    "duration_s": 1.4,
+    "rolled_s": 0.05
+  },
+  {
+    "category": "mono",
+    "name": "slow_scale",
+    "pitches": [
+      "G3",
+      "A3",
+      "B3",
+      "C4",
+      "D4",
+      "E4",
+      "F#4",
+      "G4"
+    ],
+    "sr": 44100,
+    "duration_s": 6.4,
+    "n_notes": 8
+  },
+  {
+    "category": "mono",
+    "name": "fast_scale_114ms",
+    "pitches": [
+      "G3",
+      "A3",
+      "B3",
+      "C4",
+      "D4",
+      "E4",
+      "F#4",
+      "G4",
+      "G4",
+      "F#4",
+      "E4",
+      "D4",
+      "C4",
+      "B3",
+      "A3",
+      "G3"
+    ],
+    "sr": 44100,
+    "duration_s": 1.824,
+    "n_notes": 16
+  },
+  {
+    "category": "mono",
+    "name": "very_fast_60ms",
+    "pitches": [
+      "G3",
+      "A3",
+      "B3",
+      "C4",
+      "D4",
+      "E4",
+      "F#4",
+      "G4",
+      "G4",
+      "F#4",
+      "E4",
+      "D4",
+      "C4",
+      "B3",
+      "A3",
+      "G3",
+      "G3",
+      "A3",
+      "B3",
+      "C4",
+      "D4",
+      "E4",
+      "F#4",
+      "G4",
+      "G4",
+      "F#4",
+      "E4",
+      "D4",
+      "C4",
+      "B3",
+      "A3",
+      "G3"
+    ],
+    "sr": 44100,
+    "duration_s": 1.92,
+    "n_notes": 32
+  },
+  {
+    "category": "mono",
+    "name": "vibrato",
+    "pitches": [
+      "D4",
+      "A4",
+      "D5",
+      "A4"
+    ],
+    "sr": 44100,
+    "duration_s": 4.8,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "wide_range",
+    "pitches": [
+      "G3",
+      "D4",
+      "A4",
+      "E5",
+      "B5",
+      "E6",
+      "A6"
+    ],
+    "sr": 44100,
+    "duration_s": 4.2,
+    "n_notes": 7
+  },
+  {
+    "category": "mono",
+    "name": "weak_fundamental",
+    "pitches": [
+      "G3",
+      "D4",
+      "A4",
+      "D5"
+    ],
+    "sr": 44100,
+    "duration_s": 3.2,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "noise_snr20",
+    "pitches": [
+      "D4",
+      "G4",
+      "A4",
+      "D5"
+    ],
+    "sr": 44100,
+    "duration_s": 2.8,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "noise_snr10",
+    "pitches": [
+      "D4",
+      "G4",
+      "A4",
+      "D5"
+    ],
+    "sr": 44100,
+    "duration_s": 2.8,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "noise_snr5",
+    "pitches": [
+      "D4",
+      "G4",
+      "A4",
+      "D5"
+    ],
+    "sr": 44100,
+    "duration_s": 2.8,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "glissando",
+    "pitches": [
+      "A4",
+      "A5"
+    ],
+    "sr": 44100,
+    "duration_s": 3.0,
+    "n_notes": 2
+  },
+  {
+    "category": "mono",
+    "name": "dynamics",
+    "pitches": [
+      "D4",
+      "D4",
+      "D4",
+      "D4",
+      "D4",
+      "D4"
+    ],
+    "sr": 44100,
+    "duration_s": 4.2,
+    "n_notes": 6
+  },
+  {
+    "category": "mono",
+    "name": "staccato",
+    "pitches": [
+      "D4",
+      "E4",
+      "F#4",
+      "G4",
+      "A4"
+    ],
+    "sr": 44100,
+    "duration_s": 1.2,
+    "n_notes": 10
+  },
+  {
+    "category": "mono",
+    "name": "detuned",
+    "pitches": [
+      "A4",
+      "A4",
+      "A4",
+      "A4",
+      "A4"
+    ],
+    "sr": 44100,
+    "duration_s": 3.5,
+    "n_notes": 5
+  },
+  {
+    "category": "mono",
+    "name": "sr48k",
+    "pitches": [
+      "D4",
+      "G4",
+      "A4",
+      "D5"
+    ],
+    "sr": 48000,
+    "duration_s": 2.8,
+    "n_notes": 4
+  },
+  {
+    "category": "mono",
+    "name": "low_register",
+    "pitches": [
+      "G3",
+      "A3",
+      "B3",
+      "C4",
+      "D4"
+    ],
+    "sr": 44100,
+    "duration_s": 3.5,
+    "n_notes": 5
+  }
+]
