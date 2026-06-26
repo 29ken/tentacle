@@ -4,6 +4,7 @@
  * register instances in capacitorDidLoad).
  */
 import AudioToolbox
+import AVFoundation
 import Capacitor
 import UIKit
 
@@ -11,6 +12,14 @@ class TentacleViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(WidgetBridgePlugin())
         bridge?.registerPluginInstance(SilentModePlugin())
+        bridge?.registerPluginInstance(AudioRoutePlugin())
+    }
+
+    // Lock the app to portrait. The Info.plist orientation keys are the app-wide
+    // allow-list, but pinning the root view controller too guarantees the WebView
+    // never rotates to landscape even if a plugin requests it at runtime.
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        .portrait
     }
 }
 
@@ -94,5 +103,39 @@ public class SilentModePlugin: CAPPlugin, CAPBridgedPlugin {
         } catch {
             return nil
         }
+    }
+}
+
+/**
+ * Reads the live audio OUTPUT route so the melody-guide headphone gate can be
+ * authoritative on device. WKWebView's `enumerateDevices()` can't see the real
+ * iOS output, so the web heuristic (live/headphones.ts) otherwise leans on an
+ * honor-system "I'm using headphones" checkbox — a user on the loudspeaker can
+ * tick it, the guide then bleeds into the mic and grades every note green.
+ * `AVAudioSession.currentRoute` knows for certain, so we expose it to veto that.
+ * Lives in this already-compiled file, so it needs no Xcode/pbxproj change.
+ */
+@objc(AudioRoutePlugin)
+public class AudioRoutePlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "AudioRoutePlugin"
+    public let jsName = "AudioRoute"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "check", returnType: CAPPluginReturnPromise),
+    ]
+
+    @objc func check(_ call: CAPPluginCall) {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        // Mic bleed happens only when audio plays out of the phone's own
+        // loudspeaker (or the earpiece, which AppDelegate redirects to the
+        // speaker). Any other route — wired/Bluetooth/USB headphones, AirPlay —
+        // keeps the guide out of the mic. Treat an empty/unknown route as the
+        // speaker (conservative: a missing answer must not unlock the guide).
+        let onDevice: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver]
+        let external = !outputs.isEmpty && !outputs.contains { onDevice.contains($0.portType) }
+        call.resolve([
+            "external": external,
+            "port": outputs.first?.portType.rawValue ?? "unknown",
+            "name": outputs.first?.portName ?? "",
+        ])
     }
 }
