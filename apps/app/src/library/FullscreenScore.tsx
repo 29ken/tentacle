@@ -61,11 +61,14 @@ export function FullscreenScore({
   const [chrome, setChrome] = useState(true);
   const [scaleIdx, setScaleIdx] = useState(DEFAULT_SCALE);
 
-  // Page format + zoom for a note-size preset: page takes the viewport's aspect
-  // ratio (in units), zoom maps that page to exactly the viewport in pixels.
+  // Page format + zoom for a note-size preset: a page takes the *visible* area's
+  // aspect ratio (the host, already inset by the safe-area padding below), and
+  // zoom maps that page to exactly that many pixels — so nothing is clipped by
+  // the notch/status bar at the top or the home indicator at the bottom.
   const layoutFor = (units: number) => {
-    const vw = window.innerWidth || 1;
-    const vh = window.innerHeight || 1;
+    const host = hostRef.current;
+    const vw = host?.clientWidth || window.innerWidth || 1;
+    const vh = host?.clientHeight || window.innerHeight || 1;
     return {
       pageFormat: `${units}x${Math.round(units * (vh / vw))}`,
       zoom: vw / (units * UNIT_PX),
@@ -281,11 +284,19 @@ const overlayStyle: CSSProperties = {
   zIndex: 1000,
   background: "#fff",
   overflow: "hidden",
+  boxSizing: "border-box",
+  // Keep the notation clear of the notch/status bar (top) and home indicator
+  // (bottom); the chrome sits over this padding, not over the music.
+  paddingTop: "calc(env(safe-area-inset-top, 0px) + 16px)",
+  paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
+  paddingLeft: "env(safe-area-inset-left, 0px)",
+  paddingRight: "env(safe-area-inset-right, 0px)",
 };
 
 const pagesStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
+  position: "relative",
+  width: "100%",
+  height: "100%",
   overflowX: "hidden",
   overflowY: "auto",
   scrollSnapType: "y mandatory",
