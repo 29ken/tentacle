@@ -510,32 +510,36 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
             <>
               {/* Notation fills the stage above the metronome; the cursor follows
                   the live player (or the Listen preview when idle). It lives inside
-                  the live view so the takeover can expand it without remounting OSMD. */}
-              <div className="play-notation">
-                <Suspense
-                  fallback={
-                    <div className="omr-status">
-                      <span className="spinner" /> Rendering notation…
-                    </div>
-                  }
-                >
-                  <ScoreView
-                    musicXml={displayXml}
-                    flaggedMeasures={[]}
-                    // On the live stage, scale the scale (sic) up to fill the
-                    // taken-over notation section instead of sitting tiny at the top.
-                    autoFit={active}
-                    cursorBeat={
-                      active
-                        ? live.index >= 0
-                          ? (timeline.notes[live.index]?.beatStart ?? null)
-                          : null
-                        : listenBeat
+                  the live view so the takeover can expand it without remounting OSMD.
+                  Once the deep report loads it gives way to the graded annotated
+                  sheet below, so the two sheets don't stack. */}
+              {!fullReport && (
+                <div className="play-notation">
+                  <Suspense
+                    fallback={
+                      <div className="omr-status">
+                        <span className="spinner" /> Rendering notation…
+                      </div>
                     }
-                    onSeekBeat={active ? undefined : (b) => listenRef.current?.playFrom(b)}
-                  />
-                </Suspense>
-              </div>
+                  >
+                    <ScoreView
+                      musicXml={displayXml}
+                      flaggedMeasures={[]}
+                      // On the live stage, scale the scale (sic) up to fill the
+                      // taken-over notation section instead of sitting tiny at the top.
+                      autoFit={active}
+                      cursorBeat={
+                        active
+                          ? live.index >= 0
+                            ? (timeline.notes[live.index]?.beatStart ?? null)
+                            : null
+                          : listenBeat
+                      }
+                      onSeekBeat={active ? undefined : (b) => listenRef.current?.playFrom(b)}
+                    />
+                  </Suspense>
+                </div>
+              )}
               <div className="row play-transport" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
                   {notes.length} notes · {bpm} bpm
