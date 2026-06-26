@@ -25,7 +25,7 @@ import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
-import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
+import { BottomNav, ROOT_TAB_ORDER, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
@@ -36,6 +36,8 @@ import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
+import { useSwipeTabs } from "./ui/useSwipeTabs.ts";
+import { selectionChanged } from "./ui/haptics.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
@@ -195,6 +197,17 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
+  // Horizontal swipe between root tabs, in bottom-bar order — the iOS paging
+  // convention: swipe LEFT advances (Home → Community → …, the next tab slides
+  // in from the right), swipe RIGHT steps back toward Home. Clamped at the ends
+  // (no wraparound); a light tick confirms.
+  const swipeToTab = (dir: "left" | "right") => {
+    const next = ROOT_TAB_ORDER.indexOf(tab) + (dir === "left" ? 1 : -1);
+    if (next < 0 || next >= ROOT_TAB_ORDER.length) return;
+    selectionChanged();
+    selectTab(ROOT_TAB_ORDER[next]);
+  };
+
   // Account header → your public Community profile (the followers/badges view).
   const openOwnProfile = () => {
     if (busy.current) return;
@@ -333,6 +346,13 @@ export function App() {
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
+
+  // On a bare root tab (no pushed view, overlay, or boot veil), a horizontal
+  // swipe pages between tabs. Disabled elsewhere so it never fights the back
+  // gesture or a swipe inside Welcome/the tour.
+  useSwipeTabs(
+    pushed === null && bootPhase === "done" && !welcomeOpen && !tourOpen ? swipeToTab : null,
+  );
 
   // The boot veil sits above everything. It opens blank (no mark, no sound) for
   // a beat, then the mark/wordmark mount and ink in; rendering them only from

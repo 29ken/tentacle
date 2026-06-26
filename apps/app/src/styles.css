@@ -2407,9 +2407,44 @@ input[type="file"]::file-selector-button {
   text-transform: uppercase;
 }
 
+/* Label on the left, the Save/share control on the right. */
+.recording-player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rec-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  flex: none;
+}
+
+.rec-save svg {
+  width: 16px;
+  height: 16px;
+}
+
+.rec-save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .recording-player audio {
   width: 100%;
   height: 36px;
+}
+
+/* The share/export glyph in the annotated-sheet toolbar matches the ± zoom
+   buttons but holds a 20px icon rather than a character. */
+.sheet-export-btn svg {
+  width: 20px;
+  height: 20px;
 }
 
 .score-viewer {
@@ -2717,6 +2752,79 @@ html.dark .score-wrap {
   color: var(--md-on-surface-variant);
 }
 
+/* Multi-movement work: a card that expands to its movements (a partita's dances). */
+.badge-work {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: var(--shape-full);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.library-movements {
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0 0 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-left: 2px solid var(--md-outline-variant);
+}
+
+.library-movement {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 14px;
+  background: var(--md-surface-container-low);
+  border: none;
+  border-radius: var(--shape-m);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  transition: background 140ms, transform 200ms var(--spring);
+}
+
+@media (hover: hover) {
+  .library-movement:hover {
+    background: var(--md-surface-container);
+  }
+}
+
+.library-movement:active {
+  transform: scale(0.985);
+}
+
+.library-movement-num {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.library-movement-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.library-movement .hint {
+  flex: 0 0 auto;
+}
+
 .library-title {
   font-size: 1.35rem;
   font-weight: 700;
@@ -2767,6 +2875,34 @@ html.dark .score-wrap {
   padding: 12px 14px;
   border-radius: var(--shape-m);
   background: var(--md-surface-container);
+}
+
+/* Listen preview panel — revealed by the "Listen" button: tempo slider(s), the
+   instrument-part picker, then the Play button (see library/LibraryDetail.tsx). */
+.listen-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+}
+
+.listen-panel .tempo-control {
+  margin-top: 0; /* the panel's gap already spaces it from the part picker */
+}
+
+/* "Part" caption beside the part dropdown. */
+.listen-part {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.listen-part .select {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* ----------------------------------------------------------------------------
@@ -3305,6 +3441,66 @@ html.dark .score-wrap {
   }
   50% {
     transform: rotate(2.6deg);
+  }
+}
+
+/* Tappable Inky (the profile streak hero): a poke is a cheerful squish-wobble. */
+.mascot-tappable {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* No focus box — tapping a focusable SVG draws a ring around its square bounding
+   box, which looks wrong around a round mascot. The wiggle is the feedback; the
+   element stays a labelled button for VoiceOver. */
+.mascot-tappable:focus,
+.mascot-tappable:focus-visible {
+  outline: none;
+}
+
+/* The one-shot poke wins over the idle float/bob (two classes beat one). It
+   pivots on Inky's base (transform-origin 50% 90%), so the squash reads like a
+   bounce on the spot; cleared on animationend so the next tap replays it. */
+.mascot.mascot-poke {
+  animation: mascot-poke 0.62s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.mascot-poke .mascot-tentacles {
+  animation: tentacle-flick 0.62s ease-in-out;
+}
+
+@keyframes mascot-poke {
+  0% {
+    transform: translateY(0) rotate(0) scale(1, 1);
+  }
+  18% {
+    transform: translateY(2px) rotate(0) scale(1.14, 0.86); /* squash down */
+  }
+  42% {
+    transform: translateY(-7px) rotate(-8deg) scale(0.92, 1.1); /* spring up, lean */
+  }
+  62% {
+    transform: translateY(0) rotate(6deg) scale(1.05, 0.95); /* land, lean back */
+  }
+  80% {
+    transform: translateY(0) rotate(-3deg) scale(0.99, 1.01);
+  }
+  100% {
+    transform: translateY(0) rotate(0) scale(1, 1);
+  }
+}
+
+@keyframes tentacle-flick {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  35% {
+    transform: rotate(7deg);
+  }
+  70% {
+    transform: rotate(-5deg);
   }
 }
 
@@ -3964,7 +4160,7 @@ input[type="password"]:focus {
   justify-content: center;
   flex: none;
   overflow: hidden;
-  border-radius: var(--shape-full);
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
   background: var(--mint-container);
   color: var(--on-mint-container);
   font-weight: 700;
@@ -4386,6 +4582,24 @@ input[type="password"]:focus {
 
 .profile-stats strong {
   color: var(--md-on-surface);
+}
+
+/* Followers / following counts are tappable — drill into the list. Reset the
+   button so it reads exactly like the sibling "posts" span. */
+.profile-stat-btn {
+  background: none;
+  border: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .profile-stat-btn:hover strong {
+    text-decoration: underline;
+  }
 }
 
 /* Streak freeze + badge progress (ENGAGEMENT.md §3.1, §3.3, §3.4) — appended
@@ -5101,11 +5315,14 @@ input[type="password"]:focus {
   transform-origin: bottom center;
   border-radius: var(--shape-full);
   background: var(--md-outline-variant);
-  transition: transform 0.4s ease-in-out;
+  /* `transform` is set every frame from the audio clock by the engine, so it must
+     NOT be transitioned here (that would smear the per-frame updates and reintroduce
+     lag). The engine sets a one-off transform transition inline only to glide the
+     arm home on stop. */
+  transition: background 200ms;
 }
 .metro-arm.swinging {
   background: var(--accent);
-  transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1); /* even swing */
 }
 .metro-bob {
   position: absolute;
@@ -5792,7 +6009,7 @@ input[type="password"]:focus {
   height: 52px;
   flex: none;
   overflow: hidden;
-  border-radius: var(--shape-full);
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
   background: var(--mint-container);
   color: var(--on-mint-container);
 }
@@ -6893,6 +7110,110 @@ input[type="password"]:focus {
   to { transform: translateY(0); opacity: 1; }
 }
 
+/* ─────────────────────────────────────────────────────────────────────────
+   Achievement TIERS — bronze / silver / gold difficulty medals (Khan-style).
+   Appended, self-contained block. The tier class lives on the .badge <li>;
+   only an UNLOCKED (.badge-on) medal wears its metal — locked stay neutral
+   grey, so the cabinet reads as "earned colour, unearned ghost". The three
+   tier metals are drawn from the same warm-brass family as the brand accent.
+   ───────────────────────────────────────────────────────────────────────── */
+:root {
+  /* Metallic medal fills — a glossy highlight + a 145° diagonal sheen running
+     light→base→dark. Theme-independent: metal reads the same on light or dark,
+     so only the dashed scallop-ring edge below gets a per-theme value. */
+  --tier-bronze-grad:
+    radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(145deg, #ffe0bb 0%, #e6a062 22%, #c87b38 48%, #a55f27 70%, #6e3c15 100%);
+  --tier-silver-grad:
+    radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(145deg, #ffffff 0%, #e6ebf1 22%, #c2cad6 48%, #9aa3b1 70%, #646c79 100%);
+  --tier-gold-grad:
+    radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(145deg, #fff4c2 0%, #f6d770 22%, #e6b53e 48%, #c4901f 70%, #8f6411 100%);
+  /* Dashed scallop ring edge — a deeper tone of each metal. */
+  --tier-bronze: #9c5f29;
+  --tier-silver: #7c8493;
+  --tier-gold: #b07d12;
+}
+html.dark {
+  --tier-bronze: #d59a5c;
+  --tier-silver: #b6bdc9;
+  --tier-gold: #e6c04e;
+}
+
+/* Unlocked medal = a metal scallop ring + a domed metallic disc over the core,
+   with a dark "engraved" glyph on top. (Out-specifies the default mint .badge-on.) */
+.badge-bronze.badge-on .badge-medal { color: var(--tier-bronze); }
+.badge-silver.badge-on .badge-medal { color: var(--tier-silver); }
+.badge-gold.badge-on .badge-medal { color: var(--tier-gold); }
+.badge-bronze.badge-on .badge-core { fill: #c87b38; }
+.badge-silver.badge-on .badge-core { fill: #c2cad6; }
+.badge-gold.badge-on .badge-core { fill: #e6b53e; }
+.badge-bronze.badge-on .badge-glyph { color: #4a2a0e; }
+.badge-silver.badge-on .badge-glyph { color: #39414f; }
+.badge-gold.badge-on .badge-glyph { color: #5c4200; }
+
+/* The metal disc itself — a pseudo-element so it can carry a CSS gradient AND an
+   inset dome shadow the flat SVG <circle> can't. It paints above the SVG core
+   (positioned > static) but below the glyph (earlier in tree order), so the
+   engraved glyph stays legible on top. Sized to the core (r23 → ~46px). */
+.badge-bronze.badge-on .badge-medal::before,
+.badge-silver.badge-on .badge-medal::before,
+.badge-gold.badge-on .badge-medal::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 47px;
+  height: 47px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.55),
+    inset 0 -3px 4px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+.badge-bronze.badge-on .badge-medal::before { background: var(--tier-bronze-grad); }
+.badge-silver.badge-on .badge-medal::before { background: var(--tier-silver-grad); }
+.badge-gold.badge-on .badge-medal::before { background: var(--tier-gold-grad); }
+
+/* Tier group: a labelled heading row + its own badge grid. */
+.badge-tier { margin-top: 20px; }
+.badge-tier:first-of-type { margin-top: 14px; }
+.badge-tier .badge-grid { margin-top: 12px; }
+.badge-tier-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.badge-tier-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.badge-tier-blurb {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tier-pip {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.14);
+}
+.tier-bronze { background: var(--tier-bronze-grad); }
+.tier-silver { background: var(--tier-silver-grad); }
+.tier-gold { background: var(--tier-gold-grad); }
+
+/* Celebration toast: paint the medal disc in the earned badge's metal, with a
+   dark engraved glyph (legible on the gradient's mid-tone in either theme). */
+.celebrate-bronze { background: var(--tier-bronze-grad); color: #4a2a0e; }
+.celebrate-silver { background: var(--tier-silver-grad); color: #39414f; }
+.celebrate-gold { background: var(--tier-gold-grad); color: #5c4200; }
 
 /* --- Classrooms ----------------------------------------------------------- */
 /* The tap-to-copy join code on a class page. */

@@ -33,6 +33,42 @@ export function defaultZoom(desktop: number, phone: number): number {
   return window.innerWidth <= PHONE_MAX_WIDTH ? phone : desktop;
 }
 
+/** Stop enlarging once the drawn notation reaches this fraction of the section
+ * height — a hair under 1 so overshoot never trips the scrollbar. */
+const FIT_TARGET = 0.96;
+/** Cap on a single auto-fit step's growth: drawn height climbs faster than
+ * linearly with zoom once systems reflow onto more lines, so we damp by sqrt and
+ * still bound each jump rather than overshooting a near-empty section to the max. */
+const FIT_MAX_GROWTH = 2.5;
+
+/**
+ * One step of the live-stage auto-fit: given the current `zoom`, the drawn
+ * notation height and the section height available to fill, return the next
+ * (larger) zoom to try, or `null` when the sheet already fills the section, has
+ * converged, or has hit `max`. Only ever ENLARGES — a long score whose drawn
+ * height already meets/exceeds the section returns null on the first call and so
+ * keeps its zoom (it scrolls, cursor-followed). Pure (no DOM/OSMD) so the fit math
+ * is unit-testable; ScoreView drives the render/measure loop around it.
+ */
+export function nextFitZoom(
+  zoom: number,
+  drawnPx: number,
+  availPx: number,
+  min: number,
+  max: number,
+): number | null {
+  if (drawnPx <= 0 || availPx <= 0) return null;
+  const ratio = availPx / drawnPx;
+  if (ratio <= 1 / FIT_TARGET) return null; // fills the section (or overflows) — done
+  const next = clampTo(
+    Math.round(zoom * Math.min(Math.sqrt(ratio), FIT_MAX_GROWTH) * 100) / 100,
+    min,
+    max,
+  );
+  if (next <= zoom + 0.005) return null; // converged, or already at the max zoom
+  return next;
+}
+
 /**
  * Width-aware replacement for OSMD's `autoResize`.
  *
@@ -219,37 +255,78 @@ const PROGRESSIVE_MIN_MEASURES = 24;
 /** First measure window; each subsequent window doubles, so the extra redraws sum
  * to ~2x a single render (8 + 16 + … + N ≈ 2N) rather than growing quadratically. */
 const PROGRESSIVE_FIRST_WINDOW = 8;
+/** Stop the up-front (spinner-gating) pass once the drawn notation is this many
+ * viewport-heights tall: enough to fill the screen plus a buffer to scroll into
+ * while the rest finishes in the background. Keeps the FIRST paint O(viewport),
+ * not O(score), so opening a thousand-note piece is interactive in a frame or two
+ * instead of after a multi-second whole-score layout. */
+const FILL_SCREENS = 2.5;
+/** Safety cap on widening steps in the fill pass, in case the height never settles
+ * (zero-height container, fonts still loading): never loop more than this before
+ * handing off to the background finish. log2(MAX_SAFE)/… — 24 windows is past any
+ * real score (2^24 measures), so this only ever fires on a degenerate layout. */
+const MAX_FILL_STEPS = 24;
 
 export interface ProgressiveRender {
-  /** Resolves once the FULL score has been drawn (or the render was cancelled). */
+  /** Resolves once enough of the score is drawn to fill the viewport — the caller
+   * drops the "Rendering…" spinner here, so the sheet is interactive fast even on a
+   * huge piece. The rest keeps drawing in the background (see `complete`). */
   done: Promise<void>;
+  /** Resolves once the WHOLE score has been drawn (background finish) — gates the
+   * final geometry-exact decoration and anything that needs every measure laid out
+   * (PNG export, seeking/cursor past the fold). Always resolves at/after `done`. */
+  complete: Promise<void>;
   /** Abort an in-flight render and restore OSMD to draw the whole score next time. */
   cancel: () => void;
 }
 
+export interface ProgressiveOptions {
+  /** Runs after every render pass — for decoration the caller keeps roughly in sync
+   * as the score grows; the final, geometry-exact decoration belongs after `complete`. */
+  onChunk?: () => void;
+  /** The scroll container (`.score-wrap`). Its visible height sizes the up-front
+   * fill pass: we draw `FILL_SCREENS` of it, then finish the rest in the background.
+   * Omitted (tests/SSR) → fall back to the window height, or 800px if headless. */
+  viewportEl?: HTMLElement | null;
+}
+
 /**
- * Render `osmd` without freezing the UI for seconds on large scores.
+ * Render `osmd` without freezing the UI for seconds on large scores — content first.
  *
- * OSMD's `render()` lays out and builds the entire score's SVG in one synchronous
- * pass — for a piece with thousands of notes that's a multi-second frame during
- * which NOTHING responds (taps, button presses, scrolling), because the page's
- * single thread is busy the whole time. A single `render()` can't be made async,
- * but the score CAN be drawn in widening measure windows: draw the first few bars
- * (fast — the user sees notation and can already scroll), yield a frame so queued
- * input and scrolling are serviced, widen the window, draw again, until the whole
- * score is up. Windows double each step so the redraw overhead stays ~2x one
- * render, not O(N²). Small scores (< PROGRESSIVE_MIN_MEASURES) skip all this.
+ * OSMD's `render()` lays out and builds an ENTIRE measure range's SVG in one
+ * synchronous pass; for a piece with thousands of notes a whole-score render is a
+ * multi-second frame during which NOTHING responds (taps, buttons, scrolling),
+ * because the page's single thread is busy the whole time. A single `render()`
+ * can't be made async, but it CAN be told to draw only the first N measures, which
+ * costs O(N). So we render in two phases:
  *
- * `onChunk` runs after each window — for decoration the caller keeps roughly in
- * sync as the score grows; the final, geometry-exact decoration belongs after
- * `done` resolves. Cancel (on unmount / a new load / a zoom or resize render) is
+ *   1. Fill the viewport. Draw a few bars, yield a frame (so queued input and
+ *      scrolling are serviced), widen the window, draw again — until the drawn
+ *      notation is ~`FILL_SCREENS` tall. Windows double, so this costs ~2x one
+ *      viewport-sized render, never the whole score. `done` resolves here and the
+ *      caller drops the spinner: the sheet is on screen and interactive in a frame
+ *      or two regardless of how long the piece is.
+ *   2. Finish in the background. After a yield, draw the whole score in one pass so
+ *      everything below the fold is laid out (needed for seeking, the playback
+ *      cursor, and PNG export). This is the one unavoidable O(score) frame, but it
+ *      now lands AFTER the user already has notation to read/scroll, instead of
+ *      blocking a blank spinner — and we skip straight to the full pass rather than
+ *      doubling through wasted intermediate windows. `complete` resolves here.
+ *
+ * Small scores (< PROGRESSIVE_MIN_MEASURES) render in a single pass and resolve
+ * both promises at once. Cancel (unmount / new load / a zoom or resize render) is
  * synchronous and restores OSMD's draw-everything default, so the superseding
  * render isn't accidentally clipped to a partial window.
  */
 export function renderProgressively(
   osmd: OpenSheetMusicDisplay,
-  onChunk?: () => void,
+  options: ProgressiveOptions | (() => void) = {},
 ): ProgressiveRender {
+  // Back-compat: an earlier signature passed the onChunk callback directly as
+  // the second argument; keep accepting it so existing callers don't break.
+  const opts: ProgressiveOptions =
+    typeof options === "function" ? { onChunk: options } : options;
+  const { onChunk, viewportEl } = opts;
   let cancelled = false;
   const drawAll = () => {
     try {
@@ -262,48 +339,97 @@ export function renderProgressively(
   // positional (it maps to MaxMeasureToDrawIndex = n - 1), so the count lines up.
   const total: number = (osmd as any).Sheet?.SourceMeasures?.length ?? 0;
 
+  // How tall (px) we want the up-front pass to draw before handing off. Read live so
+  // a late layout/font settle is reflected; falls back to the window (or 800px headless).
+  const fillTargetPx = (): number => {
+    const vh =
+      (viewportEl?.clientHeight || 0) ||
+      (typeof window !== "undefined" ? window.innerHeight : 0) ||
+      800;
+    return vh * FILL_SCREENS;
+  };
+  // Current drawn height: the OSMD SVG inside the scroll container. 0 when we can't
+  // measure (no viewportEl / headless) — then the fill loop just runs to the cap and
+  // the background pass draws the rest, i.e. it degrades to "draw a window, then all".
+  const drawnHeightPx = (): number => {
+    try {
+      const svg = viewportEl?.querySelector?.("svg");
+      return svg ? svg.getBoundingClientRect().height : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  let resolveDone!: () => void;
+  let resolveComplete!: () => void;
+  const done = new Promise<void>((r) => (resolveDone = r));
+  const complete = new Promise<void>((r) => (resolveComplete = r));
+
   const run = async (): Promise<void> => {
     if (total <= PROGRESSIVE_MIN_MEASURES) {
-      osmd.render();
+      osmd.render(); // one fast pass; no windowing, both phases land at once
+      resolveDone();
+      resolveComplete();
       return;
     }
     // Yield up front so the "Rendering…" spinner paints and any pending tap is
     // serviced before we start seizing frames.
     await nextFrame();
     try {
-      for (let upTo = PROGRESSIVE_FIRST_WINDOW; upTo < total; upTo *= 2) {
+      // Phase 1 — fill the viewport (gates the spinner via `done`).
+      let upTo = PROGRESSIVE_FIRST_WINDOW;
+      for (let step = 0; upTo < total && step < MAX_FILL_STEPS; step++, upTo *= 2) {
         if (cancelled) return;
         osmd.setOptions({ drawUpToMeasureNumber: upTo });
         osmd.render();
         onChunk?.();
+        if (drawnHeightPx() >= fillTargetPx()) break; // enough on screen — hand off
         await nextFrame();
       }
+      resolveDone(); // viewport is up; the caller can drop the spinner now
+      if (cancelled) return;
+
+      // Phase 2 — finish the whole score in the background, in one pass (no wasted
+      // intermediate doublings; the viewport is already shown). Yield first so the
+      // just-painted notation is interactive before this O(score) frame lands.
+      await nextFrame();
       if (cancelled) return;
       drawAll();
       osmd.render();
+      onChunk?.();
     } finally {
-      // Never leave a partial window set for the next render (zoom/resize/reload).
+      // Never leave a partial window set for the next render (zoom/resize/reload),
+      // and unblock anyone awaiting either phase even if we bailed early/cancelled.
       drawAll();
+      resolveDone();
+      resolveComplete();
     }
   };
 
-  const done = run().catch(() => {
-    if (cancelled) return;
-    // Anything unexpected mid-chunk: fall back to one full render so the score
-    // still shows rather than getting stuck at a partial window.
-    try {
-      drawAll();
-      osmd.render();
-    } catch {
-      /* teardown — harmless */
+  run().catch(() => {
+    if (!cancelled) {
+      // Anything unexpected mid-render: fall back to one full render so the score
+      // still shows rather than getting stuck at a partial window.
+      try {
+        drawAll();
+        osmd.render();
+      } catch {
+        /* teardown — harmless */
+      }
     }
+    // Never leave an awaiter (loading spinner, export) hung on a thrown render.
+    resolveDone();
+    resolveComplete();
   });
 
   return {
     done,
+    complete,
     cancel: () => {
       cancelled = true;
       drawAll(); // synchronous, so a render right after this is full, not a window
+      resolveDone();
+      resolveComplete();
     },
   };
 }
