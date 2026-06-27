@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/Select.tsx";
 import { isSilentMode } from "../audio/silentMode.ts";
+import { respectSilentSwitch, restoreAudioSession } from "./audioSession.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
 
 /**
@@ -65,8 +66,16 @@ export function Metronome() {
   // updates it), since iOS exposes no event for the switch.
   const [onSilent, setOnSilent] = useState(false);
   const refreshSilent = () => void isSilentMode().then(setOnSilent);
+  // While this (mic-free) screen is open, drop the app's global `.playAndRecord`
+  // session — which plays THROUGH the ring/silent switch — down to `.ambient`, which
+  // iOS silences natively when the side switch is on (or the volume is at zero).
+  // That is what actually mutes the click; the note below just explains why. Restore
+  // the recording session on the way out so the tuner/grading work elsewhere. The
+  // switch is checked only after the swap, since the (system-sound) check reads
+  // reliably under `.ambient`. All no-ops off iOS. See metronome/audioSession.ts.
   useEffect(() => {
-    void isSilentMode().then(setOnSilent);
+    void respectSilentSwitch().then(() => void isSilentMode().then(setOnSilent));
+    return () => void restoreAudioSession();
   }, []);
 
   // Tap tempo: average the last few taps; restart the set after a long pause.
