@@ -7,6 +7,11 @@ per app section. Follow this process every session.
 
 - Each section has its own branch (see map). Do feature work **on that branch** — never commit
   features straight to `main`.
+- **Never create a new branch for committed work — commit to the existing section branch from
+  the map and PR through it.** No `worktree-*`, topic, or feature branches for delivery; tooling /
+  meta (incl. this file) goes on `infra`. The only exception is a genuinely new *section* (a bare
+  section name added to the map), which is rare. If a section branch is checked out in another
+  worktree, add your commit onto its `origin/<section>` tip and push that — do **not** fork a new branch.
 - Make **small commits**, each with a **concise imperative message**.
 - At the end of the day, **push** every section branch that received new commits. **Do not merge
   to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.
@@ -17,27 +22,32 @@ per app section. Follow this process every session.
 
 | Section    | Branch      | Code area (under `apps/app/src/` unless noted)                   |
 |------------|-------------|------------------------------------------------------------------|
-| Library    | `library`   | `library/`                                                       |
-| Profile    | `profile`   | `account/` (profile picture, account/data sync)                  |
-| Community  | `community` | `community/`, `apps/server/_community/`                          |
-| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`                      |
-| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, skins/appearance       |
+| Library    | `library`   | `library/`, `omr/`                                               |
+| Profile    | `account-security` | `account/` (profile picture, account/data sync)          |
+| Community  | `community` | `community/`, `classroom/`, `apps/server/_community/`            |
+| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/`           |
+| UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins/appearance |
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
 | Metronome  | `metronome` | `metronome/`                                                     |
 | Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
+| Studio     | `studio`    | `studio/`, `state/useStudio*`, `state/studioTime*`              |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
 | Infra      | `infra`     | *intentional* native source (Info.plist/manifest/icons), tooling, deps — **not** per-machine Xcode/`cap sync` churn (see below) |
 
-- Branch names are the **bare section name**; branches are **long-lived** — reused next time that
-  section changes, not deleted after a merge.
+- Branch names are the **bare section name**; the section branches above are **long-lived** —
+  reused next time that section changes, not deleted after a merge.
+- **Only the section branches are long-lived.** Topic / feature / `worktree-*` branches (anything
+  not a section in the table above) are **deleted once their PR merges** — their work is in `main`,
+  so keeping them only grows clutter. Steady state on the remote is *these sections + `main`*.
 - `infra` is the catch-all for *intentional* native source + tooling/deps changes; per-machine
   Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
-- The list is a starting set, not a ceiling — a new section gets a new bare-named branch.
+- The list is a starting set, not a ceiling — a genuinely new section gets a new bare-named branch
+  (that's how `studio` was added). But fold sub-features into the closest existing section rather
+  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`).
 - **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
-  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) because the remote
-  already has a `ui/…` namespace (`ui/bottom-nav-redesign`), and git can't create a `ui` ref
-  alongside `ui/*`.
+  branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) to avoid ever colliding
+  with a `ui/<topic>` namespace.
 
 ## Daily routine
 
@@ -137,10 +147,12 @@ opening Xcode.
 
 ## Worktrees
 
-Isolated feature development may still happen in `.claude/worktrees/` on `worktree-*` branches (see
-the "Getting parallel worktree work into the build" note in `README.md`). But anything meant to be
-**committed** now lands on a named section branch above — this supersedes patch-only /
-uncommitted-WIP delivery for committed work.
+Worktrees under `.claude/worktrees/` are fine for **isolation** (parallel jobs, a clean checkout).
+But the **branch you commit to must be an existing section branch from the map** — do **not** create
+a new `worktree-*` / topic branch for committed work and PR from it. If you isolate in a worktree,
+base it on (or reset it to) the section branch and push *that section branch*; the user PRs through
+the existing section branches, never a one-off branch. (Pre-existing `worktree-*` branches on the
+remote predate this rule — don't add more.)
 
 ## Quick reference
 
