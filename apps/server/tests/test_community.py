@@ -860,6 +860,95 @@ def test_teacher_posts_assignment_students_see_and_tick_it(client):
     assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]["done"] is False
 
 
+def test_assignment_with_attached_library_piece(client):
+    """A teacher can attach a Library piece; its title becomes piece_title and the
+    reference comes back as a `piece` object students can open. The sheet-music URL
+    is rebuilt server-side from the catalog id, never trusted from the client."""
+    auth_t, _ = register(client, "teacher")
+    auth_s, _ = register(client, "student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Play the Gavotte",
+            "piece": {
+                "source": "pdmx",
+                "ext_id": "abc123",
+                "title": "Gavotte en Rondeau",
+                "composer": "J.S. Bach",
+                "instrument": "Violin",
+                "kind": "musicxml",
+                # A hostile value — a crafted URL that would hijack the fetch host
+                # if stored verbatim. The server must ignore it and rebuild a safe
+                # relative /library path from source + ext_id.
+                "musicxml_url": "@evil.example/track.musicxml",
+            },
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    a = posted.json()["assignments"][0]
+    # Title is taken from the attached piece, and the reference round-trips.
+    assert a["piece_title"] == "Gavotte en Rondeau"
+    assert a["piece"] == {
+        "source": "pdmx",
+        "ext_id": "abc123",
+        "title": "Gavotte en Rondeau",
+        "composer": "J.S. Bach",
+        "instrument": "Violin",
+        "kind": "musicxml",
+        # Reconstructed, not the hostile input.
+        "musicxml_url": "/library/pdmx/abc123/musicxml",
+    }
+
+    # The student sees the same safe, server-built piece reference.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["piece"]["musicxml_url"] == "/library/pdmx/abc123/musicxml"
+
+
+def test_attached_piece_needs_a_title(client):
+    """A whitespace-only piece title is rejected, preserving the non-null contract
+    of the returned piece.title."""
+    auth_t, _ = register(client, "teacher")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    bad = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Practise",
+            "piece": {
+                "source": "pdmx",
+                "ext_id": "abc123",
+                "title": "   ",
+                "kind": "musicxml",
+                "musicxml_url": "/library/pdmx/abc123/musicxml",
+            },
+        },
+        headers=auth_t,
+    )
+    assert bad.status_code == 400, bad.text
+
+
+def test_assignment_without_piece_has_null_piece(client):
+    """A piece-less (or legacy free-text) assignment carries no `piece` reference."""
+    auth_t, _ = register(client, "teacher")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]
+    assert plain["piece"] is None and plain["piece_title"] is None
+    legacy = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Etude", "piece_title": "Kreutzer No. 2"},
+        headers=auth_t,
+    ).json()["assignments"][0]
+    assert legacy["piece"] is None and legacy["piece_title"] == "Kreutzer No. 2"
+
+
 def test_only_teacher_can_post_or_delete_assignments(client):
     auth_t, _ = register(client, "teacher")
     auth_s, _ = register(client, "student")

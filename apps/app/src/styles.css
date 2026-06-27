@@ -7237,25 +7237,267 @@ html.dark {
   color: var(--md-on-surface);
 }
 
+/* --- Assignment composer (teacher) ---------------------------------------- */
+/* A Google-Classroom-style card: an accent rail at the head, labelled fields,
+   and an attach-a-piece control (in the brand's aged-brass/gold accent). */
+.composer-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.composer-head strong {
+  font-size: 1.05rem;
+}
+.composer-rail {
+  flex: none;
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.composer-field {
+  display: block;
+  margin-top: 14px;
+}
+.composer-field:first-of-type {
+  margin-top: 0;
+}
+.composer-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--md-on-surface-variant);
+}
+.composer-field input,
+.composer-field textarea {
+  width: 100%;
+  margin: 0;
+}
+.composer-field-due input {
+  width: auto;
+  min-width: 11rem;
+}
+/* Dashed "attach a piece" button — invites a tap, accent on hover. */
+.composer-attach {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border: 1.5px dashed var(--md-outline-variant);
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.composer-attach svg {
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .composer-attach:hover {
+    border-color: var(--accent);
+    color: var(--md-on-surface);
+    background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container-high));
+  }
+}
+/* Press feedback on touch (the app's primary platform — hover never fires there). */
+.composer-attach:active {
+  transform: scale(0.98);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
+}
+/* The attached piece, shown as a solid card with a remove control. */
+.composer-attachment {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--md-outline-variant));
+  border-radius: var(--shape-medium, 14px);
+  background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container));
+}
+.composer-attachment-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+.composer-attachment-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.composer-attachment-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-attachment-sub {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-attachment-remove {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .composer-attachment-remove:hover {
+    background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+    color: var(--md-on-surface);
+  }
+}
+.composer-attachment-remove:active {
+  background: color-mix(in srgb, var(--md-on-surface) 16%, transparent);
+  color: var(--md-on-surface);
+}
+.composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+/* Library search inside the attach-a-piece sheet. */
+.piece-picker-search {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.piece-picker-search input {
+  flex: 1;
+  margin: 0;
+}
+
+/* --- Assignment card (student + teacher view) ----------------------------- */
 .assignment-card {
-  padding: 10px 0;
+  padding: 12px 0;
   border-top: 1px solid color-mix(in srgb, var(--md-on-surface) 10%, transparent);
 }
 .assignment-card:first-of-type {
   border-top: none;
+  padding-top: 4px;
+}
+.assignment-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.assignment-check {
+  flex: none;
+  margin: 2px 0 0;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.assignment-main {
+  flex: 1;
+  min-width: 0;
+}
+.assignment-title {
+  display: block;
+  font-weight: 600;
+  font-size: 1rem;
 }
 .assignment-body {
-  margin: 4px 0 6px;
+  margin: 4px 0 0;
   color: var(--md-on-surface-variant);
   font-size: 0.9rem;
   white-space: pre-wrap;
+}
+/* The attached piece: a tappable link-card that opens the sheet music. */
+.assignment-piece {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.assignment-piece-static {
+  cursor: default;
+}
+@media (hover: hover) {
+  button.assignment-piece:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container-high));
+  }
+}
+button.assignment-piece:active {
+  transform: scale(0.98);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
+}
+.assignment-piece-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.assignment-piece-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.assignment-piece-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.assignment-piece-sub {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.assignment-piece-go {
+  flex: none;
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--accent);
 }
 .assignment-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 0;
+  margin: 8px 0 0;
 }
 
 /* Destructive text actions (delete an assignment / a class, leave a class). */

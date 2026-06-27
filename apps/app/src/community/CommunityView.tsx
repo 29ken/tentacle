@@ -90,6 +90,7 @@ export function CommunityView({
         classId={viewingClass}
         onBack={() => setViewingClass(null)}
         onOpenUser={openUser}
+        onPlayScore={onPlayScore}
       />
     );
   }

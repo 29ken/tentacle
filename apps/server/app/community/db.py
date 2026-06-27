@@ -198,17 +198,26 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (classroom_id, user_id)
         );
         CREATE INDEX IF NOT EXISTS idx_classroom_members_user ON classroom_members(user_id);
-        -- An assignment the teacher posts to a class. `piece_title` optionally
-        -- names a piece to practise; `due_at` is an optional ISO date/time.
+        -- An assignment the teacher posts to a class. `piece_title` is the display
+        -- name of an attached piece; when the teacher attaches one from the Library
+        -- the `piece_*` reference columns let a student open its sheet music to
+        -- play along (legacy/free-text assignments leave them null). `due_at` is an
+        -- optional ISO date/time.
         CREATE TABLE IF NOT EXISTS assignments (
-            id           INTEGER PRIMARY KEY,
-            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
-            author_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            title        TEXT NOT NULL,
-            body         TEXT NOT NULL DEFAULT '',
-            piece_title  TEXT,
-            due_at       TEXT,
-            created_at   TEXT NOT NULL
+            id                 INTEGER PRIMARY KEY,
+            classroom_id       INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            author_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title              TEXT NOT NULL,
+            body               TEXT NOT NULL DEFAULT '',
+            piece_title        TEXT,
+            piece_source       TEXT,
+            piece_ext_id       TEXT,
+            piece_composer     TEXT,
+            piece_instrument   TEXT,
+            piece_kind         TEXT,
+            piece_musicxml_url TEXT,
+            due_at             TEXT,
+            created_at         TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_assignments_class ON assignments(classroom_id, id DESC);
         -- A student's "done" tick on an assignment (turn-in is just a checkbox —
@@ -246,6 +255,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "google_sub" not in have:
         conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
+
+    # Library-piece attachment on assignments (added later): a teacher can attach a
+    # specific Library score so students open its sheet music, not just read a name.
+    # Nullable so every existing free-text / piece-less assignment stays valid.
+    assign_cols = {row["name"] for row in conn.execute("PRAGMA table_info(assignments)")}
+    for col in (
+        "piece_source",
+        "piece_ext_id",
+        "piece_composer",
+        "piece_instrument",
+        "piece_kind",
+        "piece_musicxml_url",
+    ):
+        if col not in assign_cols:
+            conn.execute(f"ALTER TABLE assignments ADD COLUMN {col} TEXT")
 
 
 def utcnow_iso() -> str:
