@@ -523,6 +523,11 @@ class ChordAnalyzer:
 
         # Measure low note first so its fundamental is known when a higher note
         # hides in its harmonics (the octave/unison case). target_hzs are low-first.
+        # Identical sub-spans (every voice of a SIMULTANEOUS stop spans the whole window)
+        # yield the SAME FFT — compute each distinct span once and reuse it. The cache
+        # also stores the bin frequencies, since _spectrum_of sets self._freqs as a side
+        # effect that the downstream df / peak math reads. Output is bit-identical.
+        spec_cache: dict[tuple[int, int], tuple] = {}
         measured: list[float | None] = []
         lower_funds: list[float] = []
         for i, f0 in enumerate(target_hzs):
@@ -531,10 +536,16 @@ class ChordAnalyzer:
                 measured.append(None)
                 continue
             f_lo, f_hi = frames
-            sub = seg[f_lo * hop: min(len(seg), f_hi * hop + nf)]
-            if len(sub) < CHORD_MIN_SAMPLES:     # span too brief -> use whole window
-                sub = seg
-            spectrum = self._spectrum_of(sub)
+            lo2 = f_lo * hop
+            hi2 = min(len(seg), f_hi * hop + nf)
+            if hi2 - lo2 < CHORD_MIN_SAMPLES:     # span too brief -> use whole window
+                lo2, hi2 = 0, len(seg)
+            cached = spec_cache.get((lo2, hi2))
+            if cached is not None:
+                spectrum, self._freqs = cached
+            else:
+                spectrum = self._spectrum_of(seg[lo2:hi2])
+                spec_cache[(lo2, hi2)] = (spectrum, self._freqs)
             noise = float(np.median(spectrum)) + 1e-12
             others = target_hzs[:i] + target_hzs[i + 1:]
             val = self._measure_one(spectrum, noise, f0, others, lower_funds)
