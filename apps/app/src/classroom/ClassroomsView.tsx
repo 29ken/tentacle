@@ -10,13 +10,54 @@ import { useEffect, useState } from "react";
 import {
   community,
   type Assignment,
+  type AssignmentPiece,
   type ClassroomDetail,
   type ClassroomSummary,
   type CommunityUser,
 } from "../api/community.ts";
+import type { LibraryScore } from "../api/client.ts";
+import type { ScoreMode } from "../library/useActiveScore.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { timeAgo } from "../community/timeago.ts";
+import { PiecePicker } from "./PiecePicker.tsx";
+
+/** A musical-note glyph — marks an attached piece, echoing the chip in the feed. */
+function NoteIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
+    </svg>
+  );
+}
+
+/** Rebuild the LibraryScore an attached assignment piece references, so tapping it
+ *  opens the same notation view as the Library tab (mirrors repertoireToScore). */
+function pieceToScore(piece: AssignmentPiece): LibraryScore {
+  return {
+    uid: `${piece.source}:${piece.ext_id}`,
+    source: piece.source,
+    ext_id: piece.ext_id,
+    title: piece.title,
+    composer: piece.composer,
+    instrument: piece.instrument,
+    kind: piece.kind === "external" ? "external" : "musicxml",
+    musicxml_url: piece.musicxml_url,
+  };
+}
+
+/** Map a Library search result into the reference we attach to an assignment. */
+function scoreToPiece(score: LibraryScore): AssignmentPiece {
+  return {
+    source: score.source,
+    ext_id: score.ext_id,
+    title: score.title,
+    composer: score.composer ?? null,
+    instrument: score.instrument ?? null,
+    kind: score.kind ?? "musicxml",
+    musicxml_url: score.musicxml_url,
+  };
+}
 
 const CLASSES_KEY = "community:classrooms";
 
@@ -206,11 +247,14 @@ export function ClassroomScreen({
   classId,
   onBack,
   onOpenUser,
+  onPlayScore,
 }: {
   token: string;
   classId: number;
   onBack: () => void;
   onOpenUser: (username: string) => void;
+  /** Open an attached piece's sheet music in the play view. */
+  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [cls, setCls] = useState<ClassroomDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -302,6 +346,7 @@ export function ClassroomScreen({
             classId={cls.id}
             token={token}
             isTeacher={isTeacher}
+            onPlayScore={onPlayScore}
             onChanged={(updated) => setCls(updated)}
             onDoneToggled={(done) =>
               setCls((prev) =>
@@ -377,7 +422,8 @@ function CodeShare({ code }: { code: string }) {
   );
 }
 
-/** Teacher's "post an assignment" form. */
+/** Teacher's "post an assignment" form — a titled card with labelled fields and a
+ *  Library piece you attach (not type), echoing Google Classroom's composer. */
 function AssignmentComposer({
   token,
   classId,
@@ -389,7 +435,8 @@ function AssignmentComposer({
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [piece, setPiece] = useState("");
+  const [piece, setPiece] = useState<LibraryScore | null>(null);
+  const [picking, setPicking] = useState(false);
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -401,12 +448,12 @@ function AssignmentComposer({
       const updated = await community.addAssignment(token, classId, {
         title: title.trim(),
         body: body.trim(),
-        piece_title: piece.trim() || null,
+        piece: piece ? scoreToPiece(piece) : null,
         due_at: due || null,
       });
       setTitle("");
       setBody("");
-      setPiece("");
+      setPiece(null);
       setDue("");
       onPosted(updated);
     } catch (e) {
@@ -418,45 +465,82 @@ function AssignmentComposer({
 
   return (
     <div className="panel">
-      <div className="row">
+      <div className="composer-head">
+        <span className="composer-rail" aria-hidden="true" />
         <strong>New assignment</strong>
       </div>
-      <input
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        placeholder="Title (e.g. Practise the Minuet)"
-        maxLength={120}
-      />
-      <textarea
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        placeholder="Instructions (optional)"
-        rows={2}
-        maxLength={2000}
-        style={{ marginTop: 8 }}
-      />
-      <input
-        value={piece}
-        onChange={(e) => setPiece(e.target.value)}
-        placeholder="Piece to practise (optional)"
-        maxLength={120}
-        style={{ marginTop: 8 }}
-      />
-      <label className="hint" style={{ marginTop: 8, display: "block" }}>
-        Due date (optional)
+
+      <label className="composer-field">
+        <span className="composer-label">Title</span>
         <input
-          type="date"
-          value={due}
-          onChange={(e) => setDue(e.target.value)}
-          style={{ marginTop: 4, display: "block" }}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="e.g. Practise the Minuet"
+          maxLength={120}
         />
       </label>
+
+      <label className="composer-field">
+        <span className="composer-label">Instructions (optional)</span>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          placeholder="Add details, goals, or what to focus on"
+          rows={3}
+          maxLength={2000}
+        />
+      </label>
+
+      <div className="composer-field">
+        <span className="composer-label">Piece to practise (optional)</span>
+        {piece ? (
+          <div className="composer-attachment">
+            <span className="composer-attachment-icon" aria-hidden="true">
+              <NoteIcon />
+            </span>
+            <span className="composer-attachment-text">
+              <span className="composer-attachment-title">{piece.title}</span>
+              <span className="composer-attachment-sub">
+                {[piece.composer, piece.instrument].filter(Boolean).join(" · ") || "From the Library"}
+              </span>
+            </span>
+            <button
+              className="composer-attachment-remove"
+              onClick={() => setPiece(null)}
+              aria-label="Remove the attached piece"
+            >
+              ✕
+            </button>
+          </div>
+        ) : (
+          <button className="composer-attach" onClick={() => setPicking(true)}>
+            <NoteIcon size={20} />
+            <span>Attach a piece from the Library</span>
+          </button>
+        )}
+      </div>
+
+      <label className="composer-field composer-field-due">
+        <span className="composer-label">Due date (optional)</span>
+        <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+      </label>
+
       {error && <p className="form-error">{error}</p>}
-      <div className="row" style={{ justifyContent: "flex-end" }}>
+      <div className="composer-actions">
         <button className="primary" disabled={busy || !title.trim()} onClick={post}>
           {busy ? "Posting…" : "Post assignment"}
         </button>
       </div>
+
+      {picking && (
+        <PiecePicker
+          onPick={(score) => {
+            setPiece(score);
+            setPicking(false);
+          }}
+          onClose={() => setPicking(false)}
+        />
+      )}
     </div>
   );
 }
@@ -468,6 +552,7 @@ function AssignmentCard({
   isTeacher,
   onChanged,
   onDoneToggled,
+  onPlayScore,
 }: {
   assignment: Assignment;
   classId: number;
@@ -475,6 +560,7 @@ function AssignmentCard({
   isTeacher: boolean;
   onChanged: (updated: ClassroomDetail) => void;
   onDoneToggled: (done: boolean) => void;
+  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [busy, setBusy] = useState(false);
 
@@ -505,32 +591,68 @@ function AssignmentCard({
 
   return (
     <div className="assignment-card">
-      <div className="row" style={{ alignItems: "flex-start", gap: 8 }}>
+      <div className="assignment-row">
         {!isTeacher && (
           <input
             type="checkbox"
+            className="assignment-check"
             checked={assignment.done}
             onChange={toggleDone}
             disabled={busy}
-            aria-label="Mark done"
-            style={{ marginTop: 3 }}
+            aria-label={
+              assignment.done
+                ? `Mark "${assignment.title}" not done`
+                : `Mark "${assignment.title}" done`
+            }
           />
         )}
-        <span style={{ flex: 1 }}>
-          <span className="post-display">{assignment.title}</span>
+        <div className="assignment-main">
+          <span className="assignment-title">{assignment.title}</span>
           {assignment.body && <p className="assignment-body">{assignment.body}</p>}
+
+          {assignment.piece ? (
+            <button
+              className="assignment-piece"
+              onClick={() => onPlayScore(pieceToScore(assignment.piece!), "live")}
+              aria-label={`Open sheet music for ${assignment.piece.title}`}
+            >
+              <span className="assignment-piece-icon" aria-hidden="true">
+                <NoteIcon />
+              </span>
+              <span className="assignment-piece-text">
+                <span className="assignment-piece-title">{assignment.piece.title}</span>
+                <span className="assignment-piece-sub">
+                  {[assignment.piece.composer, assignment.piece.instrument]
+                    .filter(Boolean)
+                    .join(" · ") || "Tap to open & play along"}
+                </span>
+              </span>
+              <span className="assignment-piece-go" aria-hidden="true">
+                ›
+              </span>
+            </button>
+          ) : (
+            assignment.piece_title && (
+              <span className="assignment-piece assignment-piece-static">
+                <span className="assignment-piece-icon" aria-hidden="true">
+                  <NoteIcon />
+                </span>
+                <span className="assignment-piece-text">
+                  <span className="assignment-piece-title">{assignment.piece_title}</span>
+                </span>
+              </span>
+            )
+          )}
+
           <span className="assignment-meta hint">
-            {assignment.piece_title && <span className="chip">🎵 {assignment.piece_title}</span>}
             {assignment.due_at && <span className="chip">Due {assignment.due_at}</span>}
             {isTeacher ? (
-              <span>
-                {assignment.done_count} turned in
-              </span>
+              <span>{assignment.done_count} turned in</span>
             ) : (
               <span>{timeAgo(assignment.created_at)}</span>
             )}
           </span>
-        </span>
+        </div>
         {isTeacher && (
           <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
             Delete
