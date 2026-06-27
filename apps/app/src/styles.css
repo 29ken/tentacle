@@ -2893,16 +2893,38 @@ html.dark .score-wrap {
   margin-top: 0; /* the panel's gap already spaces it from the part picker */
 }
 
-/* "Part" caption beside the part dropdown. */
-.listen-part {
+/* "Parts to play" checklist — pick any combination of instrument parts to hear. */
+.listen-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.listen-parts legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.listen-part-option {
   display: flex;
   align-items: center;
   gap: 10px;
+  cursor: pointer;
 }
 
-.listen-part .select {
-  flex: 1 1 auto;
-  min-width: 0;
+.listen-part-option input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--md-primary);
+  cursor: pointer;
+}
+
+.listen-part-option input:disabled {
+  cursor: default;
 }
 
 /* ----------------------------------------------------------------------------
