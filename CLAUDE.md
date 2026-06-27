@@ -145,6 +145,24 @@ Xcode project (`project.pbxproj`) is git-ignored, a **fresh clone has no Xcode p
 regenerated** — run `npx cap sync ios` (and if the project is absent, `npx cap add ios`) before
 opening Xcode.
 
+### Deploying to a physical device
+
+**A device deploy is a working-tree build, not a git operation.** The build bundles whatever source
+is sitting on disk in the **main checkout** (`src` → `npm run build` → `dist` → `npx cap sync ios` →
+`ios/App/App/public` → `xcodebuild` → `App.app`). It reads *files*, not commits — so deploying needs
+the feature's files **present in the main checkout**, e.g. `git checkout <branch> -- <files>`, build,
+then revert. It must **not** commit to `main` (forbidden — features reach `main` only via your PR
+merge) and it **never pushes**. Only the main checkout has a buildable, signed Xcode project, so you
+cannot `xcodebuild` from a `.claude/worktrees/` checkout.
+
+**Deploys clobber each other — coordinate.** The phone has one install slot per bundle id, so
+`xcrun devicectl device install` *replaces* whatever was there: **last deploy wins**. And the build
+only contains what's in the main checkout at build time (your overlaid feature + `main` + any stray
+WIP) — **not** features living in other agents' worktrees. So don't deploy while another agent might
+be (`ps aux | grep xcodebuild` first), and if you need several in-flight features on the device at
+once, build **one** app from a tree that stacks them all. Always restore the main checkout exactly
+afterwards (revert your overlay; put back any WIP that `cap sync` rewrote, e.g. `CapApp-SPM/Package.swift`).
+
 ## Worktrees
 
 Worktrees under `.claude/worktrees/` are fine for **isolation** (parallel jobs, a clean checkout).
