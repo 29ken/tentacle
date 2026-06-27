@@ -13,6 +13,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(WidgetBridgePlugin())
         bridge?.registerPluginInstance(SilentModePlugin())
         bridge?.registerPluginInstance(AudioRoutePlugin())
+        bridge?.registerPluginInstance(AudioSessionPlugin())
     }
 
     // Lock the app to portrait. The Info.plist orientation keys are the app-wide
@@ -137,5 +138,57 @@ public class AudioRoutePlugin: CAPPlugin, CAPBridgedPlugin {
             "port": outputs.first?.portType.rawValue ?? "unknown",
             "name": outputs.first?.portName ?? "",
         ])
+    }
+}
+
+/**
+ * Lets the (mic-free) metronome screen make its audio obey the hardware ring/silent
+ * switch. The app runs `.playAndRecord` globally (AppDelegate) so the tuner mic and
+ * playback coexist — but that category plays THROUGH the silent switch, so a
+ * standalone metronome clicks even when the phone is set to silent. While that
+ * screen is open the WebView drops the session to `.ambient`, which iOS silences
+ * natively on the silent switch AND at zero volume (no detection needed — the OS
+ * does the muting), then restores `.playAndRecord` on the way out so recording works
+ * everywhere else. Lives in this already-compiled file, so it needs no Xcode/pbxproj
+ * change.
+ */
+@objc(AudioSessionPlugin)
+public class AudioSessionPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "AudioSessionPlugin"
+    public let jsName = "AudioSession"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "respectSilentSwitch", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "restore", returnType: CAPPluginReturnPromise),
+    ]
+
+    /// `.ambient` is silenced by the hardware silent switch and at zero volume, and
+    /// mixes with other audio (a backing track keeps playing). There's no mic on this
+    /// screen, so we don't need `.playAndRecord`. The category is changed in place on
+    /// the already-active session, so the WebView's running AudioContext isn't
+    /// interrupted — the next click simply obeys the switch.
+    @objc func respectSilentSwitch(_ call: CAPPluginCall) {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default)
+            call.resolve()
+        } catch {
+            call.reject("Could not set ambient audio session: \(error.localizedDescription)")
+        }
+    }
+
+    /// Restore the app-wide record-capable session (mirrors AppDelegate.configureAudioSession)
+    /// so the tuner, grading and Bluetooth hi-fi work again after leaving the metronome.
+    /// Re-assert the speaker so output-only playback isn't stranded on the earpiece.
+    @objc func restore(_ call: CAPPluginCall) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            if session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
+                try? session.overrideOutputAudioPort(.speaker)
+            }
+            call.resolve()
+        } catch {
+            call.reject("Could not restore audio session: \(error.localizedDescription)")
+        }
     }
 }
