@@ -26,6 +26,13 @@ const OCTAVE_TOLERANCE_CENTS = 50;
 // skip it; on those frames YIN could never have changed the result.
 const YIN_JUMP_CENTS = 700;
 const YIN_EVERY_FRAMES = 16; // ~340 ms at the 47 Hz hop rate
+// YIN's cost is O(n²) in its window, but its ONLY job here is the coarse octave
+// veto (is MPM ~an octave off?), which a shorter window resolves just as well. The
+// last 2048 samples (~43 ms @ 48 kHz) still span >10 periods of the violin's open G
+// (196 Hz), so the octave decision is unchanged while YIN runs ~4x cheaper on the
+// frames it fires (note onsets / jumps). Empirically verified to leave PitchEngine
+// output identical on the synthetic battery — see pitch/_equiv_check.
+const YIN_WINDOW = 2048;
 
 export class PitchEngine {
   private readonly mpm: PitchDetector<Float32Array>;
@@ -53,7 +60,12 @@ export class PitchEngine {
     const jumped = this.lastHz <= 0 || Math.abs(centsBetween(hz, this.lastHz)) > YIN_JUMP_CENTS;
     if (jumped || ++this.framesSinceYin >= YIN_EVERY_FRAMES) {
       this.framesSinceYin = 0;
-      const yinHz = this.yin(samples);
+      // Octave veto only needs a coarse pitch — feed YIN the last YIN_WINDOW samples
+      // (cheaper) rather than the full MPM window. Falls back to the full buffer if a
+      // caller ever uses a window <= YIN_WINDOW.
+      const yinInput =
+        samples.length > YIN_WINDOW ? samples.subarray(samples.length - YIN_WINDOW) : samples;
+      const yinHz = this.yin(yinInput);
       if (yinHz && Number.isFinite(yinHz) && yinHz > 0) {
         const diff = centsBetween(hz, yinHz);
         if (Math.abs(diff - 1200) < OCTAVE_TOLERANCE_CENTS) {
