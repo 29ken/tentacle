@@ -399,6 +399,17 @@ def detect_onsets(wav_path: str) -> list[float]:
     return [float(t * 1000.0) for t in onset_times]
 
 
+@functools.lru_cache(maxsize=16)
+def _hann_window(n: int) -> np.ndarray:
+    """The Hann window only depends on its length, so the chord analyzer's per-FFT
+    ``np.hanning(n)`` recomputed the identical curve every call (per note, per
+    harmonic, per chord). Memoise by length and return a SHARED, read-only array —
+    callers only multiply by it, never mutate it. Bit-identical to ``np.hanning``."""
+    w = np.hanning(n)
+    w.setflags(write=False)
+    return w
+
+
 class ChordAnalyzer:
     """Measure each expected pitch of a double stop / chord directly from the audio.
 
@@ -429,7 +440,7 @@ class ChordAnalyzer:
             off = (n - cap) // 2
             seg = seg[off:off + cap]
             n = cap
-        spectrum = np.abs(np.fft.rfft(seg * np.hanning(n)))
+        spectrum = np.abs(np.fft.rfft(seg * _hann_window(n)))
         self._freqs = np.fft.rfftfreq(n, d=1.0 / self._sr)
         return spectrum
 
@@ -453,10 +464,12 @@ class ChordAnalyzer:
             fh = f0 * h
             if fh >= freqs[-1]:
                 break
-            band = ((freqs >= fh * 2 ** (-ACT_BAND_CENTS / 1200.0)) &
-                    (freqs <= fh * 2 ** (ACT_BAND_CENTS / 1200.0)))
-            if band.any():
-                act += S[band, :].max(axis=0)
+            # freqs is ascending -> the band is a contiguous row range; binary-search
+            # its bounds instead of building a boolean mask over every bin. Same rows.
+            lo = int(np.searchsorted(freqs, fh * 2 ** (-ACT_BAND_CENTS / 1200.0), "left"))
+            hi = int(np.searchsorted(freqs, fh * 2 ** (ACT_BAND_CENTS / 1200.0), "right"))
+            if hi > lo:
+                act += S[lo:hi, :].max(axis=0)
         return act
 
     def _active_frames(self, act, sg_noise):
@@ -730,8 +743,10 @@ class ChordAnalyzer:
         a genuine neighbour a semitone away doesn't inflate the floor."""
         lo = f_hz * 2 ** (-half_cents / 1200.0)
         hi = f_hz * 2 ** (half_cents / 1200.0)
-        band = (self._freqs >= lo) & (self._freqs <= hi)
-        return float(np.median(spectrum[band])) if band.any() else 0.0
+        # Contiguous band on the ascending freq axis -> slice by binary search.
+        a = int(np.searchsorted(self._freqs, lo, "left"))
+        b = int(np.searchsorted(self._freqs, hi, "right"))
+        return float(np.median(spectrum[a:b])) if b > a else 0.0
 
     @staticmethod
     def _collides(freq, other_hzs) -> bool:
@@ -743,15 +758,24 @@ class ChordAnalyzer:
 
     def _refine_peak(self, spectrum, ideal_hz, df, search_cents, exclude_hz=None,
                      exclude_cents=0.0, require_local_max=False):
+        # self._freqs is strictly ascending (rfftfreq), so the [lo, hi] band is a
+        # contiguous index range — find its bounds by binary search instead of
+        # building a boolean mask over every bin. Selects the same indices, O(log n).
+        freqs = self._freqs
         lo = ideal_hz * 2 ** (-search_cents / 1200.0)
         hi = ideal_hz * 2 ** (search_cents / 1200.0)
-        in_range = (self._freqs >= lo) & (self._freqs <= hi)
+        a = int(np.searchsorted(freqs, lo, "left"))
+        b = int(np.searchsorted(freqs, hi, "right"))
         if exclude_hz is not None:
+            # Drop the [elo, ehi] sub-band (a shared partial): keep [a, ea) + [eb, b).
             elo = exclude_hz * 2 ** (-exclude_cents / 1200.0)
             ehi = exclude_hz * 2 ** (exclude_cents / 1200.0)
-            in_range &= (self._freqs < elo) | (self._freqs > ehi)
-        idx = np.where(in_range)[0]
-        if len(idx) == 0:
+            ea = int(np.searchsorted(freqs, elo, "left"))
+            eb = int(np.searchsorted(freqs, ehi, "right"))
+            idx = np.concatenate((np.arange(a, min(b, ea)), np.arange(max(a, eb), b)))
+        else:
+            idx = np.arange(a, b)
+        if idx.size == 0:
             return None, 0.0
         k = int(idx[np.argmax(spectrum[idx])])
         # A real note's fundamental is a genuine local MAXIMUM. When the strongest bin in
