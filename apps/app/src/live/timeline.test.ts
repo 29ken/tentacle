@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  countInBeatsFor,
   drillToTimeline,
   effectiveTempoMap,
   makePerfClock,
+  mergeTimelines,
   normalizeTempoMap,
   notationBeatToSeconds,
   resolveTempoMap,
@@ -39,6 +41,37 @@ describe("drillToTimeline", () => {
     // Drills are a pickup-free 4/4 grid, so the metronome accents every 4th beat.
     expect(tl.beatsPerMeasure).toBe(4);
     expect(tl.pickupBeats).toBe(0);
+  });
+});
+
+describe("countInBeatsFor", () => {
+  it("counts a full bar when there is no pickup", () => {
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 0 })).toBe(4);
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 0 })).toBe(3);
+  });
+
+  it("falls back to 4 when the bar length is unknown", () => {
+    expect(countInBeatsFor({ beatsPerMeasure: 0, pickupBeats: 0 })).toBe(4);
+  });
+
+  it("subtracts the pickup so the downbeat lands one bar after the count's '1'", () => {
+    // 4/4, 1-beat pickup: count "1 2 3", pickup on "4", downbeat next "1".
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 1 })).toBe(3);
+    // 3/4 waltz with a 1-beat pickup: count "1 2", pickup on "3".
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 1 })).toBe(2);
+    // A 2-beat (half-note) pickup in 4/4.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 2 })).toBe(2);
+  });
+
+  it("keeps a fractional lead for an off-beat (eighth-note) pickup", () => {
+    // The downbeat then sits at pickup + k from the count, on the metrical grid.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 0.5 })).toBe(3.5);
+  });
+
+  it("prepends a full bar when the pickup nearly fills the bar (real lead-in)", () => {
+    // bar − pickup < 1 would be too short to count off; add another bar.
+    expect(countInBeatsFor({ beatsPerMeasure: 4, pickupBeats: 3.5 })).toBe(4.5);
+    expect(countInBeatsFor({ beatsPerMeasure: 3, pickupBeats: 3 })).toBe(3);
   });
 });
 
@@ -314,5 +347,54 @@ describe("resolveTempoMap (override merge)", () => {
 
   it("a single-tempo timeline takes the override as its one bpm", () => {
     expect(resolveTempoMap(tlWith({ bpm: 120 }), [[0, 76]])).toEqual([[0, 76]]);
+  });
+});
+
+describe("mergeTimelines (multi-part Listen)", () => {
+  const mkNote = (beatStart: number, name: string) => ({
+    name,
+    display: name,
+    beatStart,
+    durationBeats: 1,
+    isRest: false,
+    targetHz440: 440,
+  });
+
+  it("returns the lone timeline unchanged (title override optional)", () => {
+    const solo = tlWith({ notes: [mkNote(0, "A4")], totalBeats: 1 });
+    expect(mergeTimelines([solo])).toBe(solo);
+    expect(mergeTimelines([solo], "Renamed").title).toBe("Renamed");
+  });
+
+  it("combines parts' notes and re-sorts them by beat so they sound together", () => {
+    const violin = tlWith({ title: "V", notes: [mkNote(0, "A4"), mkNote(2, "C5")], totalBeats: 3 });
+    const piano = tlWith({ title: "P", notes: [mkNote(0, "A3"), mkNote(1, "E4")], totalBeats: 2 });
+    const merged = mergeTimelines([violin, piano], "Both");
+    expect(merged.title).toBe("Both");
+    // Interleaved by beat — the melody player's look-ahead needs time order.
+    expect(merged.notes.map((n) => n.beatStart)).toEqual([0, 0, 1, 2]);
+    // The two beat-0 notes (one per part) survive, so they play simultaneously.
+    expect(merged.notes.filter((n) => n.beatStart === 0).map((n) => n.name).sort()).toEqual([
+      "A3",
+      "A4",
+    ]);
+    expect(merged.totalBeats).toBe(3); // spans the longer part
+  });
+
+  it("carries the first part's tempo map, repeats and meter (shared across a piece)", () => {
+    const base = tlWith({
+      notes: [mkNote(0, "A4")],
+      totalBeats: 4,
+      tempoMap: [[0, 120], [2, 60]],
+      segments: [[0, 4]],
+      beatsPerMeasure: 3,
+      pickupBeats: 1,
+    });
+    const other = tlWith({ notes: [mkNote(1, "C5")], totalBeats: 4 });
+    const merged = mergeTimelines([base, other]);
+    expect(merged.tempoMap).toEqual([[0, 120], [2, 60]]);
+    expect(merged.segments).toEqual([[0, 4]]);
+    expect(merged.beatsPerMeasure).toBe(3);
+    expect(merged.pickupBeats).toBe(1);
   });
 });

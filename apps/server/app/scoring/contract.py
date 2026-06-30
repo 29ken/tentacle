@@ -124,9 +124,10 @@ class NoteResult:
     cents_off: float | None      # signed: + sharp, - flat; None if no audio
     grade: str                   # "green" | "yellow" | "red" | "missing"
     timing_ms_off: float | None  # how early(-)/late(+) the note began
-    # Median detector confidence (0–1) over the note's graded window — how sure the
-    # engine is about this note's pitch reading. None when nothing was detected (and
-    # for chords, which are measured from the spectrum rather than per-frame).
+    # Detector confidence (0–1): frame-to-frame pitch agreement over the note's
+    # graded window — how reliable this reading is (~1.0 for a cleanly tracked note,
+    # lower when frames scatter across octaves/noise). None when nothing was detected
+    # (and for chords, which are measured from the spectrum rather than per-frame).
     confidence: float | None = None
     # Per-pitch breakdown for a double stop / chord (empty for single notes). The
     # parent fields above summarise it: grade = weakest pitch, detected/cents = the
@@ -156,6 +157,11 @@ class ReportAnalysis:
     """
 
     detector_engine: str = "yin"           # which f0 engine produced the grades
+    # Whether per-note ``confidence`` values are a true detector confidence (frame
+    # pitch-agreement) rather than the old loudness proxy. Lets the client show the
+    # Confidence stat only when it's meaningful — older servers omit this (the field
+    # is absent in their JSON), so the client hides confidence until this server runs.
+    confidence_calibrated: bool = True
     # Intonation tendency: signed mean cents bias (+ you play sharp, - you play flat).
     pitch_tendency_cents: float | None = None
     sharp_note_count: int = 0

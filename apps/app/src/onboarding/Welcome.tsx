@@ -23,9 +23,10 @@
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { community } from "../api/community.ts";
+import { community, type Profile } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { signInWithGoogle } from "../state/googleSignIn.ts";
+import { ProfileSetup } from "./ProfileSetup.tsx";
 import { Logo } from "../ui/Logo.tsx";
 
 /* --- Seen flag (guarded localStorage, mirrors the tour's seen flag) --- */
@@ -81,7 +82,22 @@ const TERMINAL_LINES = [
  *  are fixed here so the layout is deterministic (CSS does the floating). */
 const NOTES = ["♪", "♫", "♩", "♬", "𝄞", "♪", "♫", "♩"];
 
-type Phase = "hello" | "account";
+type Phase = "hello" | "account" | "setup";
+
+/** A freshly find-or-created account (e.g. first Google sign-in) — nothing has
+ *  been filled in or done yet — so it gets the profile-setup walkthrough too. A
+ *  returning account with any history skips it. (Explicit username/password
+ *  *registration* always onboards, regardless of this.) */
+function looksNewAccount(p: Profile): boolean {
+  return (
+    !p.instrument &&
+    !p.bio &&
+    !p.avatar &&
+    p.posts === 0 &&
+    p.followers === 0 &&
+    p.following === 0
+  );
+}
 
 /** The Google "G" mark, for the Continue-with-Google button. */
 function GoogleGlyph() {
@@ -129,7 +145,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The just-created session, handed to the profile-setup walkthrough (phase
+  // "setup") so its edits go out under the new account's token.
+  const [setupSession, setSetupSession] = useState<{ token: string; user: Profile } | null>(null);
   const signIn = useCommunityAuth((s) => s.signIn);
+  const setUser = useCommunityAuth((s) => s.setUser);
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
   // chain, fully torn down on unmount. Reduced motion shows the first line flat.
@@ -174,17 +194,40 @@ export function Welcome({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
+  // A brand-new account doesn't go straight home: mark the welcome seen (the
+  // account exists now) and hand off to the social-media-style profile-setup
+  // walkthrough, which lets them in when it's done or skipped.
+  const startSetup = (token: string, user: Profile) => {
+    markWelcomeSeen();
+    setSetupSession({ token, user });
+    setPhase("setup");
+  };
+
+  // Setup finished or skipped: refresh the cached profile with whatever stuck,
+  // then close so the home tour can begin.
+  const finishSetup = (updated?: Profile) => {
+    if (updated) setUser(updated);
+    onClose();
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const res =
-        mode === "join"
-          ? await community.register(username.trim(), password, displayName.trim() || undefined)
-          : await community.login(username.trim(), password);
-      signIn(res.token, res.user);
-      finish();
+      if (mode === "join") {
+        const res = await community.register(
+          username.trim(),
+          password,
+          displayName.trim() || undefined,
+        );
+        signIn(res.token, res.user);
+        startSetup(res.token, res.user); // new account → profile setup, not home
+      } else {
+        const res = await community.login(username.trim(), password);
+        signIn(res.token, res.user);
+        finish();
+      }
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -192,7 +235,9 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   };
 
   // One-tap Google path — same for "New here" and "Returning"; the server
-  // find-or-creates the account from the verified Google identity.
+  // find-or-creates the account from the verified Google identity. A first-time
+  // (find-or-*created*) account gets the setup walkthrough; a returning one goes
+  // straight in.
   const continueWithGoogle = async () => {
     setBusy(true);
     setError(null);
@@ -200,7 +245,8 @@ export function Welcome({ onClose }: { onClose: () => void }) {
       const idToken = await signInWithGoogle();
       const res = await community.loginWithGoogle(idToken);
       signIn(res.token, res.user);
-      finish();
+      if (looksNewAccount(res.user)) startSetup(res.token, res.user);
+      else finish();
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -420,6 +466,14 @@ export function Welcome({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           </div>
+        )}
+
+        {phase === "setup" && setupSession && (
+          <ProfileSetup
+            token={setupSession.token}
+            profile={setupSession.user}
+            onDone={finishSetup}
+          />
         )}
       </div>
     </div>,

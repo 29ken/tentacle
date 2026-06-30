@@ -40,6 +40,33 @@ export function defaultApiBaseUrl(): string {
   return DEFAULT_BASE_URL;
 }
 
+/** Hosts that are local-dev, not "credentials over the open internet": loopback,
+ *  mDNS (*.local), RFC1918 private ranges, link-local, and Tailscale's CGNAT range. */
+function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (h.endsWith(".local") || h.endsWith(".localhost")) return true;
+  return (
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)
+  );
+}
+
+/** True iff `url` would send a bearer token in the clear: an http:// base to a
+ *  NON-local host. localhost/LAN/Tailscale stay exempt so on-device dev keeps working. */
+export function isCleartextBase(url: string = apiBaseUrl()): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === "http:" && !isLocalHost(u.hostname);
+}
+
 export interface HealthResponse {
   status: string;
   service: string;
@@ -286,6 +313,16 @@ export const api = {
     return request<LibrarySearchResponse>(`/library/search?${params.toString()}`, { signal });
   },
 
+  /** Every movement of a split multi-movement work, in performance order. */
+  async workMovements(workUid: string, signal?: AbortSignal): Promise<LibraryScore[]> {
+    const params = new URLSearchParams({ work_uid: workUid });
+    const res = await request<{ work_uid: string; movements: LibraryScore[] }>(
+      `/library/work-movements?${params.toString()}`,
+      { signal },
+    );
+    return res.movements;
+  },
+
   /** Absolute URL to a library score's MusicXML (for OSMD / download). */
   libraryMusicXmlUrl(score: LibraryScore): string {
     return `${apiBaseUrl()}${score.musicxml_url}`;
@@ -330,6 +367,10 @@ export interface LibraryScore {
   kind?: "musicxml" | "external";
   external_url?: string | null;
   musicxml_url: string;
+  /** When this score is one movement of a split multi-movement work: movements of
+   *  the same work share `work_uid` and order by `movement_number`. */
+  work_uid?: string | null;
+  movement_number?: number | null;
 }
 
 export type LibrarySort = "relevance" | "composer" | "title";
@@ -467,8 +508,10 @@ export interface NoteResult {
   cents_off: number | null;
   grade: NoteGrade;
   timing_ms_off: number | null;
-  /** Mean detector confidence (0–1) over the note's window — how sure the engine is
-   *  about this note's pitch reading. Absent on older servers. */
+  /** Detector confidence (0–1): frame-to-frame pitch agreement over the note's
+   *  window — how reliable this reading is. Only shown when the report is
+   *  `confidence_calibrated` (older servers sent a loudness proxy here). Absent on
+   *  older servers. */
   confidence?: number | null;
   /** Per-pitch breakdown for a double stop / chord (empty for single notes). */
   chord_notes?: PitchResult[];
@@ -486,6 +529,10 @@ export interface NoteResult {
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */
 export interface ReportAnalysis {
   detector_engine: string;
+  /** True when per-note `confidence` is a real detector confidence (frame pitch-
+   *  agreement) rather than the old loudness proxy. Absent on older servers, which
+   *  is exactly why the client hides the per-note Confidence stat until present. */
+  confidence_calibrated?: boolean;
   pitch_tendency_cents: number | null;
   sharp_note_count: number;
   flat_note_count: number;

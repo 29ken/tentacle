@@ -68,10 +68,9 @@ export function OmrWizard({ onGoToScore }: { onGoToScore?: () => void } = {}) {
   });
   const [file, setFile] = useState<File | null>(null);
   const [engine, setEngine] = useState<OmrEngineChoice>("ensemble");
-  // Default the OMR instrument to the player's app-wide choice so the server
-  // reads the right clef and range-checks against it (viola/cello in alto/bass
-  // clef, not violin); the picker below still lets them override per conversion.
-  const [instrument, setInstrument] = useState<string>(useInstrument.getState().id);
+  // Default the OMR clef/range to the player's app-wide instrument, but let
+  // them override it per-conversion via the picker below (whole string family).
+  const [instrument, setInstrument] = useState<string>(() => useInstrument.getState().id);
   const [job, setJob] = useState<OmrJob | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);

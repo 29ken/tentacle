@@ -517,6 +517,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
                     notes={report.notes}
                     cursorBeat={playbackBeat}
                     exportName={pieceTitle}
+                    confidenceCalibrated={report.analysis?.confidence_calibrated}
                   />
                 </Suspense>
               ) : null}

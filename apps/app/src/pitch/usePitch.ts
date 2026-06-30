@@ -69,6 +69,16 @@ export interface UsePitchOptions {
    * back afterwards. Exposed as `recordingUrl` once the run stops. Off by default.
    */
   record?: boolean;
+  /**
+   * Open the mic with the browser/OS echo canceller ON. Default OFF — AEC is tuned
+   * for speech and normally degrades sustained-tone pitch/clarity, which is why the
+   * tuner and live scorer leave it off. It's opt-in for the bow-control check, where
+   * the phone's own metronome click bleeds into the mic and drags the clarity score
+   * down: there we'd rather let AEC try to subtract our known speaker output. Read
+   * once at stream open (changing it takes effect on the next start()). EXPERIMENTAL —
+   * we keep noiseSuppression/autoGainControl off (AGC would flatten loudness).
+   */
+  echoCancellation?: boolean;
 }
 
 export interface UsePitch {
@@ -127,6 +137,9 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   onFrameRef.current = options.onFrame;
   const recordRef = useRef(options.record);
   recordRef.current = options.record;
+  // Read at stream open in start(); a ref so a value change isn't captured stale.
+  const echoCancelRef = useRef(options.echoCancellation);
+  echoCancelRef.current = options.echoCancellation;
   // Guards start() against re-entry during its async warm-up (see start).
   const startingRef = useRef(false);
 
@@ -188,7 +201,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     setStatus("requesting");
     try {
       const stream = await getMicStream({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: { echoCancellation: !!echoCancelRef.current, noiseSuppression: false, autoGainControl: false },
       });
       streamRef.current = stream;
 
