@@ -21,6 +21,7 @@
  * screen animates with transforms and a transformed ancestor would hijack a
  * fixed child.
  */
+import { track } from "../analytics/track.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { community, type Profile } from "../api/community.ts";
@@ -222,10 +223,12 @@ export function Welcome({ onClose }: { onClose: () => void }) {
           displayName.trim() || undefined,
         );
         signIn(res.token, res.user);
+        track("signup", { method: "password" });
         startSetup(res.token, res.user); // new account → profile setup, not home
       } else {
         const res = await community.login(username.trim(), password);
         signIn(res.token, res.user);
+        track("signin", { method: "password" });
         finish();
       }
     } catch (err) {
@@ -245,6 +248,7 @@ export function Welcome({ onClose }: { onClose: () => void }) {
       const idToken = await signInWithGoogle();
       const res = await community.loginWithGoogle(idToken);
       signIn(res.token, res.user);
+      track(looksNewAccount(res.user) ? "signup" : "signin", { method: "google" });
       if (looksNewAccount(res.user)) startSetup(res.token, res.user);
       else finish();
     } catch (err) {

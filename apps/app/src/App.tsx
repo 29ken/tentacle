@@ -1,3 +1,4 @@
+import { track } from "./analytics/track.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
@@ -196,6 +197,7 @@ export function App() {
 
   const selectTab = (t: RootTab) => {
     if (busy.current) return;
+    if (t !== tab) track("feature_opened", { feature: t });
     setPushed(null);
     setPushAnim("");
     // Community always lands on Feed unless opened via openOwnProfile.
@@ -227,6 +229,7 @@ export function App() {
 
   const push = (p: Push) => {
     if (busy.current || pushed === p) return;
+    if (p === "tuner" || p === "metronome") track("feature_opened", { feature: p });
     setPushed(p);
     setPushAnim(reduceMotion ? "" : "enter");
     window.scrollTo(0, 0);

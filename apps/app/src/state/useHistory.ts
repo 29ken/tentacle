@@ -5,6 +5,7 @@
  * Two keys: the run list, and a piece-key → MusicXML map so history can
  * re-render annotated sheets for client-side-only pieces (own uploads, scales).
  */
+import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import {
   addRun,
@@ -89,6 +90,7 @@ export const useHistory = create<HistoryState>((set) => ({
   sheets: loadSheets(),
   record: (run) =>
     set((s) => {
+      track("score_recorded", { kind: run.kind, score: Math.round(run.overall) });
       const runs = addRun(s.runs, run);
       const sheets = pruneSheets(runs, s.sheets);
       save(runs);
