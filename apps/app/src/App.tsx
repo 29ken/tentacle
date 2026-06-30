@@ -30,6 +30,7 @@ import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
+import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
@@ -113,6 +114,9 @@ export function App() {
   useNotificationScheduler();
   // Mirror XP + unlocked badges up to the community profile while signed in.
   useStatsSync();
+  // Record coarse, opt-out-able product-usage events and flush them to our
+  // own backend (no third-party SDK). app_open fires from here.
+  useAnalytics();
   // Back up + restore practice history/streaks/badges to the account, so signing
   // in (after a reinstall or on a new device) brings everything back.
   usePracticeSync();
