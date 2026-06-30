@@ -33,39 +33,41 @@ export function defaultZoom(desktop: number, phone: number): number {
   return window.innerWidth <= PHONE_MAX_WIDTH ? phone : desktop;
 }
 
-/** Stop enlarging once the drawn notation reaches this fraction of the section
- * height — a hair under 1 so overshoot never trips the scrollbar. */
-const FIT_TARGET = 0.96;
-/** Cap on a single auto-fit step's growth: drawn height climbs faster than
- * linearly with zoom once systems reflow onto more lines, so we damp by sqrt and
- * still bound each jump rather than overshooting a near-empty section to the max. */
-const FIT_MAX_GROWTH = 2.5;
+/** Leave a hair of slack so settling on the fit zoom never trips the scrollbar,
+ * and — for a single-line scale — keeps it just under OSMD's wrap threshold so it
+ * fills the width as ONE line instead of reflowing into cramped multi-line. */
+const FIT_MARGIN = 0.94;
 
 /**
- * One step of the live-stage auto-fit: given the current `zoom`, the drawn
- * notation height and the section height available to fill, return the next
- * (larger) zoom to try, or `null` when the sheet already fills the section, has
- * converged, or has hit `max`. Only ever ENLARGES — a long score whose drawn
- * height already meets/exceeds the section returns null on the first call and so
- * keeps its zoom (it scrolls, cursor-followed). Pure (no DOM/OSMD) so the fit math
- * is unit-testable; ScoreView drives the render/measure loop around it.
+ * Target zoom for the live-stage auto-fit: scale the currently-drawn engraving to
+ * fill the section's LIMITING dimension without overflowing the other. For a short
+ * scale (a single line, wide but not tall) the width is limiting, so it spreads
+ * across the width at a readable size — rather than being blown up until OSMD wraps
+ * it into several cramped lines just to fill the height (the old height-only fit's
+ * "too big and clumped" failure). For taller content the height bounds it instead.
+ *
+ * `drawnW`/`drawnH` are the notation's drawn pixel size at `zoom`; `availW`/`availH`
+ * the section's usable size. Returns the next zoom to try, or `null` when the sheet
+ * already fills the section (only ever ENLARGES — a long score that already overflows
+ * keeps its zoom and scrolls) or the step is too small to matter. Pure (no DOM/OSMD)
+ * so the fit math is unit-testable; ScoreView drives the render/measure loop around it.
  */
-export function nextFitZoom(
+export function fitZoomFor(
   zoom: number,
-  drawnPx: number,
-  availPx: number,
+  drawnW: number,
+  drawnH: number,
+  availW: number,
+  availH: number,
   min: number,
   max: number,
 ): number | null {
-  if (drawnPx <= 0 || availPx <= 0) return null;
-  const ratio = availPx / drawnPx;
-  if (ratio <= 1 / FIT_TARGET) return null; // fills the section (or overflows) — done
-  const next = clampTo(
-    Math.round(zoom * Math.min(Math.sqrt(ratio), FIT_MAX_GROWTH) * 100) / 100,
-    min,
-    max,
-  );
-  if (next <= zoom + 0.005) return null; // converged, or already at the max zoom
+  if (drawnW <= 0 || drawnH <= 0 || availW <= 0 || availH <= 0) return null;
+  // Fill whichever dimension runs out first; the margin keeps a one-line scale just
+  // under the wrap threshold (host width ≈ availW, so 1.0 would sit right on it).
+  const scale = Math.min((availW * FIT_MARGIN) / drawnW, (availH * FIT_MARGIN) / drawnH);
+  if (scale <= 1) return null; // already fills (or overflows) — don't shrink
+  const next = clampTo(Math.round(zoom * scale * 100) / 100, min, max);
+  if (next <= zoom + 0.01) return null; // converged, or already at the max zoom
   return next;
 }
 

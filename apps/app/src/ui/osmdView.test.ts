@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultZoom, nextFitZoom, renderProgressively } from "./osmdView.ts";
+import { defaultZoom, fitZoomFor, renderProgressively } from "./osmdView.ts";
 
 describe("defaultZoom", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -53,61 +53,65 @@ function fakeViewport(renderCount: () => number, clientHeight: number, pxPerRend
   } as unknown as HTMLElement;
 }
 
-describe("nextFitZoom", () => {
+// Live-stage auto-fit math. The win this guards: a short one-octave scale is a single
+// wide-but-short line, so it must fill the WIDTH (and stay one readable line) rather
+// than be blown up until OSMD wraps it into cramped multi-line just to fill the tall
+// section. fitZoomFor returns the next zoom to try (only ever enlarges), or null when
+// the sheet already fills the section / would have to shrink.
+describe("fitZoomFor (live-stage auto-fit)", () => {
   const MIN = 0.25;
-  const MAX = 2.0;
+  const MAX = 4.0;
+  // A typical phone live-stage: ~366px usable wide, ~560px tall.
+  const AW = 366;
+  const AH = 560;
 
-  it("enlarges when the sheet leaves slack below the fold", () => {
-    // 100px drawn in a 500px section → lots of empty space → zoom up.
-    const next = nextFitZoom(0.35, 100, 500, MIN, MAX);
-    expect(next).not.toBeNull();
-    expect(next!).toBeGreaterThan(0.35);
+  it("a short one-octave scale fills the WIDTH, not the height (no clumping)", () => {
+    // One line: wide-ish, short. Width is the limiting dimension.
+    const z = fitZoomFor(0.35, 200, 60, AW, AH, MIN, MAX);
+    expect(z).not.toBeNull();
+    // Width ratio ≈ 366*0.94/200 = 1.72; height ratio ≈ 560*0.94/60 = 8.77.
+    // Must follow the width (small) ratio, NOT the height one (which clumps).
+    expect(z!).toBeCloseTo(0.35 * ((AW * 0.94) / 200), 1);
+    expect(z!).toBeLessThan(0.35 * 4); // nowhere near the height-driven blow-up
   });
 
-  it("stops once the sheet fills (to ~96% of) the section", () => {
-    // Drawn height already at the section height → no more enlarging.
-    expect(nextFitZoom(0.5, 500, 500, MIN, MAX)).toBeNull();
-    // 96% of the section counts as filled (FIT_TARGET).
-    expect(nextFitZoom(0.5, 485, 500, MIN, MAX)).toBeNull();
+  it("keeps a one-line scale just under the width (margin) so it doesn't wrap", () => {
+    const zoom = 0.5;
+    const z = fitZoomFor(zoom, 180, 70, AW, AH, MIN, MAX)!;
+    const projectedW = 180 * (z / zoom); // where the line lands after the zoom
+    expect(projectedW).toBeLessThanOrEqual(AW);
+    expect(projectedW).toBeGreaterThan(AW * 0.85);
   });
 
-  it("never enlarges a long score that already overflows the section", () => {
-    // A long piece drawn taller than the section keeps its zoom and scrolls.
-    expect(nextFitZoom(0.35, 900, 500, MIN, MAX)).toBeNull();
+  it("tall content is bounded by HEIGHT when width has room", () => {
+    // Narrow but tall (already several systems): height limits.
+    const z = fitZoomFor(1, 100, 400, AW, AH, MIN, MAX);
+    expect(z!).toBeCloseTo(1 * ((AH * 0.94) / 400), 1); // follow height, not width (3.44x)
   });
 
-  it("damps each step by sqrt(ratio) so it doesn't overshoot a near-empty section", () => {
-    // ratio = 4 → linear would 4x; sqrt damps to 2x: 0.3 → 0.6, not 1.2.
-    expect(nextFitZoom(0.3, 100, 400, MIN, MAX)).toBeCloseTo(0.6, 5);
+  it("returns null once one dimension already fills the section", () => {
+    expect(fitZoomFor(1, 355, 200, AW, AH, MIN, MAX)).toBeNull(); // width essentially full
+    expect(fitZoomFor(1, 120, 540, AW, AH, MIN, MAX)).toBeNull(); // height essentially full
   });
 
-  it("caps a single step's growth on a nearly empty section", () => {
-    // ratio = 100 → sqrt = 10, but FIT_MAX_GROWTH caps the jump at 2.5x.
-    expect(nextFitZoom(0.4, 10, 1000, MIN, MAX)).toBeCloseTo(1.0, 5);
+  it("never SHRINKS — a long score that already overflows keeps its zoom (scrolls)", () => {
+    expect(fitZoomFor(1, 800, 1200, AW, AH, MIN, MAX)).toBeNull();
+    expect(fitZoomFor(1, 400, 60, AW, AH, MIN, MAX)).toBeNull(); // width already over
   });
 
-  it("never exceeds the max zoom, and stops when already at it", () => {
-    expect(nextFitZoom(1.9, 100, 1000, MIN, MAX)).toBe(MAX); // clamps up to the cap
-    expect(nextFitZoom(MAX, 100, 1000, MIN, MAX)).toBeNull(); // already at the cap → done
+  it("a tiny fragment clamps to the auto-fit ceiling, not beyond", () => {
+    expect(fitZoomFor(1, 10, 10, AW, AH, MIN, MAX)).toBe(MAX);
   });
 
-  it("climbs past the manual 2.0 cap when the auto-fit ceiling is higher", () => {
-    // The live-stage fit raises the ceiling (FIT_MAX_ZOOM) so a tiny 2-bar score
-    // can grow big enough to spread — at the manual cap it would stop at 2.0.
-    expect(nextFitZoom(2.0, 100, 1000, MIN, 2.0)).toBeNull(); // manual cap → stuck small
-    const next = nextFitZoom(2.0, 100, 1000, MIN, 4.0);
-    expect(next).not.toBeNull();
-    expect(next!).toBeGreaterThan(2.0); // auto-fit can keep enlarging
+  it("ignores a step too small to matter (converged)", () => {
+    expect(fitZoomFor(1, AW * 0.94 - 1, 100, AW, AH, MIN, MAX)).toBeNull();
   });
 
-  it("treats the section as filled at the ~96% threshold, but still grows just below it", () => {
-    expect(nextFitZoom(0.5, 480, 500, MIN, MAX)).toBeNull(); // 96% drawn → filled, stop
-    expect(nextFitZoom(0.5, 470, 500, MIN, MAX)).not.toBeNull(); // 94% drawn → keep filling
-  });
-
-  it("returns null on a section/sheet that can't be measured", () => {
-    expect(nextFitZoom(0.5, 0, 500, MIN, MAX)).toBeNull();
-    expect(nextFitZoom(0.5, 500, 0, MIN, MAX)).toBeNull();
+  it("guards degenerate inputs (zero / negative) with null", () => {
+    expect(fitZoomFor(1, 0, 100, AW, AH, MIN, MAX)).toBeNull();
+    expect(fitZoomFor(1, 100, 0, AW, AH, MIN, MAX)).toBeNull();
+    expect(fitZoomFor(1, 100, 100, 0, AH, MIN, MAX)).toBeNull();
+    expect(fitZoomFor(1, 100, 100, AW, -5, MIN, MAX)).toBeNull();
   });
 });
 
