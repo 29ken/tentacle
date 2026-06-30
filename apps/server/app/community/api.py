@@ -481,6 +481,21 @@ def _check_age_and_terms(creds: Credentials) -> str:
     return "pending" if (year_now - by) < 13 else "granted"
 
 
+def _require_consent(user: sqlite3.Row) -> None:
+    """Block social writes for an under-13 account awaiting verifiable parental
+    consent (consent_status='pending'). COPPA: don't collect a child's content
+    until consent is verified. 'none' (legacy/Google) and 'granted' pass."""
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = "none"
+    if status == "pending":
+        raise HTTPException(
+            status_code=403,
+            detail="a parent needs to approve this account before you can post, comment or follow",
+        )
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -702,6 +717,43 @@ def delete_account(
     (Guideline 5.1.1(v)) and for GDPR/CCPA erasure."""
     conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
     return {"deleted": True}
+
+
+@router.get("/me/export")
+def export_my_data(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Export everything this account owns as one JSON bundle (GDPR Art.15/20
+    access+portability, CCPA right-to-know). Excludes password material, session
+    tokens and other users' data."""
+    uid = user["id"]
+
+    def rows(sql: str, *params) -> list[dict]:
+        try:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        except sqlite3.OperationalError:
+            return []  # table not present in this build
+
+    profile = {k: user[k] for k in user.keys() if k not in ("pass_salt", "pass_hash")}
+    return {
+        "exported_at": cdb.utcnow_iso(),
+        "profile": profile,
+        "posts": rows("SELECT * FROM posts WHERE user_id = ? ORDER BY id", uid),
+        "comments": rows("SELECT * FROM comments WHERE user_id = ? ORDER BY id", uid),
+        "likes": rows("SELECT post_id, created_at FROM likes WHERE user_id = ?", uid),
+        "following": rows("SELECT followee_id, created_at FROM follows WHERE follower_id = ?", uid),
+        "followers": rows("SELECT follower_id, created_at FROM follows WHERE followee_id = ?", uid),
+        "repertoire": rows("SELECT * FROM repertoire WHERE user_id = ? ORDER BY id", uid),
+        "practice_state": rows("SELECT data, updated_at FROM practice_state WHERE user_id = ?", uid),
+        "practice_minutes": rows("SELECT day, minutes, updated_at FROM practice_minutes WHERE user_id = ?", uid),
+        "studio_comments": rows("SELECT * FROM studio_comments WHERE user_id = ?", uid),
+        "classroom_memberships": rows("SELECT * FROM classroom_members WHERE user_id = ?", uid),
+        "blocks": rows("SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id = ?", uid),
+        "reports_filed": rows(
+            "SELECT target_type, target_id, reason, status, created_at FROM reports WHERE reporter_id = ?", uid
+        ),
+    }
 
 
 @router.get("/username-available")
@@ -1752,6 +1804,7 @@ def follow(
         raise HTTPException(status_code=400, detail="you can't follow yourself")
     if _is_blocked(conn, user["id"], target["id"]):
         raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
+    _require_consent(user)
     conn.execute(
         "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
         (user["id"], target["id"], cdb.utcnow_iso()),
@@ -1874,6 +1927,7 @@ def create_post(
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
+    _require_consent(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2028,6 +2082,7 @@ def add_comment(
 ) -> dict:
     _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
+    _require_consent(user)
     cur = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
         (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),

@@ -147,6 +147,33 @@ def test_under_13_is_flagged_pending(client):
     assert status == "pending"
 
 
+def test_export_my_data(client):
+    auth, _ = register(client, "anna")
+    pid = client.post("/community/posts", json={"caption": "scales today"}, headers=auth).json()["id"]
+    client.post(f"/community/posts/{pid}/comments", json={"text": "felt good"}, headers=auth)
+    r = client.get("/community/me/export", headers=auth)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["profile"]["username"] == "anna"
+    assert "pass_hash" not in data["profile"] and "pass_salt" not in data["profile"]
+    assert len(data["posts"]) == 1 and len(data["comments"]) == 1
+    assert client.get("/community/me/export").status_code == 401
+
+
+def test_under_13_cannot_post_until_consent(client):
+    from app.community import db as cdb
+    yr = int(cdb.utcnow_iso()[:4])
+    r = client.post(
+        "/community/register",
+        json={"username": "kid", "password": GOOD_PW, "birth_year": yr - 9, "accepted_terms": True},
+    )
+    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 403
+    # a 13+ account can post normally
+    adult, _ = register(client, "anna")
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=adult).status_code == 200
+
+
 def test_login_wrong_password(client):
     register(client, "anna")
     r = client.post("/community/login", json={"username": "anna", "password": "wrong-pass"})

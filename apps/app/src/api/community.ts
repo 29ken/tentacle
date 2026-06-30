@@ -348,6 +348,11 @@ export const community = {
     );
   },
 
+  /** Full export of the account's data as a JSON bundle (GDPR/CCPA). */
+  exportData(token: string): Promise<unknown> {
+    return request<unknown>("/community/me/export", token);
+  },
+
   /** Is a username free to claim? Drives the live availability check in the
    *  profile editor (and sign-up). Returns a human `reason` when not available. */
   checkUsername(

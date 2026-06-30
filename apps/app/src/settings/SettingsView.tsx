@@ -254,6 +254,40 @@ function ChangePassword({ token }: { token: string }) {
 
 /** Permanent account deletion (App Store 5.1.1(v) / GDPR erasure). Two-step: a
  *  destructive trigger then a typed "DELETE" confirmation, since it can't be undone. */
+/** Data export ("download my data") — GDPR Art.20 / CCPA right-to-know. */
+function DownloadData({ token }: { token: string }) {
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      const data = await community.exportData(token);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "tentacle-data.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore — a failed export isn't worth a crash */
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Download my data</span>
+        <span className="settings-row-sub">Export your account, posts and practice data as JSON.</span>
+      </div>
+      <button className="tonal" onClick={download} disabled={busy}>
+        {busy ? "Preparing…" : "Download"}
+      </button>
+    </div>
+  );
+}
+
 function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => void }) {
   const signOut = useCommunityAuth((s) => s.signOut);
   const [confirming, setConfirming] = useState(false);
@@ -370,6 +404,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
         </button>
       </div>
       <ChangePassword token={token} />
+      <DownloadData token={token} />
       <DeleteAccount token={token} onDeleted={() => onSignedOut?.()} />
     </div>
   );
