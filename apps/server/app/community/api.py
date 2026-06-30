@@ -16,6 +16,7 @@ import sqlite3
 import threading
 import time
 from typing import Iterator
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -285,11 +286,29 @@ class ClassroomJoin(BaseModel):
     code: str = Field(min_length=1, max_length=40)
 
 
+class AssignmentPieceIn(BaseModel):
+    """A Library score the teacher attaches to an assignment, so students can open
+    its sheet music and play along (mirrors a repertoire reference)."""
+
+    source: str = Field(min_length=1, max_length=40)
+    ext_id: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    composer: str | None = Field(default=None, max_length=200)
+    # Library instrument is a comma-joined part list (e.g. "Violin I, Viola, …"),
+    # so it needs the same width as title/composer — not the short name cap.
+    instrument: str | None = Field(default=None, max_length=200)
+    kind: str | None = Field(default=None, max_length=20)
+    musicxml_url: str = Field(min_length=1, max_length=500)
+
+
 class AssignmentNew(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_ASSIGN_TITLE)
     body: str = Field(default="", max_length=MAX_ASSIGN_BODY)
-    # Optional piece to practise (free text — a library piece name, an etude
-    # number, whatever the teacher writes).
+    # A piece to practise, attached from the Library — students tap it to open the
+    # sheet music. When set, its title becomes the assignment's piece_title.
+    piece: AssignmentPieceIn | None = None
+    # Legacy free-text piece name (a piece title, an etude number, whatever the
+    # teacher writes). Kept for older clients; `piece` supersedes it when present.
     piece_title: str | None = Field(default=None, max_length=120)
     # Optional due date as a plain "YYYY-MM-DD" (the client sends a date, not a
     # time); stored as-is and shown back, not parsed.
@@ -301,7 +320,9 @@ class NewRepertoireItem(BaseModel):
     ext_id: str = Field(min_length=1, max_length=200)
     title: str = Field(min_length=1, max_length=200)
     composer: str | None = Field(default=None, max_length=200)
-    instrument: str | None = Field(default=None, max_length=MAX_NAME)
+    # Library instrument is a comma-joined part list (e.g. "Violin I, Viola, …"),
+    # so it needs the same width as title/composer — not the short name cap.
+    instrument: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=20)
     musicxml_url: str = Field(min_length=1, max_length=500)
 
@@ -1151,6 +1172,8 @@ def _assignments_payload(
 ) -> list[dict]:
     rows = conn.execute(
         "SELECT a.id, a.title, a.body, a.piece_title, a.due_at, a.created_at, "
+        "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
+        "a.piece_kind, a.piece_musicxml_url, "
         "u.username, u.display_name, u.instrument, u.avatar "
         "FROM assignments a JOIN users u ON u.id = a.author_id "
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
@@ -1182,6 +1205,22 @@ def _assignments_payload(
             "title": r["title"],
             "body": r["body"],
             "piece_title": r["piece_title"],
+            # The attached Library piece (null unless one was attached) — students
+            # tap it to open the sheet music. musicxml_url is the marker of a real
+            # reference; legacy free-text assignments only carry piece_title.
+            "piece": (
+                {
+                    "source": r["piece_source"],
+                    "ext_id": r["piece_ext_id"],
+                    "title": r["piece_title"],
+                    "composer": r["piece_composer"],
+                    "instrument": r["piece_instrument"],
+                    "kind": r["piece_kind"],
+                    "musicxml_url": r["piece_musicxml_url"],
+                }
+                if r["piece_musicxml_url"]
+                else None
+            ),
             "due_at": r["due_at"],
             "created_at": r["created_at"],
             "author": _mini_user(r),
@@ -1360,12 +1399,49 @@ def add_assignment(
     ).fetchone()[0]
     if count >= MAX_ASSIGNMENTS:
         raise HTTPException(status_code=400, detail="this class has too many assignments")
-    piece = (body.piece_title or "").strip() or None
+    # An attached Library piece wins: its title is the piece_title and its reference
+    # is stored so students can open the sheet music. Otherwise fall back to any
+    # legacy free-text piece name.
+    if body.piece is not None:
+        p = body.piece
+        piece_title = p.title.strip() or None
+        src = p.source.strip()
+        ext = p.ext_id.strip()
+        if piece_title is None or not src or not ext:
+            raise HTTPException(status_code=400, detail="the attached piece is incomplete")
+        # Rebuild the sheet-music URL from the catalog identity rather than trusting
+        # the client's string: this value is fetched by *other* members' browsers,
+        # so a crafted URL would otherwise let a teacher point students elsewhere.
+        # Mirrors library/api.py:_to_score so it matches what the Library serves.
+        built_url = f"/library/{quote(src, safe='')}/{quote(ext, safe='')}/musicxml"
+        piece_ref = (
+            src,
+            ext,
+            (p.composer or "").strip() or None,
+            (p.instrument or "").strip() or None,
+            (p.kind or "").strip() or None,
+            built_url,
+        )
+    else:
+        piece_title = (body.piece_title or "").strip() or None
+        piece_ref = (None, None, None, None, None, None)
     due = (body.due_at or "").strip() or None
     conn.execute(
-        "INSERT INTO assignments (classroom_id, author_id, title, body, piece_title, due_at, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (class_id, user["id"], title[:MAX_ASSIGN_TITLE], body.body[:MAX_ASSIGN_BODY], piece, due, cdb.utcnow_iso()),
+        "INSERT INTO assignments "
+        "(classroom_id, author_id, title, body, piece_title, "
+        "piece_source, piece_ext_id, piece_composer, piece_instrument, "
+        "piece_kind, piece_musicxml_url, due_at, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            class_id,
+            user["id"],
+            title[:MAX_ASSIGN_TITLE],
+            body.body[:MAX_ASSIGN_BODY],
+            piece_title,
+            *piece_ref,
+            due,
+            cdb.utcnow_iso(),
+        ),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 

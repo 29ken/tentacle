@@ -7,6 +7,11 @@ per app section. Follow this process every session.
 
 - Each section has its own branch (see map). Do feature work **on that branch** — never commit
   features straight to `main`.
+- **Never create a new branch for committed work — commit to the existing section branch from
+  the map and PR through it.** No `worktree-*`, topic, or feature branches for delivery; tooling /
+  meta (incl. this file) goes on `infra`. The only exception is a genuinely new *section* (a bare
+  section name added to the map), which is rare. If a section branch is checked out in another
+  worktree, add your commit onto its `origin/<section>` tip and push that — do **not** fork a new branch.
 - Make **small commits**, each with a **concise imperative message**.
 - At the end of the day, **push** every section branch that received new commits. **Do not merge
   to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.
@@ -140,12 +145,32 @@ Xcode project (`project.pbxproj`) is git-ignored, a **fresh clone has no Xcode p
 regenerated** — run `npx cap sync ios` (and if the project is absent, `npx cap add ios`) before
 opening Xcode.
 
+### Deploying to a physical device
+
+**A device deploy is a working-tree build, not a git operation.** The build bundles whatever source
+is sitting on disk in the **main checkout** (`src` → `npm run build` → `dist` → `npx cap sync ios` →
+`ios/App/App/public` → `xcodebuild` → `App.app`). It reads *files*, not commits — so deploying needs
+the feature's files **present in the main checkout**, e.g. `git checkout <branch> -- <files>`, build,
+then revert. It must **not** commit to `main` (forbidden — features reach `main` only via your PR
+merge) and it **never pushes**. Only the main checkout has a buildable, signed Xcode project, so you
+cannot `xcodebuild` from a `.claude/worktrees/` checkout.
+
+**Deploys clobber each other — coordinate.** The phone has one install slot per bundle id, so
+`xcrun devicectl device install` *replaces* whatever was there: **last deploy wins**. And the build
+only contains what's in the main checkout at build time (your overlaid feature + `main` + any stray
+WIP) — **not** features living in other agents' worktrees. So don't deploy while another agent might
+be (`ps aux | grep xcodebuild` first), and if you need several in-flight features on the device at
+once, build **one** app from a tree that stacks them all. Always restore the main checkout exactly
+afterwards (revert your overlay; put back any WIP that `cap sync` rewrote, e.g. `CapApp-SPM/Package.swift`).
+
 ## Worktrees
 
-Isolated feature development may still happen in `.claude/worktrees/` on `worktree-*` branches (see
-the "Getting parallel worktree work into the build" note in `README.md`). But anything meant to be
-**committed** now lands on a named section branch above — this supersedes patch-only /
-uncommitted-WIP delivery for committed work.
+Worktrees under `.claude/worktrees/` are fine for **isolation** (parallel jobs, a clean checkout).
+But the **branch you commit to must be an existing section branch from the map** — do **not** create
+a new `worktree-*` / topic branch for committed work and PR from it. If you isolate in a worktree,
+base it on (or reset it to) the section branch and push *that section branch*; the user PRs through
+the existing section branches, never a one-off branch. (Pre-existing `worktree-*` branches on the
+remote predate this rule — don't add more.)
 
 ## Quick reference
 

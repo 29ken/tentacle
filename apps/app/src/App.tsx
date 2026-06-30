@@ -28,6 +28,7 @@ import { AccountView } from "./account/AccountView.tsx";
 import { BottomNav, ROOT_TAB_ORDER, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
+import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
@@ -108,6 +109,8 @@ const REPLAY_AFTER_MS = 180_000; // 3 minutes
 export function App() {
   // Keeps quests/XP/badges in step with practice history from every section.
   useGamificationEngine();
+  // Arm on-device practice + streak reminders from history/prefs (no-op off iOS).
+  useNotificationScheduler();
   // Mirror XP + unlocked badges up to the community profile while signed in.
   useStatsSync();
   // Back up + restore practice history/streaks/badges to the account, so signing

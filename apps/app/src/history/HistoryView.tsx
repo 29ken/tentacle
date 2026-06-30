@@ -53,61 +53,93 @@ export function HistoryView() {
           {runs.length} run{runs.length === 1 ? "" : "s"} across {groups.length} piece
           {groups.length === 1 ? "" : "s"}.
         </p>
-      </div>
 
-      {groups.map((g) => (
-        <div className="panel" key={g.key}>
-          <button
-            className="history-piece"
-            onClick={() => {
-              setOpen(open === g.key ? null : g.key);
-              setOpenRun(null);
-            }}
-            aria-expanded={open === g.key}
-          >
-            <span className="history-piece-title">{g.title}</span>
-            <span className="history-trend mono">
-              {g.trend.slice(-5).map((s) => Math.round(s)).join(" → ")}
-            </span>
-            <span className="hint" style={{ margin: 0 }}>
-              {g.runs.length} run{g.runs.length === 1 ? "" : "s"} · best {Math.round(g.best)}
-            </span>
-          </button>
+        {/* All pieces live inside this one History box; a divider separates each. */}
+        <div style={{ marginTop: 8 }}>
+          {groups.map((g, i) => (
+            <div
+              key={g.key}
+              style={{
+                paddingTop: 12,
+                paddingBottom: 4,
+                borderTop: i > 0 ? "1px solid var(--md-outline-variant)" : undefined,
+              }}
+            >
+              <button
+                className="history-piece"
+                onClick={() => {
+                  setOpen(open === g.key ? null : g.key);
+                  setOpenRun(null);
+                }}
+                aria-expanded={open === g.key}
+              >
+                <span
+                  className="history-expand-chevron"
+                  aria-hidden="true"
+                  style={{ flex: "none", color: "var(--md-on-surface-variant)" }}
+                >
+                  {open === g.key ? "▾" : "▸"}
+                </span>
+                <span className="history-piece-title">{g.title}</span>
+                <span className="hint" style={{ margin: 0 }}>
+                  {g.runs.length} run{g.runs.length === 1 ? "" : "s"} · best {Math.round(g.best)}
+                </span>
+              </button>
 
-          {open === g.key && (
-            <ul className="history-runs">
-              {g.runs.map((r) => (
-                <li key={r.id} className="history-run">
-                  <div className="history-run-row">
-                    <button
-                      className="history-run-main"
-                      onClick={() => setOpenRun(openRun === r.id ? null : r.id)}
-                      aria-expanded={openRun === r.id}
-                    >
-                      <span className="mono">{dateLabel(r.date)}</span>
-                      <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
-                        {/* Live runs grade intonation only (no rhythm yet) — scored
-                            on a different scale than uploads, so say so. */}
-                        {r.kind === "live" ? "live · intonation" : r.kind}
-                      </span>
-                      <span className="hint" style={{ margin: 0 }}>
-                        {r.bpm ? `${r.bpm} bpm · ` : ""}
-                        {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
-                        {r.grades.missing ? `/${r.grades.missing}m` : ""}
-                      </span>
-                      <strong className="history-score">{Math.round(r.overall)}</strong>
-                    </button>
-                    <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
-                      Delete
-                    </button>
+              {open === g.key && (
+                <div>
+                  {/* Score progression — the whole trend, revealed on expand. */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "baseline",
+                      gap: 10,
+                      padding: "10px 0 2px",
+                    }}
+                  >
+                    <span className="hint" style={{ margin: 0, flex: "none" }}>
+                      Score progression
+                    </span>
+                    <span className="history-trend mono">
+                      {g.trend.map((s) => Math.round(s)).join(" → ")}
+                    </span>
                   </div>
-                  {openRun === r.id && <RunDetail run={r} sheets={sheets} />}
-                </li>
-              ))}
-            </ul>
-          )}
+                  <ul className="history-runs">
+                    {g.runs.map((r) => (
+                      <li key={r.id} className="history-run">
+                        <div className="history-run-row">
+                          <button
+                            className="history-run-main"
+                            onClick={() => setOpenRun(openRun === r.id ? null : r.id)}
+                            aria-expanded={openRun === r.id}
+                          >
+                            <span className="mono">{dateLabel(r.date)}</span>
+                            <span className={`grade-tag ${r.kind === "live" ? "grade-green" : "grade-yellow"}`}>
+                              {/* Live runs grade intonation only (no rhythm yet) — scored
+                                  on a different scale than uploads, so say so. */}
+                              {r.kind === "live" ? "live · intonation" : r.kind}
+                            </span>
+                            <span className="hint" style={{ margin: 0 }}>
+                              {r.bpm ? `${r.bpm} bpm · ` : ""}
+                              {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
+                              {r.grades.missing ? `/${r.grades.missing}m` : ""}
+                            </span>
+                            <strong className="history-score">{Math.round(r.overall)}</strong>
+                          </button>
+                          <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
+                            Delete
+                          </button>
+                        </div>
+                        {openRun === r.id && <RunDetail run={r} sheets={sheets} />}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          ))}
         </div>
-      ))}
+      </div>
 
       <div className="row" style={{ justifyContent: "flex-end" }}>
         <button className="text-btn" onClick={() => window.confirm("Clear all practice history?") && clear()}>
