@@ -12,6 +12,7 @@
  * play may be silenced by the browser. We resume the context on the first
  * gesture, so replays (after the boot animation re-fires on return) will sound.
  */
+import { gatedDestination } from "../audio/silentGate.ts";
 
 let ctx: AudioContext | null = null;
 
@@ -81,7 +82,10 @@ export function playStartupSound(): void {
   limiter.ratio.value = 3;
   limiter.attack.value = 0.012;
   limiter.release.value = 0.3;
-  limiter.connect(masterGain).connect(c.destination);
+  // Through the silent-switch gate so the chime obeys silent like everything else
+  // (audio/silentGate.ts). Note: at a cold launch the switch is read async, so a
+  // replay after a gesture mutes cleanly; the very first chime may briefly sound.
+  limiter.connect(masterGain).connect(gatedDestination(c));
 
   // Mellow low-pass — the felt: highs are well off so nothing rings bright.
   const lp = c.createBiquadFilter();
