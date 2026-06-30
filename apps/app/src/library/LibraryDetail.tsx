@@ -4,8 +4,7 @@ import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
-import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
-import { Select } from "../ui/Select.tsx";
+import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
@@ -48,13 +47,15 @@ export function LibraryDetail({
 }: LibraryDetailProps) {
   // Listen preview is a disclosure: the "Listen" button reveals a panel with the
   // tempo slider(s), an instrument-part picker, and a Play button. Opening it (or
-  // switching parts) fetches that part's notes from the server.
+  // turning on another part) fetches that part's notes from the server.
   const tempo = useTempo();
   const [previewing, setPreviewing] = useState(false); // Play is sounding
   const [fullscreen, setFullscreen] = useState(false);
   const [listenOpen, setListenOpen] = useState(false); // panel revealed
   const [parts, setParts] = useState<ScorePart[] | null>(null);
-  const [selectedPart, setSelectedPart] = useState<number | null>(null);
+  // Which instrument parts the player has turned on — their notes play together.
+  const [selectedParts, setSelectedParts] = useState<number[]>([]);
+  // The combined timeline of the selected parts (what the Play button sounds).
   const [partTimeline, setPartTimeline] = useState<PlayTimeline | null>(null);
   const [partLoading, setPartLoading] = useState(false);
   const [partError, setPartError] = useState<string | null>(null);
@@ -71,44 +72,59 @@ export function LibraryDetail({
     listenRef.current?.stop();
     setListenOpen(false);
     setParts(null);
-    setSelectedPart(null);
+    setSelectedParts([]);
     setPartTimeline(null);
     setPartError(null);
     partCacheRef.current.clear();
   }, [score.uid]);
 
-  // Fetch a part's notes (omit `part` for the default soloist on first open), seed
-  // the tempo sliders from it, and cache it. The Play button plays this timeline.
-  const loadPart = useCallback(
-    async (part?: number) => {
-      setPartError(null);
-      if (part != null) {
-        const cached = partCacheRef.current.get(part);
-        if (cached) {
-          setSelectedPart(part);
-          setPartTimeline(cached);
-          tempo.adopt(cached);
-          return;
-        }
-      }
-      setPartLoading(true);
-      try {
-        const data = await api.getTimeline({ source: score.source, id: score.ext_id }, part);
-        const tl = playTimelineFromResponse(score.title, data);
-        if (data.parts) setParts(data.parts);
-        const idx = data.part_index ?? part ?? 0;
-        setSelectedPart(idx);
-        partCacheRef.current.set(idx, tl);
-        setPartTimeline(tl);
-        tempo.adopt(tl);
-      } catch (e) {
-        setPartError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setPartLoading(false);
-      }
+  // Fetch one part's notes (omit `part` for the default soloist on first open) and
+  // cache it. Returns the part index it resolved to — the server reports the default
+  // soloist's index on the no-arg first fetch — so the caller can select it.
+  const fetchPart = useCallback(
+    async (part?: number): Promise<number> => {
+      const data = await api.getTimeline({ source: score.source, id: score.ext_id }, part);
+      const tl = playTimelineFromResponse(score.title, data);
+      if (data.parts) setParts(data.parts);
+      const idx = data.part_index ?? part ?? 0;
+      partCacheRef.current.set(idx, tl);
+      return idx;
     },
-    [score.source, score.ext_id, score.title, tempo.adopt],
+    [score.source, score.ext_id, score.title],
   );
+
+  // Rebuild the combined timeline (and re-seed the tempo sliders) from the cached
+  // notes of the given parts. All indices must already be fetched/cached.
+  const rebuildTimeline = useCallback(
+    (indices: number[]) => {
+      const tls = indices
+        .map((i) => partCacheRef.current.get(i))
+        .filter((t): t is PlayTimeline => t != null);
+      if (tls.length === 0) {
+        setPartTimeline(null);
+        return;
+      }
+      const merged = mergeTimelines(tls, score.title);
+      setPartTimeline(merged);
+      tempo.adopt(merged);
+    },
+    [score.title, tempo.adopt],
+  );
+
+  // First open: load the default soloist part and select it.
+  const loadInitial = useCallback(async () => {
+    setPartError(null);
+    setPartLoading(true);
+    try {
+      const idx = await fetchPart();
+      setSelectedParts([idx]);
+      rebuildTimeline([idx]);
+    } catch (e) {
+      setPartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPartLoading(false);
+    }
+  }, [fetchPart, rebuildTimeline]);
 
   const toggleListen = () => {
     if (listenOpen) {
@@ -116,13 +132,37 @@ export function LibraryDetail({
       setListenOpen(false);
     } else {
       setListenOpen(true);
-      if (!partTimeline && !partLoading) void loadPart(); // default soloist part
+      if (!partTimeline && !partLoading) void loadInitial();
     }
   };
 
-  const changePart = (part: number) => {
+  // Turn a part on or off. Playing parts sound together; at least one must stay on.
+  const togglePart = async (part: number, on: boolean) => {
     listenRef.current?.stop();
-    void loadPart(part);
+    if (!on) {
+      if (selectedParts.length <= 1) return; // keep at least one part playing
+      const next = selectedParts.filter((p) => p !== part);
+      setSelectedParts(next);
+      rebuildTimeline(next);
+      return;
+    }
+    if (selectedParts.includes(part)) return;
+    const next = [...selectedParts, part];
+    setSelectedParts(next);
+    setPartError(null);
+    if (!partCacheRef.current.has(part)) {
+      setPartLoading(true);
+      try {
+        await fetchPart(part);
+      } catch (e) {
+        setPartError(e instanceof Error ? e.message : String(e));
+        setSelectedParts(selectedParts); // roll back the failed add
+        return;
+      } finally {
+        setPartLoading(false);
+      }
+    }
+    rebuildTimeline(next);
   };
 
   const isExternal = score.kind === "external";
@@ -254,9 +294,9 @@ export function LibraryDetail({
                   ))}
                   <PartPicker
                     parts={parts}
-                    selected={selectedPart}
+                    selected={selectedParts}
                     disabled={previewing || partLoading}
-                    onChange={changePart}
+                    onToggle={togglePart}
                   />
                   <ListenButton
                     ref={listenRef}
@@ -278,36 +318,46 @@ export function LibraryDetail({
   );
 }
 
-/** The Listen panel's "what part plays" control: a dropdown when the piece has
- *  several instrument parts (violin part, piano part, …), or a plain label when
- *  it's a single part. Hidden until the parts list has loaded. */
+/** The Listen panel's "which parts play" control: a checklist when the piece has
+ *  several instrument parts (violin part, piano part, …) so the player can hear any
+ *  combination at once, or a plain label when it's a single part. At least one part
+ *  always stays selected. Hidden until the parts list has loaded. */
 function PartPicker({
   parts,
   selected,
   disabled,
-  onChange,
+  onToggle,
 }: {
   parts: ScorePart[] | null;
-  selected: number | null;
+  selected: number[];
   disabled?: boolean;
-  onChange: (part: number) => void;
+  onToggle: (part: number, on: boolean) => void;
 }) {
   if (!parts || parts.length === 0) return null;
-  const current = parts.find((p) => p.index === selected) ?? parts[0];
   if (parts.length === 1) {
-    return <p className="hint">Playing: {current.name} part</p>;
+    return <p className="hint">Playing: {parts[0].name} part</p>;
   }
+  const selectedSet = new Set(selected);
   return (
-    <label className="listen-part">
-      <span className="hint">Part</span>
-      <Select
-        value={String(current.index)}
-        options={parts.map((p) => ({ value: String(p.index), label: `${p.name} part` }))}
-        onChange={(v) => onChange(Number(v))}
-        disabled={disabled}
-        aria-label="Instrument part to play"
-      />
-    </label>
+    <fieldset className="listen-parts">
+      <legend className="hint">Parts to play</legend>
+      {parts.map((p) => {
+        const on = selectedSet.has(p.index);
+        // Don't let the player uncheck the last part — something must play.
+        const lockedOn = on && selected.length === 1;
+        return (
+          <label key={p.index} className="listen-part-option">
+            <input
+              type="checkbox"
+              checked={on}
+              disabled={disabled || lockedOn}
+              onChange={(e) => onToggle(p.index, e.target.checked)}
+            />
+            <span>{p.name} part</span>
+          </label>
+        );
+      })}
+    </fieldset>
   );
 }
 

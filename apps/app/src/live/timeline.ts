@@ -290,6 +290,36 @@ export function soundingHzsFor(n: TimelineNote, a4: number): number[] {
 }
 
 /**
+ * Combine several parts of the SAME piece into one timeline whose notes sound
+ * together — for the Listen preview when the player picks more than one instrument
+ * part (e.g. play the violin and piano parts at once).
+ *
+ * Every part shares one beat space (they came from the same score), so their notes
+ * are merged and re-sorted by `beatStart` — the melody player's look-ahead assumes
+ * notes arrive in time order, and simultaneous notes from different parts then sit
+ * adjacent and sound together. Tempo, repeats and meter are identical across a
+ * piece's parts, so they're taken from the first timeline. Returns the lone
+ * timeline unchanged when given one (only the title is overridden if supplied).
+ */
+export function mergeTimelines(parts: PlayTimeline[], title?: string): PlayTimeline {
+  if (parts.length === 0) throw new Error("mergeTimelines needs at least one timeline");
+  const base = parts[0];
+  if (parts.length === 1) return title != null ? { ...base, title } : base;
+  const notes = parts
+    .flatMap((p) => p.notes)
+    .sort((a, b) => a.beatStart - b.beatStart);
+  return withTotal(
+    title ?? base.title,
+    base.bpm,
+    notes,
+    base.beatsPerMeasure,
+    base.pickupBeats,
+    base.segments,
+    base.tempoMap,
+  );
+}
+
+/**
  * Cut a beat window out of a timeline (the practice-plan measure drills).
  *
  * Notes *starting* inside [fromBeat, toBeat) are kept and rebased so the slice

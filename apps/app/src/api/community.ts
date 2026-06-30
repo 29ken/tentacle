@@ -6,7 +6,7 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl } from "./client.ts";
+import { apiBaseUrl, isCleartextBase } from "./client.ts";
 
 export interface CommunityUser {
   username: string;
@@ -103,13 +103,29 @@ export interface ClassroomMember {
   role: ClassRole;
 }
 
+/** A Library piece attached to an assignment — enough to rebuild a LibraryScore
+ *  so a student can open its sheet music and play along. */
+export interface AssignmentPiece {
+  source: string;
+  ext_id: string;
+  title: string;
+  composer: string | null;
+  instrument: string | null;
+  /** "musicxml" = playable here, "external" = links out (PDF). */
+  kind: string | null;
+  musicxml_url: string;
+}
+
 /** One assignment the teacher posted to a class. */
 export interface Assignment {
   id: number;
   title: string;
   body: string;
-  /** Optional piece to practise (free text), or null. */
+  /** Display name of the attached piece (also set from `piece.title`), or null. */
   piece_title: string | null;
+  /** The attached Library piece — tap to open its sheet music. null when the
+   *  assignment has no piece, or carries only a legacy free-text `piece_title`. */
+  piece: AssignmentPiece | null;
   /** Optional due date "YYYY-MM-DD", or null. */
   due_at: string | null;
   created_at: string;
@@ -138,6 +154,9 @@ export interface ClassroomDetail {
 export interface NewAssignment {
   title: string;
   body?: string;
+  /** A Library piece to attach (its title becomes the assignment's piece_title). */
+  piece?: AssignmentPiece | null;
+  /** Legacy free-text piece name; ignored by newer composers in favour of `piece`. */
   piece_title?: string | null;
   due_at?: string | null;
 }
@@ -201,11 +220,29 @@ export interface AuthResponse {
   user: Profile;
 }
 
+let warnedCleartext = false;
+/** Don't leak a bearer token over an unencrypted connection to a remote host:
+ *  hard-refuse in a production build, warn once in dev (local http stays fine). */
+function guardCleartextAuth(): void {
+  if (import.meta.env.PROD) {
+    throw new Error(
+      "Refusing to send your sign-in over an unencrypted (http) connection \u2014 set an https server address in Settings.",
+    );
+  }
+  if (!warnedCleartext) {
+    warnedCleartext = true;
+    console.warn(
+      "[tentacle] Sending a Bearer token over cleartext http to a non-local host; use https for a remote server.",
+    );
+  }
+}
+
 async function request<T>(
   path: string,
   token: string | null,
   init?: { method?: string; body?: unknown },
 ): Promise<T> {
+  if (token != null && isCleartextBase()) guardCleartextAuth();
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, {
@@ -469,6 +506,7 @@ export const community = {
       body: {
         title: a.title,
         body: a.body ?? "",
+        piece: a.piece ?? null,
         piece_title: a.piece_title ?? null,
         due_at: a.due_at ?? null,
       },

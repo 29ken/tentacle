@@ -1,6 +1,9 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Put apps/server on sys.path so tests can `import app` under a bare `pytest`
+# invocation (CI), matching how `python -m pytest` / run.sh resolve it locally.
+pythonpath = ["."]
 filterwarnings = [
     # music21 emits deprecation chatter from its deep dependency tree; keep
     # test output focused on our own signals.

@@ -53,22 +53,44 @@ const isCommit = /\bgit\s+commit\b/.test(cmd);
 const isAdd    = /\bgit\s+add\b/.test(cmd);
 const isPush   = /\bgit\s+push\b/.test(cmd);
 
-// Explicit forbidden path typed into the command (e.g. `git add <db>`)
-if (isCommit || isAdd) {
-  const inCmd = hits(cmd.split(/\s+/));
+// Explicit forbidden pathspec typed into the command.
+//   git add <path>            → every arg is a pathspec, scan them all
+//   git commit ... -- <path>  → only pathspecs after `--`, NOT the -m/-F message
+//                               text (which would false-positive if it names the file)
+if (isAdd || isCommit) {
+  let toks;
+  if (isAdd) {
+    toks = cmd.split(/\s+/);
+  } else {
+    const dd = cmd.indexOf(' -- ');
+    toks = dd === -1 ? [] : cmd.slice(dd + 4).split(/\s+/);
+  }
+  const inCmd = hits(toks);
   if (inCmd.length) {
     deny('This command names files that must never be committed:\n  - ' + inCmd.join('\n  - '));
   }
 }
 
-// Inspect what a commit would actually include
+// Inspect what a commit would actually include. A *staged deletion* of a forbidden
+// file is the remediation (removing the artifact), never a leak — so flag only paths
+// being added / modified / renamed-in, never removed.
 if (isCommit) {
   const addsAll =
     /\bgit\s+add\b[^&|;]*?(\s-A\b|\s--all\b|\s\.(\s|$))/.test(cmd) ||
     /\bcommit\b[^&|;]*?(\s-a(m)?\b|\s--all\b)/.test(cmd);
-  let candidates = git('diff --cached --name-only').split('\n');
+  let candidates = [];
+  for (const line of git('diff --cached --name-status').split('\n')) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    if (parts[0][0] === 'D') continue;            // deletion — allowed
+    candidates.push(parts[parts.length - 1]);     // dest path (handles renames)
+  }
   if (addsAll) {
-    candidates = candidates.concat(git('status --porcelain').split('\n').map(l => l.slice(3)));
+    for (const l of git('status --porcelain').split('\n')) {
+      if (!l.trim()) continue;
+      if (l[0] === 'D' || l[1] === 'D') continue; // deletion (staged or unstaged) — allowed
+      candidates.push(l.slice(3));
+    }
   }
   const h = hits(candidates);
   if (h.length) {

@@ -72,16 +72,16 @@
   /* The sheet-music plate: always white, OSMD draws black ink */
   --plate: #ffffff;
 
-  /* Shape scale — site editorial: crisp, near-square corners (no pills) */
-  --shape-s: 2px;
-  --shape-m: 4px;
-  --shape-l: 8px;
-  --shape-xl: 10px;
-  --shape-full: 2px; /* was pill; site buttons are sharp. True circles use 50% directly. */
+  /* Shape scale — Opal-style soft, generously rounded corners (pills + big cards) */
+  --shape-s: 10px;
+  --shape-m: 14px;
+  --shape-l: 20px;
+  --shape-xl: 24px;
+  --shape-full: 999px; /* true pill; non-square elements stay rounded, not elliptical. True circles use 50% directly. */
 
-  /* Elevation */
-  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.12);
-  --elev-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.12);
+  /* Elevation — Opal-style soft glow, tinted with the brass accent (#8f6a22 = 143,106,34) */
+  --elev-1: 0 2px 8px rgba(143, 106, 34, 0.1), 0 8px 24px -8px rgba(143, 106, 34, 0.18);
+  --elev-2: 0 4px 16px rgba(143, 106, 34, 0.14), 0 16px 40px -12px rgba(143, 106, 34, 0.24);
 
   /* Motion — M3 Expressive springs */
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1); /* spatial, with overshoot */
@@ -96,12 +96,12 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* Legacy aliases */
-  --md-corner-xs: 4px;
-  --md-corner-s: 2px;
-  --md-corner-m: 4px;
-  --md-corner-medium: 4px;
-  --md-corner-l: 8px;
-  --md-corner-full: 2px;
+  --md-corner-xs: 8px;
+  --md-corner-s: 10px;
+  --md-corner-m: 14px;
+  --md-corner-medium: 14px;
+  --md-corner-l: 20px;
+  --md-corner-full: 999px;
   --md-elev-1: var(--elev-1);
   --md-elev-2: var(--elev-2);
   --md-sys-color-error: var(--md-error);
@@ -111,6 +111,33 @@
   --bg: var(--md-surface);
   --text: var(--md-on-surface);
   --muted: var(--md-on-surface-variant);
+
+  /* Opal redesign — gradients & glass, all derived from the palette above (no new hues) */
+  --grad-hero: radial-gradient(
+    125% 90% at 50% -10%,
+    color-mix(in srgb, var(--accent) 16%, var(--md-surface)) 0%,
+    var(--md-surface) 60%
+  );
+  --grad-brand: linear-gradient(135deg, var(--accent), var(--md-on-surface));
+  --grad-primary: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--md-primary) 90%, var(--accent)),
+    var(--md-primary)
+  );
+  --grad-card-sheen: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--md-surface-container-highest) 70%, transparent),
+    var(--md-surface-container-low)
+  );
+  --grad-raised: radial-gradient(
+    circle at 35% 28%,
+    color-mix(in srgb, var(--md-primary-container) 86%, #fff),
+    var(--md-primary-container)
+  );
+  --on-raised: var(--on-mint-container); /* readable color over --grad-raised */
+  --glow-hero: color-mix(in srgb, var(--accent) 30%, transparent);
+  --glass-bg: color-mix(in srgb, var(--md-surface) 78%, transparent);
+  --glass-blur: saturate(1.4) blur(16px);
 }
 
 /* Dark theme — applied via html.dark (set by the theme store: manual
@@ -156,8 +183,38 @@ html.dark {
   --grade-missing-on: #a99c89;
   --grade-missing-container: #271f18;
 
-  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.25);
-  --elev-2: 0 1px 2px rgba(0, 0, 0, 0.5), 0 2px 6px 2px rgba(0, 0, 0, 0.25);
+  /* Opal soft depth in dark: black base + a faint gold rim so cards lift off #100c0a
+     (gold accent #cda24a = 205,162,74). */
+  --elev-1: 0 2px 8px rgba(0, 0, 0, 0.45), 0 8px 24px -8px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(205, 162, 74, 0.06);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.55), 0 18px 44px -12px rgba(0, 0, 0, 0.7),
+    0 0 24px -6px rgba(205, 162, 74, 0.1);
+
+  /* Opal redesign — dark overrides: raised surfaces use the gold accent (not ink),
+     hero glow softer, glass tint more opaque so the blur doesn't muddy. */
+  --grad-hero: radial-gradient(
+    125% 90% at 50% -10%,
+    color-mix(in srgb, var(--accent) 22%, var(--md-surface)) 0%,
+    var(--md-surface) 62%
+  );
+  --grad-primary: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--md-primary) 88%, var(--accent)),
+    var(--md-primary)
+  );
+  --grad-card-sheen: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--md-surface-container-high) 60%, transparent),
+    var(--md-surface-container-low)
+  );
+  --grad-raised: radial-gradient(
+    circle at 35% 28%,
+    color-mix(in srgb, var(--accent) 92%, #fff),
+    var(--accent)
+  );
+  --on-raised: var(--on-accent); /* dark raised button is gold accent → dark ink reads on it */
+  --glow-hero: color-mix(in srgb, var(--accent) 22%, transparent);
+  --glass-bg: color-mix(in srgb, var(--md-surface) 70%, transparent);
 }
 
 /* Hue helper: monochrome gallery — every section shares the mint identity */
@@ -358,6 +415,10 @@ h1 {
   flex: 1;
   width: 100%;
   padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(32px + env(safe-area-inset-bottom, 0px));
+  /* Opal hero glow (legacy card-list home) */
+  background:
+    radial-gradient(70% 32% at 50% 0%, var(--glow-hero), transparent 72%) top / 100% 320px no-repeat,
+    var(--grad-hero) top / 100% 400px no-repeat;
 }
 
 .home-hero {
@@ -369,10 +430,10 @@ h1 {
 .brand {
   margin: 0;
   font-family: var(--font-brand);
-  font-size: clamp(2.4rem, 8vw, 3.2rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.05;
+  font-size: clamp(2.8rem, 9vw, 3.6rem);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
   color: var(--md-on-surface);
 }
 
@@ -484,7 +545,8 @@ h1 {
   padding: 18px;
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
-  background: var(--md-surface-container-low);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
   color: var(--md-on-surface);
   text-align: left;
   cursor: pointer;
@@ -521,8 +583,9 @@ h1 {
   display: grid;
   place-items: center;
   border-radius: 18px;
-  background: var(--mint-container);
+  background: var(--grad-raised);
   color: var(--on-mint-container);
+  box-shadow: var(--elev-1);
   transition: border-radius 280ms var(--spring);
 }
 
@@ -631,7 +694,9 @@ h1 {
   align-items: center;
   gap: 12px;
   padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
-  background: var(--md-surface);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
 }
 
 .back-btn {
@@ -664,7 +729,7 @@ h1 {
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--hc);
   color: var(--on-hc);
 }
@@ -801,8 +866,8 @@ main.wide {
    5. PANELS & SHARED
    -------------------------------------------------------------------------- */
 .panel {
-  background: var(--md-surface-container-low);
-  border-radius: var(--shape-l);
+  background: var(--grad-card-sheen);
+  border-radius: var(--shape-xl);
   padding: 20px 18px;
   margin-bottom: 16px;
 }
@@ -901,10 +966,11 @@ a.download-link {
   gap: 8px;
   min-height: 44px;
   padding: 10px 24px;
-  background: var(--md-primary);
+  background: var(--grad-primary);
   color: var(--md-on-primary);
   border: none;
   border-radius: var(--shape-full);
+  box-shadow: var(--elev-1);
   cursor: pointer;
   font-size: 0.9rem;
   font-weight: 600;
@@ -929,7 +995,7 @@ a.download-link {
 button.primary:active:not(:disabled),
 a.download-link:active {
   transform: scale(0.97);
-  border-radius: var(--shape-m); /* M3E shape morph on press */
+  border-radius: var(--shape-l); /* M3E shape morph on press (pill → rounded-rect) */
 }
 
 button.primary:disabled {
@@ -967,7 +1033,7 @@ button.tonal {
 
 button.tonal:active:not(:disabled) {
   transform: scale(0.97);
-  border-radius: var(--shape-m);
+  border-radius: var(--shape-l);
 }
 
 button.tonal:disabled {
@@ -2893,16 +2959,38 @@ html.dark .score-wrap {
   margin-top: 0; /* the panel's gap already spaces it from the part picker */
 }
 
-/* "Part" caption beside the part dropdown. */
-.listen-part {
+/* "Parts to play" checklist — pick any combination of instrument parts to hear. */
+.listen-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.listen-parts legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.listen-part-option {
   display: flex;
   align-items: center;
   gap: 10px;
+  cursor: pointer;
 }
 
-.listen-part .select {
-  flex: 1 1 auto;
-  min-width: 0;
+.listen-part-option input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--md-primary);
+  cursor: pointer;
+}
+
+.listen-part-option input:disabled {
+  cursor: default;
 }
 
 /* ----------------------------------------------------------------------------
@@ -3044,37 +3132,41 @@ html.dark .score-wrap {
   text-transform: uppercase;
 }
 
-/* Material 3 switch (ui/Toggle) — a pill track with a sliding thumb. */
+/* iOS-style switch (ui/Toggle) — a pill track with one solid sliding knob. */
 .m3-switch {
   flex: none;
   position: relative;
   width: 52px;
   height: 32px;
   padding: 0;
-  border: 2px solid var(--md-outline);
+  border: 2px solid var(--md-outline-variant);
   border-radius: var(--shape-full);
   background: var(--md-surface-container-highest);
   cursor: pointer;
   transition:
-    background 0.18s ease,
-    border-color 0.18s ease;
+    background 0.2s ease,
+    border-color 0.2s ease;
 }
 
+/* A constant-size knob with a soft drop shadow that only slides between ends —
+   so it reads like a physical switch, not a dot that grows when toggled. The
+   knob colour tracks the theme (legible on both the off and the primary track,
+   in light, dark and every skin). */
 .m3-switch-thumb {
   position: absolute;
   top: 50%;
-  left: 7px;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--shape-full);
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
   background: var(--md-outline);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 0 1px rgba(0, 0, 0, 0.2);
   transform: translate(0, -50%);
   transition:
-    transform 0.18s ease,
-    width 0.18s ease,
-    height 0.18s ease,
-    background 0.18s ease,
-    left 0.18s ease;
+    transform 0.2s cubic-bezier(0.34, 1.4, 0.5, 1),
+    background 0.2s ease;
 }
 
 .m3-switch-on {
@@ -3083,11 +3175,8 @@ html.dark .score-wrap {
 }
 
 .m3-switch-on .m3-switch-thumb {
-  left: 6px;
-  width: 24px;
-  height: 24px;
   background: var(--md-on-primary);
-  transform: translate(20px, -50%);
+  transform: translate(22px, -50%);
 }
 
 .m3-switch:disabled {
@@ -3320,7 +3409,8 @@ html.dark .score-wrap {
   padding: 14px;
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-l);
-  background: var(--md-surface-container-low);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
   transition:
     transform 280ms var(--spring),
     box-shadow 280ms var(--emph),
@@ -5189,6 +5279,168 @@ input[type="password"]:focus {
   }
 }
 
+/* --- New-account profile setup (onboarding/ProfileSetup.tsx) -------------
+   The post-sign-up walkthrough, rendered inside the welcome card so it shares
+   the hero + reveal motion. A neutral step pill (vs the account form's red
+   "Form 1 of 1" stamp), a progress bar of dots, tappable instrument chips, the
+   avatar picker, and the closing recap. */
+.setup-step-pill {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.setup-dots {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.setup-dot {
+  width: 22px;
+  height: 4px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  transition: background-color .2s;
+}
+.setup-dot-on {
+  background: var(--accent);
+}
+.setup-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+.setup-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.setup-group-label {
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.setup-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* The instrument chips are tappable — reset the button chrome and add a little
+   press feedback on top of the shared .chip / .chip-active look. */
+button.chip {
+  border: none;
+  cursor: pointer;
+  transition: transform .12s var(--spring), background-color .14s, color .14s;
+}
+button.chip:active {
+  transform: scale(.94);
+}
+.setup-subactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.setup-avatar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  position: relative;
+}
+.setup-avatar-holder {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--md-surface-container-high);
+}
+.setup-avatar-holder img,
+.setup-recap-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.setup-avatar-initials {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.setup-avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+.setup-avatar-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 6px;
+  border-radius: var(--shape-m, 12px);
+  background: var(--md-surface-container-high);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+}
+.setup-avatar-menu button {
+  text-align: left;
+  padding: 9px 12px;
+  border: none;
+  background: none;
+  border-radius: var(--shape-s);
+  color: var(--md-on-surface);
+  font-size: .9rem;
+  cursor: pointer;
+}
+.setup-recap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.setup-recap-avatar {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--md-surface-container-high);
+}
+.setup-recap-initials {
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.setup-recap-name {
+  font-size: 1.15rem;
+}
+.setup-recap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+.welcome-layer.no-motion .setup-dot,
+.welcome-layer.no-motion button.chip {
+  transition: none;
+}
+
 /* --- Guided tour overlay (tour/Tour.tsx) ---------------------------------
    The spotlight is one div whose enormous box-shadow spread is the scrim: the
    target stays at full brightness while everything around it dims, with a mint
@@ -5572,9 +5824,9 @@ input[type="password"]:focus {
   justify-content: center;
   gap: 2px;
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-  background: color-mix(in srgb, var(--md-surface) 88%, transparent);
-  backdrop-filter: saturate(1.4) blur(12px);
-  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border-top: 1px solid var(--md-outline-variant);
 }
 
@@ -5635,8 +5887,8 @@ input[type="password"]:focus {
   height: 60px;
   margin-top: -26px;
   margin-bottom: 2px;
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
+  background: var(--grad-raised);
+  color: var(--on-raised);
   border: 4px solid var(--md-surface);
   box-shadow: var(--elev-2);
 }
@@ -5701,6 +5953,11 @@ input[type="password"]:focus {
   flex-direction: column;
   gap: 20px;
   animation: page-in 360ms var(--spring);
+  /* Opal hero: soft accent glow + brass gradient mesh pinned to the top, fading
+     into the surface so the rest of the feed stays clean. */
+  background:
+    radial-gradient(70% 38% at 50% 0%, var(--glow-hero), transparent 72%) top / 100% 300px no-repeat,
+    var(--grad-hero) top / 100% 380px no-repeat;
 }
 
 .home-feed .home-hero {
@@ -5767,8 +6024,12 @@ input[type="password"]:focus {
   /* Room for card shadows (the skins cast large ones) so the scroll clip
      doesn't slice them; negative margins pull the rail back into alignment.
      body has overflow-x: clip, so the horizontal bleed never adds a scrollbar. */
-  padding: 12px 16px 24px;
-  margin: -12px -16px -20px;
+  padding: 16px 20px 28px;
+  margin: -16px -20px -24px;
+  /* Inset the snapport so a start-aligned first card snaps to the 20px padding
+     gutter (aligning with the section heading) instead of the scroller edge —
+     otherwise the leading card sits 20px left, off the screen. */
+  scroll-padding-inline: 20px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
@@ -5788,7 +6049,8 @@ input[type="password"]:focus {
   padding: 14px;
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-l);
-  background: var(--md-surface-container-low);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
   color: var(--md-on-surface);
   text-align: left;
   cursor: pointer;
@@ -7237,25 +7499,267 @@ html.dark {
   color: var(--md-on-surface);
 }
 
+/* --- Assignment composer (teacher) ---------------------------------------- */
+/* A Google-Classroom-style card: an accent rail at the head, labelled fields,
+   and an attach-a-piece control (in the brand's aged-brass/gold accent). */
+.composer-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.composer-head strong {
+  font-size: 1.05rem;
+}
+.composer-rail {
+  flex: none;
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.composer-field {
+  display: block;
+  margin-top: 14px;
+}
+.composer-field:first-of-type {
+  margin-top: 0;
+}
+.composer-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--md-on-surface-variant);
+}
+.composer-field input,
+.composer-field textarea {
+  width: 100%;
+  margin: 0;
+}
+.composer-field-due input {
+  width: auto;
+  min-width: 11rem;
+}
+/* Dashed "attach a piece" button — invites a tap, accent on hover. */
+.composer-attach {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border: 1.5px dashed var(--md-outline-variant);
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.composer-attach svg {
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .composer-attach:hover {
+    border-color: var(--accent);
+    color: var(--md-on-surface);
+    background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container-high));
+  }
+}
+/* Press feedback on touch (the app's primary platform — hover never fires there). */
+.composer-attach:active {
+  transform: scale(0.98);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
+}
+/* The attached piece, shown as a solid card with a remove control. */
+.composer-attachment {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--md-outline-variant));
+  border-radius: var(--shape-medium, 14px);
+  background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container));
+}
+.composer-attachment-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+.composer-attachment-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.composer-attachment-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-attachment-sub {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-attachment-remove {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .composer-attachment-remove:hover {
+    background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+    color: var(--md-on-surface);
+  }
+}
+.composer-attachment-remove:active {
+  background: color-mix(in srgb, var(--md-on-surface) 16%, transparent);
+  color: var(--md-on-surface);
+}
+.composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+/* Library search inside the attach-a-piece sheet. */
+.piece-picker-search {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.piece-picker-search input {
+  flex: 1;
+  margin: 0;
+}
+
+/* --- Assignment card (student + teacher view) ----------------------------- */
 .assignment-card {
-  padding: 10px 0;
+  padding: 12px 0;
   border-top: 1px solid color-mix(in srgb, var(--md-on-surface) 10%, transparent);
 }
 .assignment-card:first-of-type {
   border-top: none;
+  padding-top: 4px;
+}
+.assignment-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.assignment-check {
+  flex: none;
+  margin: 2px 0 0;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.assignment-main {
+  flex: 1;
+  min-width: 0;
+}
+.assignment-title {
+  display: block;
+  font-weight: 600;
+  font-size: 1rem;
 }
 .assignment-body {
-  margin: 4px 0 6px;
+  margin: 4px 0 0;
   color: var(--md-on-surface-variant);
   font-size: 0.9rem;
   white-space: pre-wrap;
+}
+/* The attached piece: a tappable link-card that opens the sheet music. */
+.assignment-piece {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.assignment-piece-static {
+  cursor: default;
+}
+@media (hover: hover) {
+  button.assignment-piece:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--md-surface-container-high));
+  }
+}
+button.assignment-piece:active {
+  transform: scale(0.98);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
+}
+.assignment-piece-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.assignment-piece-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.assignment-piece-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.assignment-piece-sub {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.assignment-piece-go {
+  flex: none;
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--accent);
 }
 .assignment-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 0;
+  margin: 8px 0 0;
 }
 
 /* Destructive text actions (delete an assignment / a class, leave a class). */
@@ -7265,5 +7769,71 @@ html.dark {
 @media (hover: hover) {
   .text-btn.danger:hover {
     background: color-mix(in srgb, var(--md-error) 10%, transparent);
+  }
+}
+
+/* ============================================================================
+   16. LITTLE FLOURISHES — small, palette-preserving touches for more life.
+   Same hues + elements, just a bit more interesting. All append-only.
+   ========================================================================== */
+
+/* (a) Parchment grain — a faint, neutral film of noise over the whole app so the
+   warm flat surfaces read as paper, not plastic. Static (no motion), click-through. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9998; /* over the UI, under the boot veil (9999) */
+  pointer-events: none;
+  opacity: 0.05;
+  mix-blend-mode: multiply; /* light theme: noise reads as faint ink specks */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+html.dark body::before {
+  opacity: 0.06;
+  mix-blend-mode: screen; /* dark theme: specks lift instead of vanish into black */
+}
+
+/* (b) Gradient wordmark — the home title sweeps brass→ink (existing --grad-brand
+   token, previously unused). The accent dot stays solid. */
+.brand {
+  background: var(--grad-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.brand-dot {
+  -webkit-text-fill-color: var(--accent); /* dot opts out of the clip */
+}
+
+/* (c) Home cards catch the light — a soft specular streak sweeps across on hover. */
+@media (hover: hover) {
+  .home-card {
+    position: relative;
+    overflow: hidden; /* clips the sheen to the card's rounded box */
+  }
+  .home-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      105deg,
+      transparent 42%,
+      color-mix(in srgb, #fff 32%, transparent) 50%,
+      transparent 58%
+    );
+    transform: translateX(-130%);
+    transition: transform 650ms var(--emph);
+  }
+  .home-card:hover::after {
+    transform: translateX(130%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-card::after {
+    display: none;
   }
 }

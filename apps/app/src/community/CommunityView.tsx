@@ -90,6 +90,7 @@ export function CommunityView({
         classId={viewingClass}
         onBack={() => setViewingClass(null)}
         onOpenUser={openUser}
+        onPlayScore={onPlayScore}
       />
     );
   }
@@ -120,27 +121,30 @@ export function CommunityView({
 
   return (
     <>
-      <div className="segmented community-tabs" role="tablist">
-        {(
-          [
-            ["feed", "Feed"],
-            ["people", "Players"],
-            ["studios", "Studios"],
-            ["classes", "Classes"],
-            ["profile", "Profile"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            role="tab"
-            aria-selected={tab === id}
-            className={["segment", tab === id ? "segment-active" : ""].join(" ")}
-            onClick={() => setTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* Profile is opened from the Account header, not a Community tab — so hide
+          the tab bar when showing it (nothing in the bar would be selected). */}
+      {tab !== "profile" && (
+        <div className="segmented community-tabs" role="tablist">
+          {(
+            [
+              ["feed", "Feed"],
+              ["people", "Players"],
+              ["studios", "Studios"],
+              ["classes", "Classes"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={tab === id}
+              className={["segment", tab === id ? "segment-active" : ""].join(" ")}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {tab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
       {tab === "people" && <PeopleView token={token} onOpenUser={openUser} />}

@@ -40,6 +40,33 @@ export function defaultApiBaseUrl(): string {
   return DEFAULT_BASE_URL;
 }
 
+/** Hosts that are local-dev, not "credentials over the open internet": loopback,
+ *  mDNS (*.local), RFC1918 private ranges, link-local, and Tailscale's CGNAT range. */
+function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (h.endsWith(".local") || h.endsWith(".localhost")) return true;
+  return (
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)
+  );
+}
+
+/** True iff `url` would send a bearer token in the clear: an http:// base to a
+ *  NON-local host. localhost/LAN/Tailscale stay exempt so on-device dev keeps working. */
+export function isCleartextBase(url: string = apiBaseUrl()): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === "http:" && !isLocalHost(u.hostname);
+}
+
 export interface HealthResponse {
   status: string;
   service: string;
