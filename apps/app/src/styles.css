@@ -3132,37 +3132,41 @@ html.dark .score-wrap {
   text-transform: uppercase;
 }
 
-/* Material 3 switch (ui/Toggle) — a pill track with a sliding thumb. */
+/* iOS-style switch (ui/Toggle) — a pill track with one solid sliding knob. */
 .m3-switch {
   flex: none;
   position: relative;
   width: 52px;
   height: 32px;
   padding: 0;
-  border: 2px solid var(--md-outline);
+  border: 2px solid var(--md-outline-variant);
   border-radius: var(--shape-full);
   background: var(--md-surface-container-highest);
   cursor: pointer;
   transition:
-    background 0.18s ease,
-    border-color 0.18s ease;
+    background 0.2s ease,
+    border-color 0.2s ease;
 }
 
+/* A constant-size knob with a soft drop shadow that only slides between ends —
+   so it reads like a physical switch, not a dot that grows when toggled. The
+   knob colour tracks the theme (legible on both the off and the primary track,
+   in light, dark and every skin). */
 .m3-switch-thumb {
   position: absolute;
   top: 50%;
-  left: 7px;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--shape-full);
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
   background: var(--md-outline);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 0 1px rgba(0, 0, 0, 0.2);
   transform: translate(0, -50%);
   transition:
-    transform 0.18s ease,
-    width 0.18s ease,
-    height 0.18s ease,
-    background 0.18s ease,
-    left 0.18s ease;
+    transform 0.2s cubic-bezier(0.34, 1.4, 0.5, 1),
+    background 0.2s ease;
 }
 
 .m3-switch-on {
@@ -3171,11 +3175,8 @@ html.dark .score-wrap {
 }
 
 .m3-switch-on .m3-switch-thumb {
-  left: 6px;
-  width: 24px;
-  height: 24px;
   background: var(--md-on-primary);
-  transform: translate(20px, -50%);
+  transform: translate(22px, -50%);
 }
 
 .m3-switch:disabled {
@@ -5276,6 +5277,168 @@ input[type="password"]:focus {
   to {
     opacity:1
   }
+}
+
+/* --- New-account profile setup (onboarding/ProfileSetup.tsx) -------------
+   The post-sign-up walkthrough, rendered inside the welcome card so it shares
+   the hero + reveal motion. A neutral step pill (vs the account form's red
+   "Form 1 of 1" stamp), a progress bar of dots, tappable instrument chips, the
+   avatar picker, and the closing recap. */
+.setup-step-pill {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.setup-dots {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.setup-dot {
+  width: 22px;
+  height: 4px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  transition: background-color .2s;
+}
+.setup-dot-on {
+  background: var(--accent);
+}
+.setup-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+.setup-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.setup-group-label {
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.setup-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* The instrument chips are tappable — reset the button chrome and add a little
+   press feedback on top of the shared .chip / .chip-active look. */
+button.chip {
+  border: none;
+  cursor: pointer;
+  transition: transform .12s var(--spring), background-color .14s, color .14s;
+}
+button.chip:active {
+  transform: scale(.94);
+}
+.setup-subactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.setup-avatar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  position: relative;
+}
+.setup-avatar-holder {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--md-surface-container-high);
+}
+.setup-avatar-holder img,
+.setup-recap-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.setup-avatar-initials {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.setup-avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+.setup-avatar-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 6px;
+  border-radius: var(--shape-m, 12px);
+  background: var(--md-surface-container-high);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+}
+.setup-avatar-menu button {
+  text-align: left;
+  padding: 9px 12px;
+  border: none;
+  background: none;
+  border-radius: var(--shape-s);
+  color: var(--md-on-surface);
+  font-size: .9rem;
+  cursor: pointer;
+}
+.setup-recap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.setup-recap-avatar {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--md-surface-container-high);
+}
+.setup-recap-initials {
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.setup-recap-name {
+  font-size: 1.15rem;
+}
+.setup-recap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+.welcome-layer.no-motion .setup-dot,
+.welcome-layer.no-motion button.chip {
+  transition: none;
 }
 
 /* --- Guided tour overlay (tour/Tour.tsx) ---------------------------------
