@@ -134,10 +134,10 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   });
   const running = status === "running";
 
-  // The click records alongside the mic, so it stays on the app's `.playAndRecord`
-  // session and sounds out loud even when the phone is on silent (by design — see
-  // metronome/audioSession.ts). Warn the player so it does not startle them.
-  // Re-checked on open and on each Start tap (iOS exposes no event for the switch).
+  // The pacing click runs through the metronome engine, whose output is gated by
+  // the ring/silent switch (audio/silentGate.ts), so on silent it is muted while
+  // the mic keeps grading. Note that so the silence reads as intentional. Re-checked
+  // on open and on each Start tap (iOS exposes no event for the switch).
   const [onSilent, setOnSilent] = useState(false);
   const refreshSilent = () => void isSilentMode().then(setOnSilent);
   useEffect(() => {
@@ -214,8 +214,8 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
             background: "var(--md-surface-container-high)",
           }}
         >
-          🔊 Your phone is on silent, but the metronome click still plays out loud — flip the
-          ring/silent switch off so it does not catch you off guard.
+          🔇 Your phone is on silent, so the metronome click is muted (you can still bow to it
+          on screen) — flip the ring/silent switch off to hear it.
         </p>
       )}
 
