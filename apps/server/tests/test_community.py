@@ -55,6 +55,31 @@ def test_register_rejects_bad_usernames_and_duplicates(client):
     assert r.status_code == 409
 
 
+def test_delete_account_erases_user_and_their_content(client):
+    auth, _ = register(client, "anna")
+    other, _ = register(client, "bob")
+    # Anna creates content + a follow, so we can prove the cascade.
+    pid = client.post("/community/posts", json={"caption": "my first scales"}, headers=auth).json()["id"]
+    client.put("/community/users/bob/follow", headers=auth)
+    client.post(f"/community/posts/{pid}/comments", json={"text": "nice"}, headers=other)
+
+    r = client.delete("/community/me", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True}
+
+    # Session is gone, login no longer works, username is free again.
+    assert client.get("/community/me", headers=auth).status_code == 401
+    assert client.post("/community/login", json={"username": "anna", "password": GOOD_PW}).status_code == 401
+    assert client.get("/community/username-available?username=anna").json()["available"] is True
+    # Anna's post (and its comments, via cascade) are gone from the feed.
+    feed = client.get("/community/posts/recent").json()
+    assert all(p["id"] != pid for p in feed.get("posts", feed if isinstance(feed, list) else []))
+
+
+def test_delete_account_requires_auth(client):
+    assert client.delete("/community/me").status_code == 401
+
+
 def test_login_wrong_password(client):
     register(client, "anna")
     r = client.post("/community/login", json={"username": "anna", "password": "wrong-pass"})

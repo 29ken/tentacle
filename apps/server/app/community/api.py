@@ -650,6 +650,20 @@ def logout_all(
     return {"ok": True}
 
 
+@router.delete("/me")
+def delete_account(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Permanently delete the signed-in account and everything it owns. One DELETE on
+    the users row cascades to sessions, posts, likes, comments, follows, repertoire,
+    studio presence/comments and classroom membership (ON DELETE CASCADE +
+    PRAGMA foreign_keys = ON). Required for account-based App Store apps
+    (Guideline 5.1.1(v)) and for GDPR/CCPA erasure."""
+    conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    return {"deleted": True}
+
+
 @router.get("/username-available")
 def username_available(
     username: str = Query(default="", max_length=80),

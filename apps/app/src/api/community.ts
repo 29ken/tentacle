@@ -301,6 +301,11 @@ export const community = {
     return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
   },
 
+  /** Permanently delete the signed-in account and all data it owns (irreversible). */
+  deleteAccount(token: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>("/community/me", token, { method: "DELETE" });
+  },
+
   /** Is a username free to claim? Drives the live availability check in the
    *  profile editor (and sign-up). Returns a human `reason` when not available. */
   checkUsername(
