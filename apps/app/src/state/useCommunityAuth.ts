@@ -1,19 +1,25 @@
 /**
- * Persisted community session (guarded localStorage, same pattern as
- * useHistory — degrades to in-memory when storage is unavailable).
+ * Persisted community session. The bearer token is held in secure storage (iOS
+ * Keychain / Android Keystore on device; localStorage on web — see secureToken.ts);
+ * the non-sensitive profile stays in localStorage so it can seed the first paint
+ * synchronously. Cleared on sign-out.
  *
- * Holds the bearer token + the signed-in profile. Cleared on sign-out; the
- * profile copy is refreshed opportunistically by the Community section.
+ * Reconciles two in-flight changes to this store: account-security's secure-token
+ * persistence + boot `hydrate()`, and community's resilient-auth strike counter
+ * (a lone background 401 must not sign you out — see MAX_AUTH_STRIKES).
  */
 import { create } from "zustand";
+import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
+import {
+  getToken,
+  getTokenSyncWeb,
+  setToken,
+  clearToken,
+  migrateLegacyToken,
+} from "./secureToken.ts";
 
-const KEY = "tentacle.community.v1";
-
-interface Session {
-  token: string;
-  user: Profile;
-}
+const USER_KEY = "tentacle.community.v1";
 
 function canStore(): boolean {
   try {
@@ -23,22 +29,22 @@ function canStore(): boolean {
   }
 }
 
-function load(): Session | null {
+function loadUser(): Profile | null {
   if (!canStore()) return null;
   try {
-    const raw = localStorage.getItem(KEY);
-    const parsed = raw ? (JSON.parse(raw) as Session) : null;
-    return parsed && typeof parsed.token === "string" && parsed.user ? parsed : null;
+    const raw = localStorage.getItem(USER_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { user?: Profile }) : null;
+    return parsed && parsed.user ? parsed.user : null;
   } catch {
     return null;
   }
 }
 
-function save(session: Session | null): void {
+function saveUser(user: Profile | null): void {
   if (!canStore()) return;
   try {
-    if (session) localStorage.setItem(KEY, JSON.stringify(session));
-    else localStorage.removeItem(KEY);
+    if (user) localStorage.setItem(USER_KEY, JSON.stringify({ user }));
+    else localStorage.removeItem(USER_KEY);
   } catch {
     /* quota/serialization issues must never break the app */
   }
@@ -93,6 +99,12 @@ export function clearAuthStrikes(): void {
 interface CommunityAuthState {
   token: string | null;
   user: Profile | null;
+  /** False until the token has been read from secure storage at boot. True
+   *  immediately on web (the token is read synchronously from localStorage), so
+   *  only a native cold start has a brief `!hydrated` window. */
+  hydrated: boolean;
+  /** Read the token from secure storage once at startup (runs the legacy migration). */
+  hydrate: () => Promise<void>;
   signIn: (token: string, user: Profile) => void;
   /** Refresh the cached profile (e.g. after an edit) without touching the token. */
   setUser: (user: Profile) => void;
@@ -100,20 +112,29 @@ interface CommunityAuthState {
 }
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
-  token: load()?.token ?? null,
-  user: load()?.user ?? null,
+  // Web seeds the token synchronously; native fills it in via hydrate().
+  token: getTokenSyncWeb(),
+  user: loadUser(),
+  hydrated: !Capacitor.isNativePlatform(),
+  hydrate: async () => {
+    if (get().hydrated) return;
+    await migrateLegacyToken();
+    const token = await getToken();
+    set({ token, hydrated: true });
+  },
   signIn: (token, user) => {
-    save({ token, user });
+    void setToken(token);
+    saveUser(user);
     clearAuthStrikes(); // a fresh token starts with a clean slate
-    set({ token, user });
+    set({ token, user, hydrated: true });
   },
   setUser: (user) => {
-    const token = get().token;
-    if (token) save({ token, user });
+    saveUser(user);
     set({ user });
   },
   signOut: () => {
-    save(null);
+    void clearToken();
+    saveUser(null);
     clearAuthStrikes();
     set({ token: null, user: null });
   },
