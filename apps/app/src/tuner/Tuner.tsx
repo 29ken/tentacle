@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { gatedDestination } from "../audio/silentGate.ts";
-import { isSilentMode } from "../audio/silentMode.ts";
+import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
@@ -194,14 +193,10 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
   const { playing, play, stop } = useTone(a4);
 
   // The tone output is gated by the ring/silent switch (audio/silentGate.ts), so on
-  // silent it is muted — note that so the silence reads as intentional and tells the
-  // player how to hear it. Re-checked on open and on every Play tap (iOS exposes no
-  // event for the switch). See audio/silentMode.ts.
+  // silent it is muted — note that so the silence reads as intentional. Subscribing to
+  // the gate keeps it live, so the note appears/disappears the moment the switch flips.
   const [onSilent, setOnSilent] = useState(false);
-  const refreshSilent = () => void isSilentMode().then(setOnSilent);
-  useEffect(() => {
-    refreshSilent();
-  }, []);
+  useEffect(() => subscribeSilent(setOnSilent), []);
 
   // Sounding a reference tone is a real use of the tuner — count it as starting.
   const onStartedRef = useRef(onStarted);
@@ -225,14 +220,7 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
         <strong>Reference tone</strong>
         <button
           className="primary"
-          onClick={
-            playing
-              ? stop
-              : () => {
-                  refreshSilent();
-                  void play(hz);
-                }
-          }
+          onClick={playing ? stop : () => void play(hz)}
         >
           {playing ? "Stop" : "Play"}
         </button>
