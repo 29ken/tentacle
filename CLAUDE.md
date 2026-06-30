@@ -33,6 +33,7 @@ per app section. Follow this process every session.
 | Studio     | `studio`    | `studio/`, `state/useStudio*`, `state/studioTime*`              |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
+| Analytics  | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` (first-party product analytics) |
 | Infra      | `infra`     | *intentional* native source (Info.plist/manifest/icons), tooling, deps — **not** per-machine Xcode/`cap sync` churn (see below) |
 
 - Branch names are the **bare section name**; the section branches above are **long-lived** —
