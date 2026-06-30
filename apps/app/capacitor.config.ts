@@ -21,6 +21,12 @@ const config: CapacitorConfig = {
     contentInset: "never",
   },
   // server: { url: "http://192.168.1.x:5173", cleartext: true },
+  plugins: {
+    LocalNotifications: {
+      smallIcon: "ic_stat_tentacle",
+      iconColor: "#b58a4a",
+    },
+  },
 };
 
 export default config;
