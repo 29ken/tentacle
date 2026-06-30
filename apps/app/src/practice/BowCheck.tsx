@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isSilentMode } from "../audio/silentMode.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { Select } from "../ui/Select.tsx";
 import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
@@ -133,6 +134,16 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   });
   const running = status === "running";
 
+  // The click records alongside the mic, so it stays on the app's `.playAndRecord`
+  // session and sounds out loud even when the phone is on silent (by design — see
+  // metronome/audioSession.ts). Warn the player so it does not startle them.
+  // Re-checked on open and on each Start tap (iOS exposes no event for the switch).
+  const [onSilent, setOnSilent] = useState(false);
+  const refreshSilent = () => void isSilentMode().then(setOnSilent);
+  useEffect(() => {
+    refreshSilent();
+  }, []);
+
   // Report a genuine start so a practice "warm-up" step checks itself off — only
   // once the player taps Start (mic + metronome running), never just on open.
   const onStartedRef = useRef(onStarted);
@@ -153,6 +164,7 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   }, [running, warming]);
 
   const begin = () => {
+    refreshSilent();
     samplesRef.current = [];
     setMetrics(null);
     // Hold grading through the AEC convergence window (none when AEC is off).
@@ -191,6 +203,21 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
           {running ? "Stop" : status === "requesting" ? "Starting…" : "Start"}
         </button>
       </div>
+
+      {onSilent && (
+        <p
+          className="hint"
+          style={{
+            marginTop: 8,
+            padding: "6px 10px",
+            borderRadius: 8,
+            background: "var(--md-surface-container-high)",
+          }}
+        >
+          🔊 Your phone is on silent, but the metronome click still plays out loud — flip the
+          ring/silent switch off so it does not catch you off guard.
+        </p>
+      )}
 
       <p className="hint">
         Bow long, even open strings (G, D, A, E) to the click. Aim for a clean, steady tone — keep
