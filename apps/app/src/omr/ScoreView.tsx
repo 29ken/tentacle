@@ -76,6 +76,17 @@ const FIT_BISECT_STEPS = 4;
 const clampFit = (z: number) =>
   Math.min(FIT_MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
 
+// A single OSMD render can momentarily fail or come out empty during the live-stage
+// takeover — an over-aggressive auto-fit zoom can make OSMD draw into a pathologically
+// narrow page (page-units = containerPx / zoom / 10 shrinks as zoom grows) and clear
+// the canvas without redrawing, or the section may not have finished laying out yet.
+// `render()` clears the SVG up front, so a failed pass leaves a BLANK sheet that
+// nothing re-draws — only the playback cursor keeps moving over it (its position comes
+// from OSMD's in-memory layout, which survives). Rather than freeze on that blank, the
+// viewer re-runs the layout on the next few frames; this bounds the retries so a
+// genuinely un-renderable score can't loop forever.
+const RENDER_MAX_RETRIES = 10;
+
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
  * zoom/navigation change) skips the network round-trip and re-download. Failed
@@ -162,6 +173,45 @@ export function ScoreView({
   const prevAutoFitRef = useRef(autoFit);
   const preFitZoomRef = useRef<number | null>(null);
 
+  // Self-healing render retry. A render that throws or comes out empty leaves a blank
+  // sheet that only the moving cursor sits on (see RENDER_MAX_RETRIES) — nothing
+  // re-draws it, because the per-frame cursor updates don't re-render. When that
+  // happens we re-run the layout on a later frame (bounded), so a transient bad layout
+  // during the stage takeover heals instead of sticking blank.
+  const renderRetryRef = useRef<{ raf: number; tries: number } | null>(null);
+  // Latest relayout (fit-or-plain), read by the retry below so it doesn't capture a
+  // stale closure or create a dependency cycle with the render callbacks.
+  const relayoutRef = useRef<() => void>(() => {});
+
+  /** Has OSMD actually drawn notation into the host — a sized SVG — as opposed to a
+   * cleared/degenerate render that shows as a blank sheet? */
+  const hasRenderedContent = useCallback((): boolean => {
+    const svg = hostRef.current?.querySelector("svg");
+    if (!svg) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 1 && r.height > 1;
+  }, []);
+
+  const clearRetry = useCallback(() => {
+    if (renderRetryRef.current) cancelAnimationFrame(renderRetryRef.current.raf);
+    renderRetryRef.current = null;
+  }, []);
+
+  /** Re-run the layout on the next frame after a blank/failed render, up to
+   * RENDER_MAX_RETRIES times — enough frames for the stage layout to settle or a
+   * transient OSMD failure to clear, without ever looping forever. */
+  const scheduleRetry = useCallback(() => {
+    const prev = renderRetryRef.current;
+    const tries = (prev?.tries ?? 0) + 1;
+    if (prev) cancelAnimationFrame(prev.raf);
+    if (tries > RENDER_MAX_RETRIES) {
+      renderRetryRef.current = null; // gave it enough frames; keep the last good paint
+      return;
+    }
+    const raf = requestAnimationFrame(() => relayoutRef.current());
+    renderRetryRef.current = { raf, tries };
+  }, []);
+
   /** Geometry-dependent decoration applied after any render: flag overlays + the
    * cursor line. Both read OSMD's laid-out geometry, so they must run post-render. */
   const decorate = useCallback(() => {
@@ -182,14 +232,24 @@ export function ScoreView({
     if (!osmd || !host || !loadedRef.current) return;
     progressiveRef.current?.cancel();
     progressiveRef.current = null;
+    let ok = false;
     try {
       osmd.zoom = zoomRef.current;
       osmd.render();
+      ok = true;
     } catch {
-      return; // a render during teardown is harmless
+      // a render during teardown is harmless; fall through to the blank-guard
     }
+    // A render that threw or came out empty (a cleared SVG) would otherwise leave a
+    // blank sheet that nothing re-draws — retry on a later frame so a transient bad
+    // layout (e.g. mid stage transition) heals instead of sticking blank.
+    if (!ok || !hasRenderedContent()) {
+      scheduleRetry();
+      return;
+    }
+    clearRetry();
     decorate();
-  }, [decorate]);
+  }, [decorate, hasRenderedContent, scheduleRetry, clearRetry]);
 
   /** Scale the engraving up to spread across the section it's in (live stage).
    * Grow the zoom (driven by the height slack — see nextFitZoom) until the drawn
@@ -214,32 +274,49 @@ export function ScoreView({
     const availW =
       wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     if (availH <= 0 || availW <= 0) {
-      renderSheet(); // can't measure the section — fall back to a plain render
+      // The stage section isn't laid out yet (its flex/animation hasn't settled).
+      // Retry on a later frame instead of rendering against a zero-size container,
+      // which OSMD would draw blank.
+      scheduleRetry();
       return;
     }
 
     let renderedZ = NaN;
-    // Render at `z` and return the drawn notation's size (px), or null on a failed
-    // render (teardown). A 2px slack absorbs sub-pixel rounding at the boundary.
+    // Render at `z` and return the drawn notation's size (px), or null on a failed or
+    // degenerate render. `renderedZ` is reset to NaN up front (the canvas is about to
+    // change) and set back to `z` ONLY after a good render — so a later throw/empty
+    // pass leaves it NaN and the final settle below knows the canvas no longer matches
+    // any zoom and must be redrawn. Without this, an over-aggressive zoom that makes
+    // OSMD clear-then-fail kept `renderedZ === best`, the settle skipped its redraw,
+    // and the sheet froze blank with only the cursor moving. A 2px slack absorbs
+    // sub-pixel rounding at the boundary.
     const measure = (z: number): { h: number; w: number } | null => {
+      renderedZ = NaN;
       osmd.zoom = z;
       try {
         osmd.render();
       } catch {
-        return null;
+        return null; // failed render (e.g. a pathologically narrow page at high zoom)
       }
-      renderedZ = z;
       const r = host.querySelector("svg")?.getBoundingClientRect();
-      return r ? { h: r.height, w: r.width } : null;
+      // Treat a cleared/empty SVG (zero-size) as a failed measurement, so a blank
+      // render can never be chosen as the "best fit" and frozen on screen.
+      if (!r || r.width <= 1 || r.height <= 1) return null;
+      renderedZ = z;
+      return { h: r.height, w: r.width };
     };
     const fits = (m: { h: number; w: number }) => m.h <= availH + 2 && m.w <= availW + 2;
 
     let z = clampFit(zoomRef.current);
     let m = measure(z);
-    if (!m) return;
+    if (!m) {
+      scheduleRetry(); // first fit render failed mid-transition — try again next frame
+      return;
+    }
     // Already overflowing at the entry zoom → a long score: keep its zoom, it
     // scrolls. (Place the cursor; the stage layout may have shifted geometry.)
     if (!fits(m)) {
+      clearRetry();
       zoomRef.current = z;
       setZoom(z);
       decorate();
@@ -277,11 +354,23 @@ export function ScoreView({
       }
     }
 
-    if (renderedZ !== best && !measure(best)) return; // settle on the chosen zoom
+    // Settle on the chosen zoom. If the canvas doesn't already reflect `best` (the
+    // growth loop's last pass failed/overshot and left it NaN), redraw at `best`; if
+    // that draw also fails or comes out blank, retry on a later frame rather than
+    // leaving the sheet empty under a moving cursor.
+    if (renderedZ !== best && !measure(best)) {
+      scheduleRetry();
+      return;
+    }
+    if (!hasRenderedContent()) {
+      scheduleRetry();
+      return;
+    }
+    clearRetry();
     zoomRef.current = best;
     setZoom(best);
     decorate();
-  }, [decorate, renderSheet]);
+  }, [decorate, hasRenderedContent, scheduleRetry, clearRetry]);
 
   // Re-layout once per settled width change (rotation, split-screen) instead of
   // OSMD's autoResize, which re-rendered the whole score per resize burst and
@@ -292,7 +381,12 @@ export function ScoreView({
     if (autoFitRef.current) fitToSection();
     else renderSheet();
   }, [fitToSection, renderSheet]);
+  // Keep the retry pointed at the current layout fn (no stale closure / dep cycle).
+  relayoutRef.current = relayout;
   useOsmdResize(hostRef, renderedWidthRef, relayout);
+
+  // Drop any pending render retry on unmount so it never fires against a torn-down host.
+  useEffect(() => clearRetry, [clearRetry]);
 
   // Enter/leave the live stage: fit the sheet to the (now much taller) section when
   // `autoFit` turns on, and restore the manual zoom when it turns off. Also re-runs
