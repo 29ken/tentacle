@@ -6,7 +6,7 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl } from "./client.ts";
+import { apiBaseUrl, isCleartextBase } from "./client.ts";
 
 export interface CommunityUser {
   username: string;
@@ -220,11 +220,29 @@ export interface AuthResponse {
   user: Profile;
 }
 
+let warnedCleartext = false;
+/** Don't leak a bearer token over an unencrypted connection to a remote host:
+ *  hard-refuse in a production build, warn once in dev (local http stays fine). */
+function guardCleartextAuth(): void {
+  if (import.meta.env.PROD) {
+    throw new Error(
+      "Refusing to send your sign-in over an unencrypted (http) connection \u2014 set an https server address in Settings.",
+    );
+  }
+  if (!warnedCleartext) {
+    warnedCleartext = true;
+    console.warn(
+      "[tentacle] Sending a Bearer token over cleartext http to a non-local host; use https for a remote server.",
+    );
+  }
+}
+
 async function request<T>(
   path: string,
   token: string | null,
   init?: { method?: string; body?: unknown },
 ): Promise<T> {
+  if (token != null && isCleartextBase()) guardCleartextAuth();
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, {
