@@ -306,6 +306,36 @@ export const community = {
     return request<{ deleted: boolean }>("/community/me", token, { method: "DELETE" });
   },
 
+  /** Report a post / comment / user to the moderation queue. */
+  report(
+    token: string,
+    targetType: "post" | "comment" | "user",
+    targetId: number,
+    reason: string,
+  ): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/reports", token, {
+      method: "POST",
+      body: { target_type: targetType, target_id: targetId, reason },
+    });
+  },
+
+  /** Block a user — hides each other's posts/comments and severs any follow. */
+  blockUser(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/users/${encodeURIComponent(username)}/block`,
+      token,
+      { method: "PUT" },
+    );
+  },
+
+  unblockUser(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/users/${encodeURIComponent(username)}/block`,
+      token,
+      { method: "DELETE" },
+    );
+  },
+
   /** Is a username free to claim? Drives the live availability check in the
    *  profile editor (and sign-up). Returns a human `reason` when not available. */
   checkUsername(

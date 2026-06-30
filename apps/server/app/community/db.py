@@ -122,6 +122,25 @@ def init_db(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+        -- Moderation: a symmetric block (Instagram-style — if A blocks B, neither
+        -- sees the other) and a report queue the owner reviews. Dedup via the keys.
+        CREATE TABLE IF NOT EXISTS user_blocks (
+            blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (blocker_id, blocked_id)
+        );
+        CREATE TABLE IF NOT EXISTS reports (
+            id          INTEGER PRIMARY KEY,
+            reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            target_type TEXT NOT NULL,
+            target_id   INTEGER NOT NULL,
+            reason      TEXT NOT NULL,
+            note        TEXT NOT NULL DEFAULT '',
+            status      TEXT NOT NULL DEFAULT 'open',
+            created_at  TEXT NOT NULL,
+            UNIQUE (reporter_id, target_type, target_id)
+        );
         CREATE TABLE IF NOT EXISTS repertoire (
             id           INTEGER PRIMARY KEY,
             user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

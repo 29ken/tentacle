@@ -80,6 +80,39 @@ def test_delete_account_requires_auth(client):
     assert client.delete("/community/me").status_code == 401
 
 
+def test_content_filter_blocks_objectionable_text(client):
+    auth, _ = register(client, "anna")
+    assert client.post("/community/posts", json={"caption": "fuck this"}, headers=auth).status_code == 400
+    assert client.post("/community/posts", json={"caption": "sh1t"}, headers=auth).status_code == 400  # leet
+    pid = client.post("/community/posts", json={"caption": "great practice"}, headers=auth).json()["id"]
+    assert client.post(f"/community/posts/{pid}/comments", json={"text": "you bitch"}, headers=auth).status_code == 400
+    assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
+
+
+def test_block_hides_posts_both_ways_and_prevents_follow(client):
+    a, _ = register(client, "anna")
+    b, _ = register(client, "bob")
+    bpost = client.post("/community/posts", json={"caption": "bob practising"}, headers=b).json()["id"]
+    assert any(p["id"] == bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+    assert client.put("/community/users/bob/block", headers=a).status_code == 200
+    assert all(p["id"] != bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+    apost = client.post("/community/posts", json={"caption": "anna practising"}, headers=a).json()["id"]
+    assert all(p["id"] != apost for p in client.get("/community/posts/recent", headers=b).json()["posts"])
+    assert client.put("/community/users/bob/follow", headers=a).status_code == 403
+    assert client.delete("/community/users/bob/block", headers=a).status_code == 200
+    assert any(p["id"] == bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+
+
+def test_report_content(client):
+    a, _ = register(client, "anna")
+    b, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "hello"}, headers=a).json()["id"]
+    ok = client.post("/community/reports", json={"target_type": "post", "target_id": pid, "reason": "spam"}, headers=b)
+    assert ok.status_code == 200, ok.text
+    assert client.post("/community/reports", json={"target_type": "post", "target_id": 999999, "reason": "spam"}, headers=b).status_code == 404
+    assert client.post("/community/reports", json={"target_type": "bogus", "target_id": pid, "reason": "x"}, headers=b).status_code == 400
+
+
 def test_login_wrong_password(client):
     register(client, "anna")
     r = client.post("/community/login", json={"username": "anna", "password": "wrong-pass"})
