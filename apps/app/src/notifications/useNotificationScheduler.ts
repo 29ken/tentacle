@@ -1,0 +1,40 @@
+/**
+ * Mount once (in App): keeps the OS reminder queue in step with practice history
+ * and the user's notification opt-ins.
+ *
+ * It re-plans whenever runs or the prefs change, and again every time the app
+ * returns to the foreground — that resume tick is what lets "you've already
+ * practiced today" quietly re-arm the nudge for tomorrow without the user ever
+ * opening Settings. Inert on web / in tests: applyPlan no-ops off native.
+ */
+import { useEffect } from "react";
+import { useHistory } from "../state/useHistory.ts";
+import { useNotificationPrefs } from "../state/useNotificationPrefs.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { planNotifications } from "./schedule.ts";
+import { applyPlan } from "./localNotifications.ts";
+
+export function useNotificationScheduler(): void {
+  const runs = useHistory((s) => s.runs);
+  // One scalar that changes iff any local-reminder opt-in flips → re-runs the
+  // effect without depending on the store's method identities.
+  const prefsTick = useNotificationPrefs((s) => `${s.practiceReminders}|${s.streakReminders}`);
+
+  useEffect(() => {
+    const reschedule = () => {
+      const prefs = useNotificationPrefs.getState();
+      const frozen = new Set(useGamification.getState().frozenDays);
+      void applyPlan(
+        planNotifications(prefs, useHistory.getState().runs, new Date(), undefined, frozen),
+      );
+    };
+    reschedule();
+
+    if (typeof document === "undefined") return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reschedule();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [runs, prefsTick]);
+}
