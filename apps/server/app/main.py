@@ -34,6 +34,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .community.api import router as community_router
+from .analytics.api import router as analytics_router
 from .compare import compare_recordings
 from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
 from .library.api import router as library_router
@@ -164,6 +165,9 @@ app.include_router(library_router)
 
 # Community: profiles, follows, and the shared practice feed.
 app.include_router(community_router)
+
+# Product analytics: first-party event sink (separate DB, consent-enforced).
+app.include_router(analytics_router)
 
 
 class HealthResponse(BaseModel):

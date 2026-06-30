@@ -1,0 +1,18 @@
+# Objectionable-word blocklist — STARTER SET. Curate to your moderation policy.
+# One lowercase term per line; '#' lines are comments. Terms are matched as whole
+# words after normalizing leetspeak (sh1t) + repeated letters (shiiit) — see
+# content_filter.py. Expand with the slurs/hate terms your policy prohibits, or
+# swap the filter for a maintained wordlist / moderation API before real scale.
+fuck
+shit
+bitch
+asshole
+bastard
+dick
+cunt
+slut
+whore
+fag
+faggot
+retard
+nigger

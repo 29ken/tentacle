@@ -9,7 +9,12 @@ import {
   type RepertoireItem,
   type StudioRoomState,
 } from "../api/community.ts";
-import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import {
+  MAX_AUTH_STRIKES,
+  clearAuthStrikes,
+  noteAuthStrike,
+  useCommunityAuth,
+} from "../state/useCommunityAuth.ts";
 import { formatPractisedTime } from "../state/studioTime.ts";
 import { StudioRoom } from "../studio/StudioRoom.tsx";
 import { ClassroomsTab, ClassroomScreen } from "../classroom/ClassroomsView.tsx";
@@ -70,10 +75,16 @@ export function CommunityView({
       .me(token)
       .then((p) => {
         writeCache(key, true); // stamp the validation time (the profile lives in the auth store)
+        clearAuthStrikes(); // a good response clears any prior strike
         setUser(p);
       })
       .catch((e: Error) => {
-        if (/sign in/i.test(e.message)) signOut();
+        // A network/unreachable error is inconclusive — never sign out on it. And
+        // a single auth rejection is no longer enough: a lone 401 from a server
+        // cold-start (or a momentarily-wrong replica on a scaled backend) must not
+        // discard a still-valid login. Sign out only once the server has rejected
+        // the token on several consecutive re-validations (see noteAuthStrike).
+        if (/sign in/i.test(e.message) && noteAuthStrike() >= MAX_AUTH_STRIKES) signOut();
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
@@ -403,6 +414,30 @@ function PostCard({
   onOpenUser?: (username: string) => void;
 }) {
   const [showComments, setShowComments] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [reported, setReported] = useState(false);
+
+  const reportPost = async () => {
+    setMenuOpen(false);
+    if (!token) return;
+    try {
+      await community.report(token, "post", post.id, "inappropriate");
+      setReported(true);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const blockAuthor = async () => {
+    setMenuOpen(false);
+    if (!token) return;
+    try {
+      await community.blockUser(token, post.author.username);
+      onDeleted?.(post.id);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const toggleLike = async () => {
     if (!token || !onChanged) return;
@@ -447,6 +482,56 @@ function PostCard({
           <button className="text-btn" onClick={remove} aria-label="Delete post">
             Delete
           </button>
+        )}
+        {!post.is_mine && !readOnly && token && (
+          <div style={{ position: "relative" }}>
+            <button
+              className="text-btn"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="Post options"
+            >
+              ⋯
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                style={{
+                  position: "absolute",
+                  right: 0,
+                  top: "100%",
+                  zIndex: 20,
+                  minWidth: 180,
+                  padding: 4,
+                  borderRadius: 10,
+                  background: "var(--md-sys-color-surface-container-high, var(--md-sys-color-surface))",
+                  border: "1px solid var(--md-sys-color-outline-variant)",
+                  boxShadow: "0 6px 20px rgba(0,0,0,.22)",
+                  display: "flex",
+                  flexDirection: "column",
+                }}
+              >
+                <button
+                  className="text-btn"
+                  role="menuitem"
+                  style={{ textAlign: "left", padding: "9px 12px" }}
+                  onClick={reportPost}
+                  disabled={reported}
+                >
+                  {reported ? "Reported ✓" : "Report post"}
+                </button>
+                <button
+                  className="text-btn"
+                  role="menuitem"
+                  style={{ textAlign: "left", padding: "9px 12px", color: "var(--md-sys-color-error)" }}
+                  onClick={blockAuthor}
+                >
+                  Block @{post.author.username}
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </header>
 
