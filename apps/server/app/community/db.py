@@ -286,6 +286,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
 
+    # Age gate + Terms/EULA acceptance (COPPA neutral age screen + Apple 1.2 EULA).
+    # consent_status: 'none' (legacy / Google accounts), 'granted' (13+), 'pending'
+    # (under-13 — data needs verifiable parental consent; that VPC flow is owner-built).
+    if "birth_year" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN birth_year INTEGER")
+    if "tos_accepted_at" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN tos_accepted_at TEXT")
+    if "tos_version" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN tos_version TEXT")
+    if "consent_status" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN consent_status TEXT NOT NULL DEFAULT 'none'")
+
     # Library-piece attachment on assignments (added later): a teacher can attach a
     # specific Library score so students open its sheet music, not just read a name.
     # Nullable so every existing free-text / piece-less assignment stays valid.

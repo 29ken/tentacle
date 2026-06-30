@@ -17,10 +17,16 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None):
+def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995):
     r = client.post(
         "/community/register",
-        json={"username": username, "password": password, "display_name": display_name},
+        json={
+            "username": username,
+            "password": password,
+            "display_name": display_name,
+            "birth_year": birth_year,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -111,6 +117,34 @@ def test_report_content(client):
     assert ok.status_code == 200, ok.text
     assert client.post("/community/reports", json={"target_type": "post", "target_id": 999999, "reason": "spam"}, headers=b).status_code == 404
     assert client.post("/community/reports", json={"target_type": "bogus", "target_id": pid, "reason": "x"}, headers=b).status_code == 400
+
+
+def test_register_requires_terms_and_age(client):
+    base = {"username": "anna", "password": GOOD_PW}
+    # missing terms acceptance -> rejected
+    assert client.post("/community/register", json={**base, "birth_year": 1995}).status_code == 400
+    # missing / implausible birth year -> rejected
+    assert client.post("/community/register", json={**base, "accepted_terms": True}).status_code == 400
+    # both present -> ok
+    assert client.post(
+        "/community/register", json={**base, "birth_year": 1995, "accepted_terms": True}
+    ).status_code == 200
+
+
+def test_under_13_is_flagged_pending(client):
+    from app.community import db as cdb
+    this_year = int(cdb.utcnow_iso()[:4])
+    r = client.post(
+        "/community/register",
+        json={"username": "kid", "password": GOOD_PW, "birth_year": this_year - 9, "accepted_terms": True},
+    )
+    assert r.status_code == 200, r.text
+    # account exists but is flagged for parental consent
+    import sqlite3, os
+    conn = sqlite3.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    status = conn.execute("SELECT consent_status FROM users WHERE username='kid'").fetchone()[0]
+    conn.close()
+    assert status == "pending"
 
 
 def test_login_wrong_password(client):

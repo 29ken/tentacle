@@ -183,6 +183,10 @@ class Credentials(BaseModel):
     # accept a legacy password that predates the policy.
     password: str = Field(min_length=1, max_length=128)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    # Age gate + EULA acceptance — sent by register (ignored by login, which shares
+    # this model). Enforced in the register endpoint, not here.
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class PasswordChange(BaseModel):
@@ -459,6 +463,24 @@ def _page(page: int, per_page: int) -> tuple[int, int]:
 
 # --- Accounts ------------------------------------------------------------------
 
+# Bump when the Terms/EULA text materially changes, so you can require re-acceptance.
+TOS_VERSION = "2026-06-30"
+
+
+def _check_age_and_terms(creds: Credentials) -> str:
+    """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
+    to store. Apple 1.2 requires an agreed EULA; COPPA requires a neutral age screen
+    that identifies under-13s, whose data then needs verifiable parental consent (the
+    VPC mechanism is owner-supplied — here we just flag the account 'pending')."""
+    if not creds.accepted_terms:
+        raise HTTPException(status_code=400, detail="please accept the Terms to create an account")
+    year_now = int(cdb.utcnow_iso()[:4])
+    by = creds.birth_year
+    if by is None or not (1900 <= by <= year_now):
+        raise HTTPException(status_code=400, detail="enter the year you were born")
+    return "pending" if (year_now - by) < 13 else "granted"
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -475,17 +497,24 @@ def register(
         )
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
+    consent_status = _check_age_and_terms(creds)
+    now = cdb.utcnow_iso()
     salt = cdb.new_salt()
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at, "
+            "birth_year, tos_accepted_at, tos_version, consent_status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 username,
                 (creds.display_name or "").strip() or username,
                 salt,
                 cdb.hash_password(creds.password, salt),
-                cdb.utcnow_iso(),
+                now,
+                creds.birth_year,
+                now,
+                TOS_VERSION,
+                consent_status,
             ),
         )
     except sqlite3.IntegrityError:

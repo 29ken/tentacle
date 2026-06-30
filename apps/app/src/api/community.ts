@@ -274,10 +274,22 @@ async function request<T>(
 }
 
 export const community = {
-  register(username: string, password: string, displayName?: string): Promise<AuthResponse> {
+  register(
+    username: string,
+    password: string,
+    displayName: string | undefined,
+    birthYear: number,
+    acceptedTerms: boolean,
+  ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/register", null, {
       method: "POST",
-      body: { username, password, display_name: displayName || null },
+      body: {
+        username,
+        password,
+        display_name: displayName || null,
+        birth_year: birthYear,
+        accepted_terms: acceptedTerms,
+      },
     });
   },
 
