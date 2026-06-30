@@ -9,7 +9,12 @@ import {
   type RepertoireItem,
   type StudioRoomState,
 } from "../api/community.ts";
-import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import {
+  MAX_AUTH_STRIKES,
+  clearAuthStrikes,
+  noteAuthStrike,
+  useCommunityAuth,
+} from "../state/useCommunityAuth.ts";
 import { formatPractisedTime } from "../state/studioTime.ts";
 import { StudioRoom } from "../studio/StudioRoom.tsx";
 import { ClassroomsTab, ClassroomScreen } from "../classroom/ClassroomsView.tsx";
@@ -70,10 +75,16 @@ export function CommunityView({
       .me(token)
       .then((p) => {
         writeCache(key, true); // stamp the validation time (the profile lives in the auth store)
+        clearAuthStrikes(); // a good response clears any prior strike
         setUser(p);
       })
       .catch((e: Error) => {
-        if (/sign in/i.test(e.message)) signOut();
+        // A network/unreachable error is inconclusive — never sign out on it. And
+        // a single auth rejection is no longer enough: a lone 401 from a server
+        // cold-start (or a momentarily-wrong replica on a scaled backend) must not
+        // discard a still-valid login. Sign out only once the server has rejected
+        // the token on several consecutive re-validations (see noteAuthStrike).
+        if (/sign in/i.test(e.message) && noteAuthStrike() >= MAX_AUTH_STRIKES) signOut();
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
