@@ -7,6 +7,7 @@
  * `settings.accompaniment` into `live.start(timeline, { accompaniment })`.
  */
 import { useCallback, useEffect, useState } from "react";
+import { SilentModeNote, useOnSilent } from "../audio/silentModeNote.tsx";
 import {
   DEFAULT_ACCOMPANIMENT,
   needsHeadphones,
@@ -121,6 +122,12 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
         </button>
         <CalibrateLatencyButton disabled={disabled} />
       </div>
+      {a.metronome && (
+        <SilentModeNote>
+          The metronome will click out loud even though your phone is on silent — flip the
+          ring/silent switch off so it does not catch you off guard.
+        </SilentModeNote>
+      )}
     </div>
   );
 }
@@ -132,6 +139,9 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
   const clear = useLatency((s) => s.clear);
   const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
+  // Calibration plays clicks the mic must hear, so it is speaker-bound and sounds
+  // out loud even on silent — warn before it runs. Re-checked when status changes.
+  const onSilent = useOnSilent(status);
 
   const run = useCallback(async () => {
     setStatus("running");
@@ -157,6 +167,11 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
       <button className="tonal" style={{ fontSize: 12 }} disabled={disabled || status === "running"} onClick={run}>
         {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
       </button>
+      {onSilent && status !== "running" && (
+        <span className="hint" style={{ fontSize: 12 }}>
+          🔊 on silent — the clicks still play out loud; flip the ring/silent switch off
+        </span>
+      )}
       {inputMs > 0 && status !== "running" && (
         <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={clear} title="Clear calibration">
           ✕

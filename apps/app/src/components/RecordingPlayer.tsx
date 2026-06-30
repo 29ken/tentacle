@@ -11,6 +11,7 @@
  * Messages…) on iOS, or downloads it on the web — so a take can leave the app.
  */
 import { useRef, useState } from "react";
+import { SilentModeNote } from "../audio/silentModeNote.tsx";
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 
@@ -76,6 +77,10 @@ export function RecordingPlayer({
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
+      <SilentModeNote>
+        Your phone is on silent, but playback still sounds out loud — flip the ring/silent switch
+        off so it does not catch you off guard.
+      </SilentModeNote>
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio
         ref={ref}
