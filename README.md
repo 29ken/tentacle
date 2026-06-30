@@ -24,6 +24,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 | Studio | `studio` | `studio/`, studio state hooks |
 | Home | `home` | `home/` |
 | Settings | `settings` | `settings/` |
+| Analytics | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` |
 | Infra | `infra` | native/Capacitor build config (`android/**`, `ios/**`), tooling |
 
 Section branches are long-lived; topic/feature/`worktree-*` branches are deleted once their PR merges.

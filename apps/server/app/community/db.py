@@ -122,6 +122,25 @@ def init_db(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+        -- Moderation: a symmetric block (Instagram-style — if A blocks B, neither
+        -- sees the other) and a report queue the owner reviews. Dedup via the keys.
+        CREATE TABLE IF NOT EXISTS user_blocks (
+            blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (blocker_id, blocked_id)
+        );
+        CREATE TABLE IF NOT EXISTS reports (
+            id          INTEGER PRIMARY KEY,
+            reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            target_type TEXT NOT NULL,
+            target_id   INTEGER NOT NULL,
+            reason      TEXT NOT NULL,
+            note        TEXT NOT NULL DEFAULT '',
+            status      TEXT NOT NULL DEFAULT 'open',
+            created_at  TEXT NOT NULL,
+            UNIQUE (reporter_id, target_type, target_id)
+        );
         CREATE TABLE IF NOT EXISTS repertoire (
             id           INTEGER PRIMARY KEY,
             user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -266,6 +285,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "google_sub" not in have:
         conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
+
+    # Age gate + Terms/EULA acceptance (COPPA neutral age screen + Apple 1.2 EULA).
+    # consent_status: 'none' (legacy / Google accounts), 'granted' (13+), 'pending'
+    # (under-13 — data needs verifiable parental consent; that VPC flow is owner-built).
+    if "birth_year" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN birth_year INTEGER")
+    if "tos_accepted_at" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN tos_accepted_at TEXT")
+    if "tos_version" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN tos_version TEXT")
+    if "consent_status" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN consent_status TEXT NOT NULL DEFAULT 'none'")
 
     # Library-piece attachment on assignments (added later): a teacher can attach a
     # specific Library score so students open its sheet music, not just read a name.

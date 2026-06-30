@@ -29,6 +29,7 @@ _uploads/
 # already-tracked _community/community.db is NOT untracked by this entry — it
 # must be removed from git deliberately; see the security report.)
 _community/
+_analytics/
 _results/
 *.db
 *.db-shm
