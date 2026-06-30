@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isSilentMode } from "../audio/silentMode.ts";
+import { subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { Select } from "../ui/Select.tsx";
 import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
@@ -136,13 +136,10 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
 
   // The pacing click runs through the metronome engine, whose output is gated by
   // the ring/silent switch (audio/silentGate.ts), so on silent it is muted while
-  // the mic keeps grading. Note that so the silence reads as intentional. Re-checked
-  // on open and on each Start tap (iOS exposes no event for the switch).
+  // the mic keeps grading. Note that so the silence reads as intentional. Subscribing
+  // to the gate keeps it live, so the note tracks the switch the moment it flips.
   const [onSilent, setOnSilent] = useState(false);
-  const refreshSilent = () => void isSilentMode().then(setOnSilent);
-  useEffect(() => {
-    refreshSilent();
-  }, []);
+  useEffect(() => subscribeSilent(setOnSilent), []);
 
   // Report a genuine start so a practice "warm-up" step checks itself off — only
   // once the player taps Start (mic + metronome running), never just on open.
@@ -164,7 +161,6 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   }, [running, warming]);
 
   const begin = () => {
-    refreshSilent();
     samplesRef.current = [];
     setMetrics(null);
     // Hold grading through the AEC convergence window (none when AEC is off).
