@@ -6026,6 +6026,10 @@ button.chip:active {
      body has overflow-x: clip, so the horizontal bleed never adds a scrollbar. */
   padding: 16px 20px 28px;
   margin: -16px -20px -24px;
+  /* Inset the snapport so a start-aligned first card snaps to the 20px padding
+     gutter (aligning with the section heading) instead of the scroller edge —
+     otherwise the leading card sits 20px left, off the screen. */
+  scroll-padding-inline: 20px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
