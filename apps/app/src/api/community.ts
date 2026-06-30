@@ -274,10 +274,22 @@ async function request<T>(
 }
 
 export const community = {
-  register(username: string, password: string, displayName?: string): Promise<AuthResponse> {
+  register(
+    username: string,
+    password: string,
+    displayName: string | undefined,
+    birthYear: number,
+    acceptedTerms: boolean,
+  ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/register", null, {
       method: "POST",
-      body: { username, password, display_name: displayName || null },
+      body: {
+        username,
+        password,
+        display_name: displayName || null,
+        birth_year: birthYear,
+        accepted_terms: acceptedTerms,
+      },
     });
   },
 
@@ -299,6 +311,46 @@ export const community = {
 
   logout(token: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
+  },
+
+  /** Permanently delete the signed-in account and all data it owns (irreversible). */
+  deleteAccount(token: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>("/community/me", token, { method: "DELETE" });
+  },
+
+  /** Report a post / comment / user to the moderation queue. */
+  report(
+    token: string,
+    targetType: "post" | "comment" | "user",
+    targetId: number,
+    reason: string,
+  ): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/reports", token, {
+      method: "POST",
+      body: { target_type: targetType, target_id: targetId, reason },
+    });
+  },
+
+  /** Block a user — hides each other's posts/comments and severs any follow. */
+  blockUser(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/users/${encodeURIComponent(username)}/block`,
+      token,
+      { method: "PUT" },
+    );
+  },
+
+  unblockUser(token: string, username: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/users/${encodeURIComponent(username)}/block`,
+      token,
+      { method: "DELETE" },
+    );
+  },
+
+  /** Full export of the account's data as a JSON bundle (GDPR/CCPA). */
+  exportData(token: string): Promise<unknown> {
+    return request<unknown>("/community/me/export", token);
   },
 
   /** Is a username free to claim? Drives the live availability check in the

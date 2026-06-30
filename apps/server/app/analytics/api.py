@@ -1,0 +1,180 @@
+"""Product-analytics ingest + a minimal owner summary.
+
+``POST /analytics/events`` takes a small batch of behavioural events from the
+client and appends them to the analytics DB. Design notes:
+
+* **Optional auth** — reuses the community ``viewer`` dependency, so a request
+  may be signed in (event attributed to ``user_id``) or anonymous (pre-signup
+  funnel, ``user_id`` NULL). No endpoint here ever *requires* sign-in.
+* **Consent** — events from an under-13 account whose parental consent is still
+  ``pending`` are dropped (defence in depth; the client also suppresses them).
+* **Allow-list** — only known event names are stored; unknown names are skipped
+  (forgiving of client/server version skew) rather than 4xx'd.
+* **No PII** — ``props`` is coerced to a small flat object of scalar values and
+  size-capped, so a buggy/hostile client can't smuggle large or nested payloads.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from typing import Iterator
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from app.community.api import viewer  # optional signed-in user (or None)
+from . import db as adb
+
+router = APIRouter(prefix="/analytics", tags=["analytics"])
+
+# Whole product surface worth measuring. Keep in lock-step with the client's
+# track() call sites; unknown names are skipped, so adding one is forward-safe.
+EVENT_NAMES: frozenset[str] = frozenset(
+    {
+        "app_open",
+        "app_resume",
+        "signup",
+        "signin",
+        "signout",
+        "onboarding_completed",
+        "practice_started",
+        "practice_completed",
+        "score_recorded",
+        "feature_opened",
+        "library_searched",
+        "piece_opened",
+        "community_post_created",
+    }
+)
+
+MAX_BATCH = 100  # events per request
+MAX_PROPS_BYTES = 2048  # serialized props ceiling
+MAX_PROP_KEYS = 20
+MAX_PROP_STR = 200
+
+
+def get_analytics_db() -> Iterator[sqlite3.Connection]:
+    conn = adb.connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _consent_pending(user: sqlite3.Row | None) -> bool:
+    """True for an under-13 account still awaiting verifiable parental consent."""
+    if user is None:
+        return False
+    try:
+        return (user["consent_status"] or "") == "pending"
+    except (IndexError, KeyError):
+        return False  # column predates the consent migration → treat as allowed
+
+
+def _safe_props(props: dict | None) -> str:
+    """Coerce client props to a small, flat, scalar-only JSON object.
+
+    Drops nested structures and over-long strings, caps the key count, and
+    serializes; if the result still exceeds the byte ceiling, store ``{}``.
+    """
+    if not isinstance(props, dict) or not props:
+        return "{}"
+    clean: dict[str, object] = {}
+    for k, v in props.items():
+        if len(clean) >= MAX_PROP_KEYS:
+            break
+        if not isinstance(k, str) or len(k) > 64:
+            continue
+        if isinstance(v, bool) or isinstance(v, (int, float)):
+            clean[k] = v
+        elif isinstance(v, str):
+            clean[k] = v[:MAX_PROP_STR]
+        # silently drop dict/list/None and anything else
+    try:
+        out = json.dumps(clean, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return "{}"
+    return out if len(out.encode("utf-8")) <= MAX_PROPS_BYTES else "{}"
+
+
+class EventIn(BaseModel):
+    name: str = Field(max_length=64)
+    props: dict | None = None
+    session_id: str | None = Field(default=None, max_length=64)
+    platform: str | None = Field(default=None, max_length=32)
+    app_version: str | None = Field(default=None, max_length=32)
+    # Client clock as an ISO string — untrusted; the server stamps its own time too.
+    client_ts: str | None = Field(default=None, max_length=40)
+
+
+class EventBatch(BaseModel):
+    events: list[EventIn] = Field(default_factory=list)
+
+
+@router.post("/events")
+def ingest(
+    batch: EventBatch,
+    user: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_analytics_db),
+) -> dict:
+    if len(batch.events) > MAX_BATCH:
+        raise HTTPException(status_code=413, detail=f"max {MAX_BATCH} events per batch")
+
+    # Drop the whole batch for an under-13 account awaiting parental consent.
+    if _consent_pending(user):
+        return {"accepted": 0, "skipped": len(batch.events), "dropped": "consent_pending"}
+
+    user_id = int(user["id"]) if user is not None else None
+    rows: list[tuple] = []
+    skipped = 0
+    for e in batch.events:
+        if e.name not in EVENT_NAMES:
+            skipped += 1
+            continue
+        rows.append(
+            (
+                user_id,
+                e.session_id,
+                e.name,
+                _safe_props(e.props),
+                e.platform or "",
+                e.app_version or "",
+                e.client_ts,
+            )
+        )
+    if rows:
+        conn.executemany(
+            "INSERT INTO events (user_id, session_id, name, props, platform, app_version, client_ts) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    return {"accepted": len(rows), "skipped": skipped}
+
+
+@router.get("/summary")
+def summary(
+    x_analytics_admin: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_analytics_db),
+) -> dict:
+    """Owner-only at-a-glance metrics. Disabled (404) unless
+    ``TENTACLE_ANALYTICS_ADMIN_TOKEN`` is set and the request presents it via the
+    ``X-Analytics-Admin`` header. Intentionally tiny — real dashboards are SQL."""
+    admin = os.environ.get("TENTACLE_ANALYTICS_ADMIN_TOKEN")
+    if not admin:
+        raise HTTPException(status_code=404, detail="not found")
+    if x_analytics_admin != admin:
+        raise HTTPException(status_code=401, detail="bad admin token")
+
+    total = conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
+    by_name = {
+        r["name"]: r["n"]
+        for r in conn.execute("SELECT name, COUNT(*) AS n FROM events GROUP BY name ORDER BY n DESC")
+    }
+    # Distinct signed-in users seen today (server_ts is ISO UTC → prefix match).
+    dau = conn.execute(
+        "SELECT COUNT(DISTINCT user_id) AS n FROM events "
+        "WHERE user_id IS NOT NULL AND server_ts >= strftime('%Y-%m-%dT00:00:00Z','now')"
+    ).fetchone()["n"]
+    return {"total_events": total, "by_name": by_name, "dau_signed_in": dau}
