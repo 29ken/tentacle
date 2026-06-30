@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isSilentMode } from "../audio/silentMode.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
@@ -191,6 +192,16 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
   const [octave, setOctave] = useState(4);
   const { playing, play, stop } = useTone(a4);
 
+  // Tentacle's audio session plays THROUGH the ring/silent switch, so the
+  // reference tone sounds even with the phone on silent — warn the player so a
+  // sudden tone does not catch them off guard. Re-checked on open and on every
+  // Play tap (iOS exposes no event for the switch). See audio/silentMode.ts.
+  const [onSilent, setOnSilent] = useState(false);
+  const refreshSilent = () => void isSilentMode().then(setOnSilent);
+  useEffect(() => {
+    refreshSilent();
+  }, []);
+
   // Sounding a reference tone is a real use of the tuner — count it as starting.
   const onStartedRef = useRef(onStarted);
   onStartedRef.current = onStarted;
@@ -211,10 +222,35 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
     <div className="panel">
       <div className="row">
         <strong>Reference tone</strong>
-        <button className="primary" onClick={playing ? stop : () => void play(hz)}>
+        <button
+          className="primary"
+          onClick={
+            playing
+              ? stop
+              : () => {
+                  refreshSilent();
+                  void play(hz);
+                }
+          }
+        >
           {playing ? "Stop" : "Play"}
         </button>
       </div>
+
+      {onSilent && (
+        <p
+          className="hint"
+          style={{
+            marginTop: 8,
+            padding: "6px 10px",
+            borderRadius: 8,
+            background: "var(--md-surface-container-high)",
+          }}
+        >
+          🔊 Your phone is on silent, but the reference tone still plays out loud — flip the
+          ring/silent switch off so it does not catch you off guard.
+        </p>
+      )}
 
       <div className={`tuner-note ${playing ? "in-tune" : ""}`}>
         <span className="tuner-name">
