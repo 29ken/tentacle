@@ -28,6 +28,7 @@ import { AccountView } from "./account/AccountView.tsx";
 import { BottomNav, ROOT_TAB_ORDER, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
+import { useCommunityAuth } from "./state/useCommunityAuth.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
@@ -120,6 +121,11 @@ export function App() {
   // Back up + restore practice history/streaks/badges to the account, so signing
   // in (after a reinstall or on a new device) brings everything back.
   usePracticeSync();
+  // Read the bearer token out of secure storage once at boot (Keychain/Keystore
+  // on device). Idempotent; web hydrates synchronously so this is a no-op there.
+  useEffect(() => {
+    void useCommunityAuth.getState().hydrate();
+  }, []);
   // Drive the Studio practice clock (accrual + break-on-silence) from the app
   // root, so it keeps counting while a tool is open over the karaoke tab.
   useStudioTicker();
