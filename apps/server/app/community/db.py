@@ -46,6 +46,17 @@ def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # The community DB takes concurrent writes (posts/likes/follows + ~12s studio
+    # presence heartbeats) alongside many readers (feed/profile/studios), all over
+    # per-request threadpool connections. WAL lets readers and one writer proceed
+    # without blocking each other (rollback journaling serialises them); busy_timeout
+    # makes the lock-wait explicit (Python already defaults it to 5s). cf. library/catalog.py
+    conn.execute("PRAGMA busy_timeout = 5000")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.Error:
+        pass
     init_db(conn)
     _migrate(conn)
     return conn
