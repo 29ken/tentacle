@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import db as cdb
+from . import content_filter
 from . import google_oauth
 from .password_policy import validate_new_password
 
@@ -182,6 +183,10 @@ class Credentials(BaseModel):
     # accept a legacy password that predates the policy.
     password: str = Field(min_length=1, max_length=128)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    # Age gate + EULA acceptance — sent by register (ignored by login, which shares
+    # this model). Enforced in the register endpoint, not here.
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class PasswordChange(BaseModel):
@@ -226,6 +231,16 @@ class NewPost(BaseModel):
 
 class NewComment(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
+_REPORT_TARGETS = {"post": "posts", "comment": "comments", "user": "users"}
+
+
+class NewReport(BaseModel):
+    target_type: str = Field(max_length=20)
+    target_id: int
+    reason: str = Field(min_length=1, max_length=40)
+    note: str = Field(default="", max_length=500)
 
 
 class StatsUpdate(BaseModel):
@@ -448,6 +463,39 @@ def _page(page: int, per_page: int) -> tuple[int, int]:
 
 # --- Accounts ------------------------------------------------------------------
 
+# Bump when the Terms/EULA text materially changes, so you can require re-acceptance.
+TOS_VERSION = "2026-06-30"
+
+
+def _check_age_and_terms(creds: Credentials) -> str:
+    """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
+    to store. Apple 1.2 requires an agreed EULA; COPPA requires a neutral age screen
+    that identifies under-13s, whose data then needs verifiable parental consent (the
+    VPC mechanism is owner-supplied — here we just flag the account 'pending')."""
+    if not creds.accepted_terms:
+        raise HTTPException(status_code=400, detail="please accept the Terms to create an account")
+    year_now = int(cdb.utcnow_iso()[:4])
+    by = creds.birth_year
+    if by is None or not (1900 <= by <= year_now):
+        raise HTTPException(status_code=400, detail="enter the year you were born")
+    return "pending" if (year_now - by) < 13 else "granted"
+
+
+def _require_consent(user: sqlite3.Row) -> None:
+    """Block social writes for an under-13 account awaiting verifiable parental
+    consent (consent_status='pending'). COPPA: don't collect a child's content
+    until consent is verified. 'none' (legacy/Google) and 'granted' pass."""
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = "none"
+    if status == "pending":
+        raise HTTPException(
+            status_code=403,
+            detail="a parent needs to approve this account before you can post, comment or follow",
+        )
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -464,17 +512,24 @@ def register(
         )
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
+    consent_status = _check_age_and_terms(creds)
+    now = cdb.utcnow_iso()
     salt = cdb.new_salt()
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at, "
+            "birth_year, tos_accepted_at, tos_version, consent_status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 username,
                 (creds.display_name or "").strip() or username,
                 salt,
                 cdb.hash_password(creds.password, salt),
-                cdb.utcnow_iso(),
+                now,
+                creds.birth_year,
+                now,
+                TOS_VERSION,
+                consent_status,
             ),
         )
     except sqlite3.IntegrityError:
@@ -648,6 +703,57 @@ def logout_all(
     """Sign out everywhere — drop all of this account's sessions (incl. the caller's)."""
     conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
     return {"ok": True}
+
+
+@router.delete("/me")
+def delete_account(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Permanently delete the signed-in account and everything it owns. One DELETE on
+    the users row cascades to sessions, posts, likes, comments, follows, repertoire,
+    studio presence/comments and classroom membership (ON DELETE CASCADE +
+    PRAGMA foreign_keys = ON). Required for account-based App Store apps
+    (Guideline 5.1.1(v)) and for GDPR/CCPA erasure."""
+    conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    return {"deleted": True}
+
+
+@router.get("/me/export")
+def export_my_data(
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Export everything this account owns as one JSON bundle (GDPR Art.15/20
+    access+portability, CCPA right-to-know). Excludes password material, session
+    tokens and other users' data."""
+    uid = user["id"]
+
+    def rows(sql: str, *params) -> list[dict]:
+        try:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        except sqlite3.OperationalError:
+            return []  # table not present in this build
+
+    profile = {k: user[k] for k in user.keys() if k not in ("pass_salt", "pass_hash")}
+    return {
+        "exported_at": cdb.utcnow_iso(),
+        "profile": profile,
+        "posts": rows("SELECT * FROM posts WHERE user_id = ? ORDER BY id", uid),
+        "comments": rows("SELECT * FROM comments WHERE user_id = ? ORDER BY id", uid),
+        "likes": rows("SELECT post_id, created_at FROM likes WHERE user_id = ?", uid),
+        "following": rows("SELECT followee_id, created_at FROM follows WHERE follower_id = ?", uid),
+        "followers": rows("SELECT follower_id, created_at FROM follows WHERE followee_id = ?", uid),
+        "repertoire": rows("SELECT * FROM repertoire WHERE user_id = ? ORDER BY id", uid),
+        "practice_state": rows("SELECT data, updated_at FROM practice_state WHERE user_id = ?", uid),
+        "practice_minutes": rows("SELECT day, minutes, updated_at FROM practice_minutes WHERE user_id = ?", uid),
+        "studio_comments": rows("SELECT * FROM studio_comments WHERE user_id = ?", uid),
+        "classroom_memberships": rows("SELECT * FROM classroom_members WHERE user_id = ?", uid),
+        "blocks": rows("SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id = ?", uid),
+        "reports_filed": rows(
+            "SELECT target_type, target_id, reason, status, created_at FROM reports WHERE reporter_id = ?", uid
+        ),
+    }
 
 
 @router.get("/username-available")
@@ -1656,6 +1762,37 @@ def get_profile(
     return _profile(conn, _user_or_404(conn, username), viewer_row)
 
 
+def _is_blocked(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Is there a block in either direction between users a and b?"""
+    return conn.execute(
+        "SELECT 1 FROM user_blocks WHERE (blocker_id=? AND blocked_id=?) "
+        "OR (blocker_id=? AND blocked_id=?) LIMIT 1",
+        (a, b, b, a),
+    ).fetchone() is not None
+
+
+def _blocked_ids(conn: sqlite3.Connection, viewer_id: int) -> set[int]:
+    """Every user id the viewer has a (symmetric) block relationship with."""
+    rows = conn.execute(
+        "SELECT blocked_id AS id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id AS id FROM user_blocks WHERE blocked_id = ?",
+        (viewer_id, viewer_id),
+    ).fetchall()
+    return {r["id"] for r in rows}
+
+
+def _block_exclude(col: str, viewer_id: int | None) -> tuple[str, tuple]:
+    """SQL `AND` fragment hiding rows authored by anyone the viewer has blocked or
+    been blocked by. Empty when signed out."""
+    if viewer_id is None:
+        return "", ()
+    return (
+        f" AND {col} NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?)",
+        (viewer_id, viewer_id),
+    )
+
+
 @router.put("/users/{username}/follow")
 def follow(
     username: str,
@@ -1665,6 +1802,9 @@ def follow(
     target = _user_or_404(conn, username)
     if target["id"] == user["id"]:
         raise HTTPException(status_code=400, detail="you can't follow yourself")
+    if _is_blocked(conn, user["id"], target["id"]):
+        raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
+    _require_consent(user)
     conn.execute(
         "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
         (user["id"], target["id"], cdb.utcnow_iso()),
@@ -1684,6 +1824,66 @@ def unfollow(
         (user["id"], target["id"]),
     )
     return _profile(conn, target, user)
+
+
+@router.put("/users/{username}/block")
+def block_user(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Block a user: hide each other's posts/comments everywhere and sever any
+    follow in both directions (Instagram-style mutual block). Apple 1.2."""
+    target = _user_or_404(conn, username)
+    if target["id"] == user["id"]:
+        raise HTTPException(status_code=400, detail="you can't block yourself")
+    conn.execute(
+        "INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
+        (user["id"], target["id"], cdb.utcnow_iso()),
+    )
+    conn.execute(
+        "DELETE FROM follows WHERE (follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)",
+        (user["id"], target["id"], target["id"], user["id"]),
+    )
+    return {"ok": True}
+
+
+@router.delete("/users/{username}/block")
+def unblock_user(
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    conn.execute(
+        "DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?",
+        (user["id"], target["id"]),
+    )
+    return {"ok": True}
+
+
+@router.post("/reports")
+def create_report(
+    body: NewReport,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """File a report against a post / comment / user. Lands in the `reports` queue
+    for the owner to review. Rate-limited; one report per reporter+target. Apple 1.2."""
+    table = _REPORT_TARGETS.get(body.target_type)
+    if table is None:
+        raise HTTPException(status_code=400, detail="unknown report target")
+    if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (body.target_id,)).fetchone() is None:
+        raise HTTPException(status_code=404, detail="that content no longer exists")
+    _rate_check(f"report:{user['id']}", 30, 3600.0)
+    _rate_record(f"report:{user['id']}", 3600.0)
+    conn.execute(
+        "INSERT OR IGNORE INTO reports (reporter_id, target_type, target_id, reason, note, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (user["id"], body.target_type, body.target_id, body.reason.strip(),
+         body.note.strip(), cdb.utcnow_iso()),
+    )
+    return {"ok": True}
 
 
 @router.get("/users/{username}/followers")
@@ -1726,6 +1926,8 @@ def create_post(
 ) -> dict:
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
+    content_filter.assert_clean(post.caption, field="post")
+    _require_consent(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1754,11 +1956,12 @@ def feed(
 ) -> dict:
     """Your timeline: your own posts + everyone you follow, newest first."""
     per, offset = _page(page, per_page)
+    frag, fp = _block_exclude("p.user_id", user["id"])
     rows = conn.execute(
-        f"{_POST_SELECT} WHERE p.user_id = ? OR p.user_id IN "
-        "(SELECT followee_id FROM follows WHERE follower_id = ?) "
-        "ORDER BY p.id DESC LIMIT ? OFFSET ?",
-        (user["id"], user["id"], per, offset),
+        f"{_POST_SELECT} WHERE (p.user_id = ? OR p.user_id IN "
+        "(SELECT followee_id FROM follows WHERE follower_id = ?))" + frag
+        + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (user["id"], user["id"], *fp, per, offset),
     ).fetchall()
     return {"posts": [_post_payload(conn, r, user["id"]) for r in rows], "page": page}
 
@@ -1770,8 +1973,12 @@ def recent_posts(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Everyone's newest posts — the signed-out / discover view."""
-    rows = conn.execute(f"{_POST_SELECT} ORDER BY p.id DESC LIMIT ?", (limit,)).fetchall()
     viewer_id = viewer_row["id"] if viewer_row is not None else None
+    frag, fp = _block_exclude("p.user_id", viewer_id)
+    where = " WHERE 1=1" + frag if frag else ""
+    rows = conn.execute(
+        f"{_POST_SELECT}{where} ORDER BY p.id DESC LIMIT ?", (*fp, limit)
+    ).fetchall()
     return {"posts": [_post_payload(conn, r, viewer_id) for r in rows]}
 
 
@@ -1785,11 +1992,12 @@ def user_posts(
 ) -> dict:
     target = _user_or_404(conn, username)
     per, offset = _page(page, per_page)
-    rows = conn.execute(
-        f"{_POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC LIMIT ? OFFSET ?",
-        (target["id"], per, offset),
-    ).fetchall()
     viewer_id = viewer_row["id"] if viewer_row is not None else None
+    frag, fp = _block_exclude("p.user_id", viewer_id)
+    rows = conn.execute(
+        f"{_POST_SELECT} WHERE p.user_id = ?" + frag + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (target["id"], *fp, per, offset),
+    ).fetchall()
     return {"posts": [_post_payload(conn, r, viewer_id) for r in rows], "page": page}
 
 
@@ -1839,13 +2047,18 @@ def unlike_post(
 
 
 @router.get("/posts/{post_id}/comments")
-def list_comments(post_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def list_comments(
+    post_id: int,
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
     _post_or_404(conn, post_id)
     rows = conn.execute(
         "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
         "JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id",
         (post_id,),
     ).fetchall()
+    blocked = _blocked_ids(conn, viewer_row["id"]) if viewer_row is not None else set()
     return {
         "comments": [
             {
@@ -1855,6 +2068,7 @@ def list_comments(post_id: int, conn: sqlite3.Connection = Depends(get_db)) -> d
                 "created_at": r["created_at"],
             }
             for r in rows
+            if r["user_id"] not in blocked
         ]
     }
 
@@ -1867,6 +2081,8 @@ def add_comment(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _post_or_404(conn, post_id)
+    content_filter.assert_clean(comment.text, field="comment")
+    _require_consent(user)
     cur = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
         (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),

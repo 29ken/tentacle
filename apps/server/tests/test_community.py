@@ -17,10 +17,16 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None):
+def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995):
     r = client.post(
         "/community/register",
-        json={"username": username, "password": password, "display_name": display_name},
+        json={
+            "username": username,
+            "password": password,
+            "display_name": display_name,
+            "birth_year": birth_year,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -53,6 +59,119 @@ def test_register_rejects_bad_usernames_and_duplicates(client):
     register(client, "taken")
     r = client.post("/community/register", json={"username": "taken", "password": GOOD_PW})
     assert r.status_code == 409
+
+
+def test_delete_account_erases_user_and_their_content(client):
+    auth, _ = register(client, "anna")
+    other, _ = register(client, "bob")
+    # Anna creates content + a follow, so we can prove the cascade.
+    pid = client.post("/community/posts", json={"caption": "my first scales"}, headers=auth).json()["id"]
+    client.put("/community/users/bob/follow", headers=auth)
+    client.post(f"/community/posts/{pid}/comments", json={"text": "nice"}, headers=other)
+
+    r = client.delete("/community/me", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True}
+
+    # Session is gone, login no longer works, username is free again.
+    assert client.get("/community/me", headers=auth).status_code == 401
+    assert client.post("/community/login", json={"username": "anna", "password": GOOD_PW}).status_code == 401
+    assert client.get("/community/username-available?username=anna").json()["available"] is True
+    # Anna's post (and its comments, via cascade) are gone from the feed.
+    feed = client.get("/community/posts/recent").json()
+    assert all(p["id"] != pid for p in feed.get("posts", feed if isinstance(feed, list) else []))
+
+
+def test_delete_account_requires_auth(client):
+    assert client.delete("/community/me").status_code == 401
+
+
+def test_content_filter_blocks_objectionable_text(client):
+    auth, _ = register(client, "anna")
+    assert client.post("/community/posts", json={"caption": "fuck this"}, headers=auth).status_code == 400
+    assert client.post("/community/posts", json={"caption": "sh1t"}, headers=auth).status_code == 400  # leet
+    pid = client.post("/community/posts", json={"caption": "great practice"}, headers=auth).json()["id"]
+    assert client.post(f"/community/posts/{pid}/comments", json={"text": "you bitch"}, headers=auth).status_code == 400
+    assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
+
+
+def test_block_hides_posts_both_ways_and_prevents_follow(client):
+    a, _ = register(client, "anna")
+    b, _ = register(client, "bob")
+    bpost = client.post("/community/posts", json={"caption": "bob practising"}, headers=b).json()["id"]
+    assert any(p["id"] == bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+    assert client.put("/community/users/bob/block", headers=a).status_code == 200
+    assert all(p["id"] != bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+    apost = client.post("/community/posts", json={"caption": "anna practising"}, headers=a).json()["id"]
+    assert all(p["id"] != apost for p in client.get("/community/posts/recent", headers=b).json()["posts"])
+    assert client.put("/community/users/bob/follow", headers=a).status_code == 403
+    assert client.delete("/community/users/bob/block", headers=a).status_code == 200
+    assert any(p["id"] == bpost for p in client.get("/community/posts/recent", headers=a).json()["posts"])
+
+
+def test_report_content(client):
+    a, _ = register(client, "anna")
+    b, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "hello"}, headers=a).json()["id"]
+    ok = client.post("/community/reports", json={"target_type": "post", "target_id": pid, "reason": "spam"}, headers=b)
+    assert ok.status_code == 200, ok.text
+    assert client.post("/community/reports", json={"target_type": "post", "target_id": 999999, "reason": "spam"}, headers=b).status_code == 404
+    assert client.post("/community/reports", json={"target_type": "bogus", "target_id": pid, "reason": "x"}, headers=b).status_code == 400
+
+
+def test_register_requires_terms_and_age(client):
+    base = {"username": "anna", "password": GOOD_PW}
+    # missing terms acceptance -> rejected
+    assert client.post("/community/register", json={**base, "birth_year": 1995}).status_code == 400
+    # missing / implausible birth year -> rejected
+    assert client.post("/community/register", json={**base, "accepted_terms": True}).status_code == 400
+    # both present -> ok
+    assert client.post(
+        "/community/register", json={**base, "birth_year": 1995, "accepted_terms": True}
+    ).status_code == 200
+
+
+def test_under_13_is_flagged_pending(client):
+    from app.community import db as cdb
+    this_year = int(cdb.utcnow_iso()[:4])
+    r = client.post(
+        "/community/register",
+        json={"username": "kid", "password": GOOD_PW, "birth_year": this_year - 9, "accepted_terms": True},
+    )
+    assert r.status_code == 200, r.text
+    # account exists but is flagged for parental consent
+    import sqlite3, os
+    conn = sqlite3.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    status = conn.execute("SELECT consent_status FROM users WHERE username='kid'").fetchone()[0]
+    conn.close()
+    assert status == "pending"
+
+
+def test_export_my_data(client):
+    auth, _ = register(client, "anna")
+    pid = client.post("/community/posts", json={"caption": "scales today"}, headers=auth).json()["id"]
+    client.post(f"/community/posts/{pid}/comments", json={"text": "felt good"}, headers=auth)
+    r = client.get("/community/me/export", headers=auth)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["profile"]["username"] == "anna"
+    assert "pass_hash" not in data["profile"] and "pass_salt" not in data["profile"]
+    assert len(data["posts"]) == 1 and len(data["comments"]) == 1
+    assert client.get("/community/me/export").status_code == 401
+
+
+def test_under_13_cannot_post_until_consent(client):
+    from app.community import db as cdb
+    yr = int(cdb.utcnow_iso()[:4])
+    r = client.post(
+        "/community/register",
+        json={"username": "kid", "password": GOOD_PW, "birth_year": yr - 9, "accepted_terms": True},
+    )
+    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 403
+    # a 13+ account can post normally
+    adult, _ = register(client, "anna")
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=adult).status_code == 200
 
 
 def test_login_wrong_password(client):
