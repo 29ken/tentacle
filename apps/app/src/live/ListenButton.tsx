@@ -60,8 +60,8 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   const [playing, setPlayingState] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The preview plays through the ring/silent switch, so it sounds even on
-  // silent — flag it while playing so a sudden melody does not startle anyone.
+  // The preview output is gated by the ring/silent switch (audio/silentGate.ts), so
+  // on silent it is muted — flag that while playing so silence reads as intentional.
   const onSilent = useOnSilent(playing);
 
   // Latest callbacks via refs so effects don't churn on parent re-renders.
@@ -198,7 +198,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       {error && <span className="status-bad">{error}</span>}
       {playing && onSilent && (
         <span className="hint" style={{ fontSize: 12 }}>
-          🔊 on silent — the melody still plays out loud; flip the ring/silent switch off
+          🔇 on silent — the melody is muted; flip the ring/silent switch off to hear it
         </span>
       )}
     </>

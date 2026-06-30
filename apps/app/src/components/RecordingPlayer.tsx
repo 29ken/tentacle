@@ -10,7 +10,8 @@
  * A "Save" control hands the recording to the OS share sheet (Files / AirDrop /
  * Messages…) on iOS, or downloads it on the web — so a take can leave the app.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { registerMediaElement } from "../audio/silentGate.ts";
 import { SilentModeNote } from "../audio/silentModeNote.tsx";
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
@@ -41,6 +42,10 @@ export function RecordingPlayer({
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const [saving, setSaving] = useState(false);
+
+  // Mute playback while the phone is on silent — the <audio> follows the app's
+  // `.playAndRecord` session, so it would otherwise sound through the switch.
+  useEffect(() => (ref.current ? registerMediaElement(ref.current) : undefined), [url]);
 
   const report = (playing: boolean) => {
     const el = ref.current;
@@ -78,8 +83,7 @@ export function RecordingPlayer({
         </button>
       </div>
       <SilentModeNote>
-        Your phone is on silent, but playback still sounds out loud — flip the ring/silent switch
-        off so it does not catch you off guard.
+        Your phone is on silent, so playback is muted — flip the ring/silent switch off to hear it.
       </SilentModeNote>
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio

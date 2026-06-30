@@ -1,14 +1,12 @@
 /**
- * "You're on silent" heads-up for anything that releases sound.
+ * "You're on silent, so this is muted" heads-up for anything that makes sound.
  *
- * Tentacle runs a global `.playAndRecord` audio session (ios/App/App/AppDelegate.swift)
- * so the mic and playback can coexist — but that category plays THROUGH the hardware
- * ring/silent switch, so the tuner tone, the play-along accompaniment, the bow click,
- * latency clicks and recording playback all sound *even when the phone is on silent*.
- * That can startle a player who set silent on purpose, so every place that makes sound
- * shows this note while the switch is on, nudging them to flip it off. (The Metronome
- * screen is the one exception — it drops to `.ambient`, which the switch really mutes,
- * so it keeps its own "muted" wording.)
+ * Tentacle's audio output is gated by the hardware ring/silent switch (see
+ * audio/silentGate.ts), so on silent the tuner tone, play-along accompaniment, bow
+ * click, recording playback etc. fall silent. This note tells the player WHY they
+ * hear nothing and how to get the sound back, mirroring the Metronome screen's
+ * wording. (Latency calibration is the one place that needs sound to work, so it is
+ * disabled on silent rather than muted.)
  *
  * `isSilentMode()` resolves false off iOS / in the browser, so the note never shows
  * there. There's no iOS event for the switch, so callers that have a relevant tap
@@ -41,7 +39,7 @@ export function SilentModeNote({ children, recheck }: { children: ReactNode; rec
         background: "var(--md-surface-container-high)",
       }}
     >
-      🔊 {children}
+      🔇 {children}
     </p>
   );
 }

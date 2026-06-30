@@ -124,8 +124,8 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
       </div>
       {a.metronome && (
         <SilentModeNote>
-          The metronome will click out loud even though your phone is on silent — flip the
-          ring/silent switch off so it does not catch you off guard.
+          Your phone is on silent, so the metronome and accompaniment are muted — flip the
+          ring/silent switch off to hear them.
         </SilentModeNote>
       )}
     </div>
@@ -139,8 +139,9 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
   const clear = useLatency((s) => s.clear);
   const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
-  // Calibration plays clicks the mic must hear, so it is speaker-bound and sounds
-  // out loud even on silent — warn before it runs. Re-checked when status changes.
+  // Calibration plays clicks the mic must hear, so unlike everything else it cannot
+  // run muted. On silent it is disabled with a hint to turn silent off. Re-checked
+  // when status changes (and on mount).
   const onSilent = useOnSilent(status);
 
   const run = useCallback(async () => {
@@ -164,12 +165,17 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
 
   return (
     <span className="row" style={{ gap: 8, alignItems: "center" }}>
-      <button className="tonal" style={{ fontSize: 12 }} disabled={disabled || status === "running"} onClick={run}>
+      <button
+        className="tonal"
+        style={{ fontSize: 12 }}
+        disabled={disabled || status === "running" || onSilent}
+        onClick={run}
+      >
         {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
       </button>
       {onSilent && status !== "running" && (
         <span className="hint" style={{ fontSize: 12 }}>
-          🔊 on silent — the clicks still play out loud; flip the ring/silent switch off
+          🔇 turn off silent mode to calibrate — it has to play clicks the mic can hear
         </span>
       )}
       {inputMs > 0 && status !== "running" && (
