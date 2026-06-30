@@ -140,9 +140,9 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
   const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
   // Calibration plays clicks the mic must hear, so unlike everything else it cannot
-  // run muted. On silent it is disabled with a hint to turn silent off. Re-checked
-  // when status changes (and on mount).
-  const onSilent = useOnSilent(status);
+  // run muted. On silent it is disabled with a hint to turn silent off — and because
+  // this tracks the switch live, the button enables the instant silent is turned off.
+  const onSilent = useOnSilent();
 
   const run = useCallback(async () => {
     setStatus("running");

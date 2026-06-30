@@ -13,21 +13,19 @@
  * (a Play press) pass `recheck` to re-read it then.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { isSilentMode } from "./silentMode.ts";
+import { subscribeSilent } from "./silentGate.ts";
 
-/** True only when the device is confirmed on silent. Re-checks on mount and
- *  whenever `recheck` changes (pass a value that flips on the relevant tap). */
-export function useOnSilent(recheck?: unknown): boolean {
+/** Live silent state (true = on silent / muted). Subscribes to the gate so it tracks
+ *  the switch the moment it flips — the note appears/disappears with no tap needed. */
+export function useOnSilent(): boolean {
   const [onSilent, setOnSilent] = useState(false);
-  useEffect(() => {
-    void isSilentMode().then(setOnSilent);
-  }, [recheck]);
+  useEffect(() => subscribeSilent(setOnSilent), []);
   return onSilent;
 }
 
 /** Block-level reminder, rendered only while the phone is on silent. */
-export function SilentModeNote({ children, recheck }: { children: ReactNode; recheck?: unknown }) {
-  const onSilent = useOnSilent(recheck);
+export function SilentModeNote({ children }: { children: ReactNode }) {
+  const onSilent = useOnSilent();
   if (!onSilent) return null;
   return (
     <p

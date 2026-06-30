@@ -1,49 +1,53 @@
 /**
- * Make the iOS ring/silent switch actually MUTE the app's audio.
+ * Make the iOS ring/silent switch actually MUTE the app's audio — live.
  *
  * Tentacle runs a global `.playAndRecord` session (ios/App/App/AppDelegate.swift) so
  * the mic and playback can coexist — but that category plays THROUGH the silent
  * switch, so without this every tone/click/preview sounds even on silent. There's no
  * single iOS knob to flip (a record-capable session can't also obey the switch), so we
- * gate it ourselves: every Web-Audio output connects to a per-context gain node here
- * instead of straight to `ctx.destination`, and `<audio>` elements register here too.
- * While the phone is on silent (`isSilentMode()`), those gains are held at 0 and the
- * media elements muted, so nothing sounds — yet the mic keeps capturing, so grading,
- * tuning and recording all still work. Off iOS `isSilentMode()` is always false, so the
- * gate is transparent (web/Android are unaffected).
+ * gate it ourselves: audible Web-Audio connects to a per-context gain node here instead
+ * of straight to `ctx.destination`, and `<audio>` elements register here too. While on
+ * silent the gains are held at 0 and the media muted — yet the mic keeps capturing, so
+ * grading/tuning/recording still work. Off iOS `isSilentMode()` is always false, so the
+ * gate is transparent (web/Android unaffected).
  *
- * The switch has no iOS event, so the silent state is cached and re-read on each
- * play-start (and whenever `refreshSilentGate()` is called, e.g. a screen mount), not
- * polled — that avoids the system-sound probe running on a timer forever.
+ * iOS fires no event when the switch flips, so the only way to react is to re-probe it.
+ * While anything is subscribed (a sound screen is open, audio is registered) we poll on
+ * a timer and push every change to the gains, media elements AND the on-screen "muted"
+ * notes — so flipping the switch live un-mutes/re-mutes and shows/hides the note without
+ * a tap. Polling stops once nothing is subscribed, so the silent-probe sound isn't
+ * playing forever in the background.
  */
 import { isSilentMode } from "./silentMode.ts";
 
 const gains = new WeakMap<AudioContext, GainNode>();
 const liveGains = new Set<GainNode>();
 const mediaEls = new Set<HTMLMediaElement>();
+const subscribers = new Set<(silent: boolean) => void>();
 
 let muted = false; // last known silent state (cached; false until first probe)
 let probing = false;
+let timer: ReturnType<typeof setInterval> | null = null;
+const POLL_MS = 1500;
 
-/** Apply the cached state to every registered gain / media element. */
-function apply(): void {
+/** Push the current state to every registered gain / media element. */
+function applyAll(): void {
   const target = muted ? 0 : 1;
   for (const g of liveGains) {
     try {
       // Short ramp so toggling doesn't click; ctx may be closed — guard.
-      const ctx = g.context;
-      const now = ctx.currentTime;
+      const now = g.context.currentTime;
       g.gain.cancelScheduledValues(now);
       g.gain.setTargetAtTime(target, now, 0.01);
     } catch {
-      /* context gone — drop it */
+      /* context gone — leave it */
     }
   }
   for (const el of mediaEls) el.muted = muted;
 }
 
-/** Re-read the hardware switch and re-apply if it changed (coalesced). */
-export function refreshSilentGate(): void {
+/** Re-read the switch; on a change, apply to audio and notify subscribers (coalesced). */
+function probe(): void {
   if (probing) return;
   probing = true;
   void isSilentMode()
@@ -51,7 +55,8 @@ export function refreshSilentGate(): void {
       probing = false;
       if (m !== muted) {
         muted = m;
-        apply();
+        applyAll();
+        for (const fn of subscribers) fn(muted);
       }
     })
     .catch(() => {
@@ -59,10 +64,39 @@ export function refreshSilentGate(): void {
     });
 }
 
+function ensurePolling(): void {
+  if (timer || subscribers.size === 0) return;
+  probe(); // probe now so the first reading isn't a full interval away
+  timer = setInterval(probe, POLL_MS);
+}
+
+function stopPollingIfIdle(): void {
+  if (timer && subscribers.size === 0) {
+    clearInterval(timer);
+    timer = null;
+  }
+}
+
+/**
+ * Subscribe to the live silent state (true = muted). Calls back immediately with the
+ * current value, then on every change while subscribed. Returns an unsubscribe. UI that
+ * shows a "muted on silent" note uses this so the note appears/disappears as the switch
+ * flips, with no tap needed.
+ */
+export function subscribeSilent(fn: (silent: boolean) => void): () => void {
+  subscribers.add(fn);
+  fn(muted);
+  ensurePolling();
+  return () => {
+    subscribers.delete(fn);
+    stopPollingIfIdle();
+  };
+}
+
 /**
  * The output node to connect audible Web-Audio to **instead of `ctx.destination`** —
- * a per-context gain that the silent switch holds at 0. Re-reads the switch on call
- * (play-start), applying the freshly-read state a moment later.
+ * a per-context gain the silent switch holds at 0. Re-probes on call (play-start) so a
+ * just-flipped switch is caught even with no UI subscribed.
  */
 export function gatedDestination(ctx: AudioContext): AudioNode {
   let g = gains.get(ctx);
@@ -73,20 +107,29 @@ export function gatedDestination(ctx: AudioContext): AudioNode {
     gains.set(ctx, g);
     liveGains.add(g);
   }
-  refreshSilentGate();
+  probe();
   return g;
 }
 
 /**
- * Mute an `<audio>`/`<video>` element while the phone is on silent (it follows the
- * same `.playAndRecord` session, so it would otherwise play through the switch).
- * Returns a cleanup to unregister on unmount.
+ * Mute an `<audio>`/`<video>` element while on silent (it follows the same
+ * `.playAndRecord` session, so it would otherwise play through the switch). Polls while
+ * mounted so the switch can be flipped mid-playback. Returns a cleanup to unregister.
  */
 export function registerMediaElement(el: HTMLMediaElement): () => void {
   mediaEls.add(el);
   el.muted = muted;
-  refreshSilentGate();
+  // A media element registers a passive subscriber so the gate keeps polling while it's
+  // mounted — that's what makes a mid-playback switch flip take effect either way.
+  const sub = (silent: boolean) => {
+    el.muted = silent;
+  };
+  subscribers.add(sub);
+  ensurePolling();
+  probe();
   return () => {
     mediaEls.delete(el);
+    subscribers.delete(sub);
+    stopPollingIfIdle();
   };
 }

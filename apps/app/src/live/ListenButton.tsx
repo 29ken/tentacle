@@ -62,7 +62,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   const [error, setError] = useState<string | null>(null);
   // The preview output is gated by the ring/silent switch (audio/silentGate.ts), so
   // on silent it is muted — flag that while playing so silence reads as intentional.
-  const onSilent = useOnSilent(playing);
+  const onSilent = useOnSilent();
 
   // Latest callbacks via refs so effects don't churn on parent re-renders.
   const onIndexRef = useRef(onIndex);
