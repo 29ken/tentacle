@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   defaultZoom,
+  fitZoomFor,
   hideCursor,
-  nextFitZoom,
   placeCursorAtBeat,
   renderProgressively,
   useOsmdResize,
@@ -42,14 +42,13 @@ interface ScoreViewProps {
   /**
    * Auto-fit the engraving to fill the available section instead of holding the
    * manual zoom. Turned on while a piece plays live (the notation takes over the
-   * screen — `.live-stage`): the sheet scales up so a short etude fills the big
-   * section with large, readable notes rather than sitting tiny at the top. We grow
-   * the zoom until the engraving is about to overflow EITHER dimension (a 2-bar
-   * piece like Twinkle then spreads big across the full width and most of the
-   * height, instead of sitting small in the corner), then settle on the largest
-   * zoom that still fits without scrolling. The pre-fit zoom is restored when this
-   * turns back off (the run ends). Long scores that already overflow at their zoom
-   * are left alone and scroll, cursor-followed, as before.
+   * screen — `.live-stage`): the sheet scales up so a short etude is readable rather
+   * than sitting tiny at the top. We scale to fill the section's LIMITING dimension —
+   * for a short one-line scale that's the width, so it spreads across the screen as a
+   * single readable line instead of being blown up until OSMD wraps it into cramped
+   * multi-line just to fill the height; for taller content the height bounds it. The
+   * pre-fit zoom is restored when this turns back off (the run ends). Long scores that
+   * already overflow at their zoom are left alone and scroll, cursor-followed.
    */
   autoFit?: boolean;
 }
@@ -64,12 +63,12 @@ const ZOOM_STEP = 0.2;
 const DEFAULT_ZOOM = defaultZoom(0.5, 0.35);
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
 
-// Auto-fit (live stage) can zoom well past the manual MAX so a tiny score (2-bar
-// Twinkle) grows large enough to spread across the screen — its own ceiling and
-// clamp. FIT_MAX_STEPS bounds the growth re-renders, FIT_BISECT_STEPS the refine
-// passes that settle on the largest zoom that fits without scrolling; both only
-// multiply for the short scores that are cheap to lay out (a long score that
-// already overflows stops on the first measurement).
+// Auto-fit (live stage) can zoom past the manual MAX so a tiny score (a one-octave
+// scale, 2-bar Twinkle) grows large enough to spread across the screen — its own
+// ceiling and clamp. FIT_MAX_STEPS bounds the proportional scale-to-fit passes,
+// FIT_BISECT_STEPS the refine passes that settle on the largest zoom that fits
+// without scrolling if a jump overshoots; both only multiply for the short scores
+// that are cheap to lay out (a long score that already overflows stops at once).
 const FIT_MAX_ZOOM = 4.0;
 const FIT_MAX_STEPS = 6;
 const FIT_BISECT_STEPS = 4;
@@ -323,24 +322,26 @@ export function ScoreView({
       return;
     }
 
-    // Grow while it fits, remembering the largest fitting zoom and the first one
-    // that overflows (the bisection bracket).
+    // Scale toward filling the section's LIMITING dimension (width for a short
+    // single-line scale, height for taller content). One proportional jump usually
+    // lands it; if a jump overshoots because the higher zoom made OSMD reflow the
+    // score onto more lines, bisect back to the largest zoom that still fits both.
     let best = z;
-    let over = NaN;
-    for (let step = 0; step < FIT_MAX_STEPS && Number.isNaN(over); step++) {
-      const next = nextFitZoom(z, m.h, availH, MIN_ZOOM, FIT_MAX_ZOOM);
-      if (next == null) break; // the height filled, or we hit the auto-fit ceiling
-      z = next;
-      m = measure(z);
-      if (!m) break;
-      if (fits(m)) best = z;
-      else over = z;
-    }
-    // Bisect between the largest fitting zoom and the first overflowing one to get
-    // as close to a full screen as the discrete system breaks allow, no scrollbar.
-    if (!Number.isNaN(over)) {
+    for (let step = 0; step < FIT_MAX_STEPS; step++) {
+      const target = fitZoomFor(z, m.w, m.h, availW, availH, MIN_ZOOM, FIT_MAX_ZOOM);
+      if (target == null) break; // already fills the section, or converged / at the ceiling
+      const mt = measure(target);
+      if (!mt) break; // failed/degenerate render at this zoom — keep the last good fit
+      if (fits(mt)) {
+        best = target;
+        z = target;
+        m = mt;
+        continue; // a reflow may have freed slack — try to use it on the next pass
+      }
+      // Overshot: the jump reflowed the score past the section. Bisect between the
+      // last fitting zoom and this overflowing one for the largest that still fits.
       let lo = best;
-      let hi = over;
+      let hi = target;
       for (let i = 0; i < FIT_BISECT_STEPS && hi - lo > 0.02; i++) {
         const mid = clampFit((lo + hi) / 2);
         if (mid <= lo || mid >= hi) break;
@@ -352,6 +353,7 @@ export function ScoreView({
           hi = mid;
         }
       }
+      break;
     }
 
     // Settle on the chosen zoom. If the canvas doesn't already reflect `best` (the
