@@ -144,6 +144,8 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [birthYear, setBirthYear] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The just-created session, handed to the profile-setup walkthrough (phase
@@ -151,6 +153,8 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [setupSession, setSetupSession] = useState<{ token: string; user: Profile } | null>(null);
   const signIn = useCommunityAuth((s) => s.signIn);
   const setUser = useCommunityAuth((s) => s.setUser);
+  const yearNow = new Date().getFullYear();
+  const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
   // chain, fully torn down on unmount. Reduced motion shows the first line flat.
@@ -221,6 +225,8 @@ export function Welcome({ onClose }: { onClose: () => void }) {
           username.trim(),
           password,
           displayName.trim() || undefined,
+          Number(birthYear),
+          acceptedTerms,
         );
         signIn(res.token, res.user);
         track("signup", { method: "password" });
@@ -383,6 +389,21 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
+              {mode === "join" && (
+                <label>
+                  Birth year <span className="hint-inline">(required)</span>
+                  <input
+                    type="number"
+                    name="birth-year"
+                    inputMode="numeric"
+                    value={birthYear}
+                    onChange={(e) => setBirthYear(e.target.value)}
+                    placeholder="e.g. 2010"
+                    min={1900}
+                    max={yearNow}
+                  />
+                </label>
+              )}
               <label>
                 Password{" "}
                 <span className="hint-inline">
@@ -410,11 +431,31 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   there fastest.
                 </p>
               )}
+              {mode === "join" && (
+                <label
+                  className="hint"
+                  style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    style={{ marginTop: 3, flex: "0 0 auto" }}
+                  />
+                  <span>
+                    I agree to the Terms of Use and Privacy Policy, and to post nothing
+                    objectionable or abusive.
+                  </span>
+                </label>
+              )}
               {error && <p className="form-error">{error}</p>}
               <button
                 className="primary welcome-cta"
                 disabled={
-                  busy || !username || (mode === "join" && password.length < MIN_PASSWORD_LENGTH)
+                  busy ||
+                  !username ||
+                  (mode === "join" &&
+                    (password.length < MIN_PASSWORD_LENGTH || !acceptedTerms || !birthYearOk))
                 }
               >
                 <span>

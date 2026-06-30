@@ -282,6 +282,124 @@ function ChangePassword({ token }: { token: string }) {
   );
 }
 
+/** Permanent account deletion (App Store 5.1.1(v) / GDPR erasure). Two-step: a
+ *  destructive trigger then a typed "DELETE" confirmation, since it can't be undone. */
+/** Data export ("download my data") — GDPR Art.20 / CCPA right-to-know. */
+function DownloadData({ token }: { token: string }) {
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      const data = await community.exportData(token);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "tentacle-data.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore — a failed export isn't worth a crash */
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Download my data</span>
+        <span className="settings-row-sub">Export your account, posts and practice data as JSON.</span>
+      </div>
+      <button className="tonal" onClick={download} disabled={busy}>
+        {busy ? "Preparing…" : "Download"}
+      </button>
+    </div>
+  );
+}
+
+function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => void }) {
+  const signOut = useCommunityAuth((s) => s.signOut);
+  const [confirming, setConfirming] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const remove = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await community.deleteAccount(token);
+      signOut();
+      onDeleted();
+    } catch {
+      setErr("Couldn't delete your account — check your connection and try again.");
+      setBusy(false);
+    }
+  };
+
+  if (!confirming) {
+    return (
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Delete account</span>
+          <span className="settings-row-sub">Permanently erase your account and all your data.</span>
+        </div>
+        <button
+          className="tonal"
+          style={{ color: "var(--md-sys-color-error)" }}
+          onClick={() => setConfirming(true)}
+        >
+          Delete…
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+      <span className="settings-row-sub">
+        This permanently deletes your account, posts, comments, follows and practice history. It
+        can&apos;t be undone. Type <strong>DELETE</strong> to confirm.
+      </span>
+      <input
+        type="text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="DELETE"
+        autoCapitalize="characters"
+        autoCorrect="off"
+        aria-label="Type DELETE to confirm account deletion"
+      />
+      {err && (
+        <span className="settings-row-sub" style={{ color: "var(--md-sys-color-error)" }}>
+          {err}
+        </span>
+      )}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button
+          className="tonal"
+          onClick={() => {
+            setConfirming(false);
+            setText("");
+            setErr(null);
+          }}
+          disabled={busy}
+        >
+          Cancel
+        </button>
+        <button
+          className="primary"
+          style={{ background: "var(--md-sys-color-error)" }}
+          onClick={remove}
+          disabled={busy || text.trim().toUpperCase() !== "DELETE"}
+        >
+          {busy ? "Deleting…" : "Delete my account"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
   const user = useCommunityAuth((s) => s.user);
@@ -317,6 +435,8 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
         </button>
       </div>
       <ChangePassword token={token} />
+      <DownloadData token={token} />
+      <DeleteAccount token={token} onDeleted={() => onSignedOut?.()} />
     </div>
   );
 }
