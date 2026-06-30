@@ -7767,3 +7767,69 @@ button.assignment-piece:active {
     background: color-mix(in srgb, var(--md-error) 10%, transparent);
   }
 }
+
+/* ============================================================================
+   16. LITTLE FLOURISHES — small, palette-preserving touches for more life.
+   Same hues + elements, just a bit more interesting. All append-only.
+   ========================================================================== */
+
+/* (a) Parchment grain — a faint, neutral film of noise over the whole app so the
+   warm flat surfaces read as paper, not plastic. Static (no motion), click-through. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9998; /* over the UI, under the boot veil (9999) */
+  pointer-events: none;
+  opacity: 0.05;
+  mix-blend-mode: multiply; /* light theme: noise reads as faint ink specks */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+html.dark body::before {
+  opacity: 0.06;
+  mix-blend-mode: screen; /* dark theme: specks lift instead of vanish into black */
+}
+
+/* (b) Gradient wordmark — the home title sweeps brass→ink (existing --grad-brand
+   token, previously unused). The accent dot stays solid. */
+.brand {
+  background: var(--grad-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.brand-dot {
+  -webkit-text-fill-color: var(--accent); /* dot opts out of the clip */
+}
+
+/* (c) Home cards catch the light — a soft specular streak sweeps across on hover. */
+@media (hover: hover) {
+  .home-card {
+    position: relative;
+    overflow: hidden; /* clips the sheen to the card's rounded box */
+  }
+  .home-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      105deg,
+      transparent 42%,
+      color-mix(in srgb, #fff 32%, transparent) 50%,
+      transparent 58%
+    );
+    transform: translateX(-130%);
+    transition: transform 650ms var(--emph);
+  }
+  .home-card:hover::after {
+    transform: translateX(130%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-card::after {
+    display: none;
+  }
+}
