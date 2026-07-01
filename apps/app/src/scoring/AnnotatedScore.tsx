@@ -9,7 +9,7 @@ import {
   DRAGGING_COLOR,
   fetchXml,
   makeBeatLookup,
-  PITCH_COLOR,
+  pitchColors,
   RUSHED_COLOR,
 } from "./annotate.ts";
 import {
@@ -400,16 +400,27 @@ export function AnnotatedScore({
         )}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
         <div className="score-host" ref={hostRef} />
-        {arrows.map((a) => (
-          <span
-            key={a.key}
-            className="intonation-arrow"
-            style={{ left: a.left, top: a.top, color: a.color }}
-            title={a.label}
-          >
-            {a.dir === "up" ? "↑" : "↓"}
-          </span>
-        ))}
+        {arrows.map((a) => {
+          // Severity without colour: a single thin arrow for "slightly off"
+          // (yellow), a doubled + bold arrow for "out of tune" (red).
+          const strong = a.grade === "red";
+          return (
+            <span
+              key={a.key}
+              className="intonation-arrow"
+              style={{
+                left: a.left,
+                top: a.top,
+                color: a.color,
+                fontWeight: strong ? 900 : 600,
+                fontSize: strong ? "1.2em" : "0.95em",
+              }}
+              title={a.label}
+            >
+              {strong ? (a.dir === "up" ? "⇈" : "⇊") : a.dir === "up" ? "↑" : "↓"}
+            </span>
+          );
+        })}
         {selected && (
           <NoteDetailPopup
             sel={selected}
@@ -519,26 +530,27 @@ function NoteDetailPopup({
 
 /** The colour/arrow key shown beneath the annotated sheet. */
 function ScoreLegend() {
+  const colors = pitchColors();
   return (
     <>
       <ul className="annotated-legend">
         <li>
-          <span className="swatch" style={{ background: PITCH_COLOR.green }} /> In tune
+          <span className="swatch" style={{ background: colors.green }} /> In tune
         </li>
         <li>
-          <span className="swatch" style={{ background: PITCH_COLOR.yellow }} /> Slightly off
+          <span className="swatch" style={{ background: colors.yellow }} /> Slightly off
         </li>
         <li>
-          <span className="swatch" style={{ background: PITCH_COLOR.red }} /> Out of tune
+          <span className="swatch" style={{ background: colors.red }} /> Out of tune
         </li>
         <li>
-          <span className="swatch" style={{ background: PITCH_COLOR.missing }} /> Not detected
+          <span className="swatch" style={{ background: colors.missing }} /> Not detected
         </li>
         <li className="legend-sep">
-          <span className="arrow-key">↑</span> Played sharp
+          <span className="arrow-key">↑↓</span> Slightly off (sharp / flat)
         </li>
         <li>
-          <span className="arrow-key">↓</span> Played flat
+          <span className="arrow-key">⇈⇊</span> Out of tune (sharp / flat)
         </li>
         <li className="legend-sep">
           <span className="swatch stem" style={{ background: RUSHED_COLOR }} /> Rushed (early)
