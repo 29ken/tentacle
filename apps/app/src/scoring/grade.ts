@@ -17,6 +17,36 @@ export const YELLOW_CENTS = 35;
 /** Cents error at which a note earns 0 pitch credit (server: ZERO_CREDIT_CENTS). */
 export const ZERO_CREDIT_CENTS = 60;
 
+/**
+ * Skill level → intonation strictness. Chosen at onboarding, overridable in
+ * Settings (see state/useSkillLevel). Tighter bands challenge advanced players
+ * and discriminate a few cents; looser bands build a beginner's confidence.
+ * Only the green/yellow *grade colours* scale with level here — the numeric
+ * closeness credit (ZERO_CREDIT_CENTS) stays level-agnostic for now.
+ */
+export type SkillLevel = "beginner" | "intermediate" | "advanced";
+
+/** Green/yellow cent thresholds: within `green` = excellent, within `yellow` = ok, else red. */
+export interface Bands {
+  green: number;
+  yellow: number;
+}
+
+/** The historical level-agnostic bands — also the default until a level is set,
+ *  so an existing user's grades don't shift on upgrade. */
+export const DEFAULT_BANDS: Bands = { green: GREEN_CENTS, yellow: YELLOW_CENTS };
+
+export const LEVEL_BANDS: Record<SkillLevel, Bands> = {
+  beginner: { green: 20, yellow: 40 },
+  intermediate: { green: 12, yellow: 30 },
+  advanced: { green: 6, yellow: 18 },
+};
+
+/** Bands for a level; null/undefined (unset) keeps DEFAULT_BANDS (15/35). */
+export function bandsForLevel(level: SkillLevel | null | undefined): Bands {
+  return level ? LEVEL_BANDS[level] : DEFAULT_BANDS;
+}
+
 // Expressive intonation (mirrors server scoring.py). Advanced players legitimately
 // play SHARP — the majority of notes a touch, high notes more, and leading tones
 // pulled toward their resolution. In expressive mode we forgive sharpness (never
@@ -69,10 +99,11 @@ export function gradeCents(
   targetHz?: number,
   expressive = false,
   noteBonus = 0,
+  bands: Bands = DEFAULT_BANDS,
 ): Grade {
   const a = targetHz != null ? effectiveAbsCents(cents, targetHz, expressive, noteBonus) : Math.abs(cents);
-  if (a <= GREEN_CENTS) return "green";
-  if (a <= YELLOW_CENTS) return "yellow";
+  if (a <= bands.green) return "green";
+  if (a <= bands.yellow) return "yellow";
   return "red";
 }
 
