@@ -45,6 +45,7 @@ from .scoring import (
     analyze_audio,
     attach_note_metrics,
     audio_quality,
+    bands_for_level,
     build_analysis,
     build_report,
     clear_decoded_audio_cache,
@@ -436,6 +437,10 @@ def analyze(
     # afford a heavier engine than the on-device live path, so the client may
     # expose this as a quality setting.
     pitch_engine: str | None = Form(None),
+    # Intonation strictness for this take, from the player's level (client's
+    # useSkillLevel): "beginner" | "intermediate" | "advanced". None/unknown keeps
+    # the historical 15/35 bands, so the deep report grades exactly like the old one.
+    level: str | None = Form(None),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -527,7 +532,8 @@ def analyze(
         # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
         chord_analyzer = ChordAnalyzer(graded_path)
         report = build_report(
-            expected, bpm, points, onsets, tuning_a, expressive, chord_analyzer=chord_analyzer
+            expected, bpm, points, onsets, tuning_a, expressive,
+            chord_analyzer=chord_analyzer, bands=bands_for_level(level),
         )
         # Playback-cursor anchors: the tempo grading used + where sound starts in
         # the ORIGINAL take (untrimmed — the client plays the whole recording back),

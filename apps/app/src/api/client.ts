@@ -12,6 +12,7 @@
  */
 
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
+import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 
 const DEFAULT_BASE_URL =
@@ -256,6 +257,10 @@ export const api = {
     // The player's chosen detector (Settings → Accuracy). Uploads can afford a
     // heavier engine than the live path; the server falls back if it's unavailable.
     form.append("pitch_engine", loadAnalysisEngine());
+    // Intonation strictness (Settings → level / useSkillLevel); omitted when unset,
+    // so the deep report grades at the historical 15/35 bands, like the live scorer.
+    const level = loadSkillLevel();
+    if (level) form.append("level", level);
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -326,6 +331,8 @@ export const api = {
     // Grade only the notes reached on a partial take (see api.analyze). Omit otherwise.
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     form.append("pitch_engine", loadAnalysisEngine());
+    const level = loadSkillLevel();
+    if (level) form.append("level", level);
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -559,6 +566,10 @@ export interface NoteResult {
    *  result on the rendered notation (the annotated sheet view). */
   beat_start?: number;
   duration_beats?: number;
+  /** Whole-octave offset of the played pitch from the target (0/absent = none, +1 =
+   *  an octave high, -1 an octave low). Annotate-only — the grade stays octave-
+   *  invariant, so this only flags "right note, wrong octave". Absent on older servers. */
+  octave_off?: number;
 }
 
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */

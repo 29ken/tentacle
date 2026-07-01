@@ -613,6 +613,60 @@ def test_looser_pitch_tolerance_bands():
     assert grade_at(45.0) == "red"      # still clearly out of tune
 
 
+def test_octave_error_flagged_but_grade_stays_green():
+    # A4 played a clean octave off: the grade stays green (the pitch is octave-folded
+    # before grading), but octave_off surfaces the wrong-octave miss for the learner.
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+    up = build_report([note], bpm=60.0, points=_flat_points(440.0, 1200.0))   # +1 octave
+    assert up.notes[0].grade == "green"
+    assert up.notes[0].octave_off == 1
+    down = build_report([note], bpm=60.0, points=_flat_points(440.0, -1200.0))  # -1 octave
+    assert down.notes[0].grade == "green"
+    assert down.notes[0].octave_off == -1
+    # A slightly out-of-tune octave still flags (an octave high AND 50¢ sharp).
+    off = build_report([note], bpm=60.0, points=_flat_points(440.0, 1250.0))
+    assert off.notes[0].octave_off == 1
+
+
+def test_octave_flag_ignores_in_octave_and_non_octave_errors():
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+
+    def octave_off(cents):
+        return build_report([note], bpm=60.0,
+                            points=_flat_points(440.0, cents)).notes[0].octave_off
+
+    assert octave_off(0.0) == 0      # in tune
+    assert octave_off(400.0) == 0    # a major third sharp — wrong note, same octave
+    assert octave_off(700.0) == 0    # a fifth — not an octave error
+    assert octave_off(900.0) == 0    # a major sixth — near an octave, but a different note
+
+
+def test_octave_flag_suppressed_when_frames_scatter():
+    # Frames jumping between octaves (a detector slip, not a stable wrong-octave note):
+    # self-agreement is low, so we must NOT cry "wrong octave".
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+    pts = [PitchPoint(timestamp_ms=t, detected_hz=hz, confidence=1.0)
+           for t, hz in zip(range(200, 900, 100), [880, 440, 880, 440, 880, 440, 880])]
+    assert build_report([note], bpm=60.0, points=pts).notes[0].octave_off == 0
+
+
+def test_per_level_bands_thread_through_build_report():
+    from app.scoring.scoring import DEFAULT_BANDS, bands_for_level
+    # A 10¢ note: green under the default/beginner bands, yellow once advanced (green ≤6¢).
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+    pts = _flat_points(440.0, 10.0)
+    assert build_report([note], bpm=60.0, points=pts).notes[0].grade == "green"  # default 15/35
+    assert build_report([note], bpm=60.0, points=pts,
+                        bands=bands_for_level("advanced")).notes[0].grade == "yellow"
+    assert bands_for_level(None) == DEFAULT_BANDS
+    assert bands_for_level("Advanced") == (6.0, 18.0)   # case-insensitive
+    assert bands_for_level("beginner") == (20.0, 40.0)
+
+
 def test_expressive_does_not_rescue_a_flat_note():
     # Same magnitude, but flat: expressive must NOT help.
     note = ExpectedNote(index=0, pitch_name="A5", target_hz=880.0,

@@ -488,6 +488,12 @@ function NoteDetailPopup({
             <dd>{cents ? `${cents.value} ${cents.word}` : "Not detected"}</dd>
           </div>
         )}
+        {detected && !!res.octave_off && (
+          <div>
+            <dt>Octave</dt>
+            <dd>Right note, but {res.octave_off > 0 ? "an octave high" : "an octave low"}</dd>
+          </div>
+        )}
         {detected && timing && (
           <div>
             <dt>Timing</dt>

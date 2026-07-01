@@ -13,6 +13,7 @@ import { useLatency } from "./useLatency.ts";
 import { setLiveCents } from "./liveCents.ts";
 import { summarizeCents } from "./liveMetrics.ts";
 import { countInBeatsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
+import { useSkillLevel } from "../state/useSkillLevel.ts";
 
 /** Default count-in length when a piece's bar length is unknown. The real count
  *  is one bar less any pickup (see `countInBeatsFor`) — 4 beats in 4/4, 3 in 3/4,
@@ -175,6 +176,13 @@ export function useLiveScore(): UseLiveScore {
   const latencyMsRef = useRef(0);
   latencyMsRef.current = latencyMs;
 
+  // Intonation strictness for the player's level (state/useSkillLevel). Read into
+  // a ref so the RAF grading loop uses the latest without re-subscribing; an unset
+  // level keeps the historical 15/35 bands, so existing users see no change.
+  const gradeBands = useSkillLevel((s) => s.bands);
+  const bandsRef = useRef(gradeBands);
+  bandsRef.current = gradeBands;
+
   const [state, setState] = useState<LiveScoreState>({
     phase: "idle",
     countdown: 0,
@@ -248,7 +256,7 @@ export function useLiveScore(): UseLiveScore {
       const targetHz = targetHzFor(cur, a4Ref.current);
       notesRef.current[i] = {
         ...notesRef.current[i],
-        grade: gradeCents(summary.center, targetHz, expressiveRef.current, cur.expressiveBonus ?? 0),
+        grade: gradeCents(summary.center, targetHz, expressiveRef.current, cur.expressiveBonus ?? 0, bandsRef.current),
         cents: summary.center,
         extentCents: summary.extentCents,
       };

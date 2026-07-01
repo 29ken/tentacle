@@ -78,13 +78,31 @@ def effective_abs_cents(
 
 _GRADE_RANK = {"green": 0, "yellow": 1, "red": 2, "missing": 3}
 
+# Per-level intonation strictness (mirrors the client's scoring/grade LEVEL_BANDS).
+# Only the green/yellow grade colours scale with level; the numeric closeness credit
+# (ZERO_CREDIT_CENTS) stays level-agnostic, matching the client.
+_LEVEL_BANDS: dict[str, tuple[float, float]] = {
+    "beginner": (20.0, 40.0),
+    "intermediate": (12.0, 30.0),
+    "advanced": (6.0, 18.0),
+}
+DEFAULT_BANDS: tuple[float, float] = (float(GREEN_CENTS), float(YELLOW_CENTS))
 
-def grade_cents(cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0) -> str:
+
+def bands_for_level(level: str | None) -> tuple[float, float]:
+    """(green, yellow) cent thresholds for a skill level; unknown/None keeps 15/35,
+    so an unset level grades exactly as before."""
+    return _LEVEL_BANDS.get((level or "").strip().lower(), DEFAULT_BANDS)
+
+
+def grade_cents(cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0,
+                bands: tuple[float, float] = DEFAULT_BANDS) -> str:
     """Green/yellow/red for a signed cents error (expressive-aware)."""
     eff = effective_abs_cents(cents, target_hz, expressive, note_bonus)
-    if eff <= GREEN_CENTS:
+    green, yellow = bands
+    if eff <= green:
         return "green"
-    if eff <= YELLOW_CENTS:
+    if eff <= yellow:
         return "yellow"
     return "red"
 
@@ -128,6 +146,37 @@ def note_confidence(matched: list[PitchPoint], detected_hz: float) -> float:
         and abs(1200.0 * math.log2(p.detected_hz / detected_hz)) <= CONFIDENCE_AGREE_CENTS
     )
     return round(agree / len(matched), 2)
+
+
+# --- Octave / register-error flag (annotate-only) -----------------------------
+# A note played a full octave off (wrong string/position) still grades green,
+# because the pitch is octave-folded before grading. That is correct for detector
+# robustness but hides a real, common learner mistake — so we surface the octave
+# miss SEPARATELY without touching the grade.
+OCTAVE_FLAG_CONFIDENCE = 0.8    # frames must sit consistently at that octave (not a slip)
+OCTAVE_FLAG_FOLD_CENTS = 60.0   # within-octave residual allowed to still be "the same note"
+
+
+def _octave_error(matched: list[PitchPoint], raw_hz: float, target_hz: float) -> int:
+    """Whole-octave offset of the (pre-snap) detected pitch from the target, or 0.
+
+    Fires only when the pitch is the SAME note class an octave (or more) away: the
+    within-octave residual — what the grade actually sees, via ``cents_between`` —
+    must be small, so a 4th/5th/6th that merely lands near an octave is NOT mistaken
+    for an octave error. And the frames must consistently agree on that octave
+    (``note_confidence`` vs the raw median), so a one-frame detector octave-slip on a
+    shaky note doesn't cry wolf. Read-only — never affects the grade.
+    """
+    if raw_hz <= 0 or target_hz <= 0:
+        return 0
+    nearest = round(math.log2(raw_hz / target_hz))
+    if abs(nearest) < 1:
+        return 0
+    if abs(cents_between(raw_hz, target_hz)) > OCTAVE_FLAG_FOLD_CENTS:
+        return 0
+    if note_confidence(matched, raw_hz) < OCTAVE_FLAG_CONFIDENCE:
+        return 0
+    return int(nearest)
 
 
 def beats_to_ms(beat: float, bpm: float) -> float:
@@ -276,6 +325,7 @@ def score_note(
     tuning_a: float = 440.0,
     expressive: bool = False,
     analyzer: "ChordAnalyzer | None" = None,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> NoteResult:
     """Grade one note given its actual time window (start_ms, end_ms, timing_off).
 
@@ -302,6 +352,7 @@ def score_note(
                           measure=note.measure)
 
     detected_hz = float(np.median([p.detected_hz for p in matched]))
+    raw_detected = detected_hz  # pre-snap median — for octave-error detection
     detected_hz = snap_to_octave(detected_hz, target_hz)
     if analyzer is not None:
         detected_hz = analyzer.refine(start_ms, end_ms, detected_hz)
@@ -310,18 +361,22 @@ def score_note(
     # agreement over the graded window (see note_confidence). Surfaced per note so the
     # report can show it; additive, does not affect the grade.
     confidence = note_confidence(matched, detected_hz)
+    # Right note, wrong octave? Surfaced separately (annotate-only) — the grade below
+    # stays octave-invariant. Gated on the RAW median's self-agreement, not the snapped
+    # confidence (which reads ~0 exactly when a whole note sits an octave off).
+    octave_off = _octave_error(matched, raw_detected, target_hz)
     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
     # Carry the note's raw leading-tone allowance so the pitch-score uses the same
     # leniency as the grade; label it only when it actually excused real sharpness.
     note_bonus = note.expressive_bonus
-    role = note.expressive_role if (expressive and cents > GREEN_CENTS and note_bonus > 0) else ""
+    role = note.expressive_role if (expressive and cents > bands[0] and note_bonus > 0) else ""
     return NoteResult(
         index=note.index,
         pitch_name=note.pitch_name,
         target_hz=round(target_hz, 2),
         detected_hz=round(detected_hz, 2),
         cents_off=round(cents, 1),
-        grade=grade_cents(cents, target_hz, expressive, note_bonus),
+        grade=grade_cents(cents, target_hz, expressive, note_bonus, bands),
         timing_ms_off=timing_off,
         confidence=confidence,
         expressive_bonus=note_bonus,
@@ -329,6 +384,7 @@ def score_note(
         beat_start=note.beat_start,
         duration_beats=note.duration_beats,
         measure=note.measure,
+        octave_off=octave_off,
     )
 
 
@@ -338,6 +394,7 @@ def score_chord(
     analyzer: "ChordAnalyzer | None",
     tuning_a: float = 440.0,
     expressive: bool = False,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> NoteResult:
     """Grade a double stop / chord — every expected pitch measured from the spectrum.
 
@@ -372,7 +429,7 @@ def score_chord(
         cents = cents_between(det, target_hz)
         pitches.append(
             PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1),
-                        grade_cents(cents, target_hz, expressive))
+                        grade_cents(cents, target_hz, expressive, bands=bands))
         )
 
     overall_grade = max((p.grade for p in pitches), key=lambda g: _GRADE_RANK[g]) if pitches else "missing"
@@ -401,12 +458,13 @@ def build_report(
     tuning_a: float = 440.0,
     expressive: bool = False,
     chord_analyzer: "ChordAnalyzer | None" = None,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> PerformanceReport:
     windows = align_notes(expected, bpm, onsets or [])
     results = [
-        score_chord(n, w, chord_analyzer, tuning_a, expressive)
+        score_chord(n, w, chord_analyzer, tuning_a, expressive, bands)
         if n.is_chord
-        else score_note(n, w, points, tuning_a, expressive, chord_analyzer)
+        else score_note(n, w, points, tuning_a, expressive, chord_analyzer, bands)
         for n, w in zip(expected, windows)
     ]
 
