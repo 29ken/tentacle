@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isSilentMode } from "../audio/silentMode.ts";
+import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
@@ -65,7 +65,7 @@ function useTone(a4: number) {
     const now = ctx.currentTime;
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.exponentialRampToValueAtTime(0.18, now + 0.03);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(gatedDestination(ctx));
     osc.start(now);
     oscRef.current = osc;
     gainRef.current = gain;
@@ -192,15 +192,11 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
   const [octave, setOctave] = useState(4);
   const { playing, play, stop } = useTone(a4);
 
-  // Tentacle's audio session plays THROUGH the ring/silent switch, so the
-  // reference tone sounds even with the phone on silent — warn the player so a
-  // sudden tone does not catch them off guard. Re-checked on open and on every
-  // Play tap (iOS exposes no event for the switch). See audio/silentMode.ts.
+  // The tone output is gated by the ring/silent switch (audio/silentGate.ts), so on
+  // silent it is muted — note that so the silence reads as intentional. Subscribing to
+  // the gate keeps it live, so the note appears/disappears the moment the switch flips.
   const [onSilent, setOnSilent] = useState(false);
-  const refreshSilent = () => void isSilentMode().then(setOnSilent);
-  useEffect(() => {
-    refreshSilent();
-  }, []);
+  useEffect(() => subscribeSilent(setOnSilent), []);
 
   // Sounding a reference tone is a real use of the tuner — count it as starting.
   const onStartedRef = useRef(onStarted);
@@ -224,14 +220,7 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
         <strong>Reference tone</strong>
         <button
           className="primary"
-          onClick={
-            playing
-              ? stop
-              : () => {
-                  refreshSilent();
-                  void play(hz);
-                }
-          }
+          onClick={playing ? stop : () => void play(hz)}
         >
           {playing ? "Stop" : "Play"}
         </button>
@@ -247,8 +236,8 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
             background: "var(--md-surface-container-high)",
           }}
         >
-          🔊 Your phone is on silent, but the reference tone still plays out loud — flip the
-          ring/silent switch off so it does not catch you off guard.
+          🔇 Your phone is on silent, so the reference tone is muted — flip the ring/silent switch
+          off to hear it.
         </p>
       )}
 
