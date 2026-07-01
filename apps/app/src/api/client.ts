@@ -7,6 +7,7 @@
  */
 
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
+import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 
 const DEFAULT_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
@@ -135,6 +136,29 @@ const TIMELINE_CACHE_MAX = 20;
 function partQuery(part?: number): string {
   return part == null ? "" : `?part=${part}`;
 }
+
+/**
+ * Stable per-piece cache key (in-memory + durable tiers share it). A piece's
+ * timeline never changes for a given part, so the same key identifies it across
+ * the session cache, the durable Cache Storage tier, and the repertoire prefetch.
+ */
+export function timelineKey(target: AnalyzeTarget, part?: number): string {
+  const base = typeof target === "string" ? `builtin:${target}` : `${target.source}:${target.id}`;
+  return `${base}:${part ?? ""}`;
+}
+
+/**
+ * Resolve a piece's timeline, cache-first across three tiers:
+ *  1. the in-memory session map (this run),
+ *  2. the durable Cache Storage tier (survives restarts — lets a piece practised
+ *     before be played live OFFLINE), then
+ *  3. the network, persisting the result for next time.
+ *
+ * Mirrors omr/xmlStore's cache-first MusicXML load: a timeline is a deterministic
+ * parse of a fixed score, so once on disk it's safe to serve without re-hitting
+ * the server. The whole point is that the live grader (which runs on-device) can
+ * start without a connection once the piece has been seen once.
+ */
 function cachedTimeline(key: string, fetcher: () => Promise<ScoreTimeline>): Promise<ScoreTimeline> {
   const hit = timelineCache.get(key);
   if (hit) {
@@ -142,7 +166,13 @@ function cachedTimeline(key: string, fetcher: () => Promise<ScoreTimeline>): Pro
     timelineCache.set(key, hit); // refresh recency (Map keeps insertion order)
     return hit;
   }
-  const pending = fetcher();
+  const pending = (async () => {
+    const persisted = await readPersistedTimeline(key);
+    if (persisted) return persisted;
+    const data = await fetcher();
+    void writePersistedTimeline(key, data); // persist for future (offline) launches
+    return data;
+  })();
   pending.catch(() => timelineCache.delete(key));
   timelineCache.set(key, pending);
   if (timelineCache.size > TIMELINE_CACHE_MAX) {
@@ -230,14 +260,14 @@ export const api = {
    * `part` picks an instrument part for the Listen preview (omit for the soloist).
    */
   getScoreNotes(id: string, part?: number): Promise<ScoreTimeline> {
-    return cachedTimeline(`builtin:${id}:${part ?? ""}`, () =>
+    return cachedTimeline(timelineKey(id, part), () =>
       request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes${partQuery(part)}`),
     );
   },
 
   /** The note timeline + tempo for a library score (PDMX etc.) — for live play-along. */
   getLibraryNotes(source: string, id: string, part?: number): Promise<ScoreTimeline> {
-    return cachedTimeline(`${source}:${id}:${part ?? ""}`, () =>
+    return cachedTimeline(timelineKey({ source, id }, part), () =>
       request<ScoreTimeline>(
         `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes${partQuery(part)}`,
       ),

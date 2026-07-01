@@ -37,6 +37,7 @@ import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
+import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -135,6 +136,9 @@ export function App() {
   // Publish live presence while a public/friends studio session is open, so
   // others can find, join and watch it (no-op for private / signed-out).
   useStudioPresence();
+  // Warm the offline caches (note timelines + MusicXML) for the player's saved
+  // repertoire while online, so those pieces can be live-graded with no connection.
+  usePrefetchRepertoire();
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
