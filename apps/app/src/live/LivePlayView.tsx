@@ -212,9 +212,14 @@ export function LivePlayView({
       )}
 
       {live.phase === "done" && (
-        <div className="score-summary">
-          <span className="big-score">{live.overall}</span>
-          <span className="hint">
+        <div
+          className="score-summary"
+          role="status"
+          aria-live="polite"
+          aria-label={`Score ${live.overall} out of 100. ${greens} of ${graded.length} notes in tune${live.partial ? ", stopped early" : ""}.`}
+        >
+          <span className="big-score" aria-hidden="true">{live.overall}</span>
+          <span className="hint" aria-hidden="true">
             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (
