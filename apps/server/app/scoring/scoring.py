@@ -78,13 +78,31 @@ def effective_abs_cents(
 
 _GRADE_RANK = {"green": 0, "yellow": 1, "red": 2, "missing": 3}
 
+# Per-level intonation strictness (mirrors the client's scoring/grade LEVEL_BANDS).
+# Only the green/yellow grade colours scale with level; the numeric closeness credit
+# (ZERO_CREDIT_CENTS) stays level-agnostic, matching the client.
+_LEVEL_BANDS: dict[str, tuple[float, float]] = {
+    "beginner": (20.0, 40.0),
+    "intermediate": (12.0, 30.0),
+    "advanced": (6.0, 18.0),
+}
+DEFAULT_BANDS: tuple[float, float] = (float(GREEN_CENTS), float(YELLOW_CENTS))
 
-def grade_cents(cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0) -> str:
+
+def bands_for_level(level: str | None) -> tuple[float, float]:
+    """(green, yellow) cent thresholds for a skill level; unknown/None keeps 15/35,
+    so an unset level grades exactly as before."""
+    return _LEVEL_BANDS.get((level or "").strip().lower(), DEFAULT_BANDS)
+
+
+def grade_cents(cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0,
+                bands: tuple[float, float] = DEFAULT_BANDS) -> str:
     """Green/yellow/red for a signed cents error (expressive-aware)."""
     eff = effective_abs_cents(cents, target_hz, expressive, note_bonus)
-    if eff <= GREEN_CENTS:
+    green, yellow = bands
+    if eff <= green:
         return "green"
-    if eff <= YELLOW_CENTS:
+    if eff <= yellow:
         return "yellow"
     return "red"
 
@@ -307,6 +325,7 @@ def score_note(
     tuning_a: float = 440.0,
     expressive: bool = False,
     analyzer: "ChordAnalyzer | None" = None,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> NoteResult:
     """Grade one note given its actual time window (start_ms, end_ms, timing_off).
 
@@ -350,14 +369,14 @@ def score_note(
     # Carry the note's raw leading-tone allowance so the pitch-score uses the same
     # leniency as the grade; label it only when it actually excused real sharpness.
     note_bonus = note.expressive_bonus
-    role = note.expressive_role if (expressive and cents > GREEN_CENTS and note_bonus > 0) else ""
+    role = note.expressive_role if (expressive and cents > bands[0] and note_bonus > 0) else ""
     return NoteResult(
         index=note.index,
         pitch_name=note.pitch_name,
         target_hz=round(target_hz, 2),
         detected_hz=round(detected_hz, 2),
         cents_off=round(cents, 1),
-        grade=grade_cents(cents, target_hz, expressive, note_bonus),
+        grade=grade_cents(cents, target_hz, expressive, note_bonus, bands),
         timing_ms_off=timing_off,
         confidence=confidence,
         expressive_bonus=note_bonus,
@@ -375,6 +394,7 @@ def score_chord(
     analyzer: "ChordAnalyzer | None",
     tuning_a: float = 440.0,
     expressive: bool = False,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> NoteResult:
     """Grade a double stop / chord — every expected pitch measured from the spectrum.
 
@@ -409,7 +429,7 @@ def score_chord(
         cents = cents_between(det, target_hz)
         pitches.append(
             PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1),
-                        grade_cents(cents, target_hz, expressive))
+                        grade_cents(cents, target_hz, expressive, bands=bands))
         )
 
     overall_grade = max((p.grade for p in pitches), key=lambda g: _GRADE_RANK[g]) if pitches else "missing"
@@ -438,12 +458,13 @@ def build_report(
     tuning_a: float = 440.0,
     expressive: bool = False,
     chord_analyzer: "ChordAnalyzer | None" = None,
+    bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> PerformanceReport:
     windows = align_notes(expected, bpm, onsets or [])
     results = [
-        score_chord(n, w, chord_analyzer, tuning_a, expressive)
+        score_chord(n, w, chord_analyzer, tuning_a, expressive, bands)
         if n.is_chord
-        else score_note(n, w, points, tuning_a, expressive, chord_analyzer)
+        else score_note(n, w, points, tuning_a, expressive, chord_analyzer, bands)
         for n, w in zip(expected, windows)
     ]
 

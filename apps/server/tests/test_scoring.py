@@ -653,6 +653,20 @@ def test_octave_flag_suppressed_when_frames_scatter():
     assert build_report([note], bpm=60.0, points=pts).notes[0].octave_off == 0
 
 
+def test_per_level_bands_thread_through_build_report():
+    from app.scoring.scoring import DEFAULT_BANDS, bands_for_level
+    # A 10¢ note: green under the default/beginner bands, yellow once advanced (green ≤6¢).
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+    pts = _flat_points(440.0, 10.0)
+    assert build_report([note], bpm=60.0, points=pts).notes[0].grade == "green"  # default 15/35
+    assert build_report([note], bpm=60.0, points=pts,
+                        bands=bands_for_level("advanced")).notes[0].grade == "yellow"
+    assert bands_for_level(None) == DEFAULT_BANDS
+    assert bands_for_level("Advanced") == (6.0, 18.0)   # case-insensitive
+    assert bands_for_level("beginner") == (20.0, 40.0)
+
+
 def test_expressive_does_not_rescue_a_flat_note():
     # Same magnitude, but flat: expressive must NOT help.
     note = ExpectedNote(index=0, pitch_name="A5", target_hz=880.0,

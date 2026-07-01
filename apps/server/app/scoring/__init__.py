@@ -41,6 +41,7 @@ from .score_pipeline import (
     solo_part_index,
 )
 from .scoring import (
+    bands_for_level,
     build_report,
     cents_between,
     effective_abs_cents,
@@ -75,6 +76,7 @@ __all__ = [
     "parse_score",
     "solo_part_index",
     "build_report",
+    "bands_for_level",
     "build_analysis",
     "attach_note_metrics",
     "active_engine",

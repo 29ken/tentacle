@@ -7,6 +7,7 @@
  */
 
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
+import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 
 const DEFAULT_BASE_URL =
@@ -251,6 +252,10 @@ export const api = {
     // The player's chosen detector (Settings → Accuracy). Uploads can afford a
     // heavier engine than the live path; the server falls back if it's unavailable.
     form.append("pitch_engine", loadAnalysisEngine());
+    // Intonation strictness (Settings → level / useSkillLevel); omitted when unset,
+    // so the deep report grades at the historical 15/35 bands, like the live scorer.
+    const level = loadSkillLevel();
+    if (level) form.append("level", level);
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -321,6 +326,8 @@ export const api = {
     // Grade only the notes reached on a partial take (see api.analyze). Omit otherwise.
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     form.append("pitch_engine", loadAnalysisEngine());
+    const level = loadSkillLevel();
+    if (level) form.append("level", level);
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
