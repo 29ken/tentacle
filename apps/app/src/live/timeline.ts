@@ -10,6 +10,7 @@
 import type { ExpectedNote, ScoreTimeline } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
 import type { ScaleNote } from "../scales/scales.ts";
+import type { ExerciseSlot } from "../scales/exercises.ts";
 import { hzFromMidi, hzFromName } from "../pitch/notes.ts";
 
 export interface TimelineNote {
@@ -375,25 +376,40 @@ function prettyName(name: string): string {
 // server's LEADING_TONE_BONUS).
 const SCALE_LEADING_TONE_BONUS = 12;
 
-/** A generated scale (`ScaleNote[]`) → one note per beat at `bpm`. */
-export function scaleToTimeline(title: string, bpm: number, notes: ScaleNote[]): PlayTimeline {
-  const tl: TimelineNote[] = notes.map((n, i) => {
-    // A note that resolves UP by a semitone is a leading tone (e.g. the raised 7th
-    // before the tonic) — give it the expressive sharp allowance, like the server.
-    const next = notes[i + 1];
-    const isLeadingTone = next != null && next.midi - n.midi === 1;
+/** A generated technique exercise (`ExerciseSlot[]`) → one beat per slot at `bpm`.
+ *  A slot with two or more pitches is a double stop: every pitch is carried in
+ *  `chordHzs440` (so the melody preview sounds them all) while the live scorer
+ *  tracks the lower voice via `targetHz440`. */
+export function exerciseToTimeline(title: string, bpm: number, slots: ExerciseSlot[]): PlayTimeline {
+  const tl: TimelineNote[] = slots.map((slot, i) => {
+    const lo = slot.pitches[0];
+    const chordHzs =
+      slot.pitches.length >= 2 ? slot.pitches.map((p) => hzFromMidi(p.midi, 440)) : undefined;
+    // A single note that resolves UP by a semitone is a leading tone (e.g. the
+    // raised 7th before the tonic) — give it the expressive sharp allowance, like
+    // the server. Double stops are excluded (the whole dyad isn't a leading tone).
+    const next = slots[i + 1];
+    const isLeadingTone =
+      slot.pitches.length === 1 && next?.pitches.length === 1 && next.pitches[0].midi - lo.midi === 1;
     return {
-      name: n.display,
-      display: n.display,
+      name: lo.display,
+      display: slot.pitches.length >= 2 ? slot.pitches.map((p) => p.display).join("+") : lo.display,
       beatStart: i,
       durationBeats: 1,
       isRest: false,
       // Target from MIDI (at A4=440) — robust to spelling; the scorer scales by A4.
-      targetHz440: hzFromMidi(n.midi, 440),
+      targetHz440: hzFromMidi(lo.midi, 440),
+      chordHzs440: chordHzs,
       expressiveBonus: isLeadingTone ? SCALE_LEADING_TONE_BONUS : 0,
     };
   });
   return withTotal(title, bpm, tl);
+}
+
+/** A generated scale (`ScaleNote[]`) → one note per beat — the single-note special
+ *  case of `exerciseToTimeline`. */
+export function scaleToTimeline(title: string, bpm: number, notes: ScaleNote[]): PlayTimeline {
+  return exerciseToTimeline(title, bpm, notes.map((n) => ({ pitches: [n] })));
 }
 
 /** A real piece's `ExpectedNote[]` (from the backend) → a play timeline.

@@ -1,0 +1,181 @@
+import { describe, expect, it } from "vitest";
+import { rootByName, scaleTypeById } from "./scales.ts";
+import {
+  buildBariolage,
+  buildBrokenThirds,
+  buildDoubleStops,
+  buildExercise,
+  buildShiftReturn,
+  exerciseLabel,
+  isPolyphonic,
+  slotNotes,
+  type ExerciseParams,
+} from "./exercises.ts";
+import { exerciseToMusicXml } from "./scaleMusicXml.ts";
+import { exerciseToTimeline } from "../live/timeline.ts";
+import { midiFromName } from "../pitch/notes.ts";
+
+const D = rootByName("D");
+const C = rootByName("C");
+const MAJOR = scaleTypeById("ionian");
+
+function strip(display: string): string {
+  return display.replace(/♯/g, "#").replace(/♭/g, "b");
+}
+/** [lower.display, upper.display] for each slot. */
+function dyads(slots: { pitches: { display: string }[] }[]): string[][] {
+  return slots.map((s) => s.pitches.map((p) => p.display));
+}
+/** Semitone gap between the two pitches of each dyad. */
+function gaps(slots: { pitches: { midi: number }[] }[]): number[] {
+  return slots.map((s) => s.pitches[1].midi - s.pitches[0].midi);
+}
+
+describe("buildDoubleStops", () => {
+  it("D major in 3rds pairs each degree with a diatonic third above", () => {
+    const slots = buildDoubleStops(D, MAJOR, 4, 1, "thirds");
+    expect(slots).toHaveLength(8); // one dyad per base-scale degree incl. top tonic
+    expect(dyads(slots).slice(0, 3)).toEqual([
+      ["D4", "F♯4"],
+      ["E4", "G4"],
+      ["F♯4", "A4"],
+    ]);
+    // Every dyad is a major or minor third (3 or 4 semitones).
+    for (const g of gaps(slots)) expect([3, 4]).toContain(g);
+  });
+
+  it("in 6ths pairs a diatonic sixth apart (8–9 semitones)", () => {
+    const slots = buildDoubleStops(D, MAJOR, 4, 1, "sixths");
+    expect(dyads(slots)[0]).toEqual(["D4", "B4"]);
+    for (const g of gaps(slots)) expect([8, 9]).toContain(g);
+  });
+
+  it("in octaves stacks the same letter one octave up (always 12 semitones)", () => {
+    const slots = buildDoubleStops(D, MAJOR, 4, 1, "octaves");
+    expect(dyads(slots)[0]).toEqual(["D4", "D5"]);
+    for (const g of gaps(slots)) expect(g).toBe(12);
+    // Both voices share a letter.
+    for (const s of slots) expect(s.pitches[0].step).toBe(s.pitches[1].step);
+  });
+
+  it("every pitch's display agrees with its MIDI", () => {
+    const slots = buildDoubleStops(rootByName("E♭"), scaleTypeById("aeolian"), 4, 1, "thirds");
+    for (const n of slotNotes(slots)) expect(midiFromName(strip(n.display))).toBe(n.midi);
+  });
+
+  it("up & down mirrors the run without repeating the top dyad", () => {
+    const up = buildDoubleStops(D, MAJOR, 4, 1, "thirds");
+    const updown = buildDoubleStops(D, MAJOR, 4, 1, "thirds", "updown");
+    expect(updown).toHaveLength(up.length * 2 - 1);
+    expect(dyads(updown)[updown.length - 1]).toEqual(dyads(up)[0]); // ends back at the start
+  });
+});
+
+describe("buildBrokenThirds", () => {
+  it("plays C major as 1-3-2-4… melodically, landing on the top tonic", () => {
+    const slots = buildBrokenThirds(C, MAJOR, 4, 1);
+    expect(slots.every((s) => s.pitches.length === 1)).toBe(true); // monophonic
+    expect(slotNotes(slots).map((n) => n.display)).toEqual([
+      "C4", "E4", "D4", "F4", "E4", "G4", "F4", "A4",
+      "G4", "B4", "A4", "C5", "B4", "D5", "C5",
+    ]);
+  });
+});
+
+describe("buildShiftReturn", () => {
+  it("returns to the tonic between every shift", () => {
+    const slots = buildShiftReturn(C, MAJOR, 4, 1);
+    expect(slotNotes(slots).map((n) => n.display)).toEqual([
+      "C4", "D4", "C4", "E4", "C4", "F4", "C4", "G4", "C4", "A4", "C4", "B4", "C4", "C5",
+    ]);
+    // Every even slot is the tonic (the intonation check after each shift).
+    expect(slots.filter((_, i) => i % 2 === 0).every((s) => s.pitches[0].display === "C4")).toBe(true);
+  });
+});
+
+describe("buildBariolage", () => {
+  it("alternates a fixed open-string pedal with the moving line", () => {
+    const pedalA = 69; // open A on a violin
+    const slots = buildBariolage(D, MAJOR, 4, 1, pedalA);
+    const names = slotNotes(slots).map((n) => n.display);
+    expect(names.slice(0, 6)).toEqual(["A4", "D4", "A4", "E4", "A4", "F♯4"]);
+    // Every even slot is the pedal.
+    expect(slots.filter((_, i) => i % 2 === 0).every((s) => s.pitches[0].midi === pedalA)).toBe(true);
+  });
+});
+
+describe("buildExercise + exerciseLabel", () => {
+  const base: ExerciseParams = {
+    root: D,
+    type: MAJOR,
+    startOctave: 4,
+    octaves: 1,
+    direction: "up",
+    interval: "thirds",
+    shiftPattern: "shiftReturn",
+    pedalMidi: 69,
+  };
+
+  it("dispatches scales/arpeggios to single-note slots", () => {
+    const slots = buildExercise("scales", base);
+    expect(slots.every((s) => s.pitches.length === 1)).toBe(true);
+  });
+
+  it("dispatches double stops to two-pitch slots", () => {
+    expect(buildExercise("doubleStops", base).every((s) => s.pitches.length === 2)).toBe(true);
+  });
+
+  it("one-finger shifting is a plain scale; shift & return is not", () => {
+    const oneFinger = buildExercise("shifting", { ...base, shiftPattern: "oneFinger" });
+    expect(slotNotes(oneFinger).map((n) => n.display)).toEqual(
+      slotNotes(buildExercise("scales", base)).map((n) => n.display),
+    );
+    expect(buildExercise("shifting", base).length).not.toBe(oneFinger.length);
+  });
+
+  it("labels each family readably", () => {
+    expect(exerciseLabel("scales", base)).toBe("D Major (Ionian)");
+    expect(exerciseLabel("doubleStops", base)).toBe("D Major (Ionian) double stops in 3rds");
+    expect(exerciseLabel("brokenThirds", base)).toBe("D Major (Ionian) broken 3rds");
+    expect(exerciseLabel("shifting", base)).toBe("D Major (Ionian) shift & return");
+    expect(exerciseLabel("stringCrossing", base)).toBe("D Major (Ionian) string crossing");
+  });
+
+  it("only double stops are polyphonic", () => {
+    expect(isPolyphonic("doubleStops")).toBe(true);
+    expect(isPolyphonic("scales")).toBe(false);
+    expect(isPolyphonic("brokenThirds")).toBe(false);
+  });
+});
+
+describe("exerciseToMusicXml (chords)", () => {
+  it("stacks a double stop's upper voice with <chord/>", () => {
+    const slots = buildDoubleStops(D, MAJOR, 4, 1, "thirds");
+    const xml = exerciseToMusicXml(slots, 80, "D 3rds", 2);
+    expect((xml.match(/<pitch>/g) || []).length).toBe(16); // 8 dyads × 2 pitches
+    expect((xml.match(/<chord\/>/g) || []).length).toBe(8); // one per dyad's upper voice
+    expect(xml).toContain("<fifths>2</fifths>");
+  });
+
+  it("a single-note family writes no chords", () => {
+    const xml = exerciseToMusicXml(buildBrokenThirds(C, MAJOR, 4, 1), 80, "C broken 3rds");
+    expect(xml).not.toContain("<chord/>");
+  });
+});
+
+describe("exerciseToTimeline (chords)", () => {
+  it("carries every double-stop pitch in chordHzs440, lowest as the target", () => {
+    const tl = exerciseToTimeline("D 3rds", 80, buildDoubleStops(D, MAJOR, 4, 1, "thirds"));
+    expect(tl.notes[0].chordHzs440).toHaveLength(2);
+    // The scorer's single target is the lower voice.
+    expect(tl.notes[0].targetHz440).toBe(tl.notes[0].chordHzs440![0]);
+    expect(tl.notes[0].display).toBe("D4+F♯4");
+  });
+
+  it("leaves single-note families without a chord set", () => {
+    const tl = exerciseToTimeline("C scale", 80, buildExercise("scales", {
+      root: C, type: MAJOR, startOctave: 4, octaves: 1, direction: "up",
+    }));
+    expect(tl.notes.every((n) => n.chordHzs440 === undefined)).toBe(true);
+  });
+});
