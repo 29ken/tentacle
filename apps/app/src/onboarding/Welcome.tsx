@@ -84,7 +84,7 @@ const TERMINAL_LINES = [
  *  are fixed here so the layout is deterministic (CSS does the floating). */
 const NOTES = ["♪", "♫", "♩", "♬", "𝄞", "♪", "♫", "♩"];
 
-type Phase = "hello" | "account" | "setup";
+type Phase = "hello" | "account" | "verify" | "setup";
 
 /** A freshly find-or-created account (e.g. first Google sign-in) — nothing has
  *  been filled in or done yet — so it gets the profile-setup walkthrough too. A
@@ -144,11 +144,19 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [mode, setMode] = useState<"join" | "login">("join");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The pending sign-up awaiting its emailed code (phase "verify"). `devCode` is
+  // only set against a dev server with no mailer, to make the flow testable.
+  const [pending, setPending] = useState<{ username: string; email: string; devCode?: string } | null>(
+    null,
+  );
+  const [code, setCode] = useState("");
+  const [resendMsg, setResendMsg] = useState<string | null>(null);
   // The just-created session, handed to the profile-setup walkthrough (phase
   // "setup") so its edits go out under the new account's token.
   const [setupSession, setSetupSession] = useState<{ token: string; user: Profile } | null>(null);
@@ -156,6 +164,8 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const setUser = useCommunityAuth((s) => s.setUser);
   const yearNow = new Date().getFullYear();
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
+  // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
+  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
   // chain, fully torn down on unmount. Reduced motion shows the first line flat.
@@ -224,14 +234,23 @@ export function Welcome({ onClose }: { onClose: () => void }) {
       if (mode === "join") {
         const res = await community.register(
           username.trim(),
+          email.trim(),
           password,
           displayName.trim() || undefined,
           Number(birthYear),
           acceptedTerms,
         );
-        signIn(res.token, res.user);
-        track("signup", { method: "password" });
-        startSetup(res.token, res.user); // new account → profile setup, not home
+        // A code was emailed; the account isn't usable (no session) until it's
+        // entered — collect it before letting them in.
+        setPending({
+          username: username.trim().toLowerCase(),
+          email: res.email,
+          devCode: res.dev_code,
+        });
+        setCode("");
+        setResendMsg(null);
+        setPhase("verify");
+        setBusy(false);
       } else {
         const res = await community.login(username.trim(), password);
         signIn(res.token, res.user);
@@ -240,6 +259,40 @@ export function Welcome({ onClose }: { onClose: () => void }) {
       }
     } catch (err) {
       setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  // Enter the emailed code → the account's first real session, then straight into
+  // the profile-setup walkthrough (it's a brand-new account).
+  const submitCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await community.verifyEmail(pending.username, code.trim());
+      signIn(res.token, res.user);
+      track("signup", { method: "password" });
+      startSetup(res.token, res.user);
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const resendCode = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError(null);
+    setResendMsg(null);
+    try {
+      const res = await community.resendVerification(pending.username);
+      setPending({ ...pending, devCode: res.dev_code });
+      setResendMsg("Sent a fresh code — check your email.");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
       setBusy(false);
     }
   };
@@ -378,6 +431,24 @@ export function Welcome({ onClose }: { onClose: () => void }) {
               </label>
               {mode === "join" && (
                 <label>
+                  Email <span className="hint-inline">(we'll send a code to confirm it)</span>
+                  <input
+                    type="email"
+                    name="email"
+                    id="welcome-email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    autoComplete="email"
+                    inputMode="email"
+                    required
+                  />
+                </label>
+              )}
+              {mode === "join" && (
+                <label>
                   Display name <span className="hint-inline">(what humans call you — optional)</span>
                   <input
                     type="text"
@@ -456,7 +527,10 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   busy ||
                   !username ||
                   (mode === "join" &&
-                    (password.length < MIN_PASSWORD_LENGTH || !acceptedTerms || !birthYearOk))
+                    (!emailOk ||
+                      password.length < MIN_PASSWORD_LENGTH ||
+                      !acceptedTerms ||
+                      !birthYearOk))
                 }
               >
                 <span>
@@ -509,6 +583,64 @@ export function Welcome({ onClose }: { onClose: () => void }) {
               </button>
               <button className="text-btn welcome-skip" onClick={finish}>
                 Skip for now
+              </button>
+            </div>
+          </div>
+        )}
+
+        {phase === "verify" && pending && (
+          <div className="welcome-body">
+            <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
+              <span className="welcome-formhead-text">Check your email.</span>
+              <span className="welcome-stamp">Form 1 of 1</span>
+            </div>
+            <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
+              We sent a 6-digit code to <strong>{pending.email}</strong>. Type it in to finish —
+              the account isn't real until you do.
+            </p>
+            {pending.devCode && (
+              <p className="hint-inline reveal" style={{ ["--i" as string]: 9 }}>
+                Dev server (no mailer): your code is <strong>{pending.devCode}</strong>.
+              </p>
+            )}
+            <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submitCode}>
+              <label>
+                Verification code
+                <input
+                  type="text"
+                  name="one-time-code"
+                  id="welcome-code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="123456"
+                  maxLength={6}
+                  autoFocus
+                  required
+                />
+              </label>
+              {error && <p className="form-error">{error}</p>}
+              {resendMsg && <p className="hint-inline">{resendMsg}</p>}
+              <button className="primary welcome-cta" disabled={busy || code.length < 6}>
+                <span>{busy ? "Checking…" : "Verify & continue →"}</span>
+              </button>
+            </form>
+            <div
+              className="welcome-actions welcome-actions-row reveal"
+              style={{ ["--i" as string]: 11 }}
+            >
+              <button
+                className="text-btn"
+                onClick={() => {
+                  setPhase("account");
+                  setError(null);
+                }}
+              >
+                ← Wrong email?
+              </button>
+              <button className="text-btn" onClick={resendCode} disabled={busy}>
+                Resend code
               </button>
             </div>
           </div>

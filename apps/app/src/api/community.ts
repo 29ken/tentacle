@@ -35,6 +35,11 @@ export interface Profile extends CommunityUser {
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
   is_me: boolean;
+  /** The account's email — PRIVATE, only ever returned to the owner (is_me). */
+  email?: string;
+  /** Whether the owner has confirmed their email. Only present on your own profile;
+   *  false means the app should route you through the code-entry step. */
+  email_verified?: boolean;
 }
 
 /** One row of the practice-time leaderboard. */
@@ -220,6 +225,16 @@ export interface AuthResponse {
   user: Profile;
 }
 
+/** register() no longer signs you in directly: a code is emailed to the address and
+ *  the account stays unverified (no session) until it's entered. `verifyEmail` then
+ *  returns the real AuthResponse. `dev_code` is only present on a dev server with
+ *  TENTACLE_EMAIL_DEV_ECHO set (no mail server) — used to test the flow locally. */
+export interface RegisterResponse {
+  email_verification_required: true;
+  email: string;
+  dev_code?: string;
+}
+
 let warnedCleartext = false;
 /** Don't leak a bearer token over an unencrypted connection to a remote host:
  *  hard-refuse in a production build, warn once in dev (local http stays fine). */
@@ -276,20 +291,40 @@ async function request<T>(
 export const community = {
   register(
     username: string,
+    email: string,
     password: string,
     displayName: string | undefined,
     birthYear: number,
     acceptedTerms: boolean,
-  ): Promise<AuthResponse> {
-    return request<AuthResponse>("/community/register", null, {
+  ): Promise<RegisterResponse> {
+    return request<RegisterResponse>("/community/register", null, {
       method: "POST",
       body: {
         username,
+        email,
         password,
         display_name: displayName || null,
         birth_year: birthYear,
         accepted_terms: acceptedTerms,
       },
+    });
+  },
+
+  /** Confirm a just-registered account with the emailed code; returns the first
+   *  real session (token + profile). */
+  verifyEmail(username: string, code: string): Promise<AuthResponse> {
+    return request<AuthResponse>("/community/verify-email", null, {
+      method: "POST",
+      body: { username, code },
+    });
+  },
+
+  /** Re-send the verification code for a pending account. Always resolves ok (the
+   *  server never reveals whether the username exists / is already verified). */
+  resendVerification(username: string): Promise<{ ok: boolean; dev_code?: string }> {
+    return request<{ ok: boolean; dev_code?: string }>("/community/resend-verification", null, {
+      method: "POST",
+      body: { username },
     });
   },
 

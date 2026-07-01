@@ -10,27 +10,29 @@
  *
  * ── To make this live (one-time setup) ────────────────────────────────────────
  *   1. Google Cloud Console → create OAuth 2.0 client IDs:
- *        • an **iOS** client id (bundle id com.kenk.tentacles)
+ *        • an **iOS** client id (bundle id com.tentacle.app)
  *        • a **Web** client id (used as the token *audience* the server verifies)
  *   2. Install the native plugin and sync:
  *        cd apps/app
- *        npm i @capacitor-community/social-login
+ *        npm i @capgo/capacitor-social-login
  *        npx cap sync ios
  *   3. iOS: add the reversed iOS client id as a URL scheme in
  *        apps/app/ios/App/App/Info.plist (CFBundleURLTypes).
- *   4. Fill in the two client ids below (or wire them to an env/Settings value),
- *      and add the SAME ids to the server's TENTACLE_GOOGLE_CLIENT_IDS.
+ *   4. Put the two client ids in apps/app/.env (see .env.example) as
+ *        VITE_GOOGLE_IOS_CLIENT_ID / VITE_GOOGLE_WEB_CLIENT_ID and rebuild, and add
+ *        the SAME ids to the server's TENTACLE_GOOGLE_CLIENT_IDS. See GOOGLE_SIGNIN.md.
  * ──────────────────────────────────────────────────────────────────────────────
  */
 
-// TODO: paste your Google OAuth client ids here (or load from config). Leaving
-// the iOS id blank keeps the button visible but politely disables the flow.
-const GOOGLE_IOS_CLIENT_ID = "";
-const GOOGLE_WEB_CLIENT_ID = ""; // the server-side audience; optional but recommended
+// Client ids come from the build env (apps/app/.env). Leaving the iOS id unset keeps
+// the "Continue with Google" button visible but politely disables the flow, so the
+// app builds and runs fine before Google is configured.
+const GOOGLE_IOS_CLIENT_ID = import.meta.env.VITE_GOOGLE_IOS_CLIENT_ID ?? "";
+const GOOGLE_WEB_CLIENT_ID = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID ?? ""; // server-side audience
 
 // The native plugin we delegate to. Kept as a string so neither tsc nor Vite
 // tries to resolve it at build time (it's only present once installed + synced).
-const PLUGIN = "@capacitor-community/social-login";
+const PLUGIN = "@capgo/capacitor-social-login";
 
 let initialized = false;
 
@@ -69,10 +71,16 @@ export async function signInWithGoogle(): Promise<string> {
   }
 
   if (!initialized) {
+    // mode "online" makes the plugin return a Google ID token (offline mode returns
+    // only a serverAuthCode). iOSServerClientId = the Web client id: it makes the ID
+    // token's audience the Web/"server" client, which is what the backend verifies
+    // (the server accepts either configured id, so this stays robust if it's unset).
     await SocialLogin.initialize({
       google: {
         iOSClientId: GOOGLE_IOS_CLIENT_ID,
         webClientId: GOOGLE_WEB_CLIENT_ID || undefined,
+        iOSServerClientId: GOOGLE_WEB_CLIENT_ID || undefined,
+        mode: "online",
       },
     });
     initialized = true;
