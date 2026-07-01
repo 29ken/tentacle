@@ -1,6 +1,6 @@
 """Ensemble reconciliation / voting (Phase 1, accuracy layer 2 — the second half).
 
-No single OMR engine is trusted alone (ROADMAP.md). Two *independent* engines —
+No single OMR engine is trusted alone (docs/ARCHITECTURE.md). Two *independent* engines —
 oemer (CNN) and Audiveris (classical CV) — make different mistakes, so where they
 disagree we can often tell which one is right *without* a human, using the same
 deterministic music rules the validators use: a measure whose durations sum

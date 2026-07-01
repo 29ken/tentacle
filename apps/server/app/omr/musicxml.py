@@ -8,7 +8,7 @@ stable vocabulary:
   * ``load_score`` / ``extract_notes`` / ``extract_measures`` / ``normalize``.
 
 Tentacle's OMR target is *monophonic single-staff* string music (see
-ROADMAP.md), so we deliberately flatten voices/chords to the top line. That
+docs/ARCHITECTURE.md), so we deliberately flatten voices/chords to the top line. That
 keeps the validators and the accuracy harness simple and is correct for the
 material we actually convert.
 """

@@ -1,6 +1,6 @@
 """In-memory async job queue (Phase 1: now runs the real OMR pipeline).
 
-Mirrors the production design from ROADMAP.md → Job-queue design: a client
+Mirrors the production design from docs/ARCHITECTURE.md → Job-queue design: a client
 uploads an image/PDF, a worker pool processes it asynchronously, the client
 polls for the result. Here the queue is an asyncio.Queue and the store is a
 dict; in production these become a real queue (Upstash/SQS) + workers (Modal) +

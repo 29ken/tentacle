@@ -5,7 +5,7 @@ doesn't add up, a dropped bar). What's left is the genuinely ambiguous stuff: a
 smudged accidental, a misread rhythm that still sums correctly, a ledger-line
 pitch the CNN guessed. That's exactly where an LLM's musical-plausibility prior
 beats pixel transcription — and exactly why Claude is an *assist*, never the
-engine (ROADMAP.md): it only ever sees the handful of measures the validators
+engine (docs/ARCHITECTURE.md): it only ever sees the handful of measures the validators
 already flagged, never the whole score.
 
 Hard safety rule: a Claude rewrite is applied **only if it strictly lowers the
