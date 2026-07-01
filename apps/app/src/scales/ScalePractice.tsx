@@ -30,13 +30,6 @@ import {
   type ExerciseParams,
   type ShiftPattern,
 } from "./exercises.ts";
-import {
-  METHOD_BOOKS,
-  methodBookById,
-  methodExerciseById,
-  methodExerciseLabel,
-  methodSlots,
-} from "./methodBooks.ts";
 import { exerciseToMusicXml } from "./scaleMusicXml.ts";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
@@ -133,9 +126,6 @@ function defaultPedal(strings: { midi: number }[], root: Root): number {
 }
 
 type Mode = "live" | "audio";
-// Two provenance halves of the technique section: generated Fundamentals vs the
-// bundled published Method books. Both drive the same practice/scoring stage.
-type Source = "fundamentals" | "method";
 
 /**
  * Scales practice (the dedicated scale section): pick any root + mode/scale type,
@@ -148,16 +138,12 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   // cellist lands on cello-register C major, not violin A major.
   const defaultInstrument = useInstrument.getState().instrument;
   const [rootName, setRootName] = useState(defaultInstrument.defaultRoot);
-  const [source, setSource] = useState<Source>("fundamentals");
   const [family, setFamily] = useState<ExerciseFamily>("scales");
   const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
   // Family-specific parameters (read only by the family that uses them).
   const [interval, setInterval] = useState<DoubleStopInterval>("thirds");
   const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
   const [pedalMidi, setPedalMidi] = useState<number | null>(null);
-  // Method-books selection (published half).
-  const [bookId, setBookId] = useState(METHOD_BOOKS[0]?.id ?? "");
-  const [exerciseId, setExerciseId] = useState(METHOD_BOOKS[0]?.exercises[0]?.id ?? "");
   // String, not InstrumentId — the scale picker also offers "any range".
   const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
   const [startOctave, setStartOctave] = useState(4);
@@ -239,17 +225,12 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
     const opts = typeOptionsFor(f);
     setTypeId((cur) => (opts.some((o) => o.value === cur) ? cur : defaultTypeFor(f)));
   }, []);
-  // Switching book resets to that book's first exercise.
-  const changeBook = useCallback((id: string) => {
-    setBookId(id);
-    setExerciseId(methodBookById(id)?.exercises[0]?.id ?? "");
-  }, []);
 
   const params = useMemo<ExerciseParams>(
     () => ({ root, type, startOctave, octaves, direction, interval, shiftPattern, pedalMidi: pedal }),
     [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal],
   );
-  const fLabel = useMemo(() => exerciseLabel(family, params), [family, params]);
+  const label = useMemo(() => exerciseLabel(family, params), [family, params]);
 
   // Start octaves that keep the scale on the chosen instrument (e.g. E starts at
   // octave 4 on a violin, not 3 — E3 is below the open G string).
@@ -266,33 +247,13 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
     setStartOctave(nearest);
   }, [octaveOptions, startOctave]);
 
-  // The generated exercise as beat slots (a slot = one or more simultaneous pitches).
-  // Every family — scales, arpeggios, double stops, shifting, string crossing — flows
+  // The exercise as beat slots (a slot = one or more simultaneous pitches). Every
+  // family — scales, arpeggios, double stops, shifting, string crossing — flows
   // through this one shape into notation, timeline, and scoring.
-  const fSlots = useMemo(() => buildExercise(family, params), [family, params]);
+  const slots = useMemo(() => buildExercise(family, params), [family, params]);
   // Key signature for the notation: diatonic scales/arpeggios print their sharps
   // or flats up front instead of accidental-per-note (0 = none). See keyFifths.
-  const fFifths = useMemo(() => keyFifths(root, type), [root, type]);
-
-  // The published half: the chosen bundled method-book exercise, converted to the same
-  // slot shape. When a valid one is selected in "method" mode it takes over the stage.
-  const book = source === "method" ? methodBookById(bookId) : undefined;
-  const exercise = book ? methodExerciseById(book, exerciseId) : undefined;
-  const isMethod = !!(book && exercise);
-  const mSlots = useMemo(() => (exercise ? methodSlots(exercise) : []), [exercise]);
-  // Adopt the exercise's own suggested tempo when one is picked.
-  useEffect(() => {
-    if (exercise) setBpm(exercise.bpm);
-  }, [exercise]);
-
-  // The active stage — either half feeds these three into one shared render + score path.
-  const label = isMethod ? methodExerciseLabel(book!, exercise!) : fLabel;
-  const slots = isMethod ? mSlots : fSlots;
-  const fifths = isMethod ? exercise!.fifths ?? 0 : fFifths;
-  // True when the active exercise sounds double stops (a generated double-stop family,
-  // or a method exercise that contains dyads) — live grades the lower voice.
-  const polyphonic = isMethod ? slots.some((s) => s.pitches.length >= 2) : isPolyphonic(family);
-
+  const fifths = useMemo(() => keyFifths(root, type), [root, type]);
   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
   const displayXml = useMemo(() => exerciseToMusicXml(slots, bpm, label, fifths, false), [slots, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
   const timeline = useMemo(() => exerciseToTimeline(label, bpm, slots), [label, bpm, slots]);
@@ -423,7 +384,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong>{source === "method" ? "Method books" : "Fundamentals"}</strong>
+        <strong>Fundamentals</strong>
         <button
           className={`advanced-toggle ${advanced ? "open" : ""}`}
           onClick={() => setAdvanced((a) => !a)}
@@ -434,127 +395,71 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
         </button>
       </div>
 
-      {/* Two provenance halves of the technique section: generated Fundamentals vs the
-          bundled published Method books — both drive the same practice stage below. */}
-      <div className="segmented" role="tablist" aria-label="Fundamentals or method books" style={{ marginBottom: 12 }}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={source === "fundamentals"}
-          className={`segment ${source === "fundamentals" ? "segment-active" : ""}`}
-          disabled={active}
-          onClick={() => setSource("fundamentals")}
-        >
-          Fundamentals
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={source === "method"}
-          className={`segment ${source === "method" ? "segment-active" : ""}`}
-          disabled={active}
-          onClick={() => setSource("method")}
-        >
-          Method books
-        </button>
-      </div>
-
-      {/* The essentials: what to play, how fast. Fundamentals pick a generated family +
-          key; Method books pick a published book + exercise. Everything else is Advanced. */}
+      {/* The essentials: which exercise, in what key, how fast. Every family — scales,
+          arpeggios, double stops, shifting, string crossing — runs the same engine.
+          Everything else lives in Advanced. */}
       <div className="scale-controls">
-        {source === "fundamentals" ? (
-          <>
-            <label className="a-ref">
-              Exercise
-              <Select
-                value={family}
-                onChange={(v) => changeFamily(v as ExerciseFamily)}
-                disabled={active}
-                options={FAMILY_OPTIONS}
-              />
-            </label>
-            <label className="a-ref">
-              Root
-              <Select
-                value={rootName}
-                onChange={setRootName}
-                disabled={active}
-                options={ROOTS.map((r) => ({ value: r.name, label: r.name }))}
-              />
-            </label>
-            <label className="a-ref scale-type">
-              {baseTypeLabel(family)}
-              <Select
-                value={typeId}
-                onChange={setTypeId}
-                disabled={active}
-                options={typeOptionsFor(family)}
-              />
-            </label>
-            {family === "doubleStops" && (
-              <label className="a-ref">
-                Interval
-                <Select
-                  value={interval}
-                  onChange={(v) => setInterval(v as DoubleStopInterval)}
-                  disabled={active}
-                  options={INTERVAL_OPTIONS}
-                />
-              </label>
-            )}
-            {family === "shifting" && (
-              <label className="a-ref">
-                Pattern
-                <Select
-                  value={shiftPattern}
-                  onChange={(v) => setShiftPattern(v as ShiftPattern)}
-                  disabled={active}
-                  options={SHIFT_OPTIONS}
-                />
-              </label>
-            )}
-            {family === "stringCrossing" && (
-              <label className="a-ref">
-                Pedal string
-                <Select
-                  value={String(pedal)}
-                  onChange={(v) => setPedalMidi(Number(v))}
-                  disabled={active}
-                  options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
-                />
-              </label>
-            )}
-          </>
-        ) : (
-          <>
-            <label className="a-ref">
-              Book
-              <Select
-                value={bookId}
-                onChange={changeBook}
-                disabled={active}
-                options={METHOD_BOOKS.map((b) => ({ value: b.id, label: `${b.composer} — ${b.title}` }))}
-              />
-            </label>
-            <label className="a-ref scale-type">
-              Exercise
-              <Select
-                value={exerciseId}
-                onChange={setExerciseId}
-                disabled={active}
-                options={(book?.exercises ?? []).map((e) => ({ value: e.id, label: e.label }))}
-              />
-            </label>
-          </>
+        <label className="a-ref">
+          Exercise
+          <Select
+            value={family}
+            onChange={(v) => changeFamily(v as ExerciseFamily)}
+            disabled={active}
+            options={FAMILY_OPTIONS}
+          />
+        </label>
+        <label className="a-ref">
+          Root
+          <Select
+            value={rootName}
+            onChange={setRootName}
+            disabled={active}
+            options={ROOTS.map((r) => ({ value: r.name, label: r.name }))}
+          />
+        </label>
+        <label className="a-ref scale-type">
+          {baseTypeLabel(family)}
+          <Select
+            value={typeId}
+            onChange={setTypeId}
+            disabled={active}
+            options={typeOptionsFor(family)}
+          />
+        </label>
+        {family === "doubleStops" && (
+          <label className="a-ref">
+            Interval
+            <Select
+              value={interval}
+              onChange={(v) => setInterval(v as DoubleStopInterval)}
+              disabled={active}
+              options={INTERVAL_OPTIONS}
+            />
+          </label>
+        )}
+        {family === "shifting" && (
+          <label className="a-ref">
+            Pattern
+            <Select
+              value={shiftPattern}
+              onChange={(v) => setShiftPattern(v as ShiftPattern)}
+              disabled={active}
+              options={SHIFT_OPTIONS}
+            />
+          </label>
+        )}
+        {family === "stringCrossing" && (
+          <label className="a-ref">
+            Pedal string
+            <Select
+              value={String(pedal)}
+              onChange={(v) => setPedalMidi(Number(v))}
+              disabled={active}
+              options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
+            />
+          </label>
         )}
       </div>
-      {source === "method" && exercise && (
-        <p className="hint">
-          {exercise.description ? exercise.description + " " : ""}
-          {book?.source}
-          {exercise.sample && " · sample pattern, pending source-edition notes"}
-        </p>
-      )}
 
       <div className={`advanced-panel ${advanced ? "open" : ""}`}>
         <div className="advanced-inner">
@@ -577,41 +482,36 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
                 options={INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
               />
             </label>
-            {/* Octave/direction shape the GENERATED run; a published exercise is fixed. */}
-            {source === "fundamentals" && (
-              <>
-                <label className="a-ref">
-                  Start octave
-                  <Select
-                    value={startOctave}
-                    onChange={(v) => setStartOctave(Number(v))}
-                    disabled={active}
-                    options={octaveOptions.map((o) => ({ value: String(o), label: String(o) }))}
-                  />
-                </label>
-                <label className="a-ref">
-                  Octaves
-                  <Select
-                    value={octaves}
-                    onChange={(v) => setOctaves(Number(v))}
-                    disabled={active}
-                    options={[1, 2, 3, 4].map((o) => ({ value: String(o), label: String(o) }))}
-                  />
-                </label>
-                <label className="a-ref">
-                  Direction
-                  <Select
-                    value={direction}
-                    onChange={(v) => setDirection(v as ScaleDirection)}
-                    disabled={active}
-                    options={[
-                      { value: "up", label: "Up" },
-                      { value: "updown", label: "Up & down" },
-                    ]}
-                  />
-                </label>
-              </>
-            )}
+            <label className="a-ref">
+              Start octave
+              <Select
+                value={startOctave}
+                onChange={(v) => setStartOctave(Number(v))}
+                disabled={active}
+                options={octaveOptions.map((o) => ({ value: String(o), label: String(o) }))}
+              />
+            </label>
+            <label className="a-ref">
+              Octaves
+              <Select
+                value={octaves}
+                onChange={(v) => setOctaves(Number(v))}
+                disabled={active}
+                options={[1, 2, 3, 4].map((o) => ({ value: String(o), label: String(o) }))}
+              />
+            </label>
+            <label className="a-ref">
+              Direction
+              <Select
+                value={direction}
+                onChange={(v) => setDirection(v as ScaleDirection)}
+                disabled={active}
+                options={[
+                  { value: "up", label: "Up" },
+                  { value: "updown", label: "Up & down" },
+                ]}
+              />
+            </label>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
@@ -850,7 +750,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
             </>
           }
           hint={
-            polyphonic
+            isPolyphonic(family)
               ? "A 4-beat count-in clicks you in, then play each double stop on the beat. Live grades your lower note in real time; tap Get full report to grade both voices on the server."
               : "A 4-beat count-in clicks you in, then play the exercise one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device — or send your take for the full server report (tendency, vibrato, annotated sheet)."
           }
