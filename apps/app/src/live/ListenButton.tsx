@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { api, type AnalyzeTarget } from "../api/client.ts";
+import { useOnSilent } from "../audio/silentModeNote.tsx";
 import { useA4 } from "../state/useA4.ts";
 import { resumeSharedAudio } from "./audioContext.ts";
 import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
@@ -59,6 +60,9 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   const [playing, setPlayingState] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The preview output is gated by the ring/silent switch (audio/silentGate.ts), so
+  // on silent it is muted — flag that while playing so silence reads as intentional.
+  const onSilent = useOnSilent();
 
   // Latest callbacks via refs so effects don't churn on parent re-renders.
   const onIndexRef = useRef(onIndex);
@@ -192,6 +196,11 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
         {playing ? "Stop" : loading ? "Loading…" : label}
       </button>
       {error && <span className="status-bad">{error}</span>}
+      {playing && onSilent && (
+        <span className="hint" style={{ fontSize: 12 }}>
+          🔇 on silent — the melody is muted; flip the ring/silent switch off to hear it
+        </span>
+      )}
     </>
   );
 });

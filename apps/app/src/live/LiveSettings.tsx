@@ -7,6 +7,7 @@
  * `settings.accompaniment` into `live.start(timeline, { accompaniment })`.
  */
 import { useCallback, useEffect, useState } from "react";
+import { SilentModeNote, useOnSilent } from "../audio/silentModeNote.tsx";
 import {
   DEFAULT_ACCOMPANIMENT,
   needsHeadphones,
@@ -121,6 +122,12 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
         </button>
         <CalibrateLatencyButton disabled={disabled} />
       </div>
+      {a.metronome && (
+        <SilentModeNote>
+          Your phone is on silent, so the metronome and accompaniment are muted — flip the
+          ring/silent switch off to hear them.
+        </SilentModeNote>
+      )}
     </div>
   );
 }
@@ -132,6 +139,10 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
   const clear = useLatency((s) => s.clear);
   const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
+  // Calibration plays clicks the mic must hear, so unlike everything else it cannot
+  // run muted. On silent it is disabled with a hint to turn silent off — and because
+  // this tracks the switch live, the button enables the instant silent is turned off.
+  const onSilent = useOnSilent();
 
   const run = useCallback(async () => {
     setStatus("running");
@@ -154,9 +165,19 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
 
   return (
     <span className="row" style={{ gap: 8, alignItems: "center" }}>
-      <button className="tonal" style={{ fontSize: 12 }} disabled={disabled || status === "running"} onClick={run}>
+      <button
+        className="tonal"
+        style={{ fontSize: 12 }}
+        disabled={disabled || status === "running" || onSilent}
+        onClick={run}
+      >
         {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
       </button>
+      {onSilent && status !== "running" && (
+        <span className="hint" style={{ fontSize: 12 }}>
+          🔇 turn off silent mode to calibrate — it has to play clicks the mic can hear
+        </span>
+      )}
       {inputMs > 0 && status !== "running" && (
         <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={clear} title="Clear calibration">
           ✕
