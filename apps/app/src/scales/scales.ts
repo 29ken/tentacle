@@ -200,6 +200,12 @@ function accidentalGlyph(alter: number): string {
   return "";
 }
 
+/** Spell an arbitrary MIDI pitch as a `ScaleNote` (sharp/flat), for notes not
+ *  produced by a scale run — e.g. a string-crossing pedal on an open string. */
+export function scaleNoteFromMidi(midi: number, preferFlats = false): ScaleNote {
+  return spellChromatic(midi, preferFlats);
+}
+
 function spellChromatic(midi: number, preferFlats: boolean): ScaleNote {
   const table = preferFlats ? FLAT : SHARP;
   const pc = ((midi % 12) + 12) % 12;

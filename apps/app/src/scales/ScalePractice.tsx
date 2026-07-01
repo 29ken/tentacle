@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, type PerformanceReport } from "../api/client.ts";
 import { useLiveScore } from "../live/useLiveScore.ts";
 import { useWakeLock } from "../live/useWakeLock.ts";
-import { countInBeatsFor, scaleToTimeline } from "../live/timeline.ts";
+import { countInBeatsFor, exerciseToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
@@ -13,16 +13,24 @@ import {
   INSTRUMENTS,
   ROOTS,
   SCALE_TYPES,
-  buildScale,
   instrumentById,
   keyFifths,
   playableStartOctaves,
   rootByName,
-  scaleLabel,
   scaleTypeById,
+  type Root,
   type ScaleDirection,
 } from "./scales.ts";
-import { scaleToMusicXml } from "./scaleMusicXml.ts";
+import {
+  buildExercise,
+  exerciseLabel,
+  isPolyphonic,
+  type DoubleStopInterval,
+  type ExerciseFamily,
+  type ExerciseParams,
+  type ShiftPattern,
+} from "./exercises.ts";
+import { exerciseToMusicXml } from "./scaleMusicXml.ts";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
@@ -31,7 +39,7 @@ import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
-import { useInstrument } from "../state/useInstrument.ts";
+import { instrumentSpec, useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
@@ -47,8 +55,8 @@ const AnnotatedScore = lazy(() =>
 const MIN_BPM = 40;
 const MAX_BPM = 208;
 
-// Scales vs arpeggios are two top-level tabs. Within "Scales", types stay grouped
-// for the dropdown's section headings; "Arpeggios" is its own flat list.
+// Scale/mode types stay grouped for the dropdown's section headings; arpeggios are
+// their own flat list; the derived technique families run over a major/minor base.
 const ARP_GROUP = "Arpeggios";
 const GROUPS = [...new Set(SCALE_TYPES.map((t) => t.group))];
 const SCALE_OPTIONS = GROUPS.filter((g) => g !== ARP_GROUP).flatMap((g) =>
@@ -58,11 +66,66 @@ const ARP_OPTIONS = SCALE_TYPES.filter((t) => t.group === ARP_GROUP).map((t) => 
   value: t.id,
   label: t.name,
 }));
+// Double stops / broken 3rds / shifting are generated from a diatonic base — the
+// major & minor scales only (thirds/sixths/octaves are undefined on chromatic sets).
+const DIATONIC_OPTIONS = SCALE_TYPES.filter(
+  (t) => t.group === "Major" || t.group === "Minor",
+).map((t) => ({ value: t.id, label: t.name }));
 const DEFAULT_SCALE_TYPE = "ionian";
 const DEFAULT_ARP_TYPE = ARP_OPTIONS[0]?.value ?? "major-arp";
 
+// The generated Fundamentals families, in the order they're offered.
+const FAMILY_OPTIONS: { value: ExerciseFamily; label: string }[] = [
+  { value: "scales", label: "Scales" },
+  { value: "arpeggios", label: "Arpeggios" },
+  { value: "doubleStops", label: "Double stops" },
+  { value: "brokenThirds", label: "Broken 3rds" },
+  { value: "shifting", label: "Shifting" },
+  { value: "stringCrossing", label: "String crossing" },
+];
+const INTERVAL_OPTIONS: { value: DoubleStopInterval; label: string }[] = [
+  { value: "thirds", label: "Thirds" },
+  { value: "sixths", label: "Sixths" },
+  { value: "octaves", label: "Octaves" },
+];
+const SHIFT_OPTIONS: { value: ShiftPattern; label: string }[] = [
+  { value: "shiftReturn", label: "Shift & return" },
+  { value: "oneFinger", label: "One-finger scale" },
+];
+
+/** Base scale/arpeggio dropdown options for a family. */
+function typeOptionsFor(family: ExerciseFamily) {
+  if (family === "arpeggios") return ARP_OPTIONS;
+  if (family === "scales") return SCALE_OPTIONS;
+  return DIATONIC_OPTIONS;
+}
+/** Label for the base-type dropdown, per family. */
+function baseTypeLabel(family: ExerciseFamily): string {
+  if (family === "arpeggios") return "Arpeggio";
+  if (family === "scales") return "Scale / mode";
+  return "Base scale";
+}
+/** A valid default base type when switching into a family. */
+function defaultTypeFor(family: ExerciseFamily): string {
+  return family === "arpeggios" ? DEFAULT_ARP_TYPE : DEFAULT_SCALE_TYPE;
+}
+
+// Root pitch class, to pick a musical open-string pedal for string crossing.
+const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function rootPc(root: Root): number {
+  return (((LETTER_PC[root.letter] + root.alter) % 12) + 12) % 12;
+}
+/** Default string-crossing pedal: the highest open string that's a tonic or
+ *  dominant of the key (a chord tone), else the 2nd-lowest string. */
+function defaultPedal(strings: { midi: number }[], root: Root): number {
+  const pc = rootPc(root);
+  const chordTone = [...strings]
+    .reverse()
+    .find((s) => s.midi % 12 === pc || s.midi % 12 === (pc + 7) % 12);
+  return chordTone?.midi ?? strings[Math.min(1, strings.length - 1)]?.midi ?? 55;
+}
+
 type Mode = "live" | "audio";
-type Category = "scales" | "arpeggios";
 
 /**
  * Scales practice (the dedicated scale section): pick any root + mode/scale type,
@@ -75,8 +138,12 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   // cellist lands on cello-register C major, not violin A major.
   const defaultInstrument = useInstrument.getState().instrument;
   const [rootName, setRootName] = useState(defaultInstrument.defaultRoot);
-  const [category, setCategory] = useState<Category>("scales");
+  const [family, setFamily] = useState<ExerciseFamily>("scales");
   const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
+  // Family-specific parameters (read only by the family that uses them).
+  const [interval, setInterval] = useState<DoubleStopInterval>("thirds");
+  const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
+  const [pedalMidi, setPedalMidi] = useState<number | null>(null);
   // String, not InstrumentId — the scale picker also offers "any range".
   const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
   const [startOctave, setStartOctave] = useState(4);
@@ -141,7 +208,29 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const root = rootByName(rootName);
   const type = scaleTypeById(typeId);
   const instrument = instrumentById(instrumentId);
-  const label = scaleLabel(root, type);
+  // Open strings of the chosen instrument (falls back to violin for "any range") —
+  // the pedal options for string crossing.
+  const strings = useMemo(() => instrumentSpec(instrumentId).strings, [instrumentId]);
+  // The chosen pedal string, kept valid: fall back to a musical default whenever the
+  // stored midi isn't one of this instrument's open strings.
+  const pedal =
+    pedalMidi != null && strings.some((s) => s.midi === pedalMidi)
+      ? pedalMidi
+      : defaultPedal(strings, root);
+
+  // Switching family keeps the current base type if the new family still offers it,
+  // else resets to that family's default.
+  const changeFamily = useCallback((f: ExerciseFamily) => {
+    setFamily(f);
+    const opts = typeOptionsFor(f);
+    setTypeId((cur) => (opts.some((o) => o.value === cur) ? cur : defaultTypeFor(f)));
+  }, []);
+
+  const params = useMemo<ExerciseParams>(
+    () => ({ root, type, startOctave, octaves, direction, interval, shiftPattern, pedalMidi: pedal }),
+    [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal],
+  );
+  const label = useMemo(() => exerciseLabel(family, params), [family, params]);
 
   // Start octaves that keep the scale on the chosen instrument (e.g. E starts at
   // octave 4 on a violin, not 3 — E3 is below the open G string).
@@ -158,16 +247,16 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
     setStartOctave(nearest);
   }, [octaveOptions, startOctave]);
 
-  const notes = useMemo(
-    () => buildScale(root, type, startOctave, octaves, direction),
-    [root, type, startOctave, octaves, direction],
-  );
+  // The exercise as beat slots (a slot = one or more simultaneous pitches). Every
+  // family — scales, arpeggios, double stops, shifting, string crossing — flows
+  // through this one shape into notation, timeline, and scoring.
+  const slots = useMemo(() => buildExercise(family, params), [family, params]);
   // Key signature for the notation: diatonic scales/arpeggios print their sharps
   // or flats up front instead of accidental-per-note (0 = none). See keyFifths.
   const fifths = useMemo(() => keyFifths(root, type), [root, type]);
   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
-  const displayXml = useMemo(() => scaleToMusicXml(notes, bpm, label, fifths, false), [notes, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
-  const timeline = useMemo(() => scaleToTimeline(label, bpm, notes), [label, bpm, notes]);
+  const displayXml = useMemo(() => exerciseToMusicXml(slots, bpm, label, fifths, false), [slots, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
+  const timeline = useMemo(() => exerciseToTimeline(label, bpm, slots), [label, bpm, slots]);
 
   // Record completed scale runs into practice history (live + upload). The
   // generated notation is stored alongside so history can re-show the run's
@@ -240,7 +329,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
       const file = new File([blob], `scale-take${ext}`, { type });
       // Grade against the tempo-bearing XML (auto_tempo still refits to the take),
       // not the tempo-stripped notation copy used for on-screen rendering.
-      const xml = scaleToMusicXml(notes, bpm, label, fifths, true);
+      const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
       const lead = live.recordingLeadMs ?? undefined;
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
       setFullReport(rep);
@@ -249,7 +338,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
     } finally {
       setReportBusy(false);
     }
-  }, [live.recordingUrl, live.recordingLeadMs, notes, bpm, label, fifths, a4, expressive]);
+  }, [live.recordingUrl, live.recordingLeadMs, slots, bpm, label, fifths, a4, expressive]);
 
   const analyze = useCallback(
     async (file: File) => {
@@ -259,7 +348,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
       // Keep the uploaded take so you can hear yourself back alongside the report.
       setUploadRecording(URL.createObjectURL(file));
       try {
-        const xml = scaleToMusicXml(notes, bpm, label, fifths, true);
+        const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
         setReport(rep);
         const date = new Date().toISOString();
@@ -289,13 +378,13 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
         setBusy(false);
       }
     },
-    [notes, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
+    [slots, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
   );
 
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong>Scales &amp; arpeggios</strong>
+        <strong>Fundamentals</strong>
         <button
           className={`advanced-toggle ${advanced ? "open" : ""}`}
           onClick={() => setAdvanced((a) => !a)}
@@ -306,38 +395,19 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
         </button>
       </div>
 
-      {/* Scales vs arpeggios — two tabs over the same practice engine. */}
-      <div className="segmented" role="tablist" aria-label="Scales or arpeggios" style={{ marginBottom: 12 }}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={category === "scales"}
-          className={`segment ${category === "scales" ? "segment-active" : ""}`}
-          disabled={active}
-          onClick={() => {
-            setCategory("scales");
-            setTypeId(DEFAULT_SCALE_TYPE);
-          }}
-        >
-          Scales
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={category === "arpeggios"}
-          className={`segment ${category === "arpeggios" ? "segment-active" : ""}`}
-          disabled={active}
-          onClick={() => {
-            setCategory("arpeggios");
-            setTypeId(DEFAULT_ARP_TYPE);
-          }}
-        >
-          Arpeggios
-        </button>
-      </div>
-
-      {/* The essentials: what scale, how fast. Everything else lives in Advanced. */}
+      {/* The essentials: which exercise, in what key, how fast. Every family — scales,
+          arpeggios, double stops, shifting, string crossing — runs the same engine.
+          Everything else lives in Advanced. */}
       <div className="scale-controls">
+        <label className="a-ref">
+          Exercise
+          <Select
+            value={family}
+            onChange={(v) => changeFamily(v as ExerciseFamily)}
+            disabled={active}
+            options={FAMILY_OPTIONS}
+          />
+        </label>
         <label className="a-ref">
           Root
           <Select
@@ -348,14 +418,47 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
           />
         </label>
         <label className="a-ref scale-type">
-          {category === "arpeggios" ? "Arpeggio" : "Scale / mode"}
+          {baseTypeLabel(family)}
           <Select
             value={typeId}
             onChange={setTypeId}
             disabled={active}
-            options={category === "arpeggios" ? ARP_OPTIONS : SCALE_OPTIONS}
+            options={typeOptionsFor(family)}
           />
         </label>
+        {family === "doubleStops" && (
+          <label className="a-ref">
+            Interval
+            <Select
+              value={interval}
+              onChange={(v) => setInterval(v as DoubleStopInterval)}
+              disabled={active}
+              options={INTERVAL_OPTIONS}
+            />
+          </label>
+        )}
+        {family === "shifting" && (
+          <label className="a-ref">
+            Pattern
+            <Select
+              value={shiftPattern}
+              onChange={(v) => setShiftPattern(v as ShiftPattern)}
+              disabled={active}
+              options={SHIFT_OPTIONS}
+            />
+          </label>
+        )}
+        {family === "stringCrossing" && (
+          <label className="a-ref">
+            Pedal string
+            <Select
+              value={String(pedal)}
+              onChange={(v) => setPedalMidi(Number(v))}
+              disabled={active}
+              options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
+            />
+          </label>
+        )}
       </div>
 
       <div className={`advanced-panel ${advanced ? "open" : ""}`}>
@@ -542,7 +645,7 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
               )}
               <div className="row play-transport" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
-                  {notes.length} notes · {bpm} bpm
+                  {slots.length} beats · {bpm} bpm
                 </span>
                 <ListenButton
                   ref={listenRef}
@@ -646,7 +749,11 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
               </div>
             </>
           }
-          hint="A 4-beat count-in clicks you in, then play the scale one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device — or send your take for the full server report (tendency, vibrato, annotated sheet)."
+          hint={
+            isPolyphonic(family)
+              ? "A 4-beat count-in clicks you in, then play each double stop on the beat. Live grades your lower note in real time; tap Get full report to grade both voices on the server."
+              : "A 4-beat count-in clicks you in, then play the exercise one note per beat. Each note colors green/yellow/red live; the final score is your average intonation. On-device — or send your take for the full server report (tendency, vibrato, annotated sheet)."
+          }
         />
       ) : (
         <>

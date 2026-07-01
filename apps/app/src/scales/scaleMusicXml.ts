@@ -8,6 +8,7 @@
  * every note.
  */
 import type { ScaleNote } from "./scales.ts";
+import type { ExerciseSlot } from "./exercises.ts";
 
 // MusicXML accidental names by <alter>. Only used when a note opts in via
 // `showAccidental` (a cautionary glyph the key signature would otherwise hide).
@@ -19,7 +20,10 @@ const ACCIDENTAL_NAMES: Record<number, string> = {
   2: "double-sharp",
 };
 
-function noteXml(n: ScaleNote): string {
+// A single pitch. `chord` marks the 2nd+ pitch of a double stop / chord: MusicXML
+// puts `<chord/>` first inside the note so it stacks on the previous one's beat
+// instead of advancing time.
+function noteXml(n: ScaleNote, chord = false): string {
   const alter = n.alter !== 0 ? `<alter>${n.alter}</alter>` : "";
   // The <accidental> is display-only (music21 reads <alter> for the pitch); it
   // belongs after <type> in the MusicXML note order.
@@ -27,27 +31,34 @@ function noteXml(n: ScaleNote): string {
     ? `<accidental>${ACCIDENTAL_NAMES[n.alter] ?? "natural"}</accidental>`
     : "";
   return (
-    `<note><pitch><step>${n.step}</step>${alter}<octave>${n.octave}</octave></pitch>` +
+    `<note>${chord ? "<chord/>" : ""}<pitch><step>${n.step}</step>${alter}<octave>${n.octave}</octave></pitch>` +
     `<duration>1</duration><type>quarter</type>${accidental}</note>`
   );
 }
 
+// One beat's worth of notes: a single note, or a double stop / chord where every
+// pitch after the first carries <chord/> so they sound together on one beat.
+function slotXml(slot: ExerciseSlot): string {
+  return slot.pitches.map((n, i) => noteXml(n, i > 0)).join("");
+}
+
 const REST_XML = "<note><rest/><duration>1</duration><type>quarter</type></note>";
 
-export function scaleToMusicXml(
-  notes: ScaleNote[],
+/**
+ * Render an exercise (`ExerciseSlot[]`) to MusicXML — one beat per slot, so a
+ * double stop's pitches stack on one beat via `<chord/>`. This is the general
+ * form; `scaleToMusicXml` is the single-note special case.
+ */
+export function exerciseToMusicXml(
+  slots: ExerciseSlot[],
   bpm: number,
   title: string,
-  // Key signature as a circle-of-fifths count (+sharps / −flats); 0 = none. The
-  // notes still carry their exact <alter>, so a renderer suppresses the accidentals
-  // the signature already implies and draws only the out-of-key ones, and music21
-  // scores the same pitches regardless. See scales.ts `keyFifths`.
   fifths = 0,
   withTempo = true,
 ): string {
   const tempo = Math.round(bpm);
-  const padded = notes.length % 4 === 0 ? 0 : 4 - (notes.length % 4);
-  const cells: string[] = [...notes.map(noteXml), ...Array(padded).fill(REST_XML)];
+  const padded = slots.length % 4 === 0 ? 0 : 4 - (slots.length % 4);
+  const cells: string[] = [...slots.map(slotXml), ...Array(padded).fill(REST_XML)];
 
   const tempoXml = withTempo
     ? `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit>` +
@@ -77,5 +88,27 @@ export function scaleToMusicXml(
     '<part-list><score-part id="P1"><part-name>Scale</part-name></score-part></part-list>' +
     `<part id="P1">${measures.join("")}</part>` +
     "</score-partwise>"
+  );
+}
+
+/**
+ * Render a plain scale/arpeggio (one note per beat) — the single-note special case
+ * of `exerciseToMusicXml`. `fifths` is the key signature (see scales.ts `keyFifths`):
+ * the notes still carry their exact <alter>, so a renderer hides the accidentals the
+ * signature implies and music21 scores the same pitches regardless.
+ */
+export function scaleToMusicXml(
+  notes: ScaleNote[],
+  bpm: number,
+  title: string,
+  fifths = 0,
+  withTempo = true,
+): string {
+  return exerciseToMusicXml(
+    notes.map((n) => ({ pitches: [n] })),
+    bpm,
+    title,
+    fifths,
+    withTempo,
   );
 }
