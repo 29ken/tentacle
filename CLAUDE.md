@@ -12,6 +12,9 @@ per app section. Follow this process every session.
   meta (incl. this file) goes on `infra`. The only exception is a genuinely new *section* (a bare
   section name added to the map), which is rare. If a section branch is checked out in another
   worktree, add your commit onto its `origin/<section>` tip and push that — do **not** fork a new branch.
+  This is **enforced**: the `git-guardrails` PreToolUse hook blocks any `git push` that would *create*
+  a new remote branch on GitHub (or *delete* an existing one) — pick an existing branch from the map
+  instead. For a genuinely new section, re-run the push once with `TENTACLE_ALLOW_GIT=1` to confirm.
 - Make **small commits**, each with a **concise imperative message**.
 - At the end of the day, **push** every section branch that received new commits. **Do not merge
   to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.

@@ -99,11 +99,78 @@ if (isCommit) {
   }
 }
 
-// Push rules: no force-push to shared branches, never push to main
+// Push rules: no force-push, never push to main, and never create OR delete a
+// remote branch without permission — add commits to EXISTING branches instead.
 if (isPush) {
   if (/(--force\b|--force-with-lease|\s-f\b)/.test(cmd)) {
     deny('Force-push is not allowed — never force-push a shared branch (CLAUDE.md).');
   }
+
+  const curBranch = git('symbolic-ref --short HEAD').trim();
+
+  // Does <branch> already exist on <remote>? true / false / null(=unknown).
+  // Fast path: the local remote-tracking ref (kept fresh by `git fetch --prune`).
+  // Fallback: ask the remote directly, time-bounded so we never hang the tool.
+  function remoteHasBranch(remote, branch) {
+    if (git('show-ref --verify refs/remotes/' + remote + '/' + branch).trim()) return true;
+    try {
+      const out = execSync('git ls-remote --heads ' + remote + ' ' + branch,
+        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 6000 }).toString();
+      const esc = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp('refs/heads/' + esc + '$', 'm').test(out);
+    } catch {
+      // Offline / timeout: cannot confirm. A create-push would fail anyway, so
+      // don't nag — fall through as "unknown" and let the real push decide.
+      return null;
+    }
+  }
+
+  // Flags that consume the next token (so it isn't mistaken for a remote/refspec).
+  const VALUE_FLAGS = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
+  for (const seg of cmd.split(/&&|\|\||;|\|/)) {
+    if (!/\bgit\s+push\b/.test(seg)) continue;
+    const after = seg.trim().split(/\s+/);
+    const rest = after.slice(after.indexOf('push') + 1);
+    let isDelete = false;
+    const positional = [];
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t) continue;
+      // Shell redirection / background (2>&1, >log, &) — refspecs never contain
+      // these, and everything after them is not a refspec. Stop scanning.
+      if (/[<>]/.test(t) || t === '&') break;
+      if (t === '--delete' || t === '-d') { isDelete = true; continue; }
+      if (t.startsWith('-')) { if (VALUE_FLAGS.has(t)) i++; continue; }
+      positional.push(t);
+    }
+    const remote = positional.length ? positional[0]
+      : (git('config --get branch.' + curBranch + '.remote').trim() || 'origin');
+    let refspecs = positional.slice(1);
+    if (refspecs.length === 0) refspecs = curBranch ? [curBranch] : [];
+
+    for (const spec of refspecs) {
+      const clean = spec.replace(/^\+/, '');
+      let src = clean, dst = clean;
+      if (clean.includes(':')) { const c = clean.split(':'); src = c[0]; dst = c[1]; }
+      let branch = (dst || '').replace(/^refs\/heads\//, '');
+      if (branch === 'HEAD') branch = curBranch;              // `push origin HEAD`
+      if (!branch) continue;
+      if (branch === 'main') continue;                        // handled by the rule below
+
+      // `git push origin :dst` or `--delete dst` removes a remote branch.
+      if (isDelete || (clean.includes(':') && src === '')) {
+        deny('Deleting the remote branch "' + branch + '" needs permission — this hook keeps\n' +
+          'work on existing branches, not tearing them down.');
+      }
+      if (remoteHasBranch(remote, branch) === false) {
+        deny('This push would CREATE a new remote branch "' + remote + '/' + branch + '" on GitHub.\n' +
+          'The Tentacle workflow adds commits to an EXISTING section branch — pick one from the\n' +
+          'section→branch map instead of creating a new one. Only a genuinely new *section* warrants\n' +
+          'a new branch; if that is really the case, re-run the push with TENTACLE_ALLOW_GIT=1.');
+      }
+    }
+  }
+
   let toMain = false;
   for (const seg of cmd.split(/&&|\|\||;|\|/)) {
     if (!/\bgit\s+push\b/.test(seg)) continue;
