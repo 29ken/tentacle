@@ -57,7 +57,10 @@ def test_register_rejects_bad_usernames_and_duplicates(client):
         r = client.post("/community/register", json={"username": bad, "password": GOOD_PW})
         assert r.status_code == 400, bad
     register(client, "taken")
-    r = client.post("/community/register", json={"username": "taken", "password": GOOD_PW})
+    r = client.post(
+        "/community/register",
+        json={"username": "taken", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+    )
     assert r.status_code == 409
 
 
