@@ -1,35 +1,105 @@
-# Enabling Google Sign-In
+# Enabling Google Sign-In — complete setup guide
 
-The code is fully wired — client (`src/state/googleSignIn.ts` + the "Continue with
-Google" button in `onboarding/Welcome.tsx`) and server (`/community/oauth/google`,
-which verifies the Google ID token and find-or-creates the account). What's left is
-**credentials + the native plugin**, which only you can create in your Google
-account. Until these are set, the button stays visible but politely says Google
-sign-in isn't set up yet — the app builds and runs fine.
+The **code is already wired end-to-end** — the "Continue with Google" button
+(`onboarding/Welcome.tsx`) calls `signInWithGoogle()` (`src/state/googleSignIn.ts`),
+which hands off to the native Google SDK, gets a Google **ID token**, and POSTs it to
+`/community/oauth/google`, which verifies it and find-or-creates the account. What's
+left is entirely **credentials + native config that only you can create** in your own
+Google account. Until then the button stays visible but politely says Google sign-in
+isn't set up — nothing breaks, password sign-up is unaffected.
 
-## 1. Create OAuth client IDs (Google Cloud Console)
+**The app/bundle id is `com.tentacle.app`** (from `capacitor.config.ts` — the single
+source of truth; use this exact value everywhere below).
 
-1. Go to <https://console.cloud.google.com> → create/select a project.
-2. **APIs & Services → OAuth consent screen** → configure (External), add the app
-   name, support email (`support@jointentacle.com`), and the privacy/terms links
-   (`https://jointentacle.com/privacy.html`, `/terms.html`).
-3. **APIs & Services → Credentials → Create credentials → OAuth client ID**, twice:
-   - **iOS** client — bundle id **`com.tentacle.app`**. Note its **client ID** and
-     its **reversed client ID** (`com.googleusercontent.apps.xxxx…`).
-   - **Web application** client — this is the token *audience* the server verifies.
+There are **7 steps** across 3 places: Google Cloud Console (1–2), the app repo (3–5),
+and the server (6), then rebuild/deploy (7).
 
-## 2. Install the native plugin + sync
+---
+
+## How it fits together (read this once)
+
+```
+ iPhone (native Google SDK)                 Your API server
+ ─────────────────────────                  ───────────────
+ tap "Continue with Google"
+   → Google login sheet
+   → returns a signed ID token  ──POST /community/oauth/google──▶ verify signature
+     (a JWT; aud = your client id)          (google-auth lib)     + audience + issuer
+                                                                   → find/create account
+                                            ◀──── { token, user } ─── issue session
+```
+
+Two OAuth client IDs are involved:
+- **iOS client** — identifies the app to Google on the device (drives the login sheet
+  + the URL-scheme redirect back into the app).
+- **Web client** — used as the ID token's **audience** (`aud`) so your **server** can
+  verify it. The app sets it as `iOSServerClientId`; the server lists it in
+  `TENTACLE_GOOGLE_CLIENT_IDS`. You configure **both** ids on the server so it accepts
+  the token whichever audience it carries.
+
+---
+
+## Step 1 — Google Cloud project + OAuth consent screen
+
+1. Go to <https://console.cloud.google.com> → top bar → **Select a project → New
+   Project** (name it e.g. "Tentacle"). Select it.
+2. **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding**):
+   - **User type: External** → Create.
+   - **App name:** Tentacle. **User support email:** `support@jointentacle.com`.
+   - **App logo** (optional), **App domain** (optional): Home `https://jointentacle.com`,
+     **Privacy policy** `https://jointentacle.com/privacy.html`, **Terms**
+     `https://jointentacle.com/terms.html`.
+   - **Developer contact email:** your email. Save.
+3. **Scopes:** add only the non-sensitive **`.../auth/userinfo.email`** and
+   **`.../auth/userinfo.profile`** (and `openid`). These need **no Google review**.
+4. **Publishing status:** while it says **"Testing"**, only accounts you add under
+   **Test users** can sign in. For yourself/testers that's fine — add your Google
+   account as a test user. For a public launch, click **Publish app** (with only
+   email/profile scopes, no verification/review is required).
+
+## Step 2 — Create the two OAuth client IDs
+
+**APIs & Services → Credentials → Create credentials → OAuth client ID**, twice:
+
+**A) iOS client**
+- Application type: **iOS**
+- Name: "Tentacle iOS"
+- **Bundle ID:** `com.tentacle.app`
+- Create. Copy the **Client ID** (looks like `1234567890-abcdef.apps.googleusercontent.com`).
+- Its **reversed** form is the dotted-segments reversed:
+  `com.googleusercontent.apps.1234567890-abcdef`. (Google also shows this as the
+  "iOS URL scheme" on the client's detail page — copy it from there to be safe.)
+- iOS clients have **no client secret** (native apps use PKCE) — that's expected.
+
+**B) Web application client**
+- Application type: **Web application**
+- Name: "Tentacle server (token audience)"
+- You do **not** need to add redirect URIs for this flow (the server only *verifies*
+  tokens; it doesn't run a browser redirect).
+- Create. Copy the **Client ID**. (Ignore the client secret — unused here.)
+
+You now have **two** ids ending in `.apps.googleusercontent.com`: an **iOS** one and a
+**Web** one, plus the iOS **reversed** id.
+
+## Step 3 — Install the native plugin + sync
 
 ```bash
 cd apps/app
-npm i @capacitor-community/social-login
+npm i @capgo/capacitor-social-login
 npm run build && npx cap sync ios
 ```
 
-## 3. iOS URL scheme
+> The package is **`@capgo/capacitor-social-login`** (the maintained plugin; the old
+> `@capacitor-community/social-login` name does not exist on npm). `googleSignIn.ts`
+> already imports this exact name by dynamic import, so no code change is needed — but
+> the app must be rebuilt + synced after installing so the native pod is present.
+> Installing it also changes `package.json`/`package-lock.json` (share those on
+> **`infra`**); the `cap sync` native churn stays local per your clone.
 
-In `apps/app/ios/App/App/Info.plist`, add the **reversed iOS client ID** as a URL
-scheme under `CFBundleURLTypes`:
+## Step 4 — Add the iOS URL scheme to Info.plist
+
+The native SDK returns to the app via a URL scheme = your **reversed iOS client id**.
+Edit **`apps/app/ios/App/App/Info.plist`** and add, just before the final `</dict>`:
 
 ```xml
 <key>CFBundleURLTypes</key>
@@ -37,37 +107,77 @@ scheme under `CFBundleURLTypes`:
   <dict>
     <key>CFBundleURLSchemes</key>
     <array>
-      <string>com.googleusercontent.apps.YOUR-REVERSED-IOS-CLIENT-ID</string>
+      <string>com.googleusercontent.apps.1234567890-abcdef</string>
     </array>
   </dict>
 </array>
 ```
 
-(`Info.plist` is tracked/shared native source — this edit belongs on `infra`.)
+Replace the string with **your** reversed iOS client id — it **must start with**
+`com.googleusercontent.apps.`. (`Info.plist` is tracked, shared native source → this
+edit belongs on **`infra`**.)
 
-## 4. Wire the client IDs (build-time env)
+## Step 5 — Give the client the ids (build-time env)
 
-Put both IDs in `apps/app/.env` (gitignored; see `.env.example`) and rebuild:
-
-```
-VITE_GOOGLE_IOS_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
-VITE_GOOGLE_WEB_CLIENT_ID=yyyyyyyy.apps.googleusercontent.com
-```
-
-## 5. Tell the server which audiences to trust
-
-Set the SAME client IDs (comma-separated — the iOS one, plus the Web one) on the
-API server:
+The client reads the ids from Vite env at **build** time. In **`apps/app/.env`**
+(gitignored; copy from `.env.example`) add and then rebuild:
 
 ```
-TENTACLE_GOOGLE_CLIENT_IDS=xxxxxxxx.apps.googleusercontent.com,yyyyyyyy.apps.googleusercontent.com
+VITE_GOOGLE_IOS_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com
+VITE_GOOGLE_WEB_CLIENT_ID=0987654321-uvwxyz.apps.googleusercontent.com
+```
+
+- iOS id → the plugin's `iOSClientId`. Web id → `webClientId` + `iOSServerClientId`
+  (the token audience). Both are wired already in `googleSignIn.ts`.
+- Leaving `VITE_GOOGLE_IOS_CLIENT_ID` empty keeps the button inert (no crash).
+
+## Step 6 — Tell the server which token audiences to trust
+
+On the **API server**, set (comma-separated — include **both** ids so verification
+succeeds whichever audience the token carries):
+
+```
+TENTACLE_GOOGLE_CLIENT_IDS=1234567890-abcdef.apps.googleusercontent.com,0987654321-uvwxyz.apps.googleusercontent.com
 ```
 
 The server also needs the `google-auth` Python package (already in
-`apps/server/requirements.txt`). Without `TENTACLE_GOOGLE_CLIENT_IDS`, the endpoint
-returns a clean "not configured" 503 and password sign-up still works.
+`apps/server/requirements.txt`). With `TENTACLE_GOOGLE_CLIENT_IDS` unset the endpoint
+returns a clean **503 "not configured"** and password sign-up still works.
 
-## 6. Rebuild + deploy
+## Step 7 — Rebuild + deploy
 
-`npm run build → npx cap sync ios → run on device`. The "Continue with Google"
-button now completes the native flow and signs in.
+```bash
+cd apps/app
+npm run build && npx cap sync ios
+# then deploy to the device (repo script): apps/app/scripts/deploy-device.sh
+```
+
+Rebuild the app **after** editing `.env` (Vite inlines env at build time). Restart the
+server after setting `TENTACLE_GOOGLE_CLIENT_IDS`.
+
+---
+
+## Test checklist
+
+1. Server has `TENTACLE_GOOGLE_CLIENT_IDS` set and was restarted.
+2. App rebuilt after `.env` + plugin install + `cap sync ios`, deployed to the device.
+3. Phone's **Settings → server address** points at that server (over HTTPS, or a
+   LAN/Tailscale dev server).
+4. Tap **Continue with Google** → Google sheet → pick your account (a **test user** if
+   the consent screen is still in "Testing") → you land in the app, signed in.
+5. New Google accounts go through profile-setup; returning ones go straight in.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| Button says **"Google sign-in isn't set up yet"** | `VITE_GOOGLE_IOS_CLIENT_ID` empty in the build. Set `.env`, rebuild. |
+| **"only available in the Tentacle app"** | You're on web/simulator without the native pod. Install the plugin, `cap sync ios`, run on a device. |
+| Server **503 "isn't configured"** | `TENTACLE_GOOGLE_CLIENT_IDS` unset (or server not restarted). |
+| Server **401 "invalid token"** | The token's `aud` isn't in `TENTACLE_GOOGLE_CLIENT_IDS`. Add **both** client ids; confirm the Web id matches `VITE_GOOGLE_WEB_CLIENT_ID`. |
+| Google sheet opens then **immediately dismisses / can't return to app** | `Info.plist` URL scheme missing or wrong — it must be the **reversed** iOS client id and start with `com.googleusercontent.apps.`. |
+| **"access blocked / app not verified"** or only your account works | Consent screen is in **Testing** — add the account under **Test users**, or **Publish** the app. |
+| Sign-in works but **409 / duplicate account** | An existing password account already uses that Google email — the server links them by verified email; check the account already exists. |
+
+See `googleSignIn.ts` (client bridge) and `apps/server/app/community/google_oauth.py`
+(token verification) for the exact behavior.
