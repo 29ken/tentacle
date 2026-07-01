@@ -146,6 +146,12 @@ class NoteResult:
     duration_beats: float = 0.0
     # Printed measure number (mirrors ExpectedNote.measure).
     measure: int | None = None
+    # Whole-octave offset of the played pitch from the target (0 = none, +1 = an
+    # octave high, -1 an octave low). Annotate-only: the grade stays octave-invariant
+    # (so a detector octave-slip never tanks a score), but a confident, clean octave
+    # miss — wrong string/position landing an octave away — is surfaced separately so
+    # a learner can see "right note, wrong octave". See scoring._octave_error.
+    octave_off: int = 0
 
 
 @dataclass

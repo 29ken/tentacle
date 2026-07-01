@@ -554,6 +554,10 @@ export interface NoteResult {
    *  result on the rendered notation (the annotated sheet view). */
   beat_start?: number;
   duration_beats?: number;
+  /** Whole-octave offset of the played pitch from the target (0/absent = none, +1 =
+   *  an octave high, -1 an octave low). Annotate-only — the grade stays octave-
+   *  invariant, so this only flags "right note, wrong octave". Absent on older servers. */
+  octave_off?: number;
 }
 
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */
