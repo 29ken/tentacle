@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 
-# A passphrase that satisfies the NIST 800-63B-4 policy (>=15 chars, not on the
+# A passphrase that satisfies the password policy (well over the min length, not on the
 # breach/common blocklist) so registrations in these tests succeed.
 GOOD_PW = "violin-sunrise-meadow-7"
 
@@ -184,11 +184,11 @@ def test_login_wrong_password(client):
 
 
 def test_short_password_rejected(client):
-    # Below the 15-char NIST minimum — rejected by the password policy (400) with a
+    # Below the minimum length — rejected by the password policy (400) with a
     # message that names the minimum (was a raw pydantic 422 under the old 6-char rule).
     r = client.post("/community/register", json={"username": "anna", "password": "abc"})
     assert r.status_code == 400
-    assert "15" in r.json()["detail"]
+    assert "at least" in r.json()["detail"].lower()
 
 
 # --- Google Sign-In ----------------------------------------------------------

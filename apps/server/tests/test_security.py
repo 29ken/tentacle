@@ -23,7 +23,7 @@ from app.community import api as capi
 from app.community import db as cdb
 from app.community import password_policy as pol
 
-# Passphrases that PASS the NIST 800-63B-4 gate (>=15 chars, not on the
+# Passphrases that PASS the password policy (well over the min length, not on the
 # common/breach blocklist, not trivially repetitive) — for tests that need a
 # registration/login to succeed.
 GOOD_PW = "violin-sunrise-meadow-7"
@@ -238,10 +238,10 @@ def test_job_id_is_unguessable():
 # --- Password policy (NIST SP 800-63B-4: length + breach/common blocklist) ----
 
 def test_register_rejects_short_password(client):
-    # 8 chars — fine under the old min_length=6 rule, rejected by the 15-char gate.
+    # 8 chars — fine under the old min_length=6 rule, rejected by the length gate.
     r = client.post("/community/register", json={"username": "shorty", "password": "hunter22"})
     assert r.status_code == 400
-    assert "15" in r.json()["detail"]
+    assert "at least" in r.json()["detail"].lower()
 
 
 def test_register_rejects_common_password(client):

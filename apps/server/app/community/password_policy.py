@@ -6,8 +6,11 @@ so an account whose password predates a stricter policy can still sign in.
 
 What Revision 4 (the active standard, published 2025) requires and we enforce:
 
-  * length: a 15-character minimum for a password used as the *only* factor
-    (this app has no second factor). Env-tunable via ``TENTACLE_PASSWORD_MIN_LENGTH``.
+  * length: a minimum length (default 10). NIST's figure for a single-factor
+    secret is 15; we set a lower default to keep first-run signup friction down,
+    since the blocklist + trivial-secret + name checks below are the real backstops
+    against weak *short* secrets. Env-tunable via ``TENTACLE_PASSWORD_MIN_LENGTH``
+    (set it to 15 for the standard's single-factor recommendation).
   * NO composition rules: we impose none (no forced upper/lower/digit/symbol).
     Rev 4 makes that a SHALL NOT, not merely a "should not".
   * blocklist: reject known common / breached / context-specific secrets (SHALL).
@@ -29,9 +32,11 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-# Single-factor minimum. Env-tunable (mirrors the rate-limiter knobs) so tests and
-# constrained deployments can move it, but the default is the standard's figure.
-MIN_PASSWORD_LENGTH = int(os.environ.get("TENTACLE_PASSWORD_MIN_LENGTH", "15"))
+# Minimum length. Env-tunable (mirrors the rate-limiter knobs). Default 10 — below
+# NIST's 15-char single-factor figure, a deliberate choice to lower signup friction;
+# the blocklist + trivial/name checks below carry the weight against weak short
+# secrets. Set TENTACLE_PASSWORD_MIN_LENGTH=15 for the standard's recommendation.
+MIN_PASSWORD_LENGTH = int(os.environ.get("TENTACLE_PASSWORD_MIN_LENGTH", "10"))
 # Ceiling mirrors the pydantic ``max_length`` on the request models; long
 # passphrases are welcome, this only stops a hand-rolled multi-megabyte body.
 MAX_PASSWORD_LENGTH = 128
