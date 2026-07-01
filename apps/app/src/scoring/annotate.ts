@@ -26,6 +26,24 @@ export const PITCH_COLOR: Record<string, string> = {
   red: "#c2362b",
   missing: "#8a8a85",
 };
+/** Colorblind-safe intonation hues, mirroring styles.css `html[data-cb]` (Okabe–Ito).
+ *  OSMD noteheads need literal colours, so we can't read the CSS var — swap the map
+ *  when the opt-in palette is active. "In tune" becomes blue, off the red/green axis. */
+export const PITCH_COLOR_CB: Record<string, string> = {
+  green: "#0072b2",
+  yellow: "#b25f00",
+  red: "#d55e00",
+  missing: "#8a8a85",
+};
+
+/** The intonation palette to paint with — colorblind-safe when the user opted in
+ *  (useTheme sets `html[data-cb]`). Read live so it follows the toggle without a
+ *  hard dependency on the theme store. */
+export function pitchColors(): Record<string, string> {
+  const cb =
+    typeof document !== "undefined" && document.documentElement.hasAttribute("data-cb");
+  return cb ? PITCH_COLOR_CB : PITCH_COLOR;
+}
 export const RUSHED_COLOR = "#2563eb"; // played early  (stem)
 export const DRAGGING_COLOR = "#7c3aed"; // played late  (stem)
 export const TIMING_TOL_MS = 50; // within this of the beat = on time (server TIMING_GOOD_MS)
@@ -37,6 +55,9 @@ export interface Arrow {
   top: number;
   dir: "up" | "down";
   color: string;
+  /** Severity, so the overlay can show "slightly off" (yellow → single arrow) vs
+   *  "out of tune" (red → doubled, bold arrow) without relying on colour alone. */
+  grade: NoteResult["grade"];
   label: string;
 }
 
@@ -81,6 +102,7 @@ function noteBeat(srcNote: any): number | null {
  */
 export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): void {
   const lookup = makeBeatLookup(notes);
+  const colors = pitchColors();
   const sheet: any = (osmd as any).Sheet;
   if (!sheet?.Instruments) return;
   for (const instrument of sheet.Instruments) {
@@ -94,7 +116,7 @@ export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): vo
           const res = lookup(beat);
           if (!res) continue;
           entryRes = entryRes ?? res;
-          note.NoteheadColor = PITCH_COLOR[res.grade] ?? PITCH_COLOR.missing;
+          note.NoteheadColor = colors[res.grade] ?? colors.missing;
         }
         // Stem colour = timing, only when measured and actually off the beat, so
         // on-time notes keep default stems and off-beat ones stand out.
@@ -173,6 +195,7 @@ export function computeArrows(
   host: HTMLElement,
 ): Arrow[] {
   const lookup = makeBeatLookup(notes);
+  const colors = pitchColors();
   // The arrows are absolutely positioned inside the scroll wrap (the host's
   // offset parent), so convert client rects into its content space.
   const wrap = (host.offsetParent as HTMLElement | null) ?? host.parentElement ?? host;
@@ -220,7 +243,8 @@ export function computeArrows(
               left,
               top,
               dir: sharp ? "up" : "down",
-              color: PITCH_COLOR[res.grade],
+              color: colors[res.grade],
+              grade: res.grade,
               label: `${res.pitch_name} ${cents > 0 ? "+" : ""}${cents}¢ ${sharp ? "sharp" : "flat"}`,
             });
           }

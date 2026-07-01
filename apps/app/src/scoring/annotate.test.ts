@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { clientPointToWrapSpace, makeBeatLookup, PITCH_COLOR, TIMING_TOL_MS } from "./annotate.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  clientPointToWrapSpace,
+  makeBeatLookup,
+  PITCH_COLOR,
+  PITCH_COLOR_CB,
+  pitchColors,
+  TIMING_TOL_MS,
+} from "./annotate.ts";
 import type { NoteResult } from "../api/client.ts";
 
 function res(beat: number, name = "A4", grade = "green"): NoteResult {
@@ -74,5 +81,21 @@ describe("clientPointToWrapSpace (arrow anchoring under ancestor transforms)", (
     const rect = { left: 0, top: 0, width: 0, height: 0 };
     const unsized = { offsetWidth: 0, offsetHeight: 0, scrollLeft: 0, scrollTop: 0 };
     expect(clientPointToWrapSpace(25, 30, rect, unsized)).toEqual({ left: 25, top: 30 });
+  });
+});
+
+describe("pitchColors (colorblind-safe palette)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uses the default hues when html[data-cb] is absent", () => {
+    expect(pitchColors()).toBe(PITCH_COLOR); // the node test env has no document
+  });
+
+  it("swaps to the Okabe–Ito palette when html[data-cb] is set", () => {
+    vi.stubGlobal("document", {
+      documentElement: { hasAttribute: (n: string) => n === "data-cb" },
+    });
+    expect(pitchColors()).toBe(PITCH_COLOR_CB);
+    expect(pitchColors().green).toBe("#0072b2"); // "in tune" becomes blue
   });
 });
