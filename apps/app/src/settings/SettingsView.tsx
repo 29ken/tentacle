@@ -23,6 +23,14 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Dark" },
 ];
 
+// Discrete text-size steps (scales the root font size via useTheme.textScale).
+const TEXT_SIZES: { label: string; scale: number }[] = [
+  { label: "Small", scale: 0.9 },
+  { label: "Default", scale: 1 },
+  { label: "Large", scale: 1.2 },
+  { label: "Larger", scale: 1.4 },
+];
+
 // Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
 // client-side nudge only — the server is the authority on length + blocklist.
 const MIN_PASSWORD_LENGTH = 15;
@@ -493,6 +501,12 @@ export function SettingsView({
   const setMode = useTheme((s) => s.setMode);
   const colorblind = useTheme((s) => s.colorblind);
   const setColorblind = useTheme((s) => s.setColorblind);
+  const textScale = useTheme((s) => s.textScale);
+  const setTextScale = useTheme((s) => s.setTextScale);
+  // The step closest to the current scale (so an odd stored value still highlights one).
+  const activeSize = TEXT_SIZES.reduce((a, b) =>
+    Math.abs(b.scale - textScale) < Math.abs(a.scale - textScale) ? b : a,
+  );
 
   return (
     <>
@@ -525,6 +539,25 @@ export function SettingsView({
             </span>
           </div>
           <Toggle checked={colorblind} onChange={setColorblind} label="Colorblind palette" />
+        </div>
+        <div className="settings-row-text" style={{ marginTop: 12 }}>
+          <span className="settings-row-title">Text size</span>
+          <span className="settings-row-sub">
+            Make everything bigger or smaller — handy for reading notation and grades.
+          </span>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="Text size" style={{ marginTop: 8 }}>
+          {TEXT_SIZES.map((t) => (
+            <button
+              key={t.label}
+              role="radio"
+              aria-checked={t === activeSize}
+              className={`segment ${t === activeSize ? "segment-active" : ""}`}
+              onClick={() => setTextScale(t.scale)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
