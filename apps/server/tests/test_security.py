@@ -41,10 +41,16 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None):
+def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995):
     r = client.post(
         "/community/register",
-        json={"username": username, "password": password, "display_name": display_name},
+        json={
+            "username": username,
+            "password": password,
+            "display_name": display_name,
+            "birth_year": birth_year,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
@@ -135,7 +141,8 @@ def test_register_rate_limited_per_ip(client, monkeypatch):
     monkeypatch.setattr(capi, "_REGISTER_MAX", 3)
     for i in range(3):
         assert client.post(
-            "/community/register", json={"username": f"user{i}", "password": GOOD_PW}
+            "/community/register",
+            json={"username": f"user{i}", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
         ).status_code == 200
     r = client.post("/community/register", json={"username": "late", "password": GOOD_PW})
     assert r.status_code == 429
@@ -258,7 +265,10 @@ def test_register_rejects_password_built_from_username(client):
 
 
 def test_register_accepts_a_good_passphrase(client):
-    r = client.post("/community/register", json={"username": "goodie", "password": GOOD_PW})
+    r = client.post(
+        "/community/register",
+        json={"username": "goodie", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+    )
     assert r.status_code == 200, r.text
 
 

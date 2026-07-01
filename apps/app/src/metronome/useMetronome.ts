@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { gatedDestination } from "../audio/silentGate.ts";
 
 /**
  * Shared metronome engine — the sample-accurate audio scheduler behind both the
@@ -57,7 +58,7 @@ function tonalClick(
   g.gain.setValueAtTime(0.0001, when);
   g.gain.exponentialRampToValueAtTime(gain, when + 0.001);
   g.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
-  osc.connect(g).connect(ctx.destination);
+  osc.connect(g).connect(gatedDestination(ctx));
   osc.start(when);
   osc.stop(when + 0.06);
 }
@@ -77,7 +78,7 @@ function woodClick(ctx: AudioContext, when: number, gain: number, freq: number):
   const g = ctx.createGain();
   g.gain.setValueAtTime(gain * 1.6, when);
   g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
-  src.connect(bp).connect(g).connect(ctx.destination);
+  src.connect(bp).connect(g).connect(gatedDestination(ctx));
   src.start(when);
   src.stop(when + dur);
 }
@@ -195,7 +196,7 @@ function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: n
   src.buffer = sample.buffer;
   const g = ctx.createGain();
   g.gain.value = gain;
-  src.connect(g).connect(ctx.destination);
+  src.connect(g).connect(gatedDestination(ctx));
   const startAt = Math.max(ctx.currentTime, when - sample.lead);
   const skip = startAt - (when - sample.lead);
   src.start(startAt, sample.offset + skip);

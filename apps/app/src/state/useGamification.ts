@@ -11,6 +11,7 @@
  * Deliberately separate from history: clearing practice history keeps your
  * trophies — earned is earned.
  */
+import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
 import { create } from "zustand";
 import {
@@ -243,6 +244,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
     for (const q of questProgress(dailyQuests(dayOf(now.toISOString())), runs, now)) {
       if (q.done && !awarded.includes(q.awardKey)) {
         awarded.push(q.awardKey);
+        track("practice_completed", { kind: "quest" });
         xp += q.def.xp;
         fresh.push({
           kind: "quest",

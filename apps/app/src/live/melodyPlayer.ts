@@ -15,6 +15,7 @@
  * sounding through the speakers would bleed into the mic and corrupt live scoring,
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
+import { gatedDestination } from "../audio/silentGate.ts";
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
 import { buildPlayPlan, makePerfClock, resolveTempoMap, soundingHzsFor } from "./timeline.ts";
 
@@ -245,7 +246,10 @@ export function buildBody(ctx: AudioContext): GainNode {
   limiter.ratio.value = 8;
   limiter.attack.value = 0.003;
   limiter.release.value = 0.2;
-  bus.connect(air).connect(hill).connect(limiter).connect(ctx.destination);
+  // Route through the silent-switch gate, not straight to the speakers, so the
+  // melody preview and play-along accompaniment fall silent on the ring/silent
+  // switch like the rest of the app (see audio/silentGate.ts).
+  bus.connect(air).connect(hill).connect(limiter).connect(gatedDestination(ctx));
   return bus;
 }
 

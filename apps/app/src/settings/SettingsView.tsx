@@ -1,3 +1,5 @@
+import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
+import { track } from "../analytics/track.ts";
 import { useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
@@ -118,6 +120,34 @@ function NotificationsPanel() {
       ))}
       <p className="hint">
         Choose what Tentacle may notify you about — turn everything off to keep it silent.
+      </p>
+    </div>
+  );
+}
+
+function PrivacyPanel() {
+  const analytics = useAnalyticsPrefs();
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Privacy</strong>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Usage analytics</span>
+          <span className="settings-row-sub">
+            Share anonymous, coarse usage data to help improve Tentacle — never your recordings,
+            messages or personal info. On by default; turn it off to opt out.
+          </span>
+        </div>
+        <Toggle
+          checked={analytics.enabled}
+          onChange={(v) => analytics.setEnabled(v)}
+          label="Usage analytics"
+        />
+      </div>
+      <p className="hint">
+        We only measure what helps us improve the app. Turn this off and nothing is collected or sent.
       </p>
     </div>
   );
@@ -385,6 +415,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
     } catch {
       /* the local session goes regardless */
     }
+    track("signout");
     signOut();
     onSignedOut?.();
   };
@@ -503,6 +534,7 @@ export function SettingsView({
       )}
 
       <NotificationsPanel />
+      <PrivacyPanel />
 
       <AccountRow onSignedOut={onSignedOut} />
     </>

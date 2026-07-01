@@ -1,0 +1,20 @@
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+# Local/runtime data — never bake into the image
+_uploads
+_results
+_library
+_community
+samples
+*.db
+*.db-shm
+*.db-wal
+.env
+*.env
+!.env.example
+.git

@@ -15,6 +15,7 @@
     "android": "npm run build && cap sync android && cap open android"
   },
   "dependencies": {
+    "@aparajita/capacitor-secure-storage": "^8.0.0",
     "@capacitor/android": "^8.4.0",
     "@capacitor/camera": "^8.2.0",
     "@capacitor/core": "^8.4.0",
@@ -27,6 +28,7 @@
     "@fontsource/plus-jakarta-sans": "^5.2.8",
     "@fontsource/roboto": "^5.2.10",
     "@fontsource/space-grotesk": "^5.2.10",
+    "@sentry/react": "^10.62.0",
     "opensheetmusicdisplay": "^1.8.0",
     "pitchfinder": "^2.3.4",
     "pitchy": "^4.1.0",
