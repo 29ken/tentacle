@@ -1,3 +1,4 @@
+import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import {
   community,
@@ -347,6 +348,7 @@ function Composer({ token, onPosted }: { token: string; onPosted: () => void }) 
     setError(null);
     try {
       await community.createPost(token, caption, chosen ? runToAttachment(chosen) : null);
+      track("community_post_created", { has_attachment: chosen != null });
       setCaption("");
       setRunId("");
       onPosted();
