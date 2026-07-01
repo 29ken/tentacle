@@ -1,11 +1,12 @@
 /**
  * Guided tour — the first-run walkthrough of the app.
  *
- * A spotlight overlay steps across the home screen and the bottom tab bar: the
- * quests widget strip, the corner tools, each primary destination, and the
- * Settings gear, with one line on what each does. Shown once on first launch
- * (persisted flag, same recipe as Sound Check's) and replayable any time from
- * Settings → Help → App tour.
+ * A spotlight overlay hits only the essentials — what the app is, the play-along
+ * core loop, and where to find pieces — then points the player at Sound Check and
+ * lets them explore the rest themselves. (An exhaustive walk of every tab is the
+ * kind of front-loaded tour people skip; this is deliberately four steps.) Shown
+ * once on first launch (persisted flag, same recipe as Sound Check's) and
+ * replayable any time from Settings → Help → App tour.
  *
  * This file is the pure half (step definitions, spotlight padding, card
  * placement, the seen flag) so it's unit-testable; the overlay component
@@ -25,67 +26,25 @@ export const TOUR_STEPS: TourStep[] = [
     id: "welcome",
     target: null,
     title: "Welcome to Tentacle.",
-    body: "Karaoke for strings: play along, get graded note by note, and watch yourself improve. Here's a quick look around — skip any time.",
-  },
-  {
-    id: "widgets",
-    target: "widgets",
-    title: "Your daily streak",
-    body: "Your streak and today's quest count, always at a glance — these widgets update as you practise.",
-  },
-  {
-    id: "tuner",
-    target: "tuner",
-    title: "Tuner",
-    body: "Up here: cents-accurate live tuning. Pick your A reference (438–443 Hz) and watch the needle settle as you play.",
-  },
-  {
-    id: "metronome",
-    target: "metronome",
-    title: "Metronome",
-    body: "And a plain metronome — tap or dial in a tempo, pick your time signature, and keep time while you practise.",
-  },
-  {
-    id: "home",
-    target: "nav-home",
-    title: "Home",
-    body: "Your feed: daily scales, the pieces you're practising, what the community is up to, and pieces picked for you.",
+    body: "Karaoke for strings — play along and get graded note by note. A quick look at the essentials; the rest is yours to explore.",
   },
   {
     id: "karaoke",
     target: "nav-karaoke",
-    title: "Karaoke",
-    body: "The heart of the app. Bring your own sheet music or find a piece, then play along with a count-in and a cursor that follows you — graded note by note.",
+    title: "Play along",
+    body: "The heart of it: bring your own sheet music or find a piece, then play with a count-in and a cursor that follows you — graded note by note. The tuner, metronome and practice drills are a tap away on Home.",
   },
   {
     id: "library",
     target: "nav-library",
-    title: "Library",
-    body: "Search ~250,000 ready-to-play scores, open one, and start a play-along straight from it.",
-  },
-  {
-    id: "community",
-    target: "nav-community",
-    title: "Community",
-    body: "Follow friends, share a graded run, and cheer each other on. Your practice stays private unless you share it.",
-  },
-  {
-    id: "account",
-    target: "nav-account",
-    title: "Account",
-    body: "Your streak, XP levels, the badge wall and every saved run — watch your score trend up, piece by piece.",
-  },
-  {
-    id: "settings",
-    target: "settings",
-    title: "Settings",
-    body: "Theme, the 60-second Sound Check, and your practice server live behind the gear — and you can replay this tour from there too.",
+    title: "Find a piece",
+    body: "Search hundreds of thousands of ready-to-play scores, open one, and start a play-along straight from it.",
   },
   {
     id: "done",
     target: null,
-    title: "That's the tour!",
-    body: "Tip: run Sound Check first (Settings → Practice) so grading can trust your mic. Have fun!",
+    title: "One thing first",
+    body: "Run the 60-second Sound Check (Settings → Practice) so grading can trust your mic — then dive in. Community, your profile and Settings are there whenever you want them.",
   },
 ];
 
