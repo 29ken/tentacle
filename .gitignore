@@ -10,6 +10,11 @@ build/
 *.log
 .DS_Store
 
+# Local env files (Vite) — keep .env.example, never commit real DSNs/keys
+.env
+.env.local
+.env.*.local
+
 # Claude Code — share team config (skills/hooks/settings.json); keep worktrees + local job state local
 .claude/*
 !.claude/settings.json

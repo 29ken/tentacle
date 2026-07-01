@@ -28,6 +28,7 @@
     "@fontsource/plus-jakarta-sans": "^5.2.8",
     "@fontsource/roboto": "^5.2.10",
     "@fontsource/space-grotesk": "^5.2.10",
+    "@sentry/react": "^10.62.0",
     "opensheetmusicdisplay": "^1.8.0",
     "pitchfinder": "^2.3.4",
     "pitchy": "^4.1.0",
