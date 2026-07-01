@@ -11,6 +11,7 @@ import { create } from "zustand";
 export type ThemeMode = "system" | "light" | "dark";
 
 const KEY = "tentacle.theme";
+const CB_KEY = "tentacle.colorblind";
 const LIGHT_BG = "#e8dbc0";
 const DARK_BG = "#100c0a";
 
@@ -69,9 +70,28 @@ function apply(mode: ThemeMode): void {
   })();
 }
 
+/** Colorblind palette: a persisted opt-in that sets `html[data-cb]` (styles.css
+ *  remaps the grade hues there). Orthogonal to light/dark. */
+function loadColorblind(): boolean {
+  if (!canStore()) return false;
+  try {
+    return localStorage.getItem(CB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function applyColorblind(on: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.toggleAttribute("data-cb", on);
+}
+
 interface ThemeState {
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
+  /** Opt-in colorblind-safe grade palette (drives html[data-cb]). */
+  colorblind: boolean;
+  setColorblind: (on: boolean) => void;
 }
 
 export const useTheme = create<ThemeState>((set) => ({
@@ -87,11 +107,24 @@ export const useTheme = create<ThemeState>((set) => ({
     apply(mode);
     set({ mode });
   },
+  colorblind: loadColorblind(),
+  setColorblind: (on) => {
+    if (canStore()) {
+      try {
+        localStorage.setItem(CB_KEY, on ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+    }
+    applyColorblind(on);
+    set({ colorblind: on });
+  },
 }));
 
 /** Apply the persisted theme at startup and track the OS while in System mode. */
 export function initTheme(): void {
   apply(useTheme.getState().mode);
+  applyColorblind(useTheme.getState().colorblind);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
