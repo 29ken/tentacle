@@ -48,12 +48,34 @@ export function markOnboarded(): void {
  *  Now just the shared store's loader: every surface reads the same reference. */
 export const preferredA4 = loadA4;
 
+// Mic-level bands for the quality gate. The mic worklet reports RMS (not peak),
+// so these are heuristic: "hot" is a loud-signal proxy for likely distortion, not
+// true sample clipping, and there's no noise-floor check (that needs a silent
+// baseline). True clip + noise-floor detection wants a peak signal from the
+// worklet (audio/useMicRms — a karaoke follow-up). Tune once a real-mic corpus exists.
+export const RMS_SILENT = 0.008; // below: essentially nothing coming through
+export const RMS_QUIET = 0.02; // below (but audible): too quiet to grade reliably
+export const RMS_HOT = 0.6; // above: very loud, likely to distort
+
+export type MicLevel = "silent" | "quiet" | "good" | "hot";
+
+/** Classify a live RMS into a coaching band, so Sound Check can say *what* to fix
+ *  instead of only "signal present". */
+export function micLevel(rms: number): MicLevel {
+  if (rms < RMS_SILENT) return "silent";
+  if (rms < RMS_QUIET) return "quiet";
+  if (rms > RMS_HOT) return "hot";
+  return "good";
+}
+
 type Step = 1 | 2 | 3;
 
 export function SoundCheck({ onDone }: { onDone: () => void }) {
   const [step, setStep] = useState<Step>(1);
   const mic = useMicRms();
-  const [micOk, setMicOk] = useState(false);
+  // True once the mic has heard a clear, good-level note — a stronger, more honest
+  // gate than "any signal", so a phone across the room or a distorting input is caught.
+  const [reachedGood, setReachedGood] = useState(false);
   const inputMs = useLatency((s) => s.inputMs);
   const setInputMs = useLatency((s) => s.setInputMs);
   const [calStatus, setCalStatus] = useState<"idle" | "running" | "done" | "error">(
@@ -65,10 +87,12 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
   const a4 = useA4((s) => s.a4);
   const setA4 = useA4((s) => s.setA4);
 
-  // A real signal = the mic works. ~0.01 RMS is a quiet hum/note near the mic.
+  // Classify the live level so the guidance is actionable (too quiet / good / too
+  // loud), and remember once a genuinely good level has been reached.
+  const level = micLevel(mic.rms);
   useEffect(() => {
-    if (mic.rms > 0.01) setMicOk(true);
-  }, [mic.rms]);
+    if (level === "good") setReachedGood(true);
+  }, [level]);
 
   // Stop the mic when leaving step 1.
   useEffect(() => {
@@ -117,6 +141,10 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
             Tentacle grades what the mic hears — let's make sure it hears you. Start the mic and
             play (or hum) a note.
           </p>
+          <p className="hint" style={{ marginTop: 8 }}>
+            Prop the phone about an arm's length away, screen toward you, on something solid that
+            won't buzz — not flat on a resonant table.
+          </p>
           <div className="row" style={{ marginTop: 14, gap: 12 }}>
             <button
               className="tonal"
@@ -130,9 +158,23 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
             </div>
           </div>
           {mic.error && <p className="status-bad mono">{mic.error}</p>}
-          {micOk && <p className="status-ok" style={{ marginTop: 10 }}>Hearing you loud and clear.</p>}
+          {mic.status === "running" && !mic.error && (
+            <p
+              className={level === "hot" ? "status-bad" : level === "good" ? "status-ok" : "hint"}
+              style={{ marginTop: 10 }}
+              aria-live="polite"
+            >
+              {level === "silent"
+                ? "Play or hum a note — nothing's coming through yet."
+                : level === "quiet"
+                  ? "A bit quiet — move the phone closer, or play a little louder."
+                  : level === "hot"
+                    ? "That's very loud — ease off, or move the phone back so it doesn't distort."
+                    : "Good, clear level — that's what a trustworthy grade needs."}
+            </p>
+          )}
           <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
-            <button className="primary" onClick={() => setStep(2)} disabled={!micOk}>
+            <button className="primary" onClick={() => setStep(2)} disabled={!reachedGood}>
               Next
             </button>
           </div>
