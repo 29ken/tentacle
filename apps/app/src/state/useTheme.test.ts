@@ -21,4 +21,15 @@ describe("useTheme store", () => {
     useTheme.getState().setMode("system");
     expect(useTheme.getState().mode).toBe("system");
   });
+
+  it("tracks the colorblind palette opt-in independently of mode", () => {
+    expect(typeof useTheme.getState().colorblind).toBe("boolean");
+    useTheme.getState().setColorblind(true);
+    expect(useTheme.getState().colorblind).toBe(true);
+    // Toggling the palette leaves the light/dark mode untouched.
+    const mode = useTheme.getState().mode;
+    useTheme.getState().setColorblind(false);
+    expect(useTheme.getState().colorblind).toBe(false);
+    expect(useTheme.getState().mode).toBe(mode);
+  });
 });

@@ -1936,6 +1936,58 @@ input[type="file"]::file-selector-button {
   outline-offset: -1px;
 }
 
+/* --- Colorblind-safe grade feedback (Part 4: 1a glyphs + 1c palette) --------
+   A shape glyph on every graded chip so the grade never rides on hue alone — the
+   tuner already pairs colour with a glyph + number; this brings the play strip and
+   report chips to the same bar. Applies to everyone, not just the opt-in palette. */
+.chip.grade-green::before,
+.chip.grade-yellow::before,
+.chip.grade-red::before,
+.chip.grade-missing::before {
+  margin-right: 0.4ch;
+  font-weight: 700;
+  opacity: 0.85;
+}
+.chip.grade-green::before {
+  content: "\2713";
+} /* ✓ in tune */
+.chip.grade-yellow::before {
+  content: "\007E";
+} /* ~ close */
+.chip.grade-red::before {
+  content: "\2717";
+} /* ✕ off */
+.chip.grade-missing::before {
+  content: "\2013";
+} /* – not heard */
+
+/* Opt-in colorblind palette (Settings → useTheme.colorblind sets html[data-cb]).
+   Shifts the red/green confusion axis: "in tune" becomes blue, so deuteran/protan
+   users gain hue separation on top of the glyphs above. Okabe–Ito hues. --tune-*
+   alias --grade-* through var(), so remapping the grade tokens cascades to them. */
+html[data-cb] {
+  --grade-green: #0072b2;
+  --grade-green-on: #ffffff;
+  --grade-green-container: #d3e7f5;
+  --grade-yellow: #b25f00;
+  --grade-yellow-on: #ffffff;
+  --grade-yellow-container: #f4e2c6;
+  --grade-red: #d55e00;
+  --grade-red-on: #ffffff;
+  --grade-red-container: #f6d8c6;
+}
+html[data-cb].dark {
+  --grade-green: #56b4e9;
+  --grade-green-on: #56b4e9;
+  --grade-green-container: #0c2a3a;
+  --grade-yellow: #e6a44a;
+  --grade-yellow-on: #e6a44a;
+  --grade-yellow-container: #3a2c10;
+  --grade-red: #ef7b45;
+  --grade-red-on: #ef7b45;
+  --grade-red-container: #3a1e10;
+}
+
 .chip-active {
   background: var(--accent);
   color: var(--on-accent);
