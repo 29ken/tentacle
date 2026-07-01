@@ -76,6 +76,10 @@ def init_db(conn: sqlite3.Connection) -> None:
             featured_badges TEXT NOT NULL DEFAULT '[]',
             avatar       TEXT NOT NULL DEFAULT '',
             email        TEXT,
+            -- 1 once the account has confirmed its email (or was created via Google,
+            -- whose email Google already verified). New password sign-ups start at 0
+            -- and must enter an emailed code before they can post/comment/follow.
+            email_verified INTEGER NOT NULL DEFAULT 0,
             google_sub   TEXT,
             pass_salt    BLOB NOT NULL,
             pass_hash    BLOB NOT NULL,
@@ -87,6 +91,17 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+        -- A pending sign-up email-verification code (one row per user; a resend
+        -- overwrites it). The code is stored only as a SHA-256 digest — the real
+        -- brakes are the short expiry and the per-code attempt cap in the API.
+        CREATE TABLE IF NOT EXISTS email_verifications (
+            user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            code_hash  TEXT NOT NULL,
+            email      TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            attempts   INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS follows (
@@ -286,6 +301,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
 
+    # Email verification (added later): a per-account flag. Backfill every existing
+    # account as verified so accounts that predate this feature aren't locked out of
+    # posting — this UPDATE runs only when the column is first added, and new
+    # registrations insert 0 explicitly, so it never re-verifies a pending account.
+    if "email_verified" not in have:
+        conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE users SET email_verified = 1")
+
     # Age gate + Terms/EULA acceptance (COPPA neutral age screen + Apple 1.2 EULA).
     # consent_status: 'none' (legacy / Google accounts), 'granted' (13+), 'pending'
     # (under-13 — data needs verifiable parental consent; that VPC flow is owner-built).
@@ -312,6 +335,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ):
         if col not in assign_cols:
             conn.execute(f"ALTER TABLE assignments ADD COLUMN {col} TEXT")
+
+    # One VERIFIED account per email (a partial unique index — NULL emails and
+    # unverified rows are exempt, so legacy password accounts and pending sign-ups
+    # don't collide). This is the atomic backstop for the register/verify dup-email
+    # checks: a concurrent double-verify fails closed here instead of racing. Guarded
+    # so a pre-existing duplicate (shouldn't happen — legacy accounts have NULL email)
+    # can't wedge startup; the app-level checks still apply if it can't be created.
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email "
+            "ON users(email) WHERE email_verified = 1"
+        )
+    except sqlite3.Error:  # pragma: no cover - only if unexpected legacy dup data exists
+        pass
+
+    # Persist the migration NOW rather than relying on the request's get_db commit:
+    # get_db only commits on a clean return, so if the first request to run this
+    # migration raises (e.g. a 401 on an expired token), the email_verified backfill
+    # UPDATE above would roll back while the ALTER'd column persists — permanently
+    # leaving every grandfathered account at 0 (locked out of posting), since the
+    # one-time backfill never re-runs. Committing here makes it durable regardless.
+    conn.commit()
 
 
 def utcnow_iso() -> str:
@@ -371,6 +416,20 @@ def random_password_hash() -> bytes:
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def new_email_code(length: int = 6) -> str:
+    """A numeric email-verification code the user types back in. Uniformly random
+    digits (``secrets``), zero-padded — 6 digits is a 1e6 space, safe behind the
+    per-code attempt cap + short expiry the API enforces."""
+    return "".join(secrets.choice("0123456789") for _ in range(length))
+
+
+def iso_in(seconds: int) -> str:
+    """ISO-UTC timestamp ``seconds`` in the FUTURE (e.g. an email code's expiry).
+    Fixed-width, so a lexicographic compare against ``utcnow_iso()`` is a correct
+    chronological expiry test."""
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # Classroom join codes are read aloud / typed by hand, so they draw from an

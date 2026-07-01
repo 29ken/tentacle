@@ -37,15 +37,19 @@ def _client() -> TestClient:
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+    # No mailer in tests — echo the verification code so register() can complete.
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995):
+def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None):
+    """Full sign-up (register then verify the emailed code) → session auth header."""
     r = client.post(
         "/community/register",
         json={
             "username": username,
+            "email": email or f"{username}@example.com",
             "password": password,
             "display_name": display_name,
             "birth_year": birth_year,
@@ -53,7 +57,11 @@ def register(client, username, password=GOOD_PW, display_name=None, birth_year=1
         },
     )
     assert r.status_code == 200, r.text
-    return {"Authorization": f"Bearer {r.json()['token']}"}
+    v = client.post(
+        "/community/verify-email", json={"username": username, "code": r.json()["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}
 
 
 # --- Path traversal -----------------------------------------------------------
@@ -142,7 +150,13 @@ def test_register_rate_limited_per_ip(client, monkeypatch):
     for i in range(3):
         assert client.post(
             "/community/register",
-            json={"username": f"user{i}", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+            json={
+                "username": f"user{i}",
+                "email": f"user{i}@example.com",
+                "password": GOOD_PW,
+                "birth_year": 1995,
+                "accepted_terms": True,
+            },
         ).status_code == 200
     r = client.post("/community/register", json={"username": "late", "password": GOOD_PW})
     assert r.status_code == 429
@@ -267,7 +281,13 @@ def test_register_rejects_password_built_from_username(client):
 def test_register_accepts_a_good_passphrase(client):
     r = client.post(
         "/community/register",
-        json={"username": "goodie", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+        json={
+            "username": "goodie",
+            "email": "goodie@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 200, r.text
 

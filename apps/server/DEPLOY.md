@@ -48,7 +48,19 @@ All three terminate TLS in front and forward to the app over HTTP — no app cha
 | `TENTACLE_CORS_ORIGINS` | **Required.** The app's origins. For the Capacitor app: `capacitor://localhost` (iOS) and `https://localhost` (Android); add your web origin if you ship the site. Defaults to `*` (dev only). |
 | `TENTACLE_COMMUNITY_DB` | Path to the accounts DB on a **persistent volume** (the Dockerfile defaults it to `/data/community.db`). |
 | `ANTHROPIC_API_KEY` | Vision OMR + measure repair (only if you expose OMR). |
-| `TENTACLE_GOOGLE_CLIENT_IDS` | Comma-separated client IDs if you enable Google Sign-In. |
+| `TENTACLE_GOOGLE_CLIENT_IDS` | Comma-separated client IDs if you enable Google Sign-In. See `apps/app/GOOGLE_SIGNIN.md`. |
+| `TENTACLE_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | **Required for email sign-up in prod.** SMTP server that delivers the sign-up verification code. If `TENTACLE_SMTP_HOST` is unset, codes are only *logged*, not sent — fine for dev, but real users can never verify. `_STARTTLS` (default on) / `_SSL` pick the transport. |
+
+> **Never set `TENTACLE_EMAIL_DEV_ECHO` in production.** It echoes the verification
+> code back in the API response (for local testing without a mail server) — a bypass
+> of the whole email check if left on.
+
+### Email verification
+
+New password sign-ups must confirm an emailed 6-digit code (`POST /community/register`
+→ code emailed → `POST /community/verify-email`) before they can post/comment/follow.
+Google accounts are created already-verified. Configure the `TENTACLE_SMTP_*` vars
+above so the code can actually be delivered.
 
 ## 4. Point the app at it + rebuild
 

@@ -13,15 +13,23 @@ GOOD_PW = "violin-sunrise-meadow-7"
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+    # No mail server in tests — echo the verification code back so the flow is
+    # exercisable end-to-end (register() below reads it to complete sign-up).
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995):
+def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None):
+    """Full sign-up the way the app does it: POST /register (which emails a code —
+    echoed back in dev mode) then POST /verify-email, returning the session auth
+    header + profile of the now-verified account."""
+    email = email or f"{username}@example.com"
     r = client.post(
         "/community/register",
         json={
             "username": username,
+            "email": email,
             "password": password,
             "display_name": display_name,
             "birth_year": birth_year,
@@ -29,7 +37,10 @@ def register(client, username, password=GOOD_PW, display_name=None, birth_year=1
         },
     )
     assert r.status_code == 200, r.text
-    body = r.json()
+    code = r.json()["dev_code"]
+    v = client.post("/community/verify-email", json={"username": username, "code": code})
+    assert v.status_code == 200, v.text
+    body = v.json()
     return {"Authorization": f"Bearer {body['token']}"}, body["user"]
 
 
@@ -59,7 +70,13 @@ def test_register_rejects_bad_usernames_and_duplicates(client):
     register(client, "taken")
     r = client.post(
         "/community/register",
-        json={"username": "taken", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+        json={
+            "username": "taken",
+            "email": "taken2@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 409
 
@@ -123,12 +140,12 @@ def test_report_content(client):
 
 
 def test_register_requires_terms_and_age(client):
-    base = {"username": "anna", "password": GOOD_PW}
+    base = {"username": "anna", "email": "anna@example.com", "password": GOOD_PW}
     # missing terms acceptance -> rejected
     assert client.post("/community/register", json={**base, "birth_year": 1995}).status_code == 400
     # missing / implausible birth year -> rejected
     assert client.post("/community/register", json={**base, "accepted_terms": True}).status_code == 400
-    # both present -> ok
+    # both present -> ok (registration accepted; a verification code is now pending)
     assert client.post(
         "/community/register", json={**base, "birth_year": 1995, "accepted_terms": True}
     ).status_code == 200
@@ -139,7 +156,13 @@ def test_under_13_is_flagged_pending(client):
     this_year = int(cdb.utcnow_iso()[:4])
     r = client.post(
         "/community/register",
-        json={"username": "kid", "password": GOOD_PW, "birth_year": this_year - 9, "accepted_terms": True},
+        json={
+            "username": "kid",
+            "email": "kid@example.com",
+            "password": GOOD_PW,
+            "birth_year": this_year - 9,
+            "accepted_terms": True,
+        },
     )
     assert r.status_code == 200, r.text
     # account exists but is flagged for parental consent
@@ -166,11 +189,8 @@ def test_export_my_data(client):
 def test_under_13_cannot_post_until_consent(client):
     from app.community import db as cdb
     yr = int(cdb.utcnow_iso()[:4])
-    r = client.post(
-        "/community/register",
-        json={"username": "kid", "password": GOOD_PW, "birth_year": yr - 9, "accepted_terms": True},
-    )
-    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+    # A verified (email confirmed) but under-13 account is still consent-blocked.
+    auth, _ = register(client, "kid", birth_year=yr - 9)
     assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 403
     # a 13+ account can post normally
     adult, _ = register(client, "anna")
@@ -189,6 +209,232 @@ def test_short_password_rejected(client):
     r = client.post("/community/register", json={"username": "anna", "password": "abc"})
     assert r.status_code == 400
     assert "at least" in r.json()["detail"].lower()
+
+
+# --- Email verification ------------------------------------------------------
+
+
+def _reg(client, username="newbie", email=None):
+    """POST /register only (no verify). Returns the response json (with dev_code)."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": username,
+            "email": email or f"{username}@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_register_requires_a_valid_email(client):
+    base = {"username": "anna", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True}
+    # missing email
+    assert client.post("/community/register", json=base).status_code == 400
+    # malformed email
+    assert (
+        client.post("/community/register", json={**base, "email": "not-an-email"}).status_code == 400
+    )
+
+
+def test_register_issues_no_session_and_verify_completes_signup(client):
+    body = _reg(client, "newbie")
+    assert body["email_verification_required"] is True
+    assert body["email"] == "newbie@example.com"
+    assert "token" not in body  # register no longer signs you in
+
+    v = client.post(
+        "/community/verify-email", json={"username": "newbie", "code": body["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    auth = {"Authorization": f"Bearer {v.json()['token']}"}
+    me = client.get("/community/me", headers=auth)
+    assert me.status_code == 200
+    assert me.json()["email_verified"] is True
+    assert me.json()["email"] == "newbie@example.com"
+
+
+def test_verify_wrong_code_then_right(client):
+    body = _reg(client, "newbie")
+    bad = client.post("/community/verify-email", json={"username": "newbie", "code": "000000"})
+    assert bad.status_code == 400
+    good = client.post(
+        "/community/verify-email", json={"username": "newbie", "code": body["dev_code"]}
+    )
+    assert good.status_code == 200
+
+
+def test_verify_attempt_cap(client):
+    _reg(client, "newbie")
+    # 5 wrong guesses are allowed (each 400); the 6th is refused as too many.
+    for _ in range(5):
+        r = client.post("/community/verify-email", json={"username": "newbie", "code": "000000"})
+        assert r.status_code == 400
+    capped = client.post("/community/verify-email", json={"username": "newbie", "code": "000000"})
+    assert capped.status_code == 429
+
+
+def test_resend_gives_a_fresh_code(client):
+    body = _reg(client, "newbie")
+    old_code = body["dev_code"]
+    resend = client.post("/community/resend-verification", json={"username": "newbie"})
+    assert resend.status_code == 200 and resend.json()["ok"] is True
+    new_code = resend.json()["dev_code"]
+    assert new_code != old_code
+    # the superseded code no longer works; the fresh one does
+    assert (
+        client.post(
+            "/community/verify-email", json={"username": "newbie", "code": old_code}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/community/verify-email", json={"username": "newbie", "code": new_code}
+        ).status_code
+        == 200
+    )
+
+
+def test_resend_for_unknown_user_is_a_silent_ok(client):
+    # Never reveals whether a username exists (no enumeration oracle).
+    r = client.post("/community/resend-verification", json={"username": "ghost"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "dev_code" not in r.json()
+
+
+def test_unverified_can_login_but_not_post(client):
+    body = _reg(client, "unv")
+    # An unverified account can still log in (browse) — but can't post/comment/follow.
+    login = client.post("/community/login", json={"username": "unv", "password": GOOD_PW})
+    assert login.status_code == 200
+    assert login.json()["user"]["email_verified"] is False
+    auth = {"Authorization": f"Bearer {login.json()['token']}"}
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 403
+    # after verifying, posting works
+    client.post("/community/verify-email", json={"username": "unv", "code": body["dev_code"]})
+    login2 = client.post("/community/login", json={"username": "unv", "password": GOOD_PW})
+    auth2 = {"Authorization": f"Bearer {login2.json()['token']}"}
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth2).status_code == 200
+
+
+def test_duplicate_verified_email_rejected(client):
+    register(client, "anna", email="shared@example.com")  # verified
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "anna2",
+            "email": "shared@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 409
+
+
+def test_email_is_private_to_others(client):
+    anna, _ = register(client, "anna", email="anna.private@example.com")
+    bob, _ = register(client, "bob")
+    # Bob viewing Anna's public profile sees no email / verified state.
+    prof = client.get("/community/users/anna", headers=bob)
+    assert prof.status_code == 200
+    assert "email" not in prof.json() and "email_verified" not in prof.json()
+    # Anna's own /me does expose them.
+    me = client.get("/community/me", headers=anna).json()
+    assert me["email"] == "anna.private@example.com" and me["email_verified"] is True
+
+
+def test_migration_backfill_is_durable(tmp_path):
+    # Regression: the email_verified grandfather backfill must survive even if the
+    # first request that triggers the migration closes its connection WITHOUT an
+    # endpoint commit (get_db commits only on a clean return; a raised request does
+    # not). _migrate commits the backfill itself, so it can't be rolled back.
+    import sqlite3
+
+    from app.community import db as cdb
+
+    dbp = str(tmp_path / "legacy.db")
+    raw = sqlite3.connect(dbp)
+    # A users table one version back: everything EXCEPT email_verified (google_sub is
+    # present so init_db's idx_users_google_sub can be created before _migrate runs).
+    raw.executescript(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, "
+        "display_name TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', "
+        "instrument TEXT NOT NULL DEFAULT '', google_sub TEXT, pass_salt BLOB NOT NULL, "
+        "pass_hash BLOB NOT NULL, created_at TEXT NOT NULL);"
+    )
+    raw.execute(
+        "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
+        "VALUES ('legacy', 'Legacy', x'00', x'00', '2020-01-01T00:00:00Z')"
+    )
+    raw.commit()
+    raw.close()
+
+    # connect() runs init_db + _migrate (adds email_verified, backfills =1, commits).
+    conn = cdb.connect(dbp)
+    conn.close()  # NO endpoint commit — mirrors get_db when the first request raises.
+
+    check = sqlite3.connect(dbp)
+    val = check.execute("SELECT email_verified FROM users WHERE username='legacy'").fetchone()[0]
+    check.close()
+    assert val == 1  # grandfathered account stays able to post — not locked out
+
+
+def test_register_reclaims_unverified_username(client):
+    # A pending (unverified) sign-up can be re-registered under the same username —
+    # e.g. to fix a mistyped email — and a fresh code goes to the corrected address.
+    first = _reg(client, "alice", email="typo@example.com")
+    assert first["email"] == "typo@example.com"
+    second = client.post(
+        "/community/register",
+        json={
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["email"] == "alice@example.com"
+    v = client.post(
+        "/community/verify-email",
+        json={"username": "alice", "code": second.json()["dev_code"]},
+    )
+    assert v.status_code == 200
+    assert v.json()["user"]["email"] == "alice@example.com"
+
+
+def test_register_does_not_overwrite_a_verified_username(client):
+    register(client, "bob")  # fully verified
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "bob",
+            "email": "bob2@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 409
+
+
+def test_verify_error_is_uniform_across_states(client):
+    # not-found, already-verified, and pending-but-wrong-code all return the SAME
+    # 400 body, so the endpoint can't be used to probe an account's state.
+    _reg(client, "pending_user")
+    register(client, "verified_user")  # full flow → verified
+    bodies = set()
+    for uname in ("ghost_user", "verified_user", "pending_user"):
+        r = client.post("/community/verify-email", json={"username": uname, "code": "000000"})
+        assert r.status_code == 400, uname
+        bodies.add(r.json()["detail"])
+    assert len(bodies) == 1  # indistinguishable
 
 
 # --- Google Sign-In ----------------------------------------------------------

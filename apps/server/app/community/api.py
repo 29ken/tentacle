@@ -9,7 +9,9 @@ viewer-relative fields (``is_following``, ``liked_by_me``).
 
 from __future__ import annotations
 
+import hmac
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -23,8 +25,11 @@ from pydantic import BaseModel, Field
 
 from . import db as cdb
 from . import content_filter
+from . import email_send
 from . import google_oauth
 from .password_policy import validate_new_password
+
+log = logging.getLogger("tentacle.community")
 
 router = APIRouter(prefix="/community", tags=["community"])
 
@@ -41,6 +46,25 @@ _LOGIN_MAX_FAILS_IP = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_IP", "40"))
 _LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 min
 _REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
 _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
+
+# Email verification: a new password sign-up must confirm an emailed numeric code
+# before the account can post/comment/follow. The pending code lives in
+# email_verifications (db.py), stored only as a hash; these bound how long it's
+# valid and how many wrong guesses one code tolerates before a resend is required.
+EMAIL_CODE_TTL_MIN = int(os.environ.get("TENTACLE_EMAIL_CODE_TTL_MIN", "15"))
+EMAIL_CODE_MAX_ATTEMPTS = int(os.environ.get("TENTACLE_EMAIL_CODE_MAX_ATTEMPTS", "5"))
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _dev_echo_enabled() -> bool:
+    """When true (dev only), the register/resend responses include the verification
+    code so the flow is testable without a live mail server. Never enable in prod —
+    read at call time so tests can toggle it per case."""
+    return os.environ.get("TENTACLE_EMAIL_DEV_ECHO", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _normalize_email(raw: str | None) -> str:
+    return (raw or "").strip().lower()
 
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = {}
@@ -183,6 +207,9 @@ class Credentials(BaseModel):
     # accept a legacy password that predates the policy.
     password: str = Field(min_length=1, max_length=128)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    # Email — required by register (a code is sent to it), ignored by login (which
+    # shares this model). Format-validated in the register endpoint, not here.
+    email: str | None = Field(default=None, max_length=254)
     # Age gate + EULA acceptance — sent by register (ignored by login, which shares
     # this model). Enforced in the register endpoint, not here.
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
@@ -204,6 +231,17 @@ class UsernameChange(BaseModel):
 class GoogleAuth(BaseModel):
     # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
     id_token: str = Field(min_length=1, max_length=8192)
+
+
+class EmailVerify(BaseModel):
+    # The just-registered account + the code emailed to it. Both normalized/checked
+    # in the endpoint; a correct code promotes the pending account to a real session.
+    username: str = Field(max_length=80)
+    code: str = Field(min_length=1, max_length=12)
+
+
+class ResendVerification(BaseModel):
+    username: str = Field(max_length=80)
 
 
 class ProfileEdit(BaseModel):
@@ -374,8 +412,18 @@ def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Ro
                 (viewer_row["id"], uid),
             ).fetchone()
         )
+    is_me = viewer_row is not None and viewer_row["id"] == uid
+    # Email + its verified state are PRIVATE — only ever returned to the account
+    # owner (the app uses email_verified to know whether to prompt for the code).
+    private: dict = {}
+    if is_me:
+        private["email"] = user["email"] if "email" in user.keys() else None
+        private["email_verified"] = (
+            bool(user["email_verified"]) if "email_verified" in user.keys() else True
+        )
     return {
         **_mini_user(user),
+        **private,
         "bio": user["bio"],
         "created_at": user["created_at"],
         "followers": followers,
@@ -496,6 +544,42 @@ def _require_consent(user: sqlite3.Row) -> None:
         )
 
 
+def _require_verified_email(user: sqlite3.Row) -> None:
+    """Block social writes until a new password account confirms its email. Only
+    bites accounts still unverified (email_verified=0); legacy accounts were
+    grandfathered and Google accounts are created verified, so both pass."""
+    try:
+        verified = user["email_verified"]
+    except (KeyError, IndexError):
+        verified = 1  # a server/DB that predates the column: don't lock anyone out
+    if not verified:
+        raise HTTPException(
+            status_code=403,
+            detail="verify your email to post, comment or follow",
+        )
+
+
+def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str) -> str:
+    """Mint a fresh verification code, store it hashed (replacing any pending one for
+    this user), and email it. Returns the plaintext code so a dev build can echo it.
+    A send failure is logged, not raised — the account exists and the user can hit
+    "resend"; failing the whole request would strand them worse."""
+    code = cdb.new_email_code()
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO email_verifications (user_id, code_hash, email, expires_at, attempts, "
+        "created_at) VALUES (?, ?, ?, ?, 0, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash, email=excluded.email, "
+        "expires_at=excluded.expires_at, attempts=0, created_at=excluded.created_at",
+        (user_id, cdb.token_digest(code), email, cdb.iso_in(EMAIL_CODE_TTL_MIN * 60), now),
+    )
+    try:
+        email_send.send_verification_email(email, code)
+    except Exception:  # pragma: no cover - depends on a live SMTP server
+        log.exception("failed to send verification email to %s", email)
+    return code
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -512,35 +596,57 @@ def register(
         )
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
+    email = _normalize_email(creds.email)
+    if not _EMAIL_RE.match(email) or len(email) > 254:
+        raise HTTPException(status_code=400, detail="enter a valid email address")
+    # One verified account per email — a pending (unverified) account doesn't reserve
+    # the address (it may never confirm), and claiming it requires inbox access anyway.
+    if conn.execute(
+        "SELECT 1 FROM users WHERE email = ? AND email_verified = 1", (email,)
+    ).fetchone():
+        raise HTTPException(status_code=409, detail="an account already uses that email")
     consent_status = _check_age_and_terms(creds)
     now = cdb.utcnow_iso()
     salt = cdb.new_salt()
+    pass_hash = cdb.hash_password(creds.password, salt)
+    display = (creds.display_name or "").strip() or username
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at, "
-            "birth_year, tos_accepted_at, tos_version, consent_status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                username,
-                (creds.display_name or "").strip() or username,
-                salt,
-                cdb.hash_password(creds.password, salt),
-                now,
-                creds.birth_year,
-                now,
-                TOS_VERSION,
-                consent_status,
-            ),
+            "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
+            "birth_year, tos_accepted_at, tos_version, consent_status, email_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (username, display, email, salt, pass_hash, now,
+             creds.birth_year, now, TOS_VERSION, consent_status),
         )
+        user_id = cur.lastrowid
     except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail="that username is taken")
-    user = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
-    token = cdb.new_token()
-    conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
-        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
-    )
-    return {"token": token, "user": _profile(conn, user, user)}
+        # Username taken. If it's an UNVERIFIED password account — an abandoned or
+        # mistyped-email sign-up that never confirmed (owns nothing, reserves no
+        # email) — let this registration reclaim it in place: overwrite its
+        # credentials/email and send a fresh code. This is what makes the "wrong
+        # email?" fix-and-resubmit flow work. A verified or Google-linked account is
+        # a real owner and is never overwritten (still 409).
+        existing = conn.execute(
+            "SELECT id, email_verified, google_sub FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if existing is None or existing["email_verified"] or existing["google_sub"] is not None:
+            raise HTTPException(status_code=409, detail="that username is taken")
+        conn.execute(
+            "UPDATE users SET display_name = ?, email = ?, pass_salt = ?, pass_hash = ?, "
+            "created_at = ?, birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
+            "consent_status = ? WHERE id = ?",
+            (display, email, salt, pass_hash, now, creds.birth_year, now, TOS_VERSION,
+             consent_status, existing["id"]),
+        )
+        user_id = existing["id"]
+    # No session yet: the account is unverified until the emailed code is entered
+    # (POST /verify-email issues the real token). This is the whole point — a code
+    # goes to the address and the user has to type it back in.
+    code = _issue_email_verification(conn, user_id, email)
+    resp: dict = {"email_verification_required": True, "email": email}
+    if _dev_echo_enabled():
+        resp["dev_code"] = code
+    return resp
 
 
 @router.post("/login")
@@ -574,6 +680,119 @@ def login(
         (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
     )
     return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/verify-email")
+def verify_email(
+    body: EmailVerify, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Confirm a just-registered account's email with the emailed code. On success
+    the account is marked verified and gets its first real session (same
+    ``{token, user}`` shape as login) — register itself hands out no token."""
+    ip = _client_ip(request)
+    username = body.username.lower().strip()
+    # Two brakes: per-IP (a guesser spreading attempts across usernames) AND per-
+    # account (a distributed guesser hitting ONE account from many IPs — the DB
+    # attempt counter resets on resend, so this in-memory per-user cap is what bounds
+    # total guesses against an account regardless of source IP). Mirrors login.
+    ip_key = f"verify:ip:{ip}"
+    user_key = f"verify:user:{username}"
+    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+
+    # Uniform failure for every "your code is no good" case — the SAME 400 body,
+    # each recording both brakes — so this endpoint can't be used to probe whether a
+    # username exists or is verified/pending/expired (its own anti-enumeration
+    # contract). "too many attempts" (429) is the sole distinct case, and only ever
+    # reached after real guessing against a real pending account.
+    GENERIC = "that code didn't match — try again, or request a new one"
+
+    def _fail() -> None:
+        _rate_record(ip_key, _LOGIN_WINDOW_S)
+        _rate_record(user_key, _LOGIN_WINDOW_S)
+
+    user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    if user is None or user["email_verified"]:
+        _fail()
+        raise HTTPException(status_code=400, detail=GENERIC)
+
+    row = conn.execute(
+        "SELECT * FROM email_verifications WHERE user_id = ?", (user["id"],)
+    ).fetchone()
+    if row is None:
+        _fail()
+        raise HTTPException(status_code=400, detail=GENERIC)
+    if row["attempts"] >= EMAIL_CODE_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="too many attempts — request a new code")
+    if cdb.utcnow_iso() > row["expires_at"]:
+        conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
+        conn.commit()  # get_db only commits on a clean return; persist before raising
+        _fail()
+        raise HTTPException(status_code=400, detail=GENERIC)
+    if not hmac.compare_digest(row["code_hash"], cdb.token_digest(body.code.strip())):
+        # Persist the attempt BEFORE raising — get_db commits only on a clean return,
+        # so without this the counter would roll back and the cap would never bite.
+        conn.execute(
+            "UPDATE email_verifications SET attempts = attempts + 1 WHERE user_id = ?",
+            (user["id"],),
+        )
+        conn.commit()
+        _fail()
+        raise HTTPException(status_code=400, detail=GENERIC)
+
+    # Correct code. Two guards against two pending accounts sharing an email:
+    #  1. the common sequential case (the other already verified) — checked here;
+    #  2. a concurrent double-verify — the partial unique index on (email) WHERE
+    #     email_verified=1 makes the UPDATE fail closed (IntegrityError) instead of
+    #     racing. Belt and suspenders, since the index is created best-effort.
+    email = row["email"]
+    if conn.execute(
+        "SELECT 1 FROM users WHERE email = ? AND email_verified = 1 AND id != ?",
+        (email, user["id"]),
+    ).fetchone():
+        conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
+        conn.commit()  # persist the cleanup before raising (get_db won't on a raise)
+        raise HTTPException(status_code=409, detail="an account already uses that email")
+    try:
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail="an account already uses that email")
+    conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
+    user = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/resend-verification")
+def resend_verification(
+    body: ResendVerification, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Re-send the verification code for a pending account. Rate-limited per IP;
+    always answers ``{"ok": true}`` (never reveals whether the username exists or
+    is already verified) — it only actually re-sends for a real, unverified account."""
+    username = body.username.lower().strip()
+    ip_key = f"resend:ip:{_client_ip(request)}"
+    user_key = f"resend:user:{username}"
+    # Per-IP AND per-account caps: each resend mints a fresh code and resets the
+    # attempt counter, so the per-account cap is what bounds how many codes can be
+    # recycled against one account across many IPs (defeats distributed guessing).
+    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_check(user_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_record(ip_key, _REGISTER_WINDOW_S)
+    _rate_record(user_key, _REGISTER_WINDOW_S)
+
+    user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    resp: dict = {"ok": True}
+    if user is not None and not user["email_verified"] and user["email"]:
+        code = _issue_email_verification(conn, user["id"], user["email"])
+        if _dev_echo_enabled():
+            resp["dev_code"] = code
+    return resp
 
 
 def _unique_username(conn: sqlite3.Connection, email: str | None, name: str | None) -> str:
@@ -624,18 +843,23 @@ def oauth_google(
             "SELECT * FROM users WHERE email = ? AND google_sub IS NULL", (email,)
         ).fetchone()
         if existing is not None:
+            # Google vouches for this (verified) email, so the linked account is
+            # email-verified from here on even if it was a pending password sign-up.
             conn.execute(
-                "UPDATE users SET google_sub = ? WHERE id = ?", (identity.sub, existing["id"])
+                "UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?",
+                (identity.sub, existing["id"]),
             )
+            conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (existing["id"],))
             user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
 
-    # 3) New player — provision an account from the Google profile.
+    # 3) New player — provision an account from the Google profile. Google already
+    #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
-            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
             (
                 username,
                 (identity.name or "").strip() or username,
@@ -1805,6 +2029,7 @@ def follow(
     if _is_blocked(conn, user["id"], target["id"]):
         raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
     _require_consent(user)
+    _require_verified_email(user)
     conn.execute(
         "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
         (user["id"], target["id"], cdb.utcnow_iso()),
@@ -1928,6 +2153,7 @@ def create_post(
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
     _require_consent(user)
+    _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2083,6 +2309,7 @@ def add_comment(
     _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
     _require_consent(user)
+    _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
         (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),
