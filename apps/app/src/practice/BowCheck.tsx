@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { Select } from "../ui/Select.tsx";
 import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
@@ -133,6 +134,13 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   });
   const running = status === "running";
 
+  // The pacing click runs through the metronome engine, whose output is gated by
+  // the ring/silent switch (audio/silentGate.ts), so on silent it is muted while
+  // the mic keeps grading. Note that so the silence reads as intentional. Subscribing
+  // to the gate keeps it live, so the note tracks the switch the moment it flips.
+  const [onSilent, setOnSilent] = useState(false);
+  useEffect(() => subscribeSilent(setOnSilent), []);
+
   // Report a genuine start so a practice "warm-up" step checks itself off — only
   // once the player taps Start (mic + metronome running), never just on open.
   const onStartedRef = useRef(onStarted);
@@ -191,6 +199,21 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
           {running ? "Stop" : status === "requesting" ? "Starting…" : "Start"}
         </button>
       </div>
+
+      {onSilent && (
+        <p
+          className="hint"
+          style={{
+            marginTop: 8,
+            padding: "6px 10px",
+            borderRadius: 8,
+            background: "var(--md-surface-container-high)",
+          }}
+        >
+          🔇 Your phone is on silent, so the metronome click is muted (you can still bow to it
+          on screen) — flip the ring/silent switch off to hear it.
+        </p>
+      )}
 
       <p className="hint">
         Bow long, even open strings (G, D, A, E) to the click. Aim for a clean, steady tone — keep
