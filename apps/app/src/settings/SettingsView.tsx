@@ -491,6 +491,8 @@ export function SettingsView({
 }) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
+  const colorblind = useTheme((s) => s.colorblind);
+  const setColorblind = useTheme((s) => s.setColorblind);
 
   return (
     <>
@@ -514,6 +516,16 @@ export function SettingsView({
         <p className="hint">
           System follows your device's appearance; Light and Dark pin the theme.
         </p>
+        <div className="settings-row" style={{ marginTop: 12 }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Colorblind palette</span>
+            <span className="settings-row-sub">
+              Recolours the grade scale so in-tune notes read blue rather than green — clearer with
+              red/green colour vision. The shape glyphs (✓ ~ ✕) show either way.
+            </span>
+          </div>
+          <Toggle checked={colorblind} onChange={setColorblind} label="Colorblind palette" />
+        </div>
       </div>
 
       <div className="panel">
