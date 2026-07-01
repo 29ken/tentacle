@@ -1,9 +1,14 @@
 /**
  * Thin client for the FastAPI backend.
  *
- * The backend handles only the heavy, off-device work (OMR + audio comparison).
- * Everything else (tuner, pitch, practice, playback, scoring) runs on-device and
- * does NOT go through here. See ROADMAP.md → Commercial / Backend Architecture.
+ * The backend handles the heavy, off-device work (OMR + audio comparison) and
+ * serves each piece's note timeline (parsed from MusicXML server-side). The live
+ * tuner, pitch detection, metronome, practice drills, and real-time intonation
+ * grading all run on-device — a fetched timeline is cached (state/scoreCache.ts)
+ * so a piece replays and grades OFFLINE after its first fetch. What DOES go through
+ * here: OMR, /analyze (the deep post-take report), audio comparison, the library,
+ * and the one-time note-timeline fetch. See docs/ARCHITECTURE.md → Commercial /
+ * Backend Architecture.
  */
 
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";

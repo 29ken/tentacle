@@ -13,13 +13,13 @@ Implementations:
   * ``OemerEngine``  — the PRIMARY engine (oemer, MIT-licensed, deep-learning).
     Invoked as an isolated subprocess via the ``oemer`` CLI so a model crash or
     a GPL-incompatible future dep can never be linked into our process. Matches
-    the "process-isolated engine" design in ROADMAP.md.
+    the "process-isolated engine" design in docs/ARCHITECTURE.md.
   * ``StubEngine``   — deterministic, dependency-free. Returns a fixed MusicXML
     (a caller-supplied fixture) so the whole pipeline + job queue runs in CI and
     local dev without the heavy ML stack or a real image.
 
 Audiveris (AGPL) is intentionally NOT here: it would be a separate, isolated CLI
-engine added only after legal review (see ROADMAP.md → licensing).
+engine added only after legal review (see docs/ARCHITECTURE.md → licensing).
 """
 
 from __future__ import annotations
@@ -282,7 +282,7 @@ class AudiverisEngine:
     """Secondary engine: Audiveris (AGPL v3), run as an UNMODIFIED subprocess.
 
     *Licensing — read before touching this.* Audiveris is AGPL v3. We keep it at
-    arm's length so its copyleft does not reach our code (see ROADMAP.md →
+    arm's length so its copyleft does not reach our code (see docs/ARCHITECTURE.md →
     Licensing): we exec an **official, unmodified** Audiveris build as a separate
     process and exchange only files (an image in, a MusicXML/MXL out). We never
     import, link, bundle, or patch it. That is the same "separate program / mere

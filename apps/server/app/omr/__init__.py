@@ -1,6 +1,6 @@
 """OMR pipeline (Phase 1).
 
-Stages (see ROADMAP.md → Phase 1 Accuracy Pipeline):
+Stages (see docs/ARCHITECTURE.md → Phase 1 Accuracy Pipeline):
   preprocess  -> deskew / denoise / contrast / DPI-normalize           [done]
   engines     -> vision (Claude reads the page, PRIMARY) + oemer +     [done]
                  isolated Audiveris (AGPL, opt) as cross-checks

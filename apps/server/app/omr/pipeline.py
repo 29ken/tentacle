@@ -10,7 +10,7 @@ Wires the accuracy layers into one call:
     validate    -> re-check so flagged_measures reflects post-repair state
     emit        -> write MusicXML + return PipelineResult
 
-The remaining layer (audio cross-check, ROADMAP.md) slots in after repair using
+The remaining layer (audio cross-check, docs/ARCHITECTURE.md) slots in after repair using
 the same flagged-measures hand-off; it needs Phase 5 audio infra.
 """
 
