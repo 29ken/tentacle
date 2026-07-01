@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveTheme, useTheme } from "./useTheme.ts";
+import { resolveTheme, TEXT_SCALE_MAX, TEXT_SCALE_MIN, useTheme } from "./useTheme.ts";
 
 describe("resolveTheme", () => {
   it("system mode follows the OS", () => {
@@ -31,5 +31,16 @@ describe("useTheme store", () => {
     useTheme.getState().setColorblind(false);
     expect(useTheme.getState().colorblind).toBe(false);
     expect(useTheme.getState().mode).toBe(mode);
+  });
+
+  it("clamps and persists the accessibility text scale", () => {
+    expect(useTheme.getState().textScale).toBe(1); // default
+    useTheme.getState().setTextScale(1.3);
+    expect(useTheme.getState().textScale).toBe(1.3);
+    useTheme.getState().setTextScale(99); // clamps to the max
+    expect(useTheme.getState().textScale).toBe(TEXT_SCALE_MAX);
+    useTheme.getState().setTextScale(0.1); // clamps to the min
+    expect(useTheme.getState().textScale).toBe(TEXT_SCALE_MIN);
+    useTheme.getState().setTextScale(1); // reset for other tests
   });
 });

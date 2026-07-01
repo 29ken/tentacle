@@ -12,6 +12,7 @@ export type ThemeMode = "system" | "light" | "dark";
 
 const KEY = "tentacle.theme";
 const CB_KEY = "tentacle.colorblind";
+const SCALE_KEY = "tentacle.textScale";
 const LIGHT_BG = "#e8dbc0";
 const DARK_BG = "#100c0a";
 
@@ -86,12 +87,40 @@ function applyColorblind(on: boolean): void {
   document.documentElement.toggleAttribute("data-cb", on);
 }
 
+/** Accessibility text scale — a persisted multiplier on the root font size (styles.css
+ *  sets html font-size = 100% × --text-scale). WKWebView ignores iOS Dynamic Type, so
+ *  this is the in-app substitute. */
+export const TEXT_SCALE_MIN = 0.85;
+export const TEXT_SCALE_MAX = 1.5;
+
+function clampScale(n: number): number {
+  return Number.isFinite(n) ? Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, n)) : 1;
+}
+
+function loadTextScale(): number {
+  if (!canStore()) return 1;
+  try {
+    const v = localStorage.getItem(SCALE_KEY);
+    return v ? clampScale(parseFloat(v)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function applyTextScale(scale: number): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.style.setProperty("--text-scale", String(clampScale(scale)));
+}
+
 interface ThemeState {
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
   /** Opt-in colorblind-safe grade palette (drives html[data-cb]). */
   colorblind: boolean;
   setColorblind: (on: boolean) => void;
+  /** Accessibility text scale (multiplies the root font size; TEXT_SCALE_MIN..MAX). */
+  textScale: number;
+  setTextScale: (scale: number) => void;
 }
 
 export const useTheme = create<ThemeState>((set) => ({
@@ -119,12 +148,26 @@ export const useTheme = create<ThemeState>((set) => ({
     applyColorblind(on);
     set({ colorblind: on });
   },
+  textScale: loadTextScale(),
+  setTextScale: (scale) => {
+    const s = clampScale(scale);
+    if (canStore()) {
+      try {
+        localStorage.setItem(SCALE_KEY, String(s));
+      } catch {
+        /* ignore */
+      }
+    }
+    applyTextScale(s);
+    set({ textScale: s });
+  },
 }));
 
 /** Apply the persisted theme at startup and track the OS while in System mode. */
 export function initTheme(): void {
   apply(useTheme.getState().mode);
   applyColorblind(useTheme.getState().colorblind);
+  applyTextScale(useTheme.getState().textScale);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {

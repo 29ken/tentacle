@@ -34,11 +34,12 @@ import { Logo } from "../ui/Logo.tsx";
 
 const SEEN_KEY = "tentacle.welcome.v1";
 
-/** New-password minimum, mirroring the server's NIST SP 800-63B-4 gate
- *  (community/password_policy.py). Here it's only a UX nudge — the server is the
- *  authority and also runs the breach/common-password blocklist. Login is NOT
- *  gated, so a returning user with a pre-policy short password can still sign in. */
-const MIN_PASSWORD_LENGTH = 15;
+/** New-password minimum, mirroring the server's default gate
+ *  (community/password_policy.py — lowered from NIST's 15 to reduce signup friction).
+ *  Here it's only a UX nudge: the server is the authority and also runs the
+ *  breach/common-password blocklist. Login is NOT gated, so a returning user with a
+ *  pre-policy short password can still sign in. */
+const MIN_PASSWORD_LENGTH = 10;
 
 function canStore(): boolean {
   try {

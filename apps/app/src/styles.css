@@ -243,6 +243,14 @@ html.dark {
   user-select: none;
 }
 
+/* Root font size carries the accessibility text-scale (Settings → text size), so
+   every rem-based size grows or shrinks together — WKWebView doesn't honour iOS
+   Dynamic Type, so this is the in-app substitute. JS sets --text-scale on <html>
+   (state/useTheme); the fallback keeps the default until it does. */
+html {
+  font-size: calc(100% * var(--text-scale, 1));
+}
+
 html,
 body {
   margin: 0;
