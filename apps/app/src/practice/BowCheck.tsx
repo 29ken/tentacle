@@ -18,17 +18,27 @@ import { resizeAccents, useMetronome, type Level } from "../metronome/useMetrono
  *   • evenness — how STEADY that clarity stays across the stroke. A smooth, even
  *     bow holds a constant tone; scratches, bumps at the bow change, swells and
  *     dropouts show up as variance.
- * The two combine MULTIPLICATIVELY, so a stroke can't coast on one good trait
- * while the other is rough. A deliberately scratchy bow craters the score (the
- * raw scratch frames pull cleanliness and evenness down together) while a clean,
- * even bow reaches the 90s.
+ *   • continuity — steadiness of the AMPLITUDE envelope, i.e. whether the bow keeps
+ *     the tone sounding continuously. A scratch corrupts the *tone* (clarity), so
+ *     cleanliness/evenness catch it — but a BOUNCE keeps a clean tone and instead
+ *     chops it on and off, which the clarity terms miss entirely. Continuity grades
+ *     the HIGH-FREQUENCY roughness of the rms envelope (see score()): a juddering,
+ *     bouncing bow modulates amplitude many times a second and craters it, while a
+ *     slow bow-change swell ramps gradually and leaves it untouched.
+ * The three combine MULTIPLICATIVELY, so a stroke can't coast on one good trait
+ * while another is rough. A deliberately scratchy bow craters the score (the raw
+ * scratch frames pull cleanliness and evenness down together); a bouncing bow
+ * craters continuity; a clean, even, planted bow reaches the 90s.
  *
- * The constants below are calibrated against the real pitch engine run over an
- * actual violin recording (apps/server/samples/minuet.wav): clean sustained
+ * The clarity constants below are calibrated against the real pitch engine run over
+ * an actual violin recording (apps/server/samples/minuet.wav): clean sustained
  * bowing sits at mean clarity ~0.96-0.98 with a frame-to-frame clarity sd ~0.03-
- * 0.07. An earlier cut also graded loudness steadiness, but real bowing's rms
- * swings wildly (coefficient of variation 0.3-0.76 just from normal bow changes),
- * so that term punished good playing and was dropped.
+ * 0.07. An earlier cut graded loudness *steadiness* (raw rms variance), but real
+ * bowing's rms swings wildly (coefficient of variation 0.3-0.76 just from normal
+ * bow changes), so that term punished good playing and was dropped. Continuity
+ * avoids that trap by measuring the RATE of amplitude change, not its magnitude —
+ * but its threshold has NOT been calibrated against a real bounced-bow recording,
+ * so it is exposed as an on-device "Bounce sensitivity" slider to dial in.
  *
  * A built-in metronome (same engine as the Metronome panel) runs alongside, so
  * the player can pace long down/up bows to a click while watching their control.
@@ -55,6 +65,20 @@ const BOW_RMS_MIN = 0.01;
 // the real signal. Zero when AEC is off (the raw capture is clean from frame one).
 const AEC_WARMUP_MS = 3000;
 
+// Continuity (bounce) grading. A bouncing/juddering bow chops the tone on and off
+// several times a second, spiking the mean absolute frame-to-frame rms change; a
+// smooth sustained bow — even one with slow bow-change swells — keeps that per-frame
+// change tiny. `roughnessSpan` is the jerk value that zeroes the continuity factor:
+// smaller = stricter (mild chatter already craters it). It has NOT been calibrated
+// against a real bounced-bow recording, so the sensitivity slider drives it live
+// between these bounds and Ken can find where a bounce craters but a clean bow stays
+// in the 90s.
+const ROUGHNESS_SPAN_MIN = 0.15; // strictest
+const ROUGHNESS_SPAN_MAX = 1.2; // most lenient
+// Slider 0..100 → roughnessSpan (higher sensitivity = smaller span = stricter).
+const spanForSensitivity = (sens: number) =>
+  ROUGHNESS_SPAN_MAX - (clamp01(sens / 100) * (ROUGHNESS_SPAN_MAX - ROUGHNESS_SPAN_MIN));
+
 const MIN_BPM = 30;
 const MAX_BPM = 300;
 const BEATS_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -70,27 +94,60 @@ const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n
 
 interface Sample {
   clarity: number;
+  rms: number;
+  // Whether the bow was actually sounding the string this frame (rms ≥ BOW_RMS_MIN).
+  // Silent gaps are still recorded (so a bounce's dropouts show in the envelope) but
+  // excluded from the clarity stats so rests don't unfairly tank cleanliness.
+  sounding: boolean;
 }
 
-function score(samples: Sample[]): { bow: number; tone: number; evenness: number } | null {
-  if (samples.length < 12) return null;
-  const cl = samples.map((s) => s.clarity);
+interface Tune {
+  roughnessSpan: number;
+  gradeBounce: boolean;
+}
+
+function score(
+  samples: Sample[],
+  tune: Tune,
+): { bow: number; tone: number; evenness: number; continuity: number } | null {
+  const voiced = samples.filter((s) => s.sounding);
+  if (voiced.length < 12) return null;
+  const cl = voiced.map((s) => s.clarity);
   const mean = cl.reduce((a, b) => a + b, 0) / cl.length;
   const sd = Math.sqrt(cl.reduce((a, b) => a + (b - mean) ** 2, 0) / cl.length);
 
   const tone = clamp01((mean - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR)); // cleanliness
   const evenness = clamp01(1 - sd / EVENNESS_SPAN); // steadiness of the tone
-  // Multiplicative: cleanliness leads, but a wobbly, scratchy tone pulls it down
-  // hard — neither trait can carry a rough stroke. Pitch is intentionally absent:
-  // it doesn't reflect bow control on an open string.
-  const bow = Math.round(100 * tone * (0.4 + 0.6 * evenness));
-  return { bow, tone, evenness };
+
+  // Continuity — measured over the FULL window (silent gaps included) as the mean
+  // absolute frame-to-frame rms change normalized by mean rms. This is a HIGH-
+  // FREQUENCY roughness: a bouncing bow's fast on/off chatter spikes it, while a slow
+  // swell or bow change ramps gradually and barely moves it (that rate-not-magnitude
+  // distinction is why this succeeds where the old raw-rms-variance term failed).
+  const r = samples.map((s) => s.rms);
+  const meanRms = r.reduce((a, b) => a + b, 0) / r.length;
+  let jerk = 0;
+  for (let i = 1; i < r.length; i++) jerk += Math.abs(r[i] - r[i - 1]);
+  jerk = r.length > 1 ? jerk / (r.length - 1) / (meanRms || 1) : 0;
+  const continuity = clamp01(1 - jerk / tune.roughnessSpan);
+
+  // Multiplicative: cleanliness leads, but a wobbly/scratchy tone (evenness) or a
+  // bouncing, chopped stroke (continuity) pulls it down hard — no single trait can
+  // carry a rough stroke. Pitch is intentionally absent: it doesn't reflect bow
+  // control on an open string. Continuity is gated behind an A/B flag while its
+  // threshold is being dialed in on-device.
+  const bounceFactor = tune.gradeBounce ? 0.4 + 0.6 * continuity : 1;
+  const bow = Math.round(100 * tone * (0.4 + 0.6 * evenness) * bounceFactor);
+  return { bow, tone, evenness, continuity };
 }
 
 function verdict(bow: number): { label: string; cls: string } {
   if (bow >= 80) return { label: "Smooth, even bow — lovely tone", cls: "in-tune" };
   if (bow >= 55) return { label: "Decent — keep the pressure and speed steady", cls: "near-tune" };
-  return { label: "Uneven or scratchy — slow down, even out the stroke", cls: "off-tune" };
+  return {
+    label: "Uneven, scratchy or bouncing — slow down, keep the bow planted and even",
+    cls: "off-tune",
+  };
 }
 
 export function BowCheck({ onStarted }: { onStarted?: () => void }) {
@@ -103,6 +160,14 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   // locked while running). On by default here so the test exercises it immediately;
   // flip it off to A/B the same bow with AEC vs the raw (current) capture.
   const [echoCancel, setEchoCancel] = useState(true);
+  // Continuity (bounce) grading — A/B toggle + on-device sensitivity. Unlike the AEC
+  // checkbox these can be changed WHILE running: the score reads them live (via a ref
+  // the interval reads each tick), so the number responds to the slider in real time,
+  // which is exactly what's needed to dial in the threshold against a real bounce.
+  const [gradeBounce, setGradeBounce] = useState(true);
+  const [bounceSens, setBounceSens] = useState(50);
+  const tuneRef = useRef<Tune>({ roughnessSpan: spanForSensitivity(50), gradeBounce: true });
+  tuneRef.current = { roughnessSpan: spanForSensitivity(bounceSens), gradeBounce };
   // performance.now() before which frames are dropped (AEC convergence — see
   // AEC_WARMUP_MS). `warming` drives the on-screen "Warming up…" hint.
   const gradeFromRef = useRef(0);
@@ -122,13 +187,17 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     // clarity below the display gate, and onReading would silently drop exactly
     // those frames — so the score must come from onFrame to see the bad bowing.
     onFrame: ({ clarity, rms }) => {
+      const sounding = rms >= BOW_RMS_MIN;
       // Live meter shows raw clarity while bowing, so it dives on a scratch.
-      setLiveClarity(rms >= BOW_RMS_MIN ? clarity : 0);
-      if (rms < BOW_RMS_MIN) return; // ignore silence / between-stroke gaps
+      setLiveClarity(sounding ? clarity : 0);
       // Drop frames while AEC is still converging — they'd drag the score down.
       if (performance.now() < gradeFromRef.current) return;
       const buf = samplesRef.current;
-      buf.push({ clarity });
+      // Record silent gaps too (sounding=false): the clarity stats skip them, but the
+      // amplitude envelope needs them so a bouncing bow's dropouts count against
+      // continuity. A genuine rest just decays the score toward "—" as voiced frames
+      // roll out of the window.
+      buf.push({ clarity, rms, sounding });
       if (buf.length > WINDOW) buf.shift();
     },
   });
@@ -155,7 +224,7 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     if (!running) return;
     const id = window.setInterval(() => {
       if (warming && performance.now() >= gradeFromRef.current) setWarming(false);
-      setMetrics(score(samplesRef.current));
+      setMetrics(score(samplesRef.current, tuneRef.current));
     }, 200);
     return () => window.clearInterval(id);
   }, [running, warming]);
@@ -232,6 +301,32 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
         Cancel metronome echo (AEC){running ? " — stop to change" : ""}
       </label>
 
+      {/* Continuity (bounce) grading — A/B toggle + live sensitivity. Adjustable while
+          running so the threshold can be dialed against a real bounce in real time. */}
+      <label className="hint bow-echo-toggle">
+        <input
+          type="checkbox"
+          checked={gradeBounce}
+          onChange={(e) => setGradeBounce(e.target.checked)}
+        />{" "}
+        Grade bounce (continuity)
+      </label>
+      {gradeBounce && (
+        <label className="hint" style={{ display: "block", marginTop: 6 }}>
+          Bounce sensitivity: {bounceSens}
+          <input
+            className="metro-slider"
+            type="range"
+            min={0}
+            max={100}
+            value={bounceSens}
+            onChange={(e) => setBounceSens(Number(e.target.value))}
+            aria-label="Bounce sensitivity"
+            style={{ marginTop: 4 }}
+          />
+        </label>
+      )}
+
       <div className={`bow-score ${v?.cls ?? ""}`}>
         <span className="bow-score-num mono">{metrics ? metrics.bow : "—"}</span>
         <span className="bow-score-unit">/ 100 bow control</span>
@@ -250,7 +345,11 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
             ? reading
               ? `${reading.name}${reading.octave} · cleanliness ${Math.round(
                   (metrics?.tone ?? 0) * 100,
-                )}% · evenness ${Math.round((metrics?.evenness ?? 0) * 100)}%`
+                )}% · evenness ${Math.round((metrics?.evenness ?? 0) * 100)}%${
+                  gradeBounce
+                    ? ` · continuity ${Math.round((metrics?.continuity ?? 0) * 100)}%`
+                    : ""
+                }`
               : "Bow a string…"
             : "Tap Start and bow a long open string."}
         </span>
