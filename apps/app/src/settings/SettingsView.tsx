@@ -8,6 +8,8 @@ import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { STRING_INSTRUMENTS, useInstrument, type InstrumentId } from "../state/useInstrument.ts";
+import { useSkillLevel } from "../state/useSkillLevel.ts";
+import { type SkillLevel } from "../scoring/grade.ts";
 import {
   useNotificationPrefs,
   type NotificationPrefs,
@@ -78,6 +80,37 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/**
+ * Grading strictness — how tight the green/yellow intonation bands are, by skill
+ * level (state/useSkillLevel). Applies to both the live scorer and the deep report.
+ * "Standard" (unset) keeps the historical ±15/35¢, so existing takes grade the same.
+ */
+function LevelRow() {
+  const level = useSkillLevel((s) => s.level);
+  const setLevel = useSkillLevel((s) => s.setLevel);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Grading strictness</span>
+        <span className="settings-row-sub">
+          How close to in-tune counts as green. Advanced grades within a few cents; Beginner is more forgiving.
+        </span>
+      </div>
+      <Select
+        value={level ?? ""}
+        onChange={(v) => setLevel((v as SkillLevel) || null)}
+        options={[
+          { value: "beginner", label: "Beginner · ±20 / 40¢" },
+          { value: "", label: "Standard · ±15 / 35¢" },
+          { value: "intermediate", label: "Intermediate · ±12 / 30¢" },
+          { value: "advanced", label: "Advanced · ±6 / 18¢" },
+        ]}
+        title="Grading strictness"
       />
     </div>
   );
@@ -488,6 +521,7 @@ export function SettingsView({
           <strong>Practice</strong>
         </div>
         <InstrumentRow />
+        <LevelRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">
