@@ -170,6 +170,43 @@ export interface PieceGroup {
   trouble: TroubleSpot | null;
   /** Distinct tempos (bpm, ascending) this piece was cleared at — its ladder. */
   tempoLadder: number[];
+  /** Measure-level movement between the two most recent graded takes. */
+  measureDiff: MeasureDelta[];
+}
+
+/** How one weakest-list measure moved between a piece's two most recent graded takes. */
+export interface MeasureDelta {
+  measure: number;
+  /** cleared = left the weakest list; new = entered it. */
+  kind: "cleared" | "improved" | "slipped" | "new";
+  from: number | null; // intonation credit /100 in the earlier take
+  to: number | null; // …and in the latest
+}
+
+const MEASURE_NOISE = 5; // credit points a measure must move to be worth reporting
+
+/** Take-over-take movement of the weakest measures between a piece's two most
+ *  recent graded takes ("measure 12 improved 58 → 76"). Both sides come from the
+ *  report's weakest-measure subset, so "cleared" means the measure left that
+ *  list — relative progress, not a guarantee it is now perfect. */
+export function measureDiff(runs: PracticeRun[]): MeasureDelta[] {
+  const graded = runs.filter((r) => (r.detail?.analysis?.weakest_measures?.length ?? 0) > 0);
+  if (graded.length < 2) return [];
+  const byMeasure = (r: PracticeRun) =>
+    new Map((r.detail?.analysis?.weakest_measures ?? []).map((w) => [w.measure, w.score]));
+  const latest = byMeasure(graded[0]); // runs are newest-first
+  const prev = byMeasure(graded[1]);
+  const out: MeasureDelta[] = [];
+  for (const [m, from] of prev) {
+    const to = latest.get(m);
+    if (to == null) out.push({ measure: m, kind: "cleared", from, to: null });
+    else if (to - from >= MEASURE_NOISE) out.push({ measure: m, kind: "improved", from, to });
+    else if (from - to >= MEASURE_NOISE) out.push({ measure: m, kind: "slipped", from, to });
+  }
+  for (const [m, to] of latest) {
+    if (!prev.has(m)) out.push({ measure: m, kind: "new", from: null, to });
+  }
+  return out.sort((a, b) => a.measure - b.measure);
 }
 
 /** A measure that recurs at the bottom of a piece's graded takes. */
@@ -254,6 +291,7 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
     tendencyTrend: [...list].reverse().map(runTendency),
     trouble: troubleSpot(list),
     tempoLadder: tempoLadder(list),
+    measureDiff: measureDiff(list),
   }));
 }
 

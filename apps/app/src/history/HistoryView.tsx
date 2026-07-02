@@ -166,6 +166,33 @@ export function HistoryView() {
                       </span>
                     </div>
                   )}
+                  {g.measureDiff.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 10,
+                        padding: "2px 0 6px",
+                      }}
+                    >
+                      <span className="hint" style={{ margin: 0, flex: "none" }}>
+                        Since last take
+                      </span>
+                      <span className="history-trend mono" style={{ flex: "0 1 auto", minWidth: 0 }}>
+                        {g.measureDiff
+                          .slice(0, 4)
+                          .map((d) =>
+                            d.kind === "cleared"
+                              ? `m${d.measure} cleared`
+                              : d.kind === "new"
+                                ? `m${d.measure} new`
+                                : `m${d.measure} ${d.from}→${d.to}`,
+                          )
+                          .join(" · ")}
+                        {g.measureDiff.length > 4 ? " · …" : ""}
+                      </span>
+                    </div>
+                  )}
                   <ul className="history-runs">
                     {g.runs.map((r) => (
                       <li key={r.id} className="history-run">
