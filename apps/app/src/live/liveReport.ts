@@ -52,8 +52,8 @@ export function liveNoteResults(
       detected_hz: played ? round1(target * Math.pow(2, n.cents! / 1200)) : null,
       cents_off: played ? Math.round(n.cents!) : null,
       grade,
-      // Measured only when boundary carryover pinned the onset (+ = late); the
-      // annotated sheet colours stems / the popup says "N ms late" from this.
+      // Pinned by boundary carryover or the finish-time onset pass (+ = late);
+      // the annotated sheet colours stems / the popup says "N ms late" from this.
       timing_ms_off: n.timingMs ?? null,
       beat_start,
       duration_beats,
