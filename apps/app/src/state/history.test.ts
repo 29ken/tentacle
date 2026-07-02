@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NoteResult } from "../api/client.ts";
+import type { NoteResult, ReportAnalysis } from "../api/client.ts";
 import {
   addRun,
   countGrades,
@@ -14,6 +14,7 @@ import {
   pruneSheets,
   putSheet,
   runId,
+  runTendency,
   slimNotes,
   streakDays,
   type PracticeRun,
@@ -50,6 +51,53 @@ function note(over: Partial<NoteResult> = {}): NoteResult {
     ...over,
   };
 }
+
+describe("runTendency", () => {
+  it("prefers the server's pitch tendency when the run kept an analysis (uploads)", () => {
+    const r = run({
+      detail: {
+        notes: [note({ cents_off: -30 })], // ignored in favour of the analysis
+        analysis: { pitch_tendency_cents: 6.44 } as unknown as ReportAnalysis,
+      },
+    });
+    expect(runTendency(r)).toBe(6.4); // rounded to one decimal
+  });
+
+  it("averages the graded notes' signed cents when there's no analysis (live runs)", () => {
+    const r = run({
+      detail: {
+        notes: [note({ cents_off: 10 }), note({ cents_off: -4 }), note({ cents_off: null })],
+      },
+    });
+    expect(runTendency(r)).toBe(3); // (10 + −4) / 2, skipping the un-measured note
+  });
+
+  it("is null when the run kept no detail to derive a lean from", () => {
+    expect(runTendency(run())).toBeNull();
+    expect(runTendency(run({ detail: { notes: [] } }))).toBeNull();
+  });
+});
+
+describe("groupByPiece tendencyTrend", () => {
+  it("carries a per-run intonation lean, oldest → newest, null where detail was dropped", () => {
+    // Stored newest-first (addRun convention); the trend reverses to chronological.
+    const runs = [
+      run({ date: "2026-06-14T10:00:00.000Z", overall: 88 }), // newest — no detail → null
+      run({
+        date: "2026-06-13T10:00:00.000Z",
+        overall: 80,
+        detail: { notes: [note({ cents_off: 4 })] },
+      }),
+      run({
+        date: "2026-06-12T10:00:00.000Z",
+        overall: 70,
+        detail: { notes: [note({ cents_off: 12 })] },
+      }),
+    ];
+    const [g] = groupByPiece(runs);
+    expect(g.tendencyTrend).toEqual([12, 4, null]);
+  });
+});
 
 describe("addRun", () => {
   it("prepends newest first and enforces the cap", () => {
