@@ -140,6 +140,13 @@ export function streakTier(days: number): number {
   return tier;
 }
 
+// Cold → hot: grey ash, then amber → orange → deep orange → red → ember as the
+// streak climbs (indexed by streakTier, 0–5).
+const STREAK_COLORS = ["#9c8b6e", "#e0a52e", "#e07b2e", "#dd5a28", "#d6324c", "#c11f38"];
+export function streakColor(days: number): string {
+  return STREAK_COLORS[streakTier(days)];
+}
+
 /**
  * Inky the octopus — head in solid ink, curling tentacles in the logo's
  * stroke style, mint cheeks. Happy (practiced today) gets a smile and a bob.
@@ -238,9 +245,15 @@ export function Mascot({
       <circle cx="43" cy="29.5" r="2.1" fill="var(--accent)" />
       {/* mouth */}
       {happy ? (
-        <path d="M28.5 30q3.5 3.4 7 0" stroke="var(--md-surface)" strokeWidth="2.2" strokeLinecap="round" />
+        <path
+          className="mascot-mouth"
+          d="M28.5 30q3.5 3.4 7 0"
+          stroke="var(--md-surface)"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
       ) : (
-        <circle cx="32" cy="30.5" r="1.5" stroke="var(--md-surface)" strokeWidth="1.8" />
+        <circle className="mascot-mouth" cx="32" cy="30.5" r="1.5" stroke="var(--md-surface)" strokeWidth="1.8" />
       )}
     </svg>
   );
@@ -297,6 +310,82 @@ export function WeekDots({
         </span>
       ))}
     </div>
+  );
+}
+
+/* ----------------------------------------------------- streak flame ------ */
+
+// A flame body path (viewBox 0 0 32 32) reused for the glow + solid body.
+const FLAME_BODY =
+  "M16 3 C 19 10 25 13 22.5 21 A 6.5 6.5 0 0 1 9.5 21 C 8.5 16 12.5 14 12.5 9.5 C 12.5 14 15 15 16 13.5 C 16.6 9.5 16 6 16 3 Z";
+
+/** A horizontal swipe anywhere puffs a gust of wind (transient direction). */
+function useWindGust(): 0 | 1 | -1 {
+  const [gust, setGust] = useState<0 | 1 | -1>(0);
+  useEffect(() => {
+    let x0 = 0,
+      y0 = 0,
+      t0 = 0,
+      tracking = false;
+    const down = (e: PointerEvent) => {
+      x0 = e.clientX;
+      y0 = e.clientY;
+      t0 = Date.now();
+      tracking = true;
+    };
+    const up = (e: PointerEvent) => {
+      if (!tracking) return;
+      tracking = false;
+      const dx = e.clientX - x0;
+      const dy = e.clientY - y0;
+      if (Date.now() - t0 < 700 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        setGust(dx > 0 ? 1 : -1);
+        window.setTimeout(() => setGust(0), 1150);
+      }
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("pointerup", up);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("pointerup", up);
+    };
+  }, []);
+  return gust;
+}
+
+/** A flame that grows and heats up with the streak; ashes at zero. A swipe blows
+ *  a gust of wind that bends it over (or scatters the ashes) then it recovers. */
+export function StreakFlame({ streak, size }: { streak: number; size?: number }) {
+  const tier = streakTier(streak);
+  const px = size ?? 26 + tier * 6;
+  const gust = useWindGust();
+  const gustClass = gust === 1 ? "gust gust-right" : gust === -1 ? "gust gust-left" : "";
+
+  if (tier === 0) {
+    return (
+      <span className={`streak-flame streak-ashes ${gustClass}`.trim()} aria-hidden="true">
+        <svg width={px} height={px} viewBox="0 0 32 32">
+          <path className="ash-mound" d="M7 25 Q16 20 25 25 Q25 28.5 16 28.5 Q7 28.5 7 25 Z" fill="#9c8b6e" opacity="0.55" />
+          <circle className="ash-ember spark1" cx="12" cy="25" r="1.1" fill="#c2532e" opacity="0.5" />
+          <circle className="ash-ember spark2" cx="19.5" cy="25.6" r="0.9" fill="#c2532e" opacity="0.4" />
+        </svg>
+      </span>
+    );
+  }
+  return (
+    <span className={`streak-flame ${gustClass}`.trim()} style={{ color: STREAK_COLORS[tier] }} aria-hidden="true">
+      <svg width={px} height={px} viewBox="0 0 32 32">
+        <path className="flame-glow" d={FLAME_BODY} fill="currentColor" />
+        <path className="flame-body" d={FLAME_BODY} fill="currentColor" />
+        <path
+          className="flame-core"
+          d="M16 14 C 17.5 17 20 18.5 18.3 22.5 A 3.2 3.2 0 0 1 13.7 22.5 C 12.4 19.2 14.8 17.4 16 14 Z"
+          fill="#ffd27a"
+        />
+        <circle className="flame-spark spark1" cx="16.5" cy="9" r="0.9" fill="#ffdd8a" />
+        <circle className="flame-spark spark2" cx="19" cy="13" r="0.7" fill="#ffcf6b" />
+      </svg>
+    </span>
   );
 }
 
