@@ -25,6 +25,7 @@ import { useEffect, useState } from "react";
 import { community, type Profile } from "../api/community.ts";
 import { acquireImage, type ImageSource, isNativePlatform } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
+import { useInstrument, type InstrumentId } from "../state/useInstrument.ts";
 
 /* Instruments offered as tappable chips, grouped by family so the grid stays
  * scannable. Mirrors the Community profile editor's list (PROFILE_INSTRUMENTS);
@@ -36,6 +37,17 @@ const INSTRUMENT_GROUPS: { family: string; items: string[] }[] = [
   { family: "Keyboard", items: ["Piano", "Organ", "Harpsichord"] },
   { family: "Other", items: ["Percussion", "Drums", "Voice"] },
 ];
+
+/* Profile labels that are also one of the app's bowed-string instruments. A pick
+ * here doubles as the app-wide instrument setting (state/useInstrument), so a
+ * cellist's scales, drills, tuner and sheet-reading come out cello-shaped from
+ * the first session instead of defaulting to violin until they find Settings. */
+const BOWED_STRINGS: Record<string, InstrumentId> = {
+  Violin: "violin",
+  Viola: "viola",
+  Cello: "cello",
+  "Double bass": "bass",
+};
 
 /** Up to two initials from a name (or "?"), for the fallback avatar. */
 function initialsOf(name: string): string {
@@ -77,6 +89,11 @@ export function ProfileSetup({
   // routes here too, so partial answers still save. A new account must never be
   // stranded by a save error (old/offline server) — fall through and let them in.
   const done = async () => {
+    // First bowed-string pick (in the order they tapped) → the app-wide
+    // instrument. Local state, so it applies even when the profile save fails.
+    const bowed = instruments.find((i) => BOWED_STRINGS[i]);
+    if (bowed) useInstrument.getState().setInstrument(BOWED_STRINGS[bowed]);
+
     const edits: {
       display_name?: string;
       bio?: string;
