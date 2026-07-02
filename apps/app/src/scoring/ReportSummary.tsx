@@ -1,4 +1,5 @@
 import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
+import { practiceSummary } from "./summary.ts";
 
 function tendencyLabel(cents: number | null): string {
   if (cents == null) return "—";
@@ -22,6 +23,7 @@ function Metric({ label, value }: { label: string; value: string }) {
  */
 export function ReportSummary({ report }: { report: PerformanceReport }) {
   const a: ReportAnalysis | null | undefined = report.analysis;
+  const summary = practiceSummary(report);
 
   return (
     <>
@@ -36,6 +38,11 @@ export function ReportSummary({ report }: { report: PerformanceReport }) {
       )}
       <div className="report-analysis">
         <h4>Performance</h4>
+        {summary && (
+          <p className="hint" style={{ margin: "2px 0 8px", fontStyle: "italic" }}>
+            {summary}
+          </p>
+        )}
         <div className="metrics-grid">
           <Metric label="Overall" value={`${report.overall_score}`} />
           <Metric label="Intonation" value={`${report.pitch_score}`} />
