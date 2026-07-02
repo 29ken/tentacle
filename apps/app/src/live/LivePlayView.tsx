@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
+import { TIMING_OFF_MS, type RhythmSummary } from "./liveMetrics.ts";
 import { isDownbeat } from "./metronome.ts";
 import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
 
@@ -60,6 +61,17 @@ function chipClass(grade: LiveGrade, active: boolean): string {
   if (grade === "red") return "chip grade-red";
   if (grade === "missing") return "chip grade-missing";
   return "chip";
+}
+
+/** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout. */
+function rhythmLabel(r: RhythmSummary): string {
+  const what =
+    r.lateCount && r.earlyCount
+      ? "off the beat"
+      : r.lateCount
+        ? "behind the beat"
+        : "ahead of the beat";
+  return `${r.offCount} note${r.offCount === 1 ? "" : "s"} ${what} (~${r.medianAbsMs} ms)`;
 }
 
 interface LivePlayViewProps {
@@ -139,7 +151,8 @@ export function LivePlayView({
   const graded = live.notes.filter((n) => n.cents !== null);
   const greens = live.notes.filter((n) => n.grade === "green").length;
   const combo = comboState(live.notes);
-  const cleanRun = live.phase === "done" && isCleanRun(live.notes);
+  // "Flawless" needs the beat too — all-green pitch with dragged/rushed notes isn't it.
+  const cleanRun = live.phase === "done" && isCleanRun(live.notes) && !live.rhythm;
 
   return (
     <div ref={wrapRef} className={[wrapperClass, onStage ? "live-stage" : ""].join(" ").trim()}>
@@ -190,9 +203,17 @@ export function LivePlayView({
         <div className="play-strip" ref={stripRef}>
           {playable.map(({ n, i }) => {
             const isActive = i === live.index && live.phase === "playing";
+            // Right pitch, wrong time: tag the chip late/early instead of letting
+            // the off-beat window read as an intonation error.
+            const offBeat = n.timingMs != null && Math.abs(n.timingMs) > TIMING_OFF_MS;
             return (
               <span key={i} className={chipClass(n.grade, isActive)} data-active={isActive}>
                 {n.note}
+                {offBeat && !isActive && (
+                  <span style={{ fontSize: "0.62em", opacity: 0.8, marginLeft: 3 }}>
+                    {n.timingMs! > 0 ? "late" : "early"}
+                  </span>
+                )}
               </span>
             );
           })}
@@ -216,11 +237,12 @@ export function LivePlayView({
           className="score-summary"
           role="status"
           aria-live="polite"
-          aria-label={`Score ${live.overall} out of 100. ${greens} of ${graded.length} notes in tune${live.partial ? ", stopped early" : ""}.`}
+          aria-label={`Score ${live.overall} out of 100. ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
         >
           <span className="big-score" aria-hidden="true">{live.overall}</span>
           <span className="hint" aria-hidden="true">
             / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
+            {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm)}</>}
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (
               <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>

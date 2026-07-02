@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { summarizeCents } from "./liveMetrics.ts";
+import {
+  rebaseCents,
+  splitAtBoundaries,
+  summarizeCents,
+  summarizeTiming,
+  type TimedCents,
+} from "./liveMetrics.ts";
 
 describe("summarizeCents", () => {
   it("returns null for an empty buffer", () => {
@@ -28,5 +34,109 @@ describe("summarizeCents", () => {
     expect(s.center).toBeCloseTo(3, 1);
     expect(s.steadinessCents).toBeLessThan(1);
     expect(s.extentCents).toBeLessThan(1);
+  });
+});
+
+/** Frames at the given cents values, one per 0.05 beat starting at `beat0`. */
+function frames(cents: number[], beat0 = 0): TimedCents[] {
+  return cents.map((c, i) => ({ cents: c, beat: beat0 + i * 0.05 }));
+}
+
+describe("splitAtBoundaries", () => {
+  // The reported bug: dragging through a scale puts the PREVIOUS note (a whole
+  // step below → ~-200¢) at the start of each window. That must peel off as a
+  // late onset, leaving an in-tune core — not read as "way too flat".
+  it("peels a dragged previous note off the head", () => {
+    const buf = frames([-201, -199, -202, -198, 2, -1, 3, 0, 1, -2, 2, 1]);
+    const { head, core, tail } = splitAtBoundaries(buf, -200, 200);
+    expect(head).toHaveLength(4);
+    expect(tail).toHaveLength(0);
+    expect(Math.abs(summarizeCents(core.map((f) => f.cents))!.center)).toBeLessThan(5);
+  });
+
+  it("peels a rushed next note off the tail", () => {
+    const buf = frames([1, -2, 0, 2, -1, 199, 202, 198]);
+    const { head, core, tail } = splitAtBoundaries(buf, -200, 200);
+    expect(head).toHaveLength(0);
+    expect(tail).toHaveLength(3);
+    expect(core).toHaveLength(5);
+  });
+
+  it("classifies a fully-dragged window (only the previous note heard) as all head", () => {
+    const buf = frames([-198, -202, -200, -199, -201]);
+    const { head, core } = splitAtBoundaries(buf, -200, 200);
+    expect(head).toHaveLength(5);
+    expect(core).toHaveLength(0);
+  });
+
+  it("never excuses genuinely flat playing as the neighbour", () => {
+    // -40¢ flat sits far nearer the target than a whole-step-below neighbour;
+    // -100¢ is halfway but outside the neighbour tolerance. Both must be graded.
+    const buf = frames([-40, -42, -38, -100, -41, -39]);
+    const { head, core, tail } = splitAtBoundaries(buf, -200, 200);
+    expect(head).toHaveLength(0);
+    expect(tail).toHaveLength(0);
+    expect(core).toHaveLength(6);
+  });
+
+  it("attempts nothing for near-unison neighbours (indistinguishable)", () => {
+    const buf = frames([-52, -49, -2, 1, 0]);
+    const { head, core } = splitAtBoundaries(buf, -50, null);
+    expect(head).toHaveLength(0);
+    expect(core).toHaveLength(5);
+  });
+
+  it("leaves a lone stray boundary frame to the trimmed median", () => {
+    const buf = frames([-199, 1, 0, 2, -1, 1]);
+    const { head, core } = splitAtBoundaries(buf, -200, null);
+    expect(head).toHaveLength(0);
+    expect(core).toHaveLength(6);
+  });
+
+  it("measures neighbour distance around the octave fold", () => {
+    // Neighbour reads -580 after folding; the player's frames folded to ~+590 —
+    // physically ~30¢ away across the ±600 wrap.
+    const buf = frames([588, 592, -3, 1, 0, 2]);
+    const { head, core } = splitAtBoundaries(buf, -580, null);
+    expect(head).toHaveLength(2);
+    expect(core).toHaveLength(4);
+  });
+
+  it("handles empty buffers and null neighbours", () => {
+    expect(splitAtBoundaries([], -200, 200)).toEqual({ head: [], core: [], tail: [] });
+    const buf = frames([-200, -201, -199]);
+    const { head, core } = splitAtBoundaries(buf, null, null);
+    expect(head).toHaveLength(0);
+    expect(core).toHaveLength(3);
+  });
+});
+
+describe("rebaseCents", () => {
+  it("re-expresses a carryover frame against the note it belongs to", () => {
+    // A4=440 target; the player is still on G4 (392 Hz ≈ -200¢). Rebased to G4
+    // the same sound is nearly in tune.
+    const g4 = 392.0;
+    const readingVsA4 = -190; // ~10¢ sharp of a true G4
+    expect(rebaseCents(readingVsA4, 440, g4)).toBeCloseTo(10, 0);
+  });
+
+  it("round-trips an in-tune frame", () => {
+    expect(rebaseCents(0, 440, 440)).toBeCloseTo(0, 5);
+  });
+});
+
+describe("summarizeTiming", () => {
+  it("is null when nothing was measured or everything was near the beat", () => {
+    expect(summarizeTiming([])).toBeNull();
+    expect(summarizeTiming([null, null])).toBeNull();
+    expect(summarizeTiming([40, -60, null])).toBeNull(); // inside the tolerance
+  });
+
+  it("summarises the off-the-beat notes", () => {
+    const r = summarizeTiming([null, 150, -120, 40, 200])!;
+    expect(r.offCount).toBe(3);
+    expect(r.lateCount).toBe(2);
+    expect(r.earlyCount).toBe(1);
+    expect(r.medianAbsMs).toBe(150);
   });
 });

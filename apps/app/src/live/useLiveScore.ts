@@ -11,7 +11,14 @@ import {
 } from "./accompaniment.ts";
 import { useLatency } from "./useLatency.ts";
 import { setLiveCents } from "./liveCents.ts";
-import { summarizeCents } from "./liveMetrics.ts";
+import {
+  rebaseCents,
+  splitAtBoundaries,
+  summarizeCents,
+  summarizeTiming,
+  type RhythmSummary,
+  type TimedCents,
+} from "./liveMetrics.ts";
 import { countInBeatsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 
@@ -33,6 +40,10 @@ export interface LiveNoteState {
   cents: number | null;
   /** Peak-to-peak vibrato swing measured for this note, cents (null = not played). */
   extentCents: number | null;
+  /** Onset offset vs the beat, ms (+ = late/dragging, − = early/rushing) — measured
+   *  only when boundary carryover pinned the onset (see finalizeNote); null = no
+   *  pitch evidence either way, which is the common on-time case. */
+  timingMs?: number | null;
 }
 
 /** Take-level tone readout, computed when a run completes. */
@@ -50,6 +61,9 @@ export interface LiveScoreState {
   notes: LiveNoteState[];
   overall: number | null;
   tone: LiveTone | null;
+  /** Take-level rhythm readout (notes measurably off the beat), null when clean —
+   *  so a right-note-wrong-time take reads "in tune, but late", not "out of tune". */
+  rhythm: RhythmSummary | null;
   a4: number;
   /** Metronome click index from the top of the count-in (-1 when not running) —
    *  drives the on-screen metronome pulse. Beats `0..countInBeats-1` are the
@@ -146,6 +160,17 @@ function outputDelayMs(acc: AccompanimentHandle | null): number {
   return Number.isFinite(sec) ? sec * 1000 : 0;
 }
 
+/** Nearest pitched (non-rest) note before/after `i`, or -1 — the boundary
+ *  attribution needs the pitch a dragging/rushing player would carry over. */
+function prevPitchedIndex(tl: PlayTimeline, i: number): number {
+  for (let j = i - 1; j >= 0; j--) if (!tl.notes[j].isRest) return j;
+  return -1;
+}
+function nextPitchedIndex(tl: PlayTimeline, i: number): number {
+  for (let j = i + 1; j < tl.notes.length; j++) if (!tl.notes[j].isRest) return j;
+  return -1;
+}
+
 export function useLiveScore(): UseLiveScore {
   const timelineRef = useRef<PlayTimeline | null>(null);
   const beatMsRef = useRef(750);
@@ -157,7 +182,10 @@ export function useLiveScore(): UseLiveScore {
   const countInBeatsRef = useRef(COUNT_IN_BEATS); // this run's count-in (one bar)
   const beatRef = useRef(-1); // last metronome click pushed to the UI (dedupe sets)
   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
-  const bufRef = useRef<number[]>([]); // cents readings for the current note
+  const bufRef = useRef<TimedCents[]>([]); // timed cents readings for the current note
+  // Rushed frames peeled off the PREVIOUS window's tail (already rebased to the
+  // note they belong to) — prepended to that note's evidence when it finalizes.
+  const seedRef = useRef<{ index: number; frames: TimedCents[] } | null>(null);
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
   const expressiveRef = useRef(false); // forgive sharp leading/high notes when set
   const rafRef = useRef<number | null>(null);
@@ -190,6 +218,7 @@ export function useLiveScore(): UseLiveScore {
     notes: [],
     overall: null,
     tone: null,
+    rhythm: null,
     a4: 442,
     beat: -1,
     countInBeats: COUNT_IN_BEATS,
@@ -206,10 +235,18 @@ export function useLiveScore(): UseLiveScore {
 
   // Per-reading cents go to the dedicated readout store (setLiveCents), NOT
   // React state — readings arrive ~47×/sec and must not re-render the play view.
+  // Each reading is stamped with its position on the grading clock (same formula
+  // as `tick`) so finalizeNote can turn boundary carryover into a timing offset.
   const onReading = useCallback((r: NoteReading | null) => {
     if (!r || targetHzRef.current <= 0) return;
     const cents = centsToTarget(r.hz, targetHzRef.current);
-    bufRef.current.push(cents);
+    const elapsedMs =
+      performance.now() -
+      pieceStartPerfRef.current -
+      outputDelayMs(accRef.current) -
+      latencyMsRef.current -
+      pipeMsRef.current;
+    bufRef.current.push({ cents, beat: elapsedMs / beatMsRef.current });
     setLiveCents(cents);
   }, []);
 
@@ -243,26 +280,92 @@ export function useLiveScore(): UseLiveScore {
   const finalizeNote = useCallback((i: number) => {
     const tl = timelineRef.current;
     if (!tl || i < 0 || i >= notesRef.current.length) return;
-    const summary = summarizeCents(bufRef.current);
-    if (tl.notes[i].isRest) {
-      notesRef.current[i] = { ...notesRef.current[i], grade: "rest", cents: null, extentCents: null };
-    } else if (summary === null) {
-      notesRef.current[i] = { ...notesRef.current[i], grade: "missing", cents: null, extentCents: null };
-    } else {
-      // Grade the vibrato CENTRE (trimmed median) — a wide but centred vibrato
-      // shouldn't be marked out of tune. Extent/steadiness are kept for the readout.
-      // Expressive mode forgives sharp leading/high notes via the per-note bonus.
-      const cur = tl.notes[i];
-      const targetHz = targetHzFor(cur, a4Ref.current);
-      notesRef.current[i] = {
-        ...notesRef.current[i],
-        grade: gradeCents(summary.center, targetHz, expressiveRef.current, cur.expressiveBonus ?? 0, bandsRef.current),
-        cents: summary.center,
-        extentCents: summary.extentCents,
-      };
-      steadyRef.current[i] = summary.steadinessCents;
-    }
+    const windowFrames = bufRef.current;
     bufRef.current = [];
+    const cur = tl.notes[i];
+    if (cur.isRest) {
+      notesRef.current[i] = {
+        ...notesRef.current[i], grade: "rest", cents: null, extentCents: null, timingMs: null,
+      };
+      return;
+    }
+    const a4 = a4Ref.current;
+    const targetHz = targetHzFor(cur, a4);
+    const beatMs = beatMsRef.current;
+
+    // Frames land in this window purely by the clock, so an off-beat player's
+    // neighbouring notes bleed in: a dragged PREVIOUS note fills the head, a
+    // rushed take on the NEXT note fills the tail. Graded blind that reads as a
+    // huge flat/sharp error; peel those runs off (they sit at the neighbour's
+    // interval) and grade intonation on the pitch actually aimed at this note,
+    // reporting the offset as timing instead.
+    const pi = prevPitchedIndex(tl, i);
+    const ni = nextPitchedIndex(tl, i);
+    const prevInterval = pi >= 0 ? centsToTarget(targetHzFor(tl.notes[pi], a4), targetHz) : null;
+    const nextInterval = ni >= 0 ? centsToTarget(targetHzFor(tl.notes[ni], a4), targetHz) : null;
+    const { head, core, tail } = splitAtBoundaries(windowFrames, prevInterval, nextInterval);
+
+    // A dragged note can miss its window entirely — its sound is this window's
+    // head. Credit it back: grade the previous note on those frames (rebased to
+    // its own target) and stamp how late it landed, instead of leaving it
+    // "missing" next to a wrongly-red current note.
+    if (head.length > 0 && pi >= 0 && notesRef.current[pi]?.grade === "missing") {
+      const prevNote = tl.notes[pi];
+      const prevHz = targetHzFor(prevNote, a4);
+      const s = summarizeCents(head.map((f) => rebaseCents(f.cents, targetHz, prevHz)));
+      if (s !== null) {
+        notesRef.current[pi] = {
+          ...notesRef.current[pi],
+          grade: gradeCents(s.center, prevHz, expressiveRef.current, prevNote.expressiveBonus ?? 0, bandsRef.current),
+          cents: s.center,
+          extentCents: s.extentCents,
+          timingMs: Math.round((head[0].beat - prevNote.beatStart) * beatMs),
+        };
+        steadyRef.current[pi] = s.steadinessCents;
+      }
+    }
+
+    // This note's evidence: frames banked from the previous window (it came in
+    // early) ahead of its own settled core. Consume the bank BEFORE re-banking
+    // this window's tail below, which overwrites it.
+    const seed = seedRef.current?.index === i ? seedRef.current.frames : [];
+    if (seedRef.current && seedRef.current.index <= i) seedRef.current = null;
+
+    // Rushing: the tail is already the next note — bank it (rebased) so that note
+    // grades on it with an early onset rather than losing it.
+    if (tail.length > 0 && ni >= 0) {
+      const nextHz = targetHzFor(tl.notes[ni], a4);
+      seedRef.current = {
+        index: ni,
+        frames: tail.map((f) => ({ cents: rebaseCents(f.cents, targetHz, nextHz), beat: f.beat })),
+      };
+    }
+    const evidence = [...seed, ...core];
+    const summary = summarizeCents(evidence.map((f) => f.cents));
+    if (summary === null) {
+      notesRef.current[i] = {
+        ...notesRef.current[i], grade: "missing", cents: null, extentCents: null, timingMs: null,
+      };
+      return;
+    }
+    // Grade the vibrato CENTRE (trimmed median) — a wide but centred vibrato
+    // shouldn't be marked out of tune. Extent/steadiness are kept for the readout.
+    // Expressive mode forgives sharp leading/high notes via the per-note bonus.
+    // Timing comes only from pitch evidence (carryover on either side of the
+    // boundary pins the onset); a bare silent lead-in stays unmeasured — bow
+    // attacks and the detector's confidence gate delay first frames anyway.
+    const timingMs =
+      seed.length > 0 || head.length > 0
+        ? Math.round((evidence[0].beat - cur.beatStart) * beatMs)
+        : null;
+    notesRef.current[i] = {
+      ...notesRef.current[i],
+      grade: gradeCents(summary.center, targetHz, expressiveRef.current, cur.expressiveBonus ?? 0, bandsRef.current),
+      cents: summary.center,
+      extentCents: summary.extentCents,
+      timingMs,
+    };
+    steadyRef.current[i] = summary.steadinessCents;
   }, []);
 
   // End the run and land on the "done" phase. `partial` is set by "Stop &
@@ -289,13 +392,14 @@ export function useLiveScore(): UseLiveScore {
         ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
         : 0;
       const tone = computeTone(notesRef.current, steadyRef.current);
+      const rhythm = summarizeTiming(notesRef.current.map((n) => n.timingMs));
       timelineRef.current = null;
       stopPitch();
       accRef.current?.dispose();
       accRef.current = null;
       setLiveCents(null);
       sync({
-        phase: "done", overall, tone, notes: [...notesRef.current], partial,
+        phase: "done", overall, tone, rhythm, notes: [...notesRef.current], partial,
         recordingLeadMs: recordingLeadMsRef.current,
       });
     },
@@ -416,6 +520,7 @@ export function useLiveScore(): UseLiveScore {
       beatRef.current = -1;
       targetHzRef.current = 0;
       bufRef.current = [];
+      seedRef.current = null;
       steadyRef.current = [];
       recordingLeadMsRef.current = null;
       notesRef.current = timeline.notes.map((n) => ({
@@ -424,6 +529,7 @@ export function useLiveScore(): UseLiveScore {
         grade: null,
         cents: null,
         extentCents: null,
+        timingMs: null,
       }));
       setLiveCents(null);
       setState({
@@ -433,6 +539,7 @@ export function useLiveScore(): UseLiveScore {
         notes: [...notesRef.current],
         overall: null,
         tone: null,
+        rhythm: null,
         a4: pitch.a4,
         beat: -1,
         countInBeats,
@@ -504,11 +611,12 @@ export function useLiveScore(): UseLiveScore {
     rafRef.current = null;
     timelineRef.current = null;
     targetHzRef.current = 0;
+    seedRef.current = null;
     pitch.stop();
     accRef.current?.dispose();
     accRef.current = null;
     setLiveCents(null);
-    sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false });
+    sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
   }, [pitch, sync]);
 
   // Stop here and score what was played so far. Only meaningful once the piece
