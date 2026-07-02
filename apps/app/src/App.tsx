@@ -471,6 +471,7 @@ export function App() {
       case "karaoke":
         return (
           <KaraokeView
+            onExit={() => selectTab("home")}
             onImport={() => push("import")}
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
@@ -501,7 +502,10 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        <BottomNav active={tab} onSelect={selectTab} />
+        {/* Karaoke is a full-screen, isolated studio flow — both the setup door
+            and an open session hide the nav (each carries its own back / leave
+            control), so practice stays distraction-free. */}
+        {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
