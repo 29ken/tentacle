@@ -10,8 +10,17 @@
  *  - extentCents: the peak-to-peak swing (p5..p95), i.e. how wide the vibrato is.
  *  - steadinessCents: the spread around the centre (how settled the pitch is).
  *
+ * Also home to the note-boundary attribution (`splitAtBoundaries`): frames are
+ * bucketed into notes purely by the clock, so a player who drags fills the start
+ * of a note's window with the PREVIOUS note's pitch (and one who rushes fills the
+ * end with the NEXT note's). Graded blind, that reads as a wild flat/sharp error
+ * when the real fault was rhythm — the splitter peels those runs off so intonation
+ * is judged on the pitch the player actually aimed at, and the offset is reported
+ * as timing instead.
+ *
  * Pure + deterministic so it's unit-tested without any audio.
  */
+import { centsToTarget } from "../scoring/grade.ts";
 
 export interface CentsSummary {
   center: number;
@@ -48,5 +57,102 @@ export function summarizeCents(buf: number[]): CentsSummary | null {
     center: Math.round(center * 10) / 10,
     extentCents: Math.round(extentCents * 10) / 10,
     steadinessCents: Math.round(steadinessCents * 10) / 10,
+  };
+}
+
+/** One pitch reading: cents vs the window's target + when it landed (piece beats). */
+export interface TimedCents {
+  cents: number;
+  beat: number;
+}
+
+/** How close (cents) a frame must sit to the neighbour note's pitch to count as
+ *  that note ringing over the boundary. */
+export const NEIGHBOR_TOL_CENTS = 60;
+/** Neighbours closer than this are indistinguishable from bad intonation on the
+ *  target itself (a quarter-tone-off frame must never be excused as "the other
+ *  note"), so no boundary attribution is attempted. */
+export const MIN_NEIGHBOR_CENTS = 80;
+/** A carryover run must be at least this many frames — a lone stray frame is
+ *  onset noise, and the trimmed median already absorbs it. */
+export const MIN_CARRY_FRAMES = 2;
+/** |timing| beyond this reads as off the beat (mirrors the feel of the server's
+ *  timing tolerance; smaller offsets are attack/detector jitter). */
+export const TIMING_OFF_MS = 80;
+
+/** Circular distance between two octave-folded cents values (the fold wraps at ±600). */
+function centsApart(a: number, b: number): number {
+  const d = Math.abs(a - b) % 1200;
+  return Math.min(d, 1200 - d);
+}
+
+/** True when a frame reads as the NEIGHBOUR note sounding, not the target:
+ *  near the neighbour's interval and strictly nearer to it than to the target. */
+function readsAsNeighbor(cents: number, intervalCents: number | null): boolean {
+  if (intervalCents == null || centsApart(intervalCents, 0) < MIN_NEIGHBOR_CENTS) return false;
+  const toNeighbor = centsApart(cents, intervalCents);
+  return toNeighbor <= NEIGHBOR_TOL_CENTS && toNeighbor < centsApart(cents, 0);
+}
+
+export interface BoundarySplit {
+  /** Leading run still on the PREVIOUS note's pitch (the player is dragging). */
+  head: TimedCents[];
+  /** Frames on the note itself — what intonation is graded on. */
+  core: TimedCents[];
+  /** Trailing run already on the NEXT note's pitch (the player is rushing). */
+  tail: TimedCents[];
+}
+
+/**
+ * Peel boundary carryover off a note window's readings. `prevIntervalCents` /
+ * `nextIntervalCents` are what a player still holding the previous note (or
+ * already on the next) would read against THIS note's target — i.e.
+ * `centsToTarget(neighbourHz, targetHz)`. Pass null when there is no such
+ * neighbour. Runs shorter than MIN_CARRY_FRAMES stay in the core.
+ */
+export function splitAtBoundaries(
+  frames: readonly TimedCents[],
+  prevIntervalCents: number | null,
+  nextIntervalCents: number | null,
+): BoundarySplit {
+  let start = 0;
+  while (start < frames.length && readsAsNeighbor(frames[start].cents, prevIntervalCents)) start++;
+  if (start < MIN_CARRY_FRAMES) start = 0;
+  let end = frames.length;
+  while (end > start && readsAsNeighbor(frames[end - 1].cents, nextIntervalCents)) end--;
+  if (frames.length - end < MIN_CARRY_FRAMES) end = frames.length;
+  return {
+    head: frames.slice(0, start),
+    core: frames.slice(start, end),
+    tail: frames.slice(end),
+  };
+}
+
+/** Re-express a cents reading taken against one target as cents against another
+ *  (used to credit carryover frames back to the note they actually belong to). */
+export function rebaseCents(cents: number, fromHz: number, toHz: number): number {
+  return centsToTarget(fromHz * Math.pow(2, cents / 1200), toHz);
+}
+
+/** Take-level rhythm readout over the per-note timing offsets (+ = late). */
+export interface RhythmSummary {
+  /** Notes measurably off the beat (|timing| > TIMING_OFF_MS). */
+  offCount: number;
+  lateCount: number;
+  earlyCount: number;
+  /** Median |offset| of the off-the-beat notes, ms. */
+  medianAbsMs: number;
+}
+
+/** Null when nothing was measurably off the beat — the summary line stays quiet. */
+export function summarizeTiming(timings: readonly (number | null | undefined)[]): RhythmSummary | null {
+  const off = timings.filter((t): t is number => t != null && Math.abs(t) > TIMING_OFF_MS);
+  if (off.length === 0) return null;
+  const absSorted = off.map(Math.abs).sort((a, b) => a - b);
+  return {
+    offCount: off.length,
+    lateCount: off.filter((t) => t > 0).length,
+    earlyCount: off.filter((t) => t < 0).length,
+    medianAbsMs: Math.round(absSorted[Math.floor(absSorted.length / 2)]),
   };
 }

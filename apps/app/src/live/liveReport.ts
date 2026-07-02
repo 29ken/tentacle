@@ -4,8 +4,9 @@
  * takes as for server-graded uploads — without a backend round-trip.
  *
  * Live grading keeps only a cents offset per note; the detected Hz is backed
- * out of it so the note list reads the same as a server report. Timing is null
- * throughout (live mode grades intonation only).
+ * out of it so the note list reads the same as a server report. Timing is
+ * carried when the live scorer measured it (a dragged/rushed note pinned by
+ * boundary carryover — see useLiveScore.finalizeNote), else null.
  */
 import type { NoteGrade, NoteResult } from "../api/client.ts";
 import { targetHzFor, type TimelineNote } from "./timeline.ts";
@@ -51,7 +52,9 @@ export function liveNoteResults(
       detected_hz: played ? round1(target * Math.pow(2, n.cents! / 1200)) : null,
       cents_off: played ? Math.round(n.cents!) : null,
       grade,
-      timing_ms_off: null,
+      // Measured only when boundary carryover pinned the onset (+ = late); the
+      // annotated sheet colours stems / the popup says "N ms late" from this.
+      timing_ms_off: n.timingMs ?? null,
       beat_start,
       duration_beats,
     };

@@ -78,7 +78,7 @@ export function LiveScore() {
           )}
         </div>
       }
-      hint="A 4-beat count-in clicks you in, then play one scale note per beat. Notes color live as you play (green/yellow/red); the final score is your average intonation. All on-device."
+      hint="A 4-beat count-in clicks you in, then play one scale note per beat. Notes color live as you play (green/yellow/red); the final score is your average intonation. A right note played off the beat is flagged late/early, not out of tune. All on-device."
     />
   );
 }
