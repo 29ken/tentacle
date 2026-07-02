@@ -296,6 +296,31 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
 }
 
 /** Local calendar day (YYYY-MM-DD) of an ISO date. */
+export const CONSISTENCY_DAYS = 14;
+
+/** Quality-weighted consistency over the last CONSISTENCY_DAYS: each day
+ *  contributes its best score (a day off contributes 0), averaged — so showing
+ *  up matters, and playing well matters more than merely showing up (a
+ *  day-streak can't tell those apart). Null when the window has no runs. */
+export function consistency(
+  runs: PracticeRun[],
+  now: Date = new Date(),
+): { score: number; activeDays: number } | null {
+  let sum = 0;
+  let activeDays = 0;
+  for (let i = 0; i < CONSISTENCY_DAYS; i++) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const day = dayOf(d.toISOString());
+    let best = 0;
+    for (const r of runs) if (dayOf(r.date) === day && r.overall > best) best = r.overall;
+    if (best > 0) activeDays += 1;
+    sum += best;
+  }
+  if (activeDays === 0) return null;
+  return { score: Math.round(sum / CONSISTENCY_DAYS), activeDays };
+}
+
 export function dayOf(iso: string): string {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
