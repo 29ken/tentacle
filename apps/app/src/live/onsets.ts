@@ -46,23 +46,47 @@ export interface Onset {
   hz: number;
 }
 
-/** Sounding vs quiet, with hysteresis around usePitch's RMS_MIN (0.004). */
-export const RMS_SOUND = 0.006;
-export const RMS_QUIET = 0.004;
-/** Quiet hops that arm a fresh attack (~64 ms at the 21 ms hop cadence). */
-export const GAP_FRAMES = 3;
-/** Sustained pitch move that reads as a new note (vibrato stays well under). */
-export const JUMP_CENTS = 60;
-/** Hops a new pitch must hold before it counts (rejects glitch frames). */
-export const RUN_FRAMES = 3;
-/** Re-attack envelope: rms must dip below DIP_RATIO × the note's peak, then
- *  recover past RISE_RATIO × the dip floor — a bow change on a repeated note. */
-export const DIP_RATIO = 0.5;
-export const RISE_RATIO = 1.6;
+/** Detector thresholds, overridable per call so the eval harness (and any
+ *  future on-device tuner) can sweep them; the app uses the defaults. */
+export interface OnsetConfig {
+  /** Sounding vs quiet, with hysteresis around usePitch's RMS_MIN (0.004).
+   *  NOTE: the worklet's rms spans the whole 4096-sample (~85 ms) window, so
+   *  short dips/gaps arrive diluted — thresholds are tuned for that envelope. */
+  rmsSound: number;
+  rmsQuiet: number;
+  /** Quiet hops that arm a fresh attack (~64 ms at the 21 ms hop cadence). */
+  gapFrames: number;
+  /** Sustained pitch move that reads as a new note (vibrato stays well under). */
+  jumpCents: number;
+  /** Hops a new pitch must hold before it counts (rejects glitch frames). */
+  runFrames: number;
+  /** Re-attack envelope: rms must dip below dipRatio × the note's peak, then
+   *  recover past riseRatio × the dip floor — a bow change on a repeated note. */
+  dipRatio: number;
+  riseRatio: number;
+  /** Minimum hops between onsets (16ths at 200 bpm are ~3.5 hops apart). */
+  minSepFrames: number;
+}
+
+/** Calibrated on a real violin take + controlled off-beat variants of it via
+ *  eval/rhythm (sweep of 2026-07-03: riseRatio 1.6→2.0 and rmsSound
+ *  0.006→0.008 cut false onsets with no recall loss; late-variant timing
+ *  median landed exactly on the injected +150 ms). Single-recording
+ *  calibration so far — refine against exported app bundles (see
+ *  eval/rhythm/README.md) as they accumulate. */
+export const DEFAULT_ONSET_CONFIG: OnsetConfig = {
+  rmsSound: 0.008,
+  rmsQuiet: 0.004,
+  gapFrames: 3,
+  jumpCents: 60,
+  runFrames: 3,
+  dipRatio: 0.5,
+  riseRatio: 2.0,
+  minSepFrames: 3,
+};
+
 /** Hops scanned after an onset for its settled pitch (median of the voiced). */
 const PITCH_LOOK = 8;
-/** Minimum hops between onsets (16ths at 200 bpm are ~3.5 hops apart). */
-const MIN_SEP_FRAMES = 3;
 
 function centsOf(hz: number): number {
   return 1200 * Math.log2(hz / 440);
@@ -84,10 +108,14 @@ function onsetPitch(frames: readonly RawFrame[], i: number): number {
  * (attack, pitch move, re-attack) proposes an onset and shared state resets so
  * one physical event never yields two onsets.
  */
-export function detectOnsets(frames: readonly RawFrame[]): Onset[] {
+export function detectOnsets(
+  frames: readonly RawFrame[],
+  config: Partial<OnsetConfig> = {},
+): Onset[] {
+  const cfg = { ...DEFAULT_ONSET_CONFIG, ...config };
   const onsets: Onset[] = [];
-  let quietRun = GAP_FRAMES; // start armed: the take's first sound is an onset
-  let lastOnsetIdx = -MIN_SEP_FRAMES;
+  let quietRun = cfg.gapFrames; // start armed: the take's first sound is an onset
+  let lastOnsetIdx = -cfg.minSepFrames;
   // Pitch tracking: the note currently sounding (cents vs A440) + a candidate
   // run at a new pitch that becomes an onset once it holds RUN_FRAMES hops.
   let curCents: number | null = null;
@@ -100,7 +128,7 @@ export function detectOnsets(frames: readonly RawFrame[]): Onset[] {
   let dipMin = Infinity;
 
   const fire = (i: number) => {
-    if (i - lastOnsetIdx < MIN_SEP_FRAMES) return;
+    if (i - lastOnsetIdx < cfg.minSepFrames) return;
     lastOnsetIdx = i;
     onsets.push({ beat: frames[i].beat, hz: onsetPitch(frames, i) });
     curCents = null; // adopt the new note's pitch fresh (no pitch-onset for it)
@@ -118,11 +146,11 @@ export function detectOnsets(frames: readonly RawFrame[]): Onset[] {
     // Below RMS_QUIET is silence; once armed (a real gap), frames in the
     // hysteresis band stay "quiet" too, so a soft swell can't disarm the
     // attack before it reaches RMS_SOUND.
-    if (f.rms < RMS_QUIET || (quietRun >= GAP_FRAMES && f.rms < RMS_SOUND)) {
+    if (f.rms < cfg.rmsQuiet || (quietRun >= cfg.gapFrames && f.rms < cfg.rmsSound)) {
       quietRun++;
       continue;
     }
-    if (quietRun >= GAP_FRAMES) {
+    if (quietRun >= cfg.gapFrames) {
       quietRun = 0;
       fire(i);
       continue;
@@ -131,12 +159,12 @@ export function detectOnsets(frames: readonly RawFrame[]): Onset[] {
 
     // --- re-attack: rms dip-and-rise inside continuous sound ---------------
     envPeak = Math.max(envPeak, f.rms);
-    if (!dipping && f.rms <= envPeak * DIP_RATIO) {
+    if (!dipping && f.rms <= envPeak * cfg.dipRatio) {
       dipping = true;
       dipMin = f.rms;
     } else if (dipping) {
       dipMin = Math.min(dipMin, f.rms);
-      if (f.rms >= Math.max(dipMin * RISE_RATIO, RMS_SOUND)) {
+      if (f.rms >= Math.max(dipMin * cfg.riseRatio, cfg.rmsSound)) {
         fire(i);
         continue;
       }
@@ -147,15 +175,15 @@ export function detectOnsets(frames: readonly RawFrame[]): Onset[] {
     const cents = centsOf(f.hz);
     if (curCents === null) {
       curCents = cents; // first settled pitch of the current note
-    } else if (Math.abs(cents - curCents) < JUMP_CENTS) {
+    } else if (Math.abs(cents - curCents) < cfg.jumpCents) {
       // Still this note: let the reference drift slowly so a player whose
       // intonation wanders inside a long note doesn't fake a note change.
       curCents = curCents * 0.9 + cents * 0.1;
       candRun = 0;
       candStart = -1;
-    } else if (candRun > 0 && Math.abs(cents - candCents) < JUMP_CENTS) {
+    } else if (candRun > 0 && Math.abs(cents - candCents) < cfg.jumpCents) {
       candCents = candCents * 0.7 + cents * 0.3;
-      if (++candRun >= RUN_FRAMES) fire(candStart);
+      if (++candRun >= cfg.runFrames) fire(candStart);
     } else {
       candStart = i;
       candCents = cents;
@@ -176,12 +204,26 @@ export function matchWindowMs(durationMs: number): number {
  *  the note's target is someone else's note, not a mistimed take on this one. */
 export const MATCH_PITCH_CENTS = 250;
 
+/** How fast the matcher's search centre follows measured offsets (EMA weight
+ *  of the newest offset). High enough to track a rushing/dragging player whose
+ *  cumulative drift walks past any fixed window; low enough that one weird
+ *  match doesn't yank the centre away from the grid. */
+export const DRIFT_EMA = 0.3;
+
 /**
  * Assign detected onsets to the timeline's pitched notes, in order, and return
  * each note's timing offset in ms (+ = late, − = early; null = no onset found
  * in the window). Onsets are consumed monotonically — both the player's notes
  * and the score's run forward in time — so a dragged note can't also claim the
  * next note's start. Notes sharing a beatStart (double stops) share one onset.
+ *
+ * The search window is centred on the note's grid time PLUS an EMA of recent
+ * measured offsets: a player steadily rushing or dragging drifts arbitrarily
+ * far from the grid, and a fixed window would first lose them, then alias onto
+ * the wrong neighbour (the next note's onset lands exactly on this note's grid
+ * slot). Offsets themselves stay ABSOLUTE vs the metronome grid — only where
+ * we look adapts — so a drifting take reads as steadily growing offsets and
+ * summarizeTiming's trend can call it rushing/dragging.
  */
 export function matchOnsetTimings(
   tl: PlayTimeline,
@@ -193,6 +235,7 @@ export function matchOnsetTimings(
   let cursor = 0;
   let prevStart = -Infinity;
   let prevTiming: number | null = null;
+  let driftMs = 0;
   for (let k = 0; k < tl.notes.length; k++) {
     const n = tl.notes[k];
     if (n.isRest) continue;
@@ -209,15 +252,17 @@ export function matchOnsetTimings(
     let bestOff = 0;
     for (let j = cursor; j < onsets.length; j++) {
       const offMs = onsets[j].beat * beatMs - startMs;
-      if (offMs > windowMs) break; // onsets are time-ordered
-      if (offMs < -windowMs) continue;
+      if (offMs - driftMs > windowMs) break; // onsets are time-ordered
+      if (offMs - driftMs < -windowMs) continue;
       if (
         onsets[j].hz > 0 &&
         Math.abs(centsToTarget(onsets[j].hz, targetHz)) > MATCH_PITCH_CENTS
       ) {
         continue; // a different note sounding near this slot
       }
-      if (bestJ < 0 || Math.abs(offMs) < Math.abs(bestOff)) {
+      // Nearest to the drift trajectory, not to the raw grid: mid-drift, the
+      // intended (early) note beats the neighbour sitting on the grid slot.
+      if (bestJ < 0 || Math.abs(offMs - driftMs) < Math.abs(bestOff - driftMs)) {
         bestJ = j;
         bestOff = offMs;
       }
@@ -226,6 +271,7 @@ export function matchOnsetTimings(
       prevTiming = Math.round(bestOff);
       timings[k] = prevTiming;
       cursor = bestJ + 1;
+      driftMs = (1 - DRIFT_EMA) * driftMs + DRIFT_EMA * bestOff;
     }
   }
   return timings;

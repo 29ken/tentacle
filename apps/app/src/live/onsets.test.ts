@@ -181,6 +181,25 @@ describe("matchOnsetTimings", () => {
     expect(matchWindowMs(4000)).toBe(700);
     expect(matchWindowMs(100)).toBe(120);
   });
+
+  it("follows a steadily rushing player past any fixed window", () => {
+    // 16 quarters, each played 4% faster than the click: cumulative drift
+    // reaches −320 ms — beyond the ±375 ms window only if it were centred on
+    // the raw grid the whole way. The drift-tracking centre must keep matching
+    // and report absolute offsets that keep growing (→ trend = rushing).
+    const tl = timelineOf(Array.from({ length: 16 }, () => A4));
+    const onsets: Onset[] = Array.from({ length: 16 }, (_, i) => ({
+      beat: i * 0.96,
+      hz: 440,
+    }));
+    const t = matchOnsetTimings(tl, 440, onsets);
+    expect(t.every((x) => x != null)).toBe(true);
+    expect(t[15]).toBe(-300); // 15 beats × 0.04 × 500 ms
+    const r = summarizeTiming(t, tl.notes.map((n) => n.beatStart))!;
+    expect(r.trendMsPerBeat).toBeLessThanOrEqual(-15);
+    expect(r.earlyCount).toBeGreaterThan(5);
+    expect(r.lateCount).toBe(0);
+  });
 });
 
 describe("summarizeTiming drift trend", () => {

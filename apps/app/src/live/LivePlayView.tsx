@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
 import { TIMING_OFF_MS, type RhythmSummary } from "./liveMetrics.ts";
 import { isDownbeat } from "./metronome.ts";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import type { LiveGrade, UseLiveScore } from "./useLiveScore.ts";
 
 /**
@@ -258,6 +259,29 @@ export function LivePlayView({
                 steadiness ±{live.tone.steadinessCents.toFixed(0)}¢
               </>
             )}
+            {/* Detector-tuning export: the take's raw frame log as a JSON
+                bundle, replayable offline via eval/rhythm — see its README. */}
+            {" "}
+            &nbsp;·&nbsp;
+            <button
+              type="button"
+              className="linklike"
+              style={{ font: "inherit", color: "inherit", textDecoration: "underline", background: "none", border: 0, padding: 0 }}
+              onClick={() => {
+                const json = live.rhythmBundle();
+                if (!json) return;
+                // HHMMSS suffix: scripted experiment takes of the same piece
+                // (see eval/rhythm/README.md) must not overwrite each other.
+                const t = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+                void shareOrSaveFile(
+                  new File([json], `rhythm_${fileStem(title, "take")}_${t}.json`, {
+                    type: "application/json",
+                  }),
+                );
+              }}
+            >
+              rhythm data
+            </button>
           </span>
         </div>
       )}

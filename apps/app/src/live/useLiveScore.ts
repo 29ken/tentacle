@@ -106,6 +106,14 @@ export interface UseLiveScore extends LiveScoreState {
   /** Stop here and grade only what was played so far (the rest of the piece is
    *  left out of the score), landing on the "done" phase like a natural finish. */
   finishHere: () => void;
+  /**
+   * The finished take as a JSON "rhythm bundle" — the timeline, the per-note
+   * results, and the take-long raw frame log (the onset detector's exact
+   * input). Exported from the done screen and replayed offline through
+   * eval/rhythm to tune the detector constants against real playing without
+   * re-recording. Null until a run has finished.
+   */
+  rhythmBundle: () => string | null;
 }
 
 function median(xs: number[]): number {
@@ -176,6 +184,9 @@ function nextPitchedIndex(tl: PlayTimeline, i: number): number {
 
 export function useLiveScore(): UseLiveScore {
   const timelineRef = useRef<PlayTimeline | null>(null);
+  // The finished run's timeline, kept after `finish` nulls timelineRef (which
+  // doubles as the "run is live" flag) — the rhythm-bundle export needs it.
+  const doneTimelineRef = useRef<PlayTimeline | null>(null);
   const beatMsRef = useRef(750);
   const pieceStartPerfRef = useRef(0); // performance.now() of beat 0 (top of piece)
   const indexRef = useRef(-1); // GRADING pointer (response clock — runs behind the ear)
@@ -439,8 +450,10 @@ export function useLiveScore(): UseLiveScore {
         notesRef.current.map((n) => n.timingMs),
         tl?.notes.map((n) => n.beatStart),
       );
+      // Keep the frame log + timeline: the done screen's "Save rhythm data"
+      // export reads them. Both reset on the next start()/stop().
+      doneTimelineRef.current = tl;
       timelineRef.current = null;
-      frameLogRef.current = [];
       stopPitch();
       accRef.current?.dispose();
       accRef.current = null;
@@ -569,6 +582,7 @@ export function useLiveScore(): UseLiveScore {
       bufRef.current = [];
       seedRef.current = null;
       frameLogRef.current = [];
+      doneTimelineRef.current = null;
       steadyRef.current = [];
       recordingLeadMsRef.current = null;
       notesRef.current = timeline.notes.map((n) => ({
@@ -661,6 +675,7 @@ export function useLiveScore(): UseLiveScore {
     targetHzRef.current = 0;
     seedRef.current = null;
     frameLogRef.current = [];
+    doneTimelineRef.current = null;
     pitch.stop();
     accRef.current?.dispose();
     accRef.current = null;
@@ -675,6 +690,47 @@ export function useLiveScore(): UseLiveScore {
     finish(true);
   }, [finish]);
 
+  // Serialize the finished take for offline detector tuning: the raw frame log
+  // is detectOnsets' exact input, so eval/rhythm can replay this take under any
+  // constants without re-recording. Values are rounded to keep the file small
+  // (~50 bytes/frame → a 2-minute take ≈ 300 KB).
+  const rhythmBundle = useCallback((): string | null => {
+    const tl = doneTimelineRef.current;
+    if (!tl || frameLogRef.current.length === 0) return null;
+    const r = (x: number, p: number) => Math.round(x * p) / p;
+    return JSON.stringify({
+      v: 1,
+      kind: "tentacle-rhythm-bundle",
+      title: tl.title,
+      bpm: tl.bpm,
+      a4: a4Ref.current,
+      latencyMs: latencyMsRef.current,
+      pipelineMs: pipeMsRef.current,
+      beatsPerMeasure: tl.beatsPerMeasure,
+      timeline: tl.notes.map((n) => ({
+        name: n.name,
+        display: n.display,
+        beatStart: n.beatStart,
+        durationBeats: n.durationBeats,
+        isRest: n.isRest,
+        ...(n.targetHz440 != null ? { targetHz440: n.targetHz440 } : {}),
+      })),
+      notes: notesRef.current.map((n) => ({
+        note: n.note,
+        grade: n.grade,
+        cents: n.cents,
+        timingMs: n.timingMs ?? null,
+      })),
+      frames: frameLogRef.current.map((f) => [
+        r(f.beat, 1e4),
+        r(f.hz, 10),
+        r(f.clarity, 1e3),
+        r(f.rms, 1e5),
+        f.voiced ? 1 : 0,
+      ]),
+    });
+  }, []);
+
   return {
     ...state,
     a4: pitch.a4,
@@ -685,5 +741,6 @@ export function useLiveScore(): UseLiveScore {
     start,
     stop,
     finishHere,
+    rhythmBundle,
   };
 }
