@@ -101,7 +101,9 @@ def _estimate_skew_deg(gray: "np.ndarray") -> float | None:
     if lines is None:
         return None
     angles: list[float] = []
-    for x1, y1, x2, y2 in lines[:, 0]:
+    # HoughLinesP output shape varies by OpenCV version ((N, 1, 4) vs (N, 4));
+    # flatten to one segment per row before unpacking.
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
         a = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
         if abs(a) < 20.0:  # consider only near-horizontal lines (staves, not stems)
             angles.append(a)
