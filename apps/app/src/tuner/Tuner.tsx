@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
+import { intervalLabel, pureInterval } from "./interval.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -293,8 +294,149 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
   );
 }
 
+/**
+ * Drone practice: the pitch pipe sustains a reference WHILE the mic listens, and
+ * the meter judges the interval you play against it in JUST intonation — the
+ * beat-free target your ear tunes double stops to — rather than each note against
+ * equal temperament in isolation. (An in-tune just major third reads ~14¢ under
+ * the ET needle; here it reads 0.)
+ */
+function DroneView({ onStarted }: { onStarted?: () => void }) {
+  const { status, reading, clarity, a4, error, start, stop } = usePitch();
+  const running = status === "running";
+  const [noteIdx, setNoteIdx] = useState(9); // A
+  const [octave, setOctave] = useState(3); // below the melody, like an open-string drone
+  const { playing, play, stop: stopTone } = useTone(a4);
+
+  const [onSilent, setOnSilent] = useState(false);
+  useEffect(() => subscribeSilent(setOnSilent), []);
+
+  // Practicing against the drone is a real use of the tuner.
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
+  useEffect(() => {
+    if (running || playing) onStartedRef.current?.();
+  }, [running, playing]);
+
+  const midi = (octave + 1) * 12 + noteIdx;
+  const droneHz = hzFromMidi(midi, a4);
+  // Retune a held drone when the note/octave/A4 changes.
+  useEffect(() => {
+    if (playing) void play(droneHz);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [droneHz]);
+
+  const shownRef = useRef<NoteReading | null>(null);
+  shownRef.current = nextDisplayReading(shownRef.current, reading);
+  const shown = shownRef.current;
+
+  const iv = shown ? pureInterval(droneHz, shown.hz) : null;
+  const cents = iv ? Math.round(iv.cents) : 0;
+  const tuneClass = iv ? centsClass(cents) : "";
+  const needlePct = 50 + Math.max(-50, Math.min(50, cents));
+
+  return (
+    <div className="panel">
+      <div className="row">
+        <strong>Drone</strong>
+        <span style={{ display: "flex", gap: 8 }}>
+          <button className="primary" onClick={playing ? stopTone : () => void play(droneHz)}>
+            {playing ? "Stop drone" : "Play drone"}
+          </button>
+          <button className="primary" onClick={running ? stop : () => void start()}>
+            {running ? "Stop mic" : status === "requesting" ? "Starting…" : "Start mic"}
+          </button>
+        </span>
+      </div>
+
+      {onSilent && (
+        <p
+          className="hint"
+          style={{
+            marginTop: 8,
+            padding: "6px 10px",
+            borderRadius: 8,
+            background: "var(--md-surface-container-high)",
+          }}
+        >
+          🔇 Your phone is on silent, so the drone is muted — flip the ring/silent switch off to
+          hear it.
+        </p>
+      )}
+
+      <div className={`tuner-note ${tuneClass}`}>
+        {iv && shown ? (
+          <>
+            <span className="tuner-name" style={{ fontSize: "1.6rem" }}>
+              {intervalLabel(iv)}
+            </span>
+            <span className="tuner-cents mono">
+              {cents > 0 ? "+" : ""}
+              {cents}¢ vs pure
+            </span>
+          </>
+        ) : (
+          <span className="tuner-name muted-note">—</span>
+        )}
+      </div>
+
+      <div className="needle">
+        <div className="needle-center" />
+        {iv && <div className={`needle-mark ${tuneClass}`} style={{ left: `${needlePct}%` }} />}
+      </div>
+      <div className="needle-scale mono">
+        <span>narrow</span>
+        <span>pure</span>
+        <span>wide</span>
+      </div>
+
+      <div className="tuner-signal" aria-label="Signal strength">
+        <span className="tuner-signal-fill" style={{ width: `${Math.round(clarity * 100)}%` }} />
+      </div>
+
+      <div className="tone-keys" role="group" aria-label="Drone note">
+        {NOTE_NAMES.map((n, i) => (
+          <button
+            key={n}
+            type="button"
+            className={["tone-key", n.includes("#") ? "sharp" : "", i === noteIdx ? "on" : ""].join(
+              " ",
+            )}
+            onClick={() => setNoteIdx(i)}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+
+      <div className="row" style={{ marginTop: 16 }}>
+        <label className="a-ref">
+          Octave
+          <Select
+            value={String(octave)}
+            onChange={(v) => setOctave(Number(v))}
+            options={OCTAVES.map((o) => ({ value: String(o), label: String(o) }))}
+          />
+        </label>
+        <span className="hint" style={{ margin: 0 }}>
+          {NOTE_NAMES[noteIdx]}
+          {octave} drone · {droneHz.toFixed(1)} Hz
+        </span>
+      </div>
+
+      {error && <p className="status-bad mono">{error}</p>}
+
+      <p className="hint">
+        Play against the sustained drone and tune the interval until it stops beating — the meter
+        shows your distance from the pure (just) interval, not equal temperament. Headphones give
+        the cleanest reading; without them, play louder than the drone.
+      </p>
+    </div>
+  );
+}
+
 export function Tuner({ onStarted }: { onStarted?: () => void }) {
-  const [mode, setMode] = useState<"tune" | "tone">("tune");
+  const [mode, setMode] = useState<"tune" | "tone" | "drone">("tune");
   return (
     <>
       <div className="segmented" style={{ marginBottom: 14 }}>
@@ -312,8 +454,21 @@ export function Tuner({ onStarted }: { onStarted?: () => void }) {
         >
           Tone
         </button>
+        <button
+          type="button"
+          className={["segment", mode === "drone" ? "segment-active" : ""].join(" ")}
+          onClick={() => setMode("drone")}
+        >
+          Drone
+        </button>
       </div>
-      {mode === "tune" ? <TuneView onStarted={onStarted} /> : <ToneView onStarted={onStarted} />}
+      {mode === "tune" ? (
+        <TuneView onStarted={onStarted} />
+      ) : mode === "tone" ? (
+        <ToneView onStarted={onStarted} />
+      ) : (
+        <DroneView onStarted={onStarted} />
+      )}
     </>
   );
 }
