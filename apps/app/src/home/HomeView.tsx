@@ -1,18 +1,23 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
-import { groupByPiece, type PieceGroup, type SheetMap } from "../state/history.ts";
+import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { useHomeLayout } from "../state/useHomeLayout.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { HomeWidgets } from "../quests/QuestsView.tsx";
+import { Mascot, streakTier } from "../quests/widgets.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import {
   BellIcon,
   CheckIcon,
+  ChevronRightIcon,
   GearIcon,
   MetronomeIcon,
   PlayIcon,
@@ -96,64 +101,101 @@ export function HomeView({
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
   const recent = groupByPiece(runs).slice(0, 8);
+  const layout = useHomeLayout((s) => s.layout);
+  const frozenDays = useGamification((s) => s.frozenDays);
+  const streakOverride = useStreakOverride((s) => s.value);
+  const streak = streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+  // Resume a history group back into its play session (shared by both layouts).
+  const resume = (g: PieceGroup) => {
+    const score = libraryScoreFromGroup(g);
+    if (score) return onPlayScore(score, "live");
+    if (g.key.startsWith("scale:")) return onOpenScales();
+    const xml = storedSheetXml(g, sheets);
+    if (xml) return onResumePiece(xml, g.title);
+    return onOpenKaraoke();
+  };
 
   return (
-    <div className="home-feed">
-      <div className="home-toolbar">
-        <button className="corner-btn" data-tour="tuner" aria-label="Tuner" title="Tuner" onClick={onOpenTuner}>
-          <TuneIcon />
-        </button>
-        <button
-          className="corner-btn"
-          data-tour="metronome"
-          aria-label="Metronome"
-          title="Metronome"
-          onClick={onOpenMetronome}
-        >
-          <MetronomeIcon />
-        </button>
-        <button
-          className="corner-btn"
-          data-tour="notifications"
-          aria-label="Notifications"
-          title="Notifications"
-          onClick={onOpenNotifications}
-        >
-          <BellIcon />
-        </button>
-        <button className="corner-btn" data-tour="settings" aria-label="Settings" onClick={onOpenSettings}>
-          <GearIcon />
-        </button>
-      </div>
-
-      <header className="home-hero">
-        <Logo size={40} className="hero-logo" />
-        <h1 className="brand">
-          Tentacle<span className="brand-dot">.</span>
-        </h1>
-        <p className="brand-sub">Strings karaoke · your practice companion</p>
+    <div className="home-feed home-bento">
+      <header className="hb-top">
+        <div className="hb-id">
+          <Logo size={30} className="hb-logo" />
+          <div className="hb-id-text">
+            <p className="hb-hello">{greeting}</p>
+            <h1 className="hb-brand">
+              Tentacle<span className="brand-dot">.</span>
+            </h1>
+          </div>
+        </div>
+        <div className="hb-corner">
+          <button
+            className="corner-btn"
+            data-tour="tuner"
+            aria-label="Tuner"
+            title="Tuner"
+            onClick={onOpenTuner}
+          >
+            <TuningForkIcon />
+          </button>
+          <button
+            className="corner-btn"
+            data-tour="metronome"
+            aria-label="Metronome"
+            title="Metronome"
+            onClick={onOpenMetronome}
+          >
+            <MetronomeIcon />
+          </button>
+          <button
+            className="corner-btn"
+            data-tour="notifications"
+            aria-label="Notifications"
+            title="Notifications"
+            onClick={onOpenNotifications}
+          >
+            <BellIcon />
+          </button>
+          <button className="corner-btn" data-tour="settings" aria-label="Settings" onClick={onOpenSettings}>
+            <GearIcon />
+          </button>
+        </div>
       </header>
 
-      <div data-tour="widgets">
+      {/* The dark hero — a centred splash: kicker · Inky · title · play button. */}
+      <button className="hb-hero" onClick={onOpenKaraoke} aria-label="Play something">
+        <span className="hb-hero-rings" aria-hidden="true" />
+        <span className="hb-hero-kicker">Strings karaoke</span>
+        <span className="hb-hero-mascot" aria-hidden="true">
+          <Mascot happy={runs.length > 0} size={110} fireEyes={streakTier(streak) >= 3} />
+        </span>
+        <span className="hb-hero-title">Let's play something</span>
+        <span className="hb-hero-go">
+          Start playing <ChevronRightIcon />
+        </span>
+      </button>
+
+      <div data-tour="widgets" className="hb-stats">
         <HomeWidgets onOpen={onOpenAccount} onSignIn={onSignIn} />
       </div>
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
 
-      <CommunityPeek onOpenCommunity={onOpenCommunity} />
-
-      <ResumePiece
-        groups={recent}
-        onOpenKaraoke={onOpenKaraoke}
-        onResume={(g) => {
-          const score = libraryScoreFromGroup(g);
-          if (score) return onPlayScore(score, "live");
-          if (g.key.startsWith("scale:")) return onOpenScales();
-          const xml = storedSheetXml(g, sheets);
-          if (xml) return onResumePiece(xml, g.title);
-          return onOpenKaraoke();
-        }}
-      />
+      {layout === "spotlight" ? (
+        <HomeSpotlight
+          groups={recent}
+          onResume={resume}
+          onOpenKaraoke={onOpenKaraoke}
+          onOpenCommunity={onOpenCommunity}
+        />
+      ) : (
+        <>
+          <CommunityPeek onOpenCommunity={onOpenCommunity} />
+          <ResumePiece groups={recent} onOpenKaraoke={onOpenKaraoke} onResume={resume} />
+        </>
+      )}
     </div>
   );
 }
@@ -189,34 +231,50 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
 
   const completed = steps.filter((s) => done.includes(s.id)).length;
   const allDone = steps.length > 0 && completed >= steps.length;
+  const pct = steps.length ? Math.round((completed / steps.length) * 100) : 0;
+  // The first not-yet-done step is "up next" — highlighted on the path.
+  const currentIdx = steps.findIndex((s) => !done.includes(s.id));
   const reminder = allDone
-    ? "All done for today — nice work! 🎉"
+    ? "All done for today — nice work!"
     : completed === 0
-      ? "Take a few minutes to finish today's practice set 💪"
-      : `${completed} of ${steps.length} done — finish today's set 💪`;
+      ? "Take a few minutes to finish today's practice set"
+      : `${completed} of ${steps.length} done — finish today's set`;
 
   return (
     <section className="feed-section">
       <div className="feed-section-head">
         <h2>Daily practice set</h2>
-        <button className="text-btn" onClick={onOpen}>
-          Open
-        </button>
+        <div className="hb-head-right">
+          {steps.length > 0 && (
+            <span className="hb-ring" style={{ "--p": pct } as CSSProperties} aria-hidden="true">
+              <span className="hb-ring-label">
+                {completed}/{steps.length}
+              </span>
+            </span>
+          )}
+          <button className="text-btn" onClick={onOpen}>
+            Open
+          </button>
+        </div>
       </div>
       <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
         <ol className="practice-list">
           {steps.map((step, i) => {
             const isDone = done.includes(step.id);
+            const isCurrent = !isDone && i === currentIdx;
             return (
-              <li key={step.id} className={isDone ? "done" : ""}>
+              <li key={step.id} className={isDone ? "done" : isCurrent ? "current" : ""}>
                 <span className="practice-row preview">
                   <span className="practice-row-no mono">{i + 1}</span>
                   <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
                     {STEP_ICON[step.kind]}
                   </span>
                   <span className="practice-row-text">
-                    <span className="practice-row-title">{stepTitle(step)}</span>
+                    <span className="practice-row-title">
+                      {stepTitle(step)}
+                      {isCurrent && <span className="hb-upnext">Up next</span>}
+                    </span>
                     {step.kind === "piece" && step.pieceTitle && stepTitle(step) !== step.pieceTitle && (
                       <span className="practice-row-sub">{step.pieceTitle}</span>
                     )}
@@ -268,16 +326,164 @@ function ResumePiece({
           </button>
         </div>
       ) : (
-        <div className="feed-rail">
-          {groups.map((g) => (
-            <button key={g.key} className="continue-card" onClick={() => onResume(g)}>
-              <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
-              <span className="continue-title">{g.title}</span>
-              <span className="continue-sub">
-                {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
+        <>
+          {/* Featured: pick up the most recently played piece. */}
+          <button className="hb-continue" onClick={() => onResume(groups[0])}>
+            <span className="hb-continue-art" aria-hidden="true">
+              {groups[0].title.trim()[0]?.toUpperCase() ?? "♪"}
+            </span>
+            <span className="hb-continue-body">
+              <span className="hb-continue-kicker">Pick up where you left off</span>
+              <span className="hb-continue-title">{groups[0].title}</span>
+              <span className="hb-continue-sub">
+                {groups[0].runs.length} run{groups[0].runs.length === 1 ? "" : "s"} · best{" "}
+                {Math.round(groups[0].best)}
+              </span>
+            </span>
+            <span className="hb-continue-go" aria-hidden="true">
+              <PlayIcon />
+            </span>
+          </button>
+          {groups.length > 1 && (
+            <div className="feed-rail">
+              {groups.slice(1).map((g) => (
+                <button key={g.key} className="continue-card hb-resume-card" onClick={() => onResume(g)}>
+                  <span className="hb-resume-art" aria-hidden="true">
+                    {g.title.trim()[0]?.toUpperCase() ?? "♪"}
+                    <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
+                  </span>
+                  <span className="continue-title">{g.title}</span>
+                  <span className="continue-sub">
+                    {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Spotlight layout (Settings → Home layout = "Spotlight"): the area below Daily
+ * practice as a bento — a big "continue" spotlight for the most-recent piece,
+ * then a 2-up grid of your other pieces and a community tile.
+ */
+function HomeSpotlight({
+  groups,
+  onResume,
+  onOpenKaraoke,
+  onOpenCommunity,
+}: {
+  groups: PieceGroup[];
+  onResume: (group: PieceGroup) => void;
+  onOpenKaraoke: () => void;
+  onOpenCommunity: () => void;
+}) {
+  const [posts, setPosts] = useState<Post[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    community
+      .recentPosts(null)
+      .then((r) => live && setPosts(r.posts.slice(0, 5)))
+      .catch(() => live && setPosts([]));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const top = groups[0];
+  const rest = groups.slice(1, 4);
+  const hasPosts = posts != null && posts.length > 0;
+  const initial = (t: string) => t.trim()[0]?.toUpperCase() ?? "♪";
+  const snippet = (p: Post) =>
+    p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run");
+
+  return (
+    <section className="feed-section hb-spot-sec">
+      <div className="feed-section-head">
+        <h2>Keep playing</h2>
+        <button className="text-btn" onClick={onOpenKaraoke}>
+          Find more
+        </button>
+      </div>
+
+      {top ? (
+        <button className="hb-spot" onClick={() => onResume(top)}>
+          <span className="hb-spot-art" aria-hidden="true">
+            {initial(top.title)}
+            <span className="hb-spot-eq" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
+          </span>
+          <span className="hb-spot-body">
+            <span className="hb-spot-kicker">Continue</span>
+            <span className="hb-spot-title">{top.title}</span>
+            <span className="hb-spot-meta">
+              {top.runs.length} run{top.runs.length === 1 ? "" : "s"} · best {Math.round(top.best)}
+            </span>
+          </span>
+          <span className="hb-spot-play" aria-hidden="true">
+            <PlayIcon />
+          </span>
+        </button>
+      ) : (
+        <button className="hb-spot hb-spot-empty" onClick={onOpenKaraoke}>
+          <span className="hb-spot-body">
+            <span className="hb-spot-kicker">Get started</span>
+            <span className="hb-spot-title">Play your first piece</span>
+            <span className="hb-spot-meta">Your recent pieces will land here.</span>
+          </span>
+          <span className="hb-spot-play" aria-hidden="true">
+            <PlayIcon />
+          </span>
+        </button>
+      )}
+
+      {(rest.length > 0 || hasPosts) && (
+        <div className="hb-lower-grid">
+          {rest.length > 0 && (
+            <div className={`hb-mini-pieces${hasPosts ? "" : " span-2"}`}>
+              <span className="hb-tile-label">Your pieces</span>
+              {rest.map((g) => (
+                <button key={g.key} className="hb-mini-piece" onClick={() => onResume(g)}>
+                  <span className="hb-mini-title">{g.title}</span>
+                  <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {hasPosts && (
+            <button
+              className={`hb-community-tile${rest.length > 0 ? "" : " span-2"}`}
+              onClick={onOpenCommunity}
+            >
+              <span className="hb-tile-label">Community</span>
+              <span className="hb-avatar-stack" aria-hidden="true">
+                {posts.slice(0, 4).map((p) => (
+                  <span key={p.id} className="avatar">
+                    {p.author.avatar ? (
+                      <img src={p.author.avatar} alt="" className="avatar-img" />
+                    ) : (
+                      (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+                    )}
+                  </span>
+                ))}
+              </span>
+              <span className="hb-community-peek">
+                <strong>{posts[0].author.display_name}</strong> {snippet(posts[0])}
+              </span>
+              <span className="hb-tile-go">
+                See all <ChevronRightIcon />
               </span>
             </button>
-          ))}
+          )}
         </div>
       )}
     </section>
@@ -313,28 +519,26 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
           Loading…
         </p>
       ) : (
-        <div className="panel feed-community">
+        <div className="feed-rail hb-activity-rail">
           {posts.map((p) => (
-            <button key={p.id} className="feed-post" onClick={onOpenCommunity}>
-              <span className="avatar" aria-hidden="true">
-                {p.author.avatar ? (
-                  <img src={p.author.avatar} alt="" className="avatar-img" />
-                ) : (
-                  (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+            <button key={p.id} className="hb-activity-card" onClick={onOpenCommunity}>
+              <span className="hb-activity-head">
+                <span className="avatar" aria-hidden="true">
+                  {p.author.avatar ? (
+                    <img src={p.author.avatar} alt="" className="avatar-img" />
+                  ) : (
+                    (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+                  )}
+                </span>
+                {p.score != null && (
+                  <span className={`chip grade-${scoreBand(p.score)}`}>{Math.round(p.score)}</span>
                 )}
               </span>
-              <span className="feed-post-body">
-                <span className="feed-post-top">
-                  <strong>{p.author.display_name}</strong>
-                  <span className="post-handle mono">· {timeAgo(p.created_at)}</span>
-                </span>
-                <span className="feed-post-text">
-                  {p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run")}
-                </span>
+              <span className="hb-activity-name">{p.author.display_name}</span>
+              <span className="hb-activity-text">
+                {p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run")}
               </span>
-              {p.score != null && (
-                <span className={`chip grade-${scoreBand(p.score)}`}>{Math.round(p.score)}</span>
-              )}
+              <span className="hb-activity-time mono">{timeAgo(p.created_at)}</span>
             </button>
           ))}
         </div>
