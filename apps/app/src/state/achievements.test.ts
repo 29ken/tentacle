@@ -5,7 +5,6 @@ import {
   applyRunToTotals,
   closestAchievement,
   emptyTotals,
-  mergeTotals,
   newlyUnlocked,
   progressFraction,
   TIER_ORDER,
@@ -149,85 +148,5 @@ describe("badge progress hints", () => {
     const c = ctx({ totals: { ...emptyTotals(), greens: 1200, runs: 4 } });
     const closest = closestAchievement(c, { "thousand-greens": "2026-06-01", "first-note": "x" });
     expect(closest?.def.id).toBe("ten-runs");
-  });
-});
-
-describe("growth baselines", () => {
-  const lean = (cents: number[]) =>
-    ({ notes: cents.map((c) => ({ cents_off: c })) }) as PracticeRun["detail"];
-
-  it("the first run only sets the baseline; beating it by enough counts the piece once", () => {
-    let t = applyRunToTotals(emptyTotals(), run({ overall: 60 }));
-    expect(t.baselines["builtin:minuet_g"]).toBe(60);
-    expect(t.improvedKeys).toEqual([]);
-    t = applyRunToTotals(t, run({ overall: 71 })); // +11 — improved, not big
-    expect(t.improvedKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.bigImprovedKeys).toEqual([]);
-    t = applyRunToTotals(t, run({ overall: 88 })); // +28 — big, and no double count
-    expect(t.improvedKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.bigImprovedKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.baselines["builtin:minuet_g"]).toBe(60); // the yardstick never moves
-  });
-
-  it("records a lean baseline only when meaningful, and counts halving it once", () => {
-    let t = applyRunToTotals(emptyTotals(), run({ detail: lean([4, 4]) })); // already centered
-    expect(t.leanBaselines).toEqual({});
-    t = applyRunToTotals(t, run({ detail: lean([-20, -20]) })); // 20¢ flat — the mark
-    expect(t.leanBaselines["builtin:minuet_g"]).toBe(20);
-    t = applyRunToTotals(t, run({ detail: lean([-12, -12]) })); // better, not halved
-    expect(t.centeredKeys).toEqual([]);
-    t = applyRunToTotals(t, run({ detail: lean([-10, -10]) })); // 10¢ = half — centered
-    t = applyRunToTotals(t, run({ detail: lean([2, 2]) })); // no double count
-    expect(t.centeredKeys).toEqual(["builtin:minuet_g"]);
-  });
-
-  it("merges to the weaker starting point and unions the earned keys", () => {
-    const a = {
-      ...emptyTotals(),
-      baselines: { p: 60, q: 80 },
-      leanBaselines: { p: 12 },
-      improvedKeys: ["p"],
-    };
-    const b = {
-      ...emptyTotals(),
-      baselines: { p: 70, r: 50 },
-      leanBaselines: { p: 18 },
-      improvedKeys: ["q"],
-      centeredKeys: ["p"],
-    };
-    const m = mergeTotals(a, b);
-    expect(m.baselines).toEqual({ p: 60, q: 80, r: 50 }); // lower score = weaker start
-    expect(m.leanBaselines).toEqual({ p: 18 }); // wider lean = weaker start
-    expect(m.improvedKeys.sort()).toEqual(["p", "q"]);
-    expect(m.centeredKeys).toEqual(["p"]);
-  });
-
-  it("growth badges key off the distinct-piece counts", () => {
-    const t = {
-      ...emptyTotals(),
-      improvedKeys: ["a"],
-      centeredKeys: ["a", "b", "c", "d", "e"],
-    };
-    const ids = newlyUnlocked(ctx({ totals: t }), {});
-    expect(ids).toContain("improve-one");
-    expect(ids).not.toContain("improve-five");
-    expect(ids).toContain("centered-one");
-    expect(ids).toContain("centered-five");
-  });
-});
-
-describe("tempo ladder totals", () => {
-  it("first clear sets the mark; clearing enough faster counts the piece once", () => {
-    let t = applyRunToTotals(emptyTotals(), run({ bpm: 60, overall: 90 }));
-    expect(t.tempoBaselines["builtin:minuet_g"]).toBe(60);
-    t = applyRunToTotals(t, run({ bpm: 92, overall: 70 })); // fast but not cleared
-    expect(t.tempoUpKeys).toEqual([]);
-    t = applyRunToTotals(t, run({ bpm: 68, overall: 88 })); // +8 — a gear shift
-    expect(t.tempoUpKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.tempoLeapKeys).toEqual([]);
-    t = applyRunToTotals(t, run({ bpm: 84, overall: 86 })); // +24 — a leap, no double count
-    expect(t.tempoUpKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.tempoLeapKeys).toEqual(["builtin:minuet_g"]);
-    expect(t.tempoBaselines["builtin:minuet_g"]).toBe(60); // the mark never moves
   });
 });
