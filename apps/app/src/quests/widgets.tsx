@@ -129,6 +129,17 @@ export function GlyphIcon({ glyph }: { glyph: Glyph }) {
 
 /* ----------------------------------------------------------- mascot ------ */
 
+/** Streak-milestone tier: how many of the badge thresholds (3/7/14/30/100
+ * days — same ladder as the consistency achievements) the streak has passed.
+ * 0 for a fresh streak, 5 at a hundred days. Tier ≥ 3 (two weeks) is where
+ * the home hero gives Inky fire eyes. */
+export function streakTier(days: number): number {
+  const thresholds = [3, 7, 14, 30, 100];
+  let tier = 0;
+  for (const t of thresholds) if (days >= t) tier++;
+  return tier;
+}
+
 /**
  * Inky the octopus — head in solid ink, curling tentacles in the logo's
  * stroke style, mint cheeks. Happy (practiced today) gets a smile and a bob.
@@ -136,15 +147,21 @@ export function GlyphIcon({ glyph }: { glyph: Glyph }) {
  * `interactive` makes Inky tappable: a poke triggers a one-shot squish-and-
  * wobble (the `mascot-poke` class, cleared on animationend so it can replay on
  * the next tap). Reduced-motion users get the global 1ms neutering for free.
+ *
+ * `fireEyes` (a long streak — see `streakTier`) swaps the pupils for little
+ * flames. Fire keeps its own warm hues rather than theme tokens; it should
+ * read as fire on any skin.
  */
 export function Mascot({
   happy,
   size = 84,
   interactive = false,
+  fireEyes = false,
 }: {
   happy: boolean;
   size?: number;
   interactive?: boolean;
+  fireEyes?: boolean;
 }) {
   const [poked, setPoked] = useState(false);
   return (
@@ -194,10 +211,27 @@ export function Mascot({
       <g className="mascot-eyes">
         <circle cx="25.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
         <circle cx="38.5" cy="24.5" r="3.7" fill="var(--md-surface)" />
-        <g className="mascot-pupils">
-          <circle cx="26.2" cy="25" r="1.7" fill="currentColor" />
-          <circle cx="39.2" cy="25" r="1.7" fill="currentColor" />
-        </g>
+        {fireEyes ? (
+          <g className="mascot-flames">
+            {[25.5, 38.5].map((cx) => (
+              <g key={cx} transform={`translate(${cx} 24.9)`}>
+                <path
+                  d="M0 2.3C-1.7 2.3-2.5 1-2-.3-1.7-1.1-1-1.6-.4-2.9 0-1.9.9-1.5 1.5-.7 2.3.3 2 1.6 1 2.1.7 2.25.4 2.3 0 2.3Z"
+                  fill="#f97316"
+                />
+                <path
+                  d="M0 2.3C-.9 2.3-1.3 1.6-1.1.9-.9.3-.4 0-.1-.7.2-.1.7.3.9.9 1.1 1.6.7 2.3 0 2.3Z"
+                  fill="#fbbf24"
+                />
+              </g>
+            ))}
+          </g>
+        ) : (
+          <g className="mascot-pupils">
+            <circle cx="26.2" cy="25" r="1.7" fill="currentColor" />
+            <circle cx="39.2" cy="25" r="1.7" fill="currentColor" />
+          </g>
+        )}
       </g>
       {/* mint cheeks */}
       <circle cx="21" cy="29.5" r="2.1" fill="var(--accent)" />
