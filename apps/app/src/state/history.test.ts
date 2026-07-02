@@ -7,6 +7,7 @@ import {
   MAX_DETAILED,
   MAX_RUNS,
   mergeRuns,
+  measureDiff,
   mergeSheets,
   missedDays,
   monthOf,
@@ -426,5 +427,61 @@ describe("tempoLadder", () => {
     expect(tempoLadder(runs)).toEqual([72, 88]);
     const [g] = groupByPiece(runs);
     expect(g.tempoLadder).toEqual([72, 88]);
+  });
+});
+
+describe("measureDiff", () => {
+  const report = (measures: [number, number][], over: Partial<PracticeRun> = {}) =>
+    run({
+      kind: "upload",
+      detail: {
+        notes: [],
+        analysis: {
+          weakest_measures: measures.map(([measure, score]) => ({
+            measure,
+            score,
+            note_count: 4,
+          })),
+        } as unknown as ReportAnalysis,
+      },
+      ...over,
+    });
+
+  it("diffs the two most recent graded takes: cleared, moved, new — noise omitted", () => {
+    const runs = [
+      // newest first
+      report(
+        [
+          [3, 62],
+          [12, 76],
+          [9, 55],
+          [5, 60],
+        ],
+        { date: "2026-06-14T10:00:00.000Z" },
+      ),
+      report(
+        [
+          [7, 60],
+          [12, 58],
+          [9, 57],
+          [5, 70],
+        ],
+        { date: "2026-06-13T10:00:00.000Z" },
+      ),
+    ];
+    expect(measureDiff(runs)).toEqual([
+      { measure: 3, kind: "new", from: null, to: 62 },
+      { measure: 5, kind: "slipped", from: 70, to: 60 },
+      { measure: 7, kind: "cleared", from: 60, to: null },
+      { measure: 12, kind: "improved", from: 58, to: 76 },
+      // measure 9 moved 57 → 55: inside the noise band, not reported
+    ]);
+    const [g] = groupByPiece(runs);
+    expect(g.measureDiff).toHaveLength(4);
+  });
+
+  it("needs two graded takes with measure data", () => {
+    expect(measureDiff([report([[7, 60]])])).toEqual([]);
+    expect(measureDiff([run(), run({ date: "2026-06-13T10:00:00.000Z" })])).toEqual([]);
   });
 });
