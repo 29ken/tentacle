@@ -5,6 +5,8 @@ import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
+import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
+import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { STRING_INSTRUMENTS, useInstrument, type InstrumentId } from "../state/useInstrument.ts";
@@ -21,6 +23,11 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
   { id: "light", label: "Light" },
   { id: "dark", label: "Dark" },
+];
+
+const HOME_LAYOUTS: { id: HomeLayout; label: string }[] = [
+  { id: "classic", label: "Classic" },
+  { id: "spotlight", label: "Spotlight" },
 ];
 
 // Discrete text-size steps (scales the root font size via useTheme.textScale).
@@ -499,6 +506,10 @@ export function SettingsView({
 }) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
+  const homeLayout = useHomeLayout((s) => s.layout);
+  const setHomeLayout = useHomeLayout((s) => s.setLayout);
+  const streakOverride = useStreakOverride((s) => s.value);
+  const setStreakOverride = useStreakOverride((s) => s.setValue);
   const colorblind = useTheme((s) => s.colorblind);
   const setColorblind = useTheme((s) => s.setColorblind);
   const textScale = useTheme((s) => s.textScale);
@@ -530,6 +541,51 @@ export function SettingsView({
         <p className="hint">
           System follows your device's appearance; Light and Dark pin the theme.
         </p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <strong>Home layout</strong>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="Home layout" style={{ marginTop: 12 }}>
+          {HOME_LAYOUTS.map((l) => (
+            <button
+              key={l.id}
+              role="radio"
+              aria-checked={homeLayout === l.id}
+              className={`segment ${homeLayout === l.id ? "segment-active" : ""}`}
+              onClick={() => setHomeLayout(l.id)}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+        <p className="hint">How the home feed below Daily practice is arranged.</p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <strong>Streak (testing)</strong>
+        </div>
+        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Force streak count</span>
+            <span className="settings-row-sub">
+              Preview the streak flame and Inky's fire-eyes at any value. "Auto" uses your real streak.
+            </span>
+          </div>
+          <div className="row" style={{ gap: 12, alignItems: "center" }}>
+            <input
+              type="range"
+              min={0}
+              max={40}
+              value={streakOverride ?? 0}
+              onChange={(e) => setStreakOverride(Number(e.target.value))}
+              aria-label="Force streak count"
+              style={{ flex: 1 }}
+            />
+            <span className="mono" style={{ minWidth: 66, textAlign: "right" }}>
+              {streakOverride == null ? "Auto" : `${streakOverride} day${streakOverride === 1 ? "" : "s"}`}
+            </span>
+          </div>
+          <button className="tonal" onClick={() => setStreakOverride(null)} disabled={streakOverride == null}>
+            Reset to Auto
+          </button>
+        </div>
         <div className="settings-row" style={{ marginTop: 12 }}>
           <div className="settings-row-text">
             <span className="settings-row-title">Colorblind palette</span>
