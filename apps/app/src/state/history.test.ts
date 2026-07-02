@@ -17,6 +17,7 @@ import {
   runTendency,
   slimNotes,
   streakDays,
+  tempoLadder,
   troubleSpot,
   type PracticeRun,
   type SheetMap,
@@ -410,5 +411,20 @@ describe("troubleSpot", () => {
     ];
     const [g] = groupByPiece(runs);
     expect(g.trouble?.measure).toBe(7);
+  });
+});
+
+describe("tempoLadder", () => {
+  it("collects distinct cleared tempos ascending; uncleared or tempo-less runs don't count", () => {
+    const runs = [
+      run({ bpm: 88, overall: 90, date: "2026-06-14T10:00:00.000Z" }),
+      run({ bpm: 72, overall: 86, date: "2026-06-13T10:00:00.000Z" }),
+      run({ bpm: 72, overall: 92, date: "2026-06-12T11:00:00.000Z" }), // duplicate rung
+      run({ bpm: 96, overall: 70, date: "2026-06-12T10:30:00.000Z" }), // fast but not cleared
+      run({ overall: 95, date: "2026-06-12T10:00:00.000Z" }), // no tempo attached
+    ];
+    expect(tempoLadder(runs)).toEqual([72, 88]);
+    const [g] = groupByPiece(runs);
+    expect(g.tempoLadder).toEqual([72, 88]);
   });
 });

@@ -170,3 +170,21 @@ describe("trouble-shooter quest", () => {
     expect(questProgress([shooter], [first], NOW)[0].done).toBe(false);
   });
 });
+
+describe("tempo-up quest", () => {
+  const q = QUEST_POOL.find((x) => x.id === "tempo-up")!;
+
+  it("done only when a cleared run beats the piece's fastest cleared tempo", () => {
+    const prior = run({ bpm: 60, overall: 88, date: "2026-06-10T10:00:00.000Z" });
+    const slow = run({ bpm: 56, overall: 90, date: todayAt(9) }); // cleared, not faster
+    const sloppy = run({ bpm: 72, overall: 70, date: todayAt(10) }); // faster, not cleared
+    const faster = run({ bpm: 72, overall: 86, date: todayAt(11) });
+    expect(questProgress([q], [prior, slow, sloppy], NOW)[0].done).toBe(false);
+    expect(questProgress([q], [prior, slow, sloppy, faster], NOW)[0].done).toBe(true);
+  });
+
+  it("a first-ever cleared tempo is a mark, not a climb", () => {
+    const first = run({ bpm: 100, overall: 95, date: todayAt(9) });
+    expect(questProgress([q], [first], NOW)[0].done).toBe(false);
+  });
+});

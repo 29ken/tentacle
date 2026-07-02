@@ -6,7 +6,7 @@
  * The persisted store (useGamification) feeds new runs through
  * applyRunToTotals and remembers unlock dates; conditions here only read.
  */
-import { runTendency, type PracticeRun } from "./history.ts";
+import { runTendency, TEMPO_CLEAR, type PracticeRun } from "./history.ts";
 import type { Glyph } from "./quests.ts";
 
 /** Lifetime counters, updated once per new run (never recomputed from history). */
@@ -41,6 +41,12 @@ export interface LifetimeTotals {
   leanBaselines: Record<string, number>;
   /** Distinct pieces whose intonation lean was later halved toward center. */
   centeredKeys: string[];
+  /** Piece key → the first tempo (bpm) it was cleared at (score ≥ TEMPO_CLEAR). */
+  tempoBaselines: Record<string, number>;
+  /** Distinct pieces later cleared ≥ TEMPO_STEP bpm past their first cleared tempo. */
+  tempoUpKeys: string[];
+  /** Distinct pieces later cleared ≥ TEMPO_LEAP bpm past their first cleared tempo. */
+  tempoLeapKeys: string[];
 }
 
 export function emptyTotals(): LifetimeTotals {
@@ -62,6 +68,9 @@ export function emptyTotals(): LifetimeTotals {
     bigImprovedKeys: [],
     leanBaselines: {},
     centeredKeys: [],
+    tempoBaselines: {},
+    tempoUpKeys: [],
+    tempoLeapKeys: [],
   };
 }
 
@@ -71,6 +80,8 @@ const GREAT_SCORE = 90; // a run at/above this counts toward the consistency bad
 export const IMPROVE_STEP = 10; // points over a piece's first score = real improvement
 export const BIG_IMPROVE = 25; // points over the first score = a transformation
 export const LEAN_MEANINGFUL = 8; // ¢ — a first-run lean worth fixing (else already centered)
+export const TEMPO_STEP = 8; // bpm past the first cleared tempo = a real gear shift
+export const TEMPO_LEAP = 24; // bpm past the first cleared tempo = a transformation
 
 /** Fold one newly completed run into the lifetime totals (pure — returns a copy). */
 export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): LifetimeTotals {
@@ -83,6 +94,9 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
     bigImprovedKeys: [...totals.bigImprovedKeys],
     leanBaselines: { ...totals.leanBaselines },
     centeredKeys: [...totals.centeredKeys],
+    tempoBaselines: { ...totals.tempoBaselines },
+    tempoUpKeys: [...totals.tempoUpKeys],
+    tempoLeapKeys: [...totals.tempoLeapKeys],
   };
   t.runs += 1;
   t.greens += run.grades.green;
@@ -116,6 +130,19 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
         t.leanBaselines[run.key] = Math.abs(lean);
     } else if (Math.abs(lean) <= leanBase / 2 && !t.centeredKeys.includes(run.key)) {
       t.centeredKeys.push(run.key);
+    }
+  }
+  // Tempo ladder: the first tempo a piece is CLEARED at (score ≥ TEMPO_CLEAR with
+  // a metronome bpm) is its mark; clearing it meaningfully faster counts once.
+  if (run.bpm != null && run.overall >= TEMPO_CLEAR) {
+    const mark = t.tempoBaselines[run.key];
+    if (mark == null) {
+      if (Object.keys(t.tempoBaselines).length < MAX_KEYS) t.tempoBaselines[run.key] = run.bpm;
+    } else {
+      if (run.bpm >= mark + TEMPO_STEP && !t.tempoUpKeys.includes(run.key))
+        t.tempoUpKeys.push(run.key);
+      if (run.bpm >= mark + TEMPO_LEAP && !t.tempoLeapKeys.includes(run.key))
+        t.tempoLeapKeys.push(run.key);
     }
   }
   const at = new Date(run.date);
@@ -163,6 +190,9 @@ export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotal
     bigImprovedKeys: union(a.bigImprovedKeys, b.bigImprovedKeys),
     leanBaselines: meld(a.leanBaselines, b.leanBaselines, Math.max),
     centeredKeys: union(a.centeredKeys, b.centeredKeys),
+    tempoBaselines: meld(a.tempoBaselines, b.tempoBaselines, Math.min),
+    tempoUpKeys: union(a.tempoUpKeys, b.tempoUpKeys),
+    tempoLeapKeys: union(a.tempoLeapKeys, b.tempoLeapKeys),
   };
 }
 
@@ -602,6 +632,44 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     tier: "gold",
     condition: (c) => c.totals.centeredKeys.length >= 5,
     progress: (c) => ({ current: c.totals.centeredKeys.length, target: 5 }),
+  },
+
+  // ── Tempo: climbing the ladder ──────────────────────────────────────────
+  {
+    id: "tempo-up-one",
+    title: "Shifting gears",
+    blurb: "Clear a piece 8 bpm past its first cleared tempo",
+    glyph: "flame",
+    tier: "bronze",
+    condition: (c) => c.totals.tempoUpKeys.length >= 1,
+    progress: (c) => ({ current: c.totals.tempoUpKeys.length, target: 1 }),
+  },
+  {
+    id: "tempo-up-five",
+    title: "Accelerando",
+    blurb: "Push 5 pieces 8 bpm past their first cleared tempo",
+    glyph: "flame",
+    tier: "silver",
+    condition: (c) => c.totals.tempoUpKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.tempoUpKeys.length, target: 5 }),
+  },
+  {
+    id: "tempo-leap-one",
+    title: "Presto",
+    blurb: "Clear a piece 24 bpm past its first cleared tempo",
+    glyph: "bolt",
+    tier: "silver",
+    condition: (c) => c.totals.tempoLeapKeys.length >= 1,
+    progress: (c) => ({ current: c.totals.tempoLeapKeys.length, target: 1 }),
+  },
+  {
+    id: "tempo-leap-five",
+    title: "Full throttle",
+    blurb: "Push 5 pieces 24 bpm past their first cleared tempo",
+    glyph: "crown",
+    tier: "gold",
+    condition: (c) => c.totals.tempoLeapKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.tempoLeapKeys.length, target: 5 }),
   },
 
   // ── Habit & character (one-shot fun) ────────────────────────────────────

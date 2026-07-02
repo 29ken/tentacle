@@ -7,7 +7,7 @@
  * PracticeRuns; the persisted store (useGamification) only remembers which
  * quests already paid their XP so a quest can't pay twice.
  */
-import { dayOf, runTendency, troubleSpot, type PracticeRun } from "./history.ts";
+import { dayOf, runTendency, TEMPO_CLEAR, troubleSpot, type PracticeRun } from "./history.ts";
 
 /** Small glyph vocabulary the quest/badge widgets know how to draw. */
 export type Glyph =
@@ -146,6 +146,24 @@ export const QUEST_POOL: QuestDef[] = [
         if (!weak) return false; // needs a graded take with measure data
         const spot = troubleSpot(all.filter((o) => o.key === r.key && o.date < r.date));
         return spot != null && !weak.some((w) => w.measure === spot.measure);
+      }).length,
+  },
+  {
+    id: "tempo-up",
+    title: "Pick up the pace",
+    blurb: "Clear a piece at a new fastest tempo",
+    glyph: "flame",
+    target: 1,
+    xp: 40,
+    progress: (today, all) =>
+      today.filter((r) => {
+        if (r.bpm == null || r.overall < TEMPO_CLEAR) return false;
+        const prior = all
+          .filter(
+            (o) => o.key === r.key && o.date < r.date && o.bpm != null && o.overall >= TEMPO_CLEAR,
+          )
+          .map((o) => o.bpm as number);
+        return prior.length > 0 && r.bpm > Math.max(...prior);
       }).length,
   },
 ];
