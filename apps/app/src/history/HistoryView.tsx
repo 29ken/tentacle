@@ -142,6 +142,23 @@ export function HistoryView() {
                       </span>
                     </div>
                   )}
+                  {g.tempoLadder.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 10,
+                        padding: "2px 0 6px",
+                      }}
+                    >
+                      <span className="hint" style={{ margin: 0, flex: "none" }}>
+                        Tempo cleared
+                      </span>
+                      <span className="history-trend mono">
+                        {g.tempoLadder.join(" → ")} bpm
+                      </span>
+                    </div>
+                  )}
                   <ul className="history-runs">
                     {g.runs.map((r) => (
                       <li key={r.id} className="history-run">

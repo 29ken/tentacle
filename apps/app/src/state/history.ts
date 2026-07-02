@@ -168,6 +168,8 @@ export interface PieceGroup {
   tendencyTrend: (number | null)[];
   /** The measure that keeps coming back as this piece's weakest, if any. */
   trouble: TroubleSpot | null;
+  /** Distinct tempos (bpm, ascending) this piece was cleared at — its ladder. */
+  tempoLadder: number[];
 }
 
 /** A measure that recurs at the bottom of a piece's graded takes. */
@@ -223,6 +225,18 @@ export function runTendency(run: PracticeRun): number | null {
   return Math.round((cents.reduce((s, c) => s + c, 0) / cents.length) * 10) / 10;
 }
 
+/** Score at/above which a tempo counts as "cleared" on the ladder. */
+export const TEMPO_CLEAR = 85;
+
+/** The piece's tempo ladder: every distinct metronome tempo it was cleared at
+ *  (score ≥ TEMPO_CLEAR with a bpm attached), slowest first — the self-selected
+ *  difficulty ramp a fixed score can't show. */
+export function tempoLadder(runs: PracticeRun[]): number[] {
+  const bpms = new Set<number>();
+  for (const r of runs) if (r.bpm != null && r.overall >= TEMPO_CLEAR) bpms.add(r.bpm);
+  return [...bpms].sort((a, b) => a - b);
+}
+
 /** Group runs per piece, most recently practiced piece first. */
 export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
   const map = new Map<string, PracticeRun[]>();
@@ -239,6 +253,7 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
     trend: [...list].reverse().map((r) => r.overall),
     tendencyTrend: [...list].reverse().map(runTendency),
     trouble: troubleSpot(list),
+    tempoLadder: tempoLadder(list),
   }));
 }
 

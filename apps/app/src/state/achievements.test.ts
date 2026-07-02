@@ -215,3 +215,19 @@ describe("growth baselines", () => {
     expect(ids).toContain("centered-five");
   });
 });
+
+describe("tempo ladder totals", () => {
+  it("first clear sets the mark; clearing enough faster counts the piece once", () => {
+    let t = applyRunToTotals(emptyTotals(), run({ bpm: 60, overall: 90 }));
+    expect(t.tempoBaselines["builtin:minuet_g"]).toBe(60);
+    t = applyRunToTotals(t, run({ bpm: 92, overall: 70 })); // fast but not cleared
+    expect(t.tempoUpKeys).toEqual([]);
+    t = applyRunToTotals(t, run({ bpm: 68, overall: 88 })); // +8 — a gear shift
+    expect(t.tempoUpKeys).toEqual(["builtin:minuet_g"]);
+    expect(t.tempoLeapKeys).toEqual([]);
+    t = applyRunToTotals(t, run({ bpm: 84, overall: 86 })); // +24 — a leap, no double count
+    expect(t.tempoUpKeys).toEqual(["builtin:minuet_g"]);
+    expect(t.tempoLeapKeys).toEqual(["builtin:minuet_g"]);
+    expect(t.tempoBaselines["builtin:minuet_g"]).toBe(60); // the mark never moves
+  });
+});
