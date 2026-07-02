@@ -3,6 +3,7 @@ import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import { intervalLabel, pureInterval } from "./interval.ts";
+import { droneLeak } from "./leak.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -302,7 +303,11 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
  * the ET needle; here it reads 0.)
  */
 function DroneView({ onStarted }: { onStarted?: () => void }) {
-  const { status, reading, clarity, a4, error, start, stop } = usePitch();
+  // AEC on: the drone is our own speaker output — same rationale as the bow
+  // check's opt-in. (It helps below ~C#5; the leak guard below covers the rest.)
+  const { status, reading, clarity, a4, error, start, stop } = usePitch({
+    echoCancellation: true,
+  });
   const running = status === "running";
   const [noteIdx, setNoteIdx] = useState(9); // A
   const [octave, setOctave] = useState(3); // below the melody, like an open-string drone
@@ -326,11 +331,28 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneHz]);
 
+  // Recent raw readings, for recognizing the drone's own leak (see tuner/leak.ts).
+  const leakBuf = useRef<number[]>([]);
+  useEffect(() => {
+    if (!playing) {
+      leakBuf.current = [];
+      return;
+    }
+    if (reading) {
+      leakBuf.current.push(reading.hz);
+      if (leakBuf.current.length > 24) leakBuf.current.shift();
+    }
+  }, [reading, playing]);
+  useEffect(() => {
+    leakBuf.current = [];
+  }, [droneHz]);
+
   const shownRef = useRef<NoteReading | null>(null);
   shownRef.current = nextDisplayReading(shownRef.current, reading);
   const shown = shownRef.current;
 
-  const iv = shown ? pureInterval(droneHz, shown.hz) : null;
+  const leak = playing && droneLeak(leakBuf.current, droneHz);
+  const iv = shown && !leak ? pureInterval(droneHz, shown.hz) : null;
   const cents = iv ? Math.round(iv.cents) : 0;
   const tuneClass = iv ? centsClass(cents) : "";
   const needlePct = 50 + Math.max(-50, Math.min(50, cents));
@@ -376,9 +398,15 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
             </span>
           </>
         ) : (
-          <span className="tuner-name muted-note">—</span>
+          <span className="tuner-name muted-note">{leak ? "drone only" : "—"}</span>
         )}
       </div>
+      {leak && (
+        <p className="hint" role="status" style={{ margin: "4px 0" }}>
+          The mic is hearing the drone itself — play over it, turn the volume down a notch, or use
+          headphones.
+        </p>
+      )}
 
       <div className="needle">
         <div className="needle-center" />
