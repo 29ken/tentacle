@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { groupByPiece, streakDays } from "../state/history.ts";
+import { CONSISTENCY_DAYS, consistency, groupByPiece, streakDays } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { RunDetail } from "./RunDetail.tsx";
 
@@ -31,6 +31,7 @@ export function HistoryView() {
 
   const groups = groupByPiece(runs);
   const streak = streakDays(runs);
+  const consist = consistency(runs);
 
   if (runs.length === 0) {
     return (
@@ -58,6 +59,13 @@ export function HistoryView() {
         <p className="hint" style={{ marginTop: 6 }}>
           {runs.length} run{runs.length === 1 ? "" : "s"} across {groups.length} piece
           {groups.length === 1 ? "" : "s"}.
+          {consist && (
+            <>
+              {" "}
+              Consistency {consist.score}/100 — {consist.activeDays} of {CONSISTENCY_DAYS} days,
+              quality-weighted.
+            </>
+          )}
         </p>
 
         {/* All pieces live inside this one History box; a divider separates each. */}
