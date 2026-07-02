@@ -6230,90 +6230,196 @@ button.chip:active {
   text-overflow: ellipsis;
 }
 
-/* --- Karaoke fork --- */
-.karaoke-fork {
+/* ============================================================================
+   Karaoke — the full-screen, isolated Studio door. The bottom nav is hidden the
+   whole time this tab is active (App.tsx). Built in the home screen's language:
+   a dark ink hero with Inky over the "sound rings", then a warm bento of rooms
+   you tap to open the studio in that visibility.
+   ========================================================================== */
+.studio-door {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding-top: 8px;
+  gap: 16px;
+  padding-bottom: 16px;
 }
 
-.karaoke-fork-head {
-  text-align: center;
+/* top row: just the back arrow (isolation — no bottom nav to lean on) */
+.studio-door-top {
+  display: flex;
 }
-
-.karaoke-fork-head h1 {
-  margin: 14px 0 8px;
-  font-size: 1.5rem;
-  font-weight: 700;
-}
-
-.karaoke-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 64px;
-  height: 64px;
-  border-radius: var(--shape-l);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-}
-
-.karaoke-mark svg {
-  width: 32px;
-  height: 32px;
-}
-
-.karaoke-choices {
+.studio-door-back {
   display: grid;
-  gap: 14px;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface);
+  cursor: pointer;
+  transition: background 160ms, transform 120ms;
+}
+@media (hover: hover) {
+  .studio-door-back:hover {
+    background: var(--md-surface-container);
+  }
+}
+.studio-door-back:active {
+  transform: scale(0.94);
+}
+.studio-door-back svg {
+  width: 24px;
+  height: 24px;
 }
 
-.karaoke-choice {
+/* — dark ink hero: the home screen's focal motif, reused as the studio's face — */
+.studio-door-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 176px;
+  padding: 22px;
+  border-radius: var(--shape-xl);
+  background: var(--grad-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--elev-2);
+}
+.studio-door-rings {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-radial-gradient(
+    circle at 114% -14%,
+    transparent 0 26px,
+    color-mix(in srgb, var(--md-on-primary) 8%, transparent) 26px 28px
+  );
+}
+.studio-door-hero-body {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 22px 20px;
+  gap: 8px;
+  max-width: 22ch;
+}
+.studio-door-kicker {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--md-on-primary) 68%, transparent);
+}
+.studio-door-title {
+  font-size: 2.4rem;
+  line-height: 0.98;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+.studio-door-sub {
+  font-size: 0.9rem;
+  color: color-mix(in srgb, var(--md-on-primary) 82%, transparent);
+}
+.studio-door-mascot {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  align-self: flex-end;
+  margin: 0 -2px -6px 0;
+  color: var(--md-on-primary); /* Inky in cream on the dark hero */
+}
+
+/* — section label — */
+.studio-door-label {
+  margin: 4px 2px 0;
+  font-size: 1.18rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+/* — the bento of rooms: two tiles up top, one wide row below — */
+.studio-door-rooms {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.studio-room-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
   border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-xl);
-  background: var(--md-surface-container-low);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container);
   color: var(--md-on-surface);
   text-align: left;
   cursor: pointer;
-  transition: transform 280ms var(--spring), border-radius 280ms var(--spring),
-    box-shadow 280ms var(--emph), border-color 200ms;
+  box-shadow: var(--elev-1);
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph),
+    border-color 200ms;
 }
-
 @media (hover: hover) {
-  .karaoke-choice:hover {
+  .studio-room-tile:hover {
     transform: translateY(-3px);
-    box-shadow: var(--elev-2);
     border-color: var(--md-on-surface);
   }
 }
-
-.karaoke-choice:active {
-  transform: scale(0.98);
-  border-radius: var(--shape-l);
+.studio-room-tile:active {
+  transform: scale(0.97);
 }
-
-.karaoke-choice-icon {
+.studio-room-tile:disabled {
+  opacity: 0.5;
+  cursor: default;
+  box-shadow: none;
+}
+.studio-room-tile.wide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+.studio-room-ico {
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: var(--shape-m);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-  margin-bottom: 4px;
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 14px;
+  background: var(--md-primary); /* ink chip — ties tiles to the hero */
+  color: var(--md-on-primary);
 }
-
-.karaoke-choice-title {
-  font-size: 1.1rem;
+.studio-room-ico svg {
+  width: 24px;
+  height: 24px;
+}
+.studio-room-tile.wide .studio-room-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.studio-room-name {
+  font-size: 1.05rem;
   font-weight: 700;
 }
+.studio-room-desc {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+}
+.studio-room-tile.wide > svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--md-on-surface-variant);
+}
 
-.karaoke-choice-sub {
-  font-size: 0.88rem;
+.studio-door-hint {
+  margin: 2px 2px 0;
+  font-size: 0.85rem;
   color: var(--md-on-surface-variant);
 }
 
@@ -6607,94 +6713,7 @@ button.chip:active {
 }
 
 /* Karaoke warm-up shortcuts (karaoke/KaraokeView.tsx). */
-.karaoke-warmups {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-.karaoke-warmup {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 14px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-l);
-  background: var(--md-surface-container-low);
-  color: var(--md-on-surface);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 200ms var(--spring), border-color 200ms;
-}
-.karaoke-warmup:active {
-  transform: scale(0.98);
-}
-.karaoke-warmup-icon {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--shape-s);
-  background: var(--md-surface-container-high);
-}
-.karaoke-warmup-label {
-  font-weight: 600;
-  font-size: 0.92rem;
-}
-
-/* --- Studio (studio/StudioView.tsx) ------------------------------------- */
-/* Entry card on the karaoke fork. */
-.karaoke-studio {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 18px 18px;
-  border: none;
-  border-radius: var(--shape-xl);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 200ms var(--spring), box-shadow 280ms var(--emph);
-}
-.karaoke-studio:active {
-  transform: scale(0.98);
-}
-@media (hover: hover) {
-  .karaoke-studio:hover {
-    box-shadow: var(--elev-2);
-  }
-}
-.karaoke-studio-icon {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  border-radius: var(--shape-m);
-  background: var(--on-mint-container);
-  color: var(--mint-container);
-}
-.karaoke-studio-icon svg {
-  width: 24px;
-  height: 24px;
-}
-.karaoke-studio-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.karaoke-studio-title {
-  font-weight: 700;
-  font-size: 1.05rem;
-}
-.karaoke-studio-sub {
-  font-size: 0.85rem;
-  opacity: 0.85;
-}
-
-/* The studio surface (replaces the karaoke fork while a session is open). */
+/* The studio surface (replaces the karaoke door while a session is open). */
 .studio {
   display: flex;
   flex-direction: column;
@@ -6935,45 +6954,6 @@ button.chip:active {
 }
 
 /* --- Studio entry visibility picker (karaoke/KaraokeView.tsx) ------------ */
-.karaoke-studio-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-radius: var(--shape-xl);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-}
-.karaoke-studio-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.karaoke-studio-q {
-  font-size: 0.85rem;
-  font-weight: 600;
-  opacity: 0.85;
-}
-.karaoke-studio-vis {
-  display: flex;
-  gap: 8px;
-}
-.vis-opt {
-  flex: 1;
-  padding: 11px 8px;
-  border: none;
-  border-radius: var(--shape-m);
-  background: var(--on-mint-container);
-  color: var(--mint-container);
-  font-weight: 700;
-  font-size: 0.9rem;
-  cursor: pointer;
-  transition: transform 150ms var(--spring);
-}
-.vis-opt:active {
-  transform: scale(0.97);
-}
-
 /* --- Studio room: visibility chip, roster, comments (studio/StudioRoom) -- */
 .studio-vis {
   align-self: center;
@@ -7896,4 +7876,1223 @@ html.dark body::before {
   .home-card::after {
     display: none;
   }
+}
+
+/* ============================================================================
+   17. HOME BENTO — Tonic-style home: a high-contrast focal tile, bento rhythm,
+   big type, and the three base tones (beige surface · black hero · white tools).
+   Everything is scoped to .home-bento so ONLY the home screen changes.
+   ========================================================================== */
+.home-bento {
+  --hb-bg: #ffffff; /* light mode: a true white canvas — beige cards pop on it */
+  gap: 16px;
+  /* white page with only a faint warm wash behind the hero, so it's clean not clinical */
+  background:
+    radial-gradient(78% 24% at 50% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%)
+      top / 100% 340px no-repeat,
+    var(--hb-bg);
+}
+html.dark .home-bento {
+  --hb-bg: var(--md-surface); /* dark mode stays on the near-black surface */
+  background:
+    radial-gradient(70% 30% at 50% 0%, var(--glow-hero), transparent 72%) top / 100% 320px no-repeat,
+    var(--hb-bg);
+}
+.home-bento .home-widgets {
+  margin-bottom: 0;
+}
+/* bolder section headers for stronger hierarchy on the white page */
+.home-bento .feed-section-head h2 {
+  font-size: 1.18rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+/* — top bar: small mark + time-of-day greeting (left), inbox/settings (right) — */
+.hb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hb-id {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.hb-logo {
+  flex: none;
+  color: var(--md-on-surface);
+}
+.hb-hello {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.hb-brand {
+  margin: 0;
+  font-family: var(--font-brand);
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--md-on-surface); /* solid ink — no gradient */
+}
+.hb-brand .brand-dot {
+  color: var(--accent);
+}
+.hb-corner {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+/* — the dark hero CTA: the page's focal point (the "black" of the palette) — */
+.hb-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 328px;
+  padding: 28px 24px;
+  border: none;
+  border-radius: var(--shape-xl);
+  background: var(--grad-primary);
+  color: var(--md-on-primary);
+  text-align: center;
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  transition: transform 300ms var(--spring), box-shadow 300ms var(--emph);
+}
+@media (hover: hover) {
+  .hb-hero:hover {
+    transform: translateY(-3px);
+  }
+}
+.hb-hero:active {
+  transform: scale(0.985);
+}
+/* a soft spotlight behind Inky + faint concentric rings radiating out — fills
+   the card and frames the mascot rather than leaving dead corners. */
+.hb-hero-rings {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      58% 40% at 50% 42%,
+      color-mix(in srgb, var(--md-on-primary) 13%, transparent),
+      transparent 70%
+    ),
+    repeating-radial-gradient(
+      circle at 50% 42%,
+      transparent 0 32px,
+      color-mix(in srgb, var(--md-on-primary) 6%, transparent) 32px 34px
+    );
+}
+.hb-hero-kicker {
+  position: relative;
+  z-index: 1;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--md-on-primary) 66%, transparent);
+}
+.hb-hero-title {
+  position: relative;
+  z-index: 1;
+  font-size: 2.3rem;
+  line-height: 1.04;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  max-width: 12ch;
+}
+.hb-hero-go {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 11px 22px;
+  border-radius: var(--shape-full);
+  background: var(--md-on-primary);
+  color: var(--md-primary);
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+.hb-hero-go svg {
+  width: 17px;
+  height: 17px;
+}
+/* Inky sits centred in the stack (kicker · Inky · title · button). */
+.hb-hero-mascot {
+  position: relative;
+  z-index: 1;
+}
+.hb-hero-mascot .mascot {
+  color: var(--md-on-primary); /* override .mascot's ink color so Inky reads on the dark hero */
+}
+
+/* — quick tools: beige tiles (warm on the white page) with black icon chips — */
+.hb-tools {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.hb-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 6px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph), border-color 200ms;
+}
+@media (hover: hover) {
+  .hb-tool:hover {
+    transform: translateY(-3px);
+    border-color: var(--md-on-surface);
+  }
+}
+.hb-tool:active {
+  transform: scale(0.95);
+}
+.hb-tool-ico {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--md-primary); /* the "black" accent, tying tiles to the hero */
+  color: var(--md-on-primary);
+}
+.hb-tool-ico svg {
+  width: 24px;
+  height: 24px;
+}
+.hb-tool-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+/* — Resume rail: album-art tiles (big initial + score chip) — */
+.hb-resume-card {
+  padding: 10px;
+  gap: 8px;
+}
+.hb-resume-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100px;
+  border-radius: var(--shape-m);
+  background: var(--grad-raised);
+  color: var(--on-raised);
+  font-weight: 800;
+  font-size: 2.2rem;
+  line-height: 1;
+}
+.hb-resume-art .chip {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+/* — daily-practice progress ring in the section header — */
+.hb-head-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hb-ring {
+  --p: 0;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--md-outline-variant) 0);
+}
+.hb-ring::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--hb-bg);
+}
+.hb-ring-label {
+  position: relative;
+  font-size: 0.62rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface);
+}
+
+/* — staggered spring reveal so the page assembles itself on entry — */
+@media (prefers-reduced-motion: no-preference) {
+  .home-bento > * {
+    animation: hb-rise 520ms var(--spring) backwards;
+  }
+  .home-bento > *:nth-child(1) {
+    animation-delay: 40ms;
+  }
+  .home-bento > *:nth-child(2) {
+    animation-delay: 95ms;
+  }
+  .home-bento > *:nth-child(3) {
+    animation-delay: 150ms;
+  }
+  .home-bento > *:nth-child(4) {
+    animation-delay: 205ms;
+  }
+  .home-bento > *:nth-child(5) {
+    animation-delay: 260ms;
+  }
+  .home-bento > *:nth-child(6) {
+    animation-delay: 315ms;
+  }
+  .home-bento > *:nth-child(7) {
+    animation-delay: 370ms;
+  }
+}
+@keyframes hb-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+/* ============================================================================
+   18. HOME BENTO — lower half: give "Daily practice" downward some rhythm.
+   Section actions become pills; the practice list becomes a connected "path"
+   with done/current/upcoming nodes; community + resume get livelier rows.
+   All scoped to .home-bento.
+   ========================================================================== */
+
+/* Section actions (Open / See all / Find more) → tidy beige pills */
+.home-bento .feed-section-head .text-btn {
+  padding: 6px 13px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  font-weight: 700;
+  font-size: 0.8rem;
+}
+@media (hover: hover) {
+  .home-bento .feed-section-head .text-btn:hover {
+    background: var(--md-surface-container-high);
+  }
+}
+
+/* Daily practice → "today's path": a vertical timeline of nodes */
+.home-bento .practice-box {
+  padding: 6px 0;
+  box-shadow: var(--elev-1);
+}
+.home-bento .practice-list {
+  position: relative;
+}
+/* the spine the nodes thread onto */
+.home-bento .practice-list::before {
+  content: "";
+  position: absolute;
+  left: 35px;
+  top: 28px;
+  bottom: 28px;
+  width: 2px;
+  background: var(--md-outline-variant);
+}
+.home-bento .practice-list li + li {
+  border-top: none;
+}
+.home-bento .practice-list li.current {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-radius: var(--shape-m);
+}
+.home-bento .practice-row.preview {
+  grid-template-columns: 44px 1fr 22px;
+  padding: 8px 16px;
+}
+.home-bento .practice-row-no {
+  display: none;
+}
+/* nodes: circular, lifted above the spine with a ring of the box colour */
+.home-bento .practice-row-icon {
+  position: relative;
+  z-index: 1;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  box-shadow: 0 0 0 4px var(--md-surface-container-low);
+}
+.home-bento .practice-list li.done .practice-row-icon {
+  background: var(--md-primary); /* completed = filled ink node */
+  color: var(--md-on-primary);
+  opacity: 1;
+}
+.home-bento .practice-list li.current .practice-row-icon {
+  background: var(--accent); /* up-next = accent node, softly haloed */
+  color: var(--on-accent);
+  box-shadow: 0 0 0 4px var(--md-surface-container-low),
+    0 0 0 7px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.home-bento .practice-list li.current .practice-row-title {
+  font-weight: 800;
+}
+.hb-upnext {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  vertical-align: 2px;
+}
+
+/* Community peek: bigger avatars + a livelier hover nudge */
+.home-bento .feed-post {
+  padding: 10px 8px;
+}
+.home-bento .feed-post .avatar {
+  width: 44px;
+  height: 44px;
+}
+@media (hover: hover) {
+  .home-bento .feed-post:hover {
+    background: var(--md-surface-container-high);
+    transform: translateX(2px);
+  }
+}
+
+/* Resume rail: a play badge surfaces on the art when you point at a card */
+.home-bento .hb-resume-art::after {
+  content: "▶";
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 0.7rem;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 200ms var(--emph), transform 240ms var(--spring);
+}
+@media (hover: hover) {
+  .home-bento .hb-resume-card:hover .hb-resume-art::after {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ============================================================================
+   19. HOME BENTO — featured "Continue" card + community activity rail, so the
+   sections below the practice path get a focal point instead of flat lists.
+   ========================================================================== */
+
+/* Resume → a wide featured card (most recent piece) above the smaller rail */
+.hb-continue {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph), border-color 200ms;
+}
+@media (hover: hover) {
+  .hb-continue:hover {
+    transform: translateY(-3px);
+    border-color: var(--md-on-surface);
+    box-shadow: var(--elev-2);
+  }
+}
+.hb-continue:active {
+  transform: scale(0.98);
+}
+.hb-continue-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--shape-m);
+  background: var(--grad-raised);
+  color: var(--on-raised);
+  font-weight: 800;
+  font-size: 1.8rem;
+}
+.hb-continue-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hb-continue-kicker {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.hb-continue-title {
+  font-weight: 800;
+  font-size: 1.05rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hb-continue-sub {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.hb-continue-go {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--md-primary); /* the black play affordance */
+  color: var(--md-on-primary);
+}
+.hb-continue-go svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* Community → a horizontal rail of portrait activity cards */
+.hb-activity-card {
+  flex: 0 0 auto;
+  width: 172px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph), border-color 200ms;
+}
+@media (hover: hover) {
+  .hb-activity-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--md-on-surface);
+  }
+}
+.hb-activity-card:active {
+  transform: scale(0.97);
+}
+.hb-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hb-activity-head .avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 1.05rem;
+}
+.hb-activity-name {
+  font-weight: 700;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hb-activity-text {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.1em;
+}
+.hb-activity-time {
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+}
+
+/* ============================================================================
+   20. HOME BENTO — "Spotlight" layout (Settings → Home layout). The area below
+   Daily practice as a bento: a dark "continue" spotlight + a 2-up grid of your
+   other pieces and a community tile.
+   ========================================================================== */
+.hb-spot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 16px;
+  border: none;
+  border-radius: var(--shape-xl);
+  background: var(--grad-primary); /* a second dark focal point down the page */
+  color: var(--md-on-primary);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  transition: transform 260ms var(--spring), box-shadow 260ms var(--emph);
+}
+@media (hover: hover) {
+  .hb-spot:hover {
+    transform: translateY(-3px);
+  }
+}
+.hb-spot:active {
+  transform: scale(0.98);
+}
+.hb-spot-art {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 74px;
+  border-radius: var(--shape-m);
+  background: color-mix(in srgb, var(--md-on-primary) 15%, transparent);
+  color: var(--md-on-primary);
+  font-weight: 800;
+  font-size: 2rem;
+  overflow: hidden;
+}
+/* a little equalizer dancing at the foot of the album square */
+.hb-spot-eq {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding-bottom: 6px;
+}
+.hb-spot-eq i {
+  width: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.85;
+  transform-origin: bottom;
+  animation: hb-eq 900ms ease-in-out infinite;
+}
+.hb-spot-eq i:nth-child(1) {
+  height: 9px;
+  animation-delay: 0ms;
+}
+.hb-spot-eq i:nth-child(2) {
+  height: 17px;
+  animation-delay: 150ms;
+}
+.hb-spot-eq i:nth-child(3) {
+  height: 12px;
+  animation-delay: 300ms;
+}
+.hb-spot-eq i:nth-child(4) {
+  height: 19px;
+  animation-delay: 450ms;
+}
+@keyframes hb-eq {
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hb-spot-eq i {
+    animation: none;
+  }
+}
+.hb-spot-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hb-spot-kicker {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--md-on-primary) 66%, transparent);
+}
+.hb-spot-title {
+  font-weight: 800;
+  font-size: 1.1rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hb-spot-meta {
+  font-size: 0.8rem;
+  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
+}
+.hb-spot-play {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: var(--md-on-primary);
+  color: var(--md-primary);
+}
+.hb-spot-play svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* the 2-up grid below the spotlight — minmax(0,…) lets the tracks shrink so the
+   nowrap titles inside ellipsis instead of forcing horizontal overflow */
+.hb-lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.hb-lower-grid .span-2 {
+  grid-column: 1 / -1;
+}
+.hb-mini-pieces,
+.hb-community-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--grad-card-sheen);
+  box-shadow: var(--elev-1);
+  color: var(--md-on-surface);
+  text-align: left;
+}
+.hb-community-tile {
+  cursor: pointer;
+  transition: transform 240ms var(--spring), border-color 200ms;
+}
+@media (hover: hover) {
+  .hb-community-tile:hover {
+    transform: translateY(-3px);
+    border-color: var(--md-on-surface);
+  }
+}
+.hb-community-tile:active {
+  transform: scale(0.97);
+}
+.hb-tile-label {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+/* mini pieces list inside the tile */
+.hb-mini-piece {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px;
+  border: none;
+  background: none;
+  border-radius: var(--shape-s);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  text-align: left;
+  transition: background 140ms;
+}
+@media (hover: hover) {
+  .hb-mini-piece:hover {
+    background: var(--md-surface-container);
+  }
+}
+.hb-mini-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--shape-s);
+  background: var(--grad-raised);
+  color: var(--on-raised);
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+.hb-mini-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* community tile: overlapping avatar stack + a peek line */
+.hb-avatar-stack {
+  display: flex;
+  padding-top: 2px;
+}
+.hb-avatar-stack .avatar {
+  width: 36px;
+  height: 36px;
+  font-size: 0.9rem;
+  border: 2px solid var(--md-surface-container-high);
+  margin-left: -10px;
+}
+.hb-avatar-stack .avatar:first-child {
+  margin-left: 0;
+}
+.hb-community-peek {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hb-community-peek strong {
+  color: var(--md-on-surface);
+  font-weight: 700;
+}
+.hb-tile-go {
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+.hb-tile-go svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ============================================================================
+   21. HOME BENTO — status accent colours. Like Tonic, the gamified/status bits
+   (streak, XP/level, quests) and the quick tools each get their own hue on top
+   of the beige/black/white base, so the page reads livelier. Scoped to home.
+   ========================================================================== */
+:root {
+  --accent-xp: #ca9a24; /* gold — XP / level ring */
+  --accent-quest: #1f9e6b; /* green — daily-practice progress ring */
+  --accent-community: #2f7fc4; /* blue — community + tuner */
+  --accent-warm: #e07b2e; /* orange — metronome */
+}
+html.dark {
+  --accent-xp: #e8c451;
+  --accent-quest: #54d69a;
+  --accent-community: #63a6ea;
+  --accent-warm: #f0a24a;
+}
+
+/* streak week-dots follow the streak's flame colour (set inline per widget) */
+.home-bento .week-dot.dot-on i {
+  background: var(--streak-hue, #e07b2e);
+  border-color: var(--streak-hue, #e07b2e);
+}
+/* XP / level ring = gold */
+.home-bento .level-arc {
+  stroke: var(--accent-xp);
+}
+.home-bento .level-num {
+  color: var(--accent-xp);
+}
+/* daily-practice progress ring = green */
+.home-bento .hb-ring {
+  background: conic-gradient(var(--accent-quest) calc(var(--p) * 1%), var(--md-outline-variant) 0);
+}
+/* community accents = blue */
+.home-bento .hb-community-tile .hb-tile-label,
+.home-bento .hb-community-tile .hb-tile-go {
+  color: var(--accent-community);
+}
+/* the relocated tools get tinted icons up in the corner */
+.home-bento .hb-corner .corner-btn[data-tour="tuner"] {
+  color: var(--accent-community);
+}
+.home-bento .hb-corner .corner-btn[data-tour="metronome"] {
+  color: var(--accent-warm);
+}
+/* hero octopus: clear white eyes + dark pupils + a mouth (its body colour
+   otherwise hides all three, since the mouth/eyes use --md-surface = the body). */
+.hb-hero-mascot .mascot-eyes > circle {
+  fill: #fdf6e8;
+}
+.hb-hero-mascot .mascot-pupils circle {
+  fill: #241b12;
+}
+.hb-hero-mascot .mascot-mouth {
+  stroke: var(--md-primary); /* contrasts the body (--md-on-primary) in both themes */
+}
+
+/* ============================================================================
+   22. HOME BENTO — streak flame + fire eyes, and the top bar now carrying the
+   Tuner/Metronome buttons alongside notifications/settings.
+   ========================================================================== */
+.streak-flame {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+}
+.streak-flame svg {
+  display: block;
+  overflow: visible;
+}
+.streak-flame .flame-glow,
+.streak-flame .flame-body,
+.streak-flame .flame-core,
+.streak-flame .flame-spark,
+.streak-flame .ash-ember,
+.mascot-fire-eyes {
+  transform-box: fill-box;
+}
+.streak-flame .flame-glow {
+  opacity: 0.35;
+  filter: blur(1.5px);
+  transform-origin: 50% 92%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .streak-flame .flame-glow {
+    animation: flame-glow 1.4s ease-in-out infinite;
+  }
+  .streak-flame .flame-body {
+    transform-origin: 50% 92%;
+    animation: flame-dance 900ms ease-in-out infinite;
+  }
+  .streak-flame .flame-core {
+    transform-origin: 50% 88%;
+    animation: flame-flicker 460ms ease-in-out infinite alternate;
+  }
+  .streak-flame .flame-spark {
+    transform-origin: 50% 100%;
+    animation: flame-spark 1.5s ease-out infinite;
+  }
+  .streak-flame .spark2 {
+    animation-delay: 0.6s;
+    animation-duration: 1.9s;
+  }
+  .mascot-fire-eyes {
+    transform-origin: 50% 60%;
+    animation: flame-flicker 520ms ease-in-out infinite alternate;
+  }
+}
+@keyframes flame-glow {
+  0%,
+  100% {
+    opacity: 0.26;
+    transform: scale(0.93);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(1.09);
+  }
+}
+@keyframes flame-dance {
+  0% {
+    transform: rotate(-4deg) scaleY(0.96) scaleX(1.03);
+  }
+  35% {
+    transform: rotate(3deg) scaleY(1.07) scaleX(0.96);
+  }
+  65% {
+    transform: rotate(-2deg) scaleY(1.02) scaleX(1);
+  }
+  100% {
+    transform: rotate(4deg) scaleY(0.96) scaleX(1.03);
+  }
+}
+@keyframes flame-flicker {
+  from {
+    transform: scaleY(0.82) scaleX(1.06);
+    opacity: 0.85;
+  }
+  to {
+    transform: scaleY(1.12) scaleX(0.94);
+    opacity: 1;
+  }
+}
+@keyframes flame-spark {
+  0% {
+    transform: translateY(2px) scale(0.6);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-10px) scale(0.2);
+    opacity: 0;
+  }
+}
+
+/* --- wind gust on a swipe: the flame bends, nearly blows out, then recovers --- */
+.streak-flame.gust .flame-glow,
+.streak-flame.gust .flame-body,
+.streak-flame.gust .flame-core,
+.streak-flame.gust .flame-spark {
+  animation: none;
+  transform-origin: 50% 96%;
+}
+.streak-flame.gust .flame-spark {
+  opacity: 0;
+}
+.streak-flame.gust-right .flame-glow,
+.streak-flame.gust-right .flame-body,
+.streak-flame.gust-right .flame-core {
+  animation: gust-right 1.1s ease-out;
+}
+.streak-flame.gust-left .flame-glow,
+.streak-flame.gust-left .flame-body,
+.streak-flame.gust-left .flame-core {
+  animation: gust-left 1.1s ease-out;
+}
+@keyframes gust-right {
+  0% {
+    transform: rotate(0) scaleY(1);
+    opacity: 1;
+  }
+  20% {
+    transform: rotate(40deg) scaleY(0.7);
+    opacity: 0.85;
+  }
+  45% {
+    transform: rotate(64deg) scaleY(0.26);
+    opacity: 0;
+  }
+  62% {
+    transform: rotate(30deg) scaleY(0.5);
+    opacity: 0;
+  }
+  82% {
+    transform: rotate(-8deg) scaleY(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0) scaleY(1);
+    opacity: 1;
+  }
+}
+@keyframes gust-left {
+  0% {
+    transform: rotate(0) scaleY(1);
+    opacity: 1;
+  }
+  20% {
+    transform: rotate(-40deg) scaleY(0.7);
+    opacity: 0.85;
+  }
+  45% {
+    transform: rotate(-64deg) scaleY(0.26);
+    opacity: 0;
+  }
+  62% {
+    transform: rotate(-30deg) scaleY(0.5);
+    opacity: 0;
+  }
+  82% {
+    transform: rotate(8deg) scaleY(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0) scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* the wind streak swooshing past the flame */
+.streak-flame.gust::before {
+  content: "";
+  position: absolute;
+  top: 28%;
+  left: -10%;
+  width: 120%;
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+  pointer-events: none;
+}
+.streak-flame.gust-right::before {
+  animation: wind-right 0.55s ease-out;
+}
+.streak-flame.gust-left::before {
+  animation: wind-left 0.55s ease-out;
+}
+@keyframes wind-right {
+  from {
+    transform: translateX(-90%) scaleX(0.3);
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(90%) scaleX(1.4);
+    opacity: 0;
+  }
+}
+@keyframes wind-left {
+  from {
+    transform: translateX(90%) scaleX(0.3);
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-90%) scaleX(1.4);
+    opacity: 0;
+  }
+}
+
+/* ashes scatter a little when the wind hits, then resettle */
+.streak-flame.streak-ashes.gust .ash-ember {
+  animation: ash-scatter 0.9s ease-out;
+}
+@keyframes ash-scatter {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0.5;
+  }
+  55% {
+    transform: translate(7px, -7px);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(0, 0);
+    opacity: 0.5;
+  }
+}
+
+/* four buttons now live top-right — shrink them a touch so the bar never wraps */
+.home-bento .hb-corner {
+  gap: 6px;
+}
+.home-bento .hb-corner .corner-btn {
+  width: 40px;
+  height: 40px;
+}
+.home-bento .hb-corner .corner-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.hb-brand {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hb-id-text {
+  min-width: 0;
+}
+
+/* Fallback "triple-click to lock" nudge (ui/LockPrompt.tsx) — a top banner shown
+   when a locked practice session couldn't lock the device automatically. */
+.lock-prompt {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 14px 14px 16px;
+  border-radius: var(--shape-l);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--elev-2);
+  animation: lock-prompt-in 320ms var(--spring);
+}
+@keyframes lock-prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+.lock-prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+.lock-prompt-body strong {
+  font-size: 0.98rem;
+}
+.lock-prompt-help {
+  color: color-mix(in srgb, var(--md-on-primary) 80%, transparent);
+}
+.lock-prompt-link {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--md-on-primary);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.lock-prompt-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 16%, transparent);
+  color: var(--md-on-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
 }
