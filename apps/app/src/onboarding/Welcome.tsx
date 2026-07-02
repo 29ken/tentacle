@@ -77,7 +77,7 @@ const TERMINAL_LINES = [
   "summoning the obligatory account screen…",
   "yes — this is the meta part…",
   "pretending paperwork is delightful…",
-  "tuning the strings karaoke…",
+  "warming up the cents-accurate ear…",
 ];
 
 /** A drifting backdrop of musical glyphs — count, glyph, and per-item offsets
@@ -365,8 +365,9 @@ export function Welcome({ onClose }: { onClose: () => void }) {
         {phase === "hello" && (
           <div className="welcome-body">
             <p className="welcome-lede reveal" style={{ ["--i" as string]: 8 }}>
-              You came for strings karaoke. You found… an account screen. We're as surprised as
-              you are.
+              Tentacle listens while you play and grades every note in cents — which ran sharp,
+              which flat, which bar keeps costing you. None of that needs an account. This
+              screen, alas, is about the other part.
             </p>
             <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
               Here's the deal, out loud: a name, a password, the usual ceremony — about twenty

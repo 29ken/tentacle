@@ -1,5 +1,6 @@
 import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
 import { practiceSummary } from "./summary.ts";
+import { crossingHints, crossingTrouble } from "./bowing.ts";
 
 function tendencyLabel(cents: number | null): string {
   if (cents == null) return "—";
@@ -24,6 +25,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 export function ReportSummary({ report }: { report: PerformanceReport }) {
   const a: ReportAnalysis | null | undefined = report.analysis;
   const summary = practiceSummary(report);
+  const bowing = crossingHints(report.notes);
 
   return (
     <>
@@ -83,6 +85,21 @@ export function ReportSummary({ report }: { report: PerformanceReport }) {
                   `${w.pitch_name}${w.cents_off != null ? ` (${w.cents_off > 0 ? "+" : ""}${w.cents_off}¢)` : ""}`,
               )
               .join(", ")}
+          </div>
+        )}
+
+        {bowing && bowing.crossings > 0 && (
+          <div className="weak-notes">
+            Bowing: {bowing.crossings} string crossing{bowing.crossings === 1 ? "" : "s"}
+            {bowing.hops > 0 && <> · {bowing.hops} skip a string</>}
+            {crossingTrouble(bowing) && (
+              <>
+                {" "}
+                · {bowing.missesAfterCrossing} of {bowing.totalMisses} misses land right after a
+                crossing
+                {bowing.troubleMeasures.length > 0 && <> (m{bowing.troubleMeasures.join(", m")})</>}
+              </>
+            )}
           </div>
         )}
       </div>

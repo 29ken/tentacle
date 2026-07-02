@@ -570,6 +570,9 @@ export interface NoteResult {
    *  an octave high, -1 an octave low). Annotate-only — the grade stays octave-
    *  invariant, so this only flags "right note, wrong octave". Absent on older servers. */
   octave_off?: number;
+  /** Printed measure number (music21; a pickup bar is 0). Already sent by the
+   *  server (it drives weakest-measure coaching); absent on older servers. */
+  measure?: number | null;
 }
 
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */

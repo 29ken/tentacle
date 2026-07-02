@@ -14,6 +14,7 @@ import { usePendingPiece } from "../state/usePendingPiece.ts";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
+import { Heatmap } from "../scoring/Heatmap.tsx";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -474,6 +475,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
                 </span>
               </div>
               <ReportSummary report={report} />
+              <Heatmap notes={report.notes} />
               {report.analysis && (
                 <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
               )}

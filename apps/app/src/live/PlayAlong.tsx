@@ -6,6 +6,7 @@ import { liveNoteResults } from "./liveReport.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
 import { countInBeatsFor, sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
@@ -340,6 +341,13 @@ export function PlayAlong({
   // so the reset button can snap back to it.
   const scoreBpm = timeline ? Math.round(timeline.bpm) : null;
 
+  // Tempo trainer: after a finished (non-partial) take, advise the next rung of
+  // the slow-down-and-climb loop — cleared climbs, rough drops, close holds.
+  const advice =
+    live.phase === "done" && !live.partial && live.overall != null
+      ? tempoAdvice(live.overall, bpm, scoreBpm)
+      : null;
+
   return (
     <LivePlayView
       live={live}
@@ -488,6 +496,35 @@ export function PlayAlong({
           {/* Post-run results (hear-your-take, full coaching report, annotated
               sheet). Hidden during a run; shown inline once it's done. */}
           <div className="play-results">
+          {advice && bpm != null && (
+            <div
+              className="row"
+              role="status"
+              style={{ gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}
+            >
+              <span className="hint" style={{ flex: 1, margin: 0 }}>
+                {advice.kind === "climb" && `Cleared at ${bpm} bpm — ready for ${advice.bpm}?`}
+                {advice.kind === "drop" && `Rough at ${bpm} bpm — steady it at ${advice.bpm}.`}
+                {advice.kind === "hold" && `Close at ${bpm} bpm — one more at this tempo.`}
+                {advice.kind === "summit" && "Cleared at full tempo — this piece is yours."}
+              </span>
+              {advice.kind !== "summit" && (
+                <button
+                  className="tonal"
+                  onClick={() => {
+                    setBpm(advice.bpm);
+                    if (play)
+                      void live.start(
+                        { ...play.tl, bpm: advice.bpm },
+                        { accompaniment: settings.accompaniment, expressive },
+                      );
+                  }}
+                >
+                  Go again at {advice.bpm}
+                </button>
+              )}
+            </div>
+          )}
           {/* Before the report: a quick "hear yourself" player. Once the report
               loads, the player moves down to sit just above the annotated sheet
               (and drives its cursor) — see the fullReport block below. */}
