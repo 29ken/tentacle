@@ -1,8 +1,14 @@
 # Tentacle
 
-Karaoke for violin & string instruments — play along to backing tracks with scrolling notation,
-live cents-accurate intonation/rhythm scoring, a tuner, practice drills, sheet-music (image/PDF)
-→ MusicXML conversion, and scoring against a professional recording.
+**Real-time, cents-accurate intonation feedback for violin & strings — scored across whole
+pieces, bar by bar.** Play along to scrolling notation and see exactly which notes ran sharp
+or flat (and by how many cents), which measures keep costing you, and whether your pitch is
+trending toward center — the feedback loop a mirror and a metronome can't give you.
+
+Around that core: live play-along with a metronome and synth melody guide, deep-analysis
+reports on recorded takes (tendency, weakest bars, practice plan), a tuner with a
+just-intonation drone mode, guided scale routines, practice history/streaks/quests, and
+sheet-music (image/PDF) → MusicXML conversion.
 
 ## Git workflow
 
