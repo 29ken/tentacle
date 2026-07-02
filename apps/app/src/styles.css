@@ -6328,7 +6328,12 @@ button.chip:active {
   flex: none;
   align-self: flex-end;
   margin: 0 -2px -6px 0;
-  color: var(--md-on-primary); /* Inky in cream on the dark hero */
+}
+/* The base .mascot hard-sets its own ink colour on the element, which wins over
+   the wrapper — override it directly so Inky reads cream on the dark hero
+   (mirrors .hb-hero-mascot .mascot on Home). */
+.studio-door-mascot .mascot {
+  color: var(--md-on-primary);
 }
 
 /* — section label — */
