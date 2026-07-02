@@ -43,7 +43,7 @@ if [ "$MODE" = stack ]; then
   for ref in $(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/remotes/origin); do
     case "$ref" in origin/HEAD|origin/main|origin/infra) continue ;; esac
     [ "$(git -C "$ROOT" rev-list --count "origin/main..$ref" 2>/dev/null)" -gt 0 ] || continue
-    git -C "$ROOT" diff --name-only "origin/main..$ref" -- apps/app \
+    git -C "$ROOT" diff --name-only "origin/main...$ref" -- apps/app \
       | grep -E '^apps/app/(src/|public/|index\.html)' | grep -vE '\.db$' \
       | while IFS= read -r f; do printf '%s\t%s\n' "$f" "$ref" >> "$TMP/pairs"; done
   done
