@@ -8791,7 +8791,7 @@ html.dark {
 .streak-flame .flame-core,
 .streak-flame .flame-spark,
 .streak-flame .ash-ember,
-.mascot-fire-eyes {
+.mascot-flames {
   transform-box: fill-box;
 }
 .streak-flame .flame-glow {
@@ -8820,7 +8820,7 @@ html.dark {
     animation-delay: 0.6s;
     animation-duration: 1.9s;
   }
-  .mascot-fire-eyes {
+  .mascot-flames {
     transform-origin: 50% 60%;
     animation: flame-flicker 520ms ease-in-out infinite alternate;
   }
