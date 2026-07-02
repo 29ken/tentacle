@@ -18,6 +18,7 @@ import {
 } from "../state/useNotificationPrefs.ts";
 import { Select } from "../ui/Select.tsx";
 import { Toggle } from "../ui/Toggle.tsx";
+import { useSessionLock } from "../state/useSessionLock.ts";
 
 const MODES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
@@ -510,6 +511,8 @@ export function SettingsView({
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
+  const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
+  const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
   const colorblind = useTheme((s) => s.colorblind);
   const setColorblind = useTheme((s) => s.setColorblind);
   const textScale = useTheme((s) => s.textScale);
@@ -644,6 +647,21 @@ export function SettingsView({
             </span>
           </div>
           <CalibrateLatencyButton />
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Lock into practice</span>
+            <span className="settings-row-sub">
+              Locks the phone to Tentacle while you practise, so you're not interrupted. Automatic
+              on a supervised device (or once Assessment Mode is approved); otherwise triple-click
+              the side button to lock. Always keeps the screen awake.
+            </span>
+          </div>
+          <Toggle
+            checked={lockDuringPractice}
+            onChange={setLockDuringPractice}
+            label="Lock into practice"
+          />
         </div>
         <AnalysisEngineRow />
         <ServerRow />

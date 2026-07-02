@@ -9096,3 +9096,67 @@ html.dark {
   font-size: 0.85rem;
   cursor: pointer;
 }
+
+/* Fallback "triple-click to lock" nudge (ui/LockPrompt.tsx) — a top banner shown
+   when a locked practice session couldn't lock the device automatically. */
+.lock-prompt {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 14px 14px 16px;
+  border-radius: var(--shape-l);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--elev-2);
+  animation: lock-prompt-in 320ms var(--spring);
+}
+@keyframes lock-prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+.lock-prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+.lock-prompt-body strong {
+  font-size: 0.98rem;
+}
+.lock-prompt-help {
+  color: color-mix(in srgb, var(--md-on-primary) 80%, transparent);
+}
+.lock-prompt-link {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--md-on-primary);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.lock-prompt-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 16%, transparent);
+  color: var(--md-on-primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+}

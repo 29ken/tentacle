@@ -4,6 +4,7 @@
  * register instances in capacitorDidLoad).
  */
 import AudioToolbox
+import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
 import UIKit
@@ -14,6 +15,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(SilentModePlugin())
         bridge?.registerPluginInstance(AudioRoutePlugin())
         bridge?.registerPluginInstance(AudioSessionPlugin())
+        bridge?.registerPluginInstance(PracticeLockPlugin())
     }
 
     // Lock the app to portrait. The Info.plist orientation keys are the app-wide
@@ -190,5 +192,118 @@ public class AudioSessionPlugin: CAPPlugin, CAPBridgedPlugin {
         } catch {
             call.reject("Could not restore audio session: \(error.localizedDescription)")
         }
+    }
+}
+
+/**
+ * Locks the phone to Tentacle during a "locked" practice session, so the player
+ * can't wander off mid-practice. Two mechanisms, tried in order by the JS layer:
+ *
+ *  1. Assessment Mode (`AEAssessmentSession`) — the Desmos Test Mode approach: a
+ *     system consent prompt locks an ordinary, unsupervised device into the app.
+ *     Requires the `com.apple.developer.automatic-assessment-configuration`
+ *     entitlement (Apple-granted, education-focused). Until that's provisioned,
+ *     `begin()` fails gracefully via the delegate and the JS side falls back.
+ *  2. Guided Access / Autonomous Single App Mode (`requestGuidedAccessSession`)
+ *     — automatic only on a supervised/MDM device; otherwise the user triple-clicks
+ *     to start Guided Access, which we detect via the status notification.
+ *
+ * Lives in this already-compiled file, so the code needs no Xcode/pbxproj change;
+ * the entitlement (once granted) is the only project-level step.
+ */
+@objc(PracticeLockPlugin)
+public class PracticeLockPlugin: CAPPlugin, CAPBridgedPlugin, AEAssessmentSessionDelegate {
+    public let identifier = "PracticeLockPlugin"
+    public let jsName = "PracticeLock"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "beginAssessment", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "endAssessment", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "requestGuidedAccess", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "isLocked", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var session: AEAssessmentSession?
+    private var beginCall: CAPPluginCall?
+
+    override public func load() {
+        // Push lock on/off changes to JS so it can confirm the lock (or drop its
+        // "triple-click to lock" prompt) the moment Guided Access engages.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(lockStatusChanged),
+            name: UIAccessibility.guidedAccessStatusDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func lockStatusChanged() {
+        notifyListeners("lockChanged", data: ["locked": UIAccessibility.isGuidedAccessEnabled])
+    }
+
+    /// Enter Assessment Mode (single-app lock with a system consent prompt).
+    /// Resolves once the session actually begins, or `success:false` via the
+    /// delegate when the entitlement isn't provisioned — the JS layer then falls
+    /// back to Guided Access.
+    @objc func beginAssessment(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            if self.session != nil {
+                call.resolve(["success": true])
+                return
+            }
+            let config = AEAssessmentConfiguration()
+            let session = AEAssessmentSession(configuration: config)
+            session.delegate = self
+            self.session = session
+            call.keepAlive = true
+            self.beginCall = call
+            session.begin()
+        }
+    }
+
+    @objc func endAssessment(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.session?.end()
+            self.session = nil
+            call.resolve()
+        }
+    }
+
+    /// Autonomous Single App Mode — automatic on supervised devices only.
+    @objc func requestGuidedAccess(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? false
+        DispatchQueue.main.async {
+            UIAccessibility.requestGuidedAccessSession(enabled: enabled) { success in
+                call.resolve(["success": success])
+            }
+        }
+    }
+
+    /// True whenever the device is locked to us (Guided Access OR assessment mode).
+    @objc func isLocked(_ call: CAPPluginCall) {
+        call.resolve(["locked": UIAccessibility.isGuidedAccessEnabled])
+    }
+
+    // MARK: - AEAssessmentSessionDelegate
+
+    public func assessmentSessionDidBegin(_ session: AEAssessmentSession) {
+        beginCall?.resolve(["success": true])
+        beginCall = nil
+        notifyListeners("lockChanged", data: ["locked": true])
+    }
+
+    public func assessmentSession(_ session: AEAssessmentSession, failedToBeginWithError error: Error) {
+        self.session = nil
+        beginCall?.resolve(["success": false, "error": error.localizedDescription])
+        beginCall = nil
+    }
+
+    public func assessmentSessionDidEnd(_ session: AEAssessmentSession) {
+        self.session = nil
+        notifyListeners("lockChanged", data: ["locked": UIAccessibility.isGuidedAccessEnabled])
+    }
+
+    public func assessmentSession(_ session: AEAssessmentSession, wasInterruptedWithError error: Error) {
+        self.session = nil
+        notifyListeners("lockChanged", data: ["locked": UIAccessibility.isGuidedAccessEnabled])
     }
 }
