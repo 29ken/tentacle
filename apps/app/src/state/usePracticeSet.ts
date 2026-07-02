@@ -12,6 +12,7 @@
  * localStorage (guarded, same pattern as state/useA4) so the routine sticks.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 
 export type StepKind = "tuning" | "warmup" | "scales" | "piece";
 
@@ -79,11 +80,11 @@ function parseSteps(raw: string | null): PracticeStep[] | null {
 function load(): PracticeStep[] {
   if (!canStore()) return defaultSteps();
   try {
-    const current = parseSteps(localStorage.getItem(KEY));
+    const current = parseSteps(localStorage.getItem(scopedKey(KEY)));
     if (current) return current;
     // One-time migration: an older (v1) routine never had a tuning step, so
     // prepend one and re-save under v2. Customisations are otherwise preserved.
-    const legacy = parseSteps(localStorage.getItem(KEY_V1));
+    const legacy = parseSteps(localStorage.getItem(scopedKey(KEY_V1)));
     if (legacy) {
       const migrated = legacy.some((s) => s.kind === "tuning")
         ? legacy
@@ -100,7 +101,7 @@ function load(): PracticeStep[] {
 function persist(steps: PracticeStep[]): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(steps));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(steps));
   } catch {
     /* over quota / disabled — keep the in-memory routine */
   }
@@ -156,6 +157,29 @@ export const usePracticeSet = create<PracticeSetState>((set) => {
       ),
     resetToDefault: () => set(() => commit(defaultSteps())),
   };
+});
+
+accountScope.register({
+  reload: () => usePracticeSet.setState({ steps: load() }),
+  absorbAnon: (readAnon) => {
+    // A routine the account already configured wins; otherwise adopt the one
+    // built while signed out (it may hold the player's own uploaded piece).
+    if (!canStore()) return;
+    if (parseSteps(localStorage.getItem(scopedKey(KEY)))) return;
+    let anon = parseSteps(readAnon(KEY));
+    if (!anon) {
+      const v1 = parseSteps(readAnon(KEY_V1));
+      if (v1) {
+        // Same v1 migration as load(): prepend the tuning step v1 never had.
+        anon = v1.some((s) => s.kind === "tuning")
+          ? v1
+          : [{ id: newId(), kind: "tuning" as const, label: "Tune up" }, ...v1];
+      }
+    }
+    if (!anon) return;
+    persist(anon);
+    usePracticeSet.setState({ steps: anon });
+  },
 });
 
 function labelFor(kind: StepKind): string {

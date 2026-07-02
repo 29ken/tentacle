@@ -12,6 +12,7 @@
  * state. useStudioTicker drives accrual + break detection at the app root.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 import {
   addMs,
   emptyTotals,
@@ -42,10 +43,8 @@ function canStore(): boolean {
   }
 }
 
-function loadTotals(): StudioTotals {
-  if (!canStore()) return emptyTotals();
+function parseTotals(raw: string | null): StudioTotals {
   try {
-    const raw = localStorage.getItem(KEY);
     if (!raw) return emptyTotals();
     const parsed = JSON.parse(raw) as Partial<Persisted>;
     const daily = parsed?.totals?.daily;
@@ -55,6 +54,15 @@ function loadTotals(): StudioTotals {
     const clean: Record<string, number> = {};
     for (const [k, v] of Object.entries(daily)) if (typeof v === "number" && v >= 0) clean[k] = v;
     return pruneDaily({ daily: clean, lifetimeMs });
+  } catch {
+    return emptyTotals();
+  }
+}
+
+function loadTotals(): StudioTotals {
+  if (!canStore()) return emptyTotals();
+  try {
+    return parseTotals(localStorage.getItem(scopedKey(KEY)));
   } catch {
     return emptyTotals();
   }
@@ -71,7 +79,7 @@ function persistTotals(totals: StudioTotals, force = false): void {
   lastPersist = now;
   try {
     const payload: Persisted = { version: STUDIO_VERSION, totals };
-    localStorage.setItem(KEY, JSON.stringify(payload));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(payload));
   } catch {
     /* over quota / disabled — keep the in-memory totals */
   }
@@ -133,3 +141,22 @@ export const useStudioSession = create<StudioState>((set, get) => ({
 
   flush: () => persistTotals(get().totals, true),
 }));
+
+accountScope.register({
+  // The live session (if any) keeps running — only whose totals we accrue
+  // into changes with the scope.
+  reload: () => useStudioSession.setState({ totals: loadTotals() }),
+  absorbAnon: (readAnon) => {
+    const anon = parseTotals(readAnon(KEY));
+    if (anon.lifetimeMs <= 0 && Object.keys(anon.daily).length === 0) return;
+    // One-time absorption of time accrued signed out on this device, so the
+    // buckets are disjoint accruals: summing is correct (unlike the account
+    // backup's re-mergeable snapshots, where max wins).
+    const cur = useStudioSession.getState().totals;
+    const daily = { ...cur.daily };
+    for (const [day, ms] of Object.entries(anon.daily)) daily[day] = (daily[day] ?? 0) + ms;
+    const totals = pruneDaily({ daily, lifetimeMs: cur.lifetimeMs + anon.lifetimeMs });
+    persistTotals(totals, true);
+    useStudioSession.setState({ totals });
+  },
+});
