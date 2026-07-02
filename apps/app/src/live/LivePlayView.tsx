@@ -63,7 +63,9 @@ function chipClass(grade: LiveGrade, active: boolean): string {
   return "chip";
 }
 
-/** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout. */
+/** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout.
+ *  A measured tempo drift adds ", rushing" / ", dragging": the player pulled
+ *  progressively ahead of (or fell behind) the click over the take. */
 function rhythmLabel(r: RhythmSummary): string {
   const what =
     r.lateCount && r.earlyCount
@@ -71,7 +73,9 @@ function rhythmLabel(r: RhythmSummary): string {
       : r.lateCount
         ? "behind the beat"
         : "ahead of the beat";
-  return `${r.offCount} note${r.offCount === 1 ? "" : "s"} ${what} (~${r.medianAbsMs} ms)`;
+  const drift =
+    r.trendMsPerBeat == null ? "" : r.trendMsPerBeat < 0 ? ", rushing" : ", dragging";
+  return `${r.offCount} note${r.offCount === 1 ? "" : "s"} ${what} (~${r.medianAbsMs} ms)${drift}`;
 }
 
 interface LivePlayViewProps {
