@@ -147,7 +147,15 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [pedalMidi, setPedalMidi] = useState<number | null>(null);
   // String, not InstrumentId — the scale picker also offers "any range".
   const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
-  const [startOctave, setStartOctave] = useState(4);
+  // Start in the instrument's own register: the octave of the open string the
+  // default root sits on (violin A→4, viola C→3, cello C→2, bass G→2), so a
+  // cellist's first C major starts on the open C2, not a violin-register C4.
+  const [startOctave, setStartOctave] = useState(() => {
+    const open = defaultInstrument.strings.find((s) =>
+      s.name.startsWith(defaultInstrument.defaultRoot),
+    );
+    return open ? Math.floor(open.midi / 12) - 1 : 4;
+  });
   const [octaves, setOctaves] = useState(1);
   const [direction, setDirection] = useState<ScaleDirection>("up");
   const [bpm, setBpm] = useState(80);
