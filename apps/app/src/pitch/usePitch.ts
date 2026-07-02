@@ -5,6 +5,7 @@ import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes
 import { getMicStream } from "../audio/mic.ts";
 import { markPlaying } from "../audio/playingSignal.ts";
 import { useA4 } from "../state/useA4.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 
 export type PitchStatus = "idle" | "requesting" | "running" | "error";
 
@@ -236,7 +237,12 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       if (ctx.state === "suspended") await ctx.resume();
 
       await ctx.audioWorklet.addModule("/worklets/pitch-processor.js");
-      engineRef.current = new PitchEngine(WINDOW, ctx.sampleRate);
+      // Tell the engine the player's lowest open string so the YIN octave veto
+      // sizes its window to reach it — a double bass low E (~41 Hz) sits below
+      // what the violin-safe default window can see. Read at mic start; changing
+      // instrument mid-run applies on the next start().
+      const lowHz = hzFromMidi(useInstrument.getState().instrument.low, a4Ref.current);
+      engineRef.current = new PitchEngine(WINDOW, ctx.sampleRate, lowHz);
       setPipelineDelayMs(pitchPipelineDelayMs(ctx.sampleRate));
 
       const source = ctx.createMediaStreamSource(stream);
