@@ -4,6 +4,7 @@
  * achievement medal cabinet. All data derives from practice history + the
  * persisted gamification store; nothing here talks to the server.
  */
+import { type CSSProperties } from "react";
 import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../state/quests.ts";
 import {
   ACHIEVEMENTS,
@@ -16,8 +17,18 @@ import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { PersonIcon } from "../ui/icons.tsx";
-import { Badge, GlyphIcon, LevelRing, Mascot, QuestCard, StreakWidget, WeekDots } from "./widgets.tsx";
+import {
+  Badge,
+  GlyphIcon,
+  LevelRing,
+  QuestCard,
+  StreakFlame,
+  streakColor,
+  StreakWidget,
+  WeekDots,
+} from "./widgets.tsx";
 
 /** One-line "what this tier is" caption under each group heading. */
 const TIER_BLURB: Record<Tier, string> = {
@@ -161,18 +172,20 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
 
   const now = new Date();
   const today = dayOf(now.toISOString());
-  const practicedToday = runs.some((r) => dayOf(r.date) === today);
   const quests = questProgress(dailyQuests(today), runs, now);
   const doneCount = quests.filter((q) => q.done).length;
+  // Quests warm from light red (none done) to green (all done).
+  const questRatio = quests.length ? doneCount / quests.length : 0;
+  const questColor = `hsl(${Math.round(questRatio * 130)}, 62%, ${Math.round(52 - questRatio * 9)}%)`;
 
   return (
     <button className="home-widgets" onClick={onOpen} aria-label="Quests, streak and badges">
       <span className="widget widget-streak">
-        <Mini practicedToday={practicedToday} runs={runs} frozen={new Set(frozenDays)} />
+        <Mini runs={runs} frozen={new Set(frozenDays)} />
       </span>
       <span className="widget widget-today">
         <span className="widget-label">Today</span>
-        <span className="widget-big">
+        <span className="widget-big" style={{ color: questColor }}>
           {doneCount}/{quests.length}
         </span>
         <span className="widget-sub">quests</span>
@@ -182,21 +195,14 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   );
 }
 
-function Mini({
-  practicedToday,
-  runs,
-  frozen,
-}: {
-  practicedToday: boolean;
-  runs: PracticeRun[];
-  frozen: ReadonlySet<string>;
-}) {
-  const streak = streakDays(runs, new Date(), frozen);
+function Mini({ runs, frozen }: { runs: PracticeRun[]; frozen: ReadonlySet<string> }) {
+  const streakOverride = useStreakOverride((s) => s.value);
+  const streak = streakOverride != null ? streakOverride : streakDays(runs, new Date(), frozen);
   return (
     <>
-      <Mascot happy={practicedToday} size={46} />
-      <span className="widget-figures">
-        <span className="widget-big">
+      <StreakFlame streak={streak} />
+      <span className="widget-figures" style={{ "--streak-hue": streakColor(streak) } as CSSProperties}>
+        <span className="widget-big" style={{ color: "var(--streak-hue)" }}>
           {streak}
           <em> day{streak === 1 ? "" : "s"}</em>
         </span>
