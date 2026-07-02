@@ -6,7 +6,7 @@
  * The persisted store (useGamification) feeds new runs through
  * applyRunToTotals and remembers unlock dates; conditions here only read.
  */
-import type { PracticeRun } from "./history.ts";
+import { runTendency, type PracticeRun } from "./history.ts";
 import type { Glyph } from "./quests.ts";
 
 /** Lifetime counters, updated once per new run (never recomputed from history). */
@@ -29,6 +29,18 @@ export interface LifetimeTotals {
   /** Runs scoring 90 or better — the consistency dimension. */
   greatRuns: number;
   weekend: boolean; // a run on a Saturday or Sunday
+  /** Piece key → its first-ever score: the yardstick the growth badges measure
+   *  against, so they reward getting BETTER, not starting easy (bounded). */
+  baselines: Record<string, number>;
+  /** Distinct pieces later beaten by ≥ IMPROVE_STEP over their baseline. */
+  improvedKeys: string[];
+  /** Distinct pieces later beaten by ≥ BIG_IMPROVE over their baseline. */
+  bigImprovedKeys: string[];
+  /** Piece key → |average intonation lean| (¢) of its first measurable run,
+   *  recorded only when the lean was meaningful (≥ LEAN_MEANINGFUL). */
+  leanBaselines: Record<string, number>;
+  /** Distinct pieces whose intonation lean was later halved toward center. */
+  centeredKeys: string[];
 }
 
 export function emptyTotals(): LifetimeTotals {
@@ -45,12 +57,20 @@ export function emptyTotals(): LifetimeTotals {
     reportRuns: 0,
     greatRuns: 0,
     weekend: false,
+    baselines: {},
+    improvedKeys: [],
+    bigImprovedKeys: [],
+    leanBaselines: {},
+    centeredKeys: [],
   };
 }
 
 const MAX_KEYS = 300; // distinct-piece lists stay small even for power users
 const PERFECT_MIN_NOTES = 8; // an all-green 2-note run is not a "perfect take"
 const GREAT_SCORE = 90; // a run at/above this counts toward the consistency badges
+export const IMPROVE_STEP = 10; // points over a piece's first score = real improvement
+export const BIG_IMPROVE = 25; // points over the first score = a transformation
+export const LEAN_MEANINGFUL = 8; // ¢ — a first-run lean worth fixing (else already centered)
 
 /** Fold one newly completed run into the lifetime totals (pure — returns a copy). */
 export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): LifetimeTotals {
@@ -58,6 +78,11 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
     ...totals,
     pieceKeys: [...totals.pieceKeys],
     scaleKeys: [...totals.scaleKeys],
+    baselines: { ...totals.baselines },
+    improvedKeys: [...totals.improvedKeys],
+    bigImprovedKeys: [...totals.bigImprovedKeys],
+    leanBaselines: { ...totals.leanBaselines },
+    centeredKeys: [...totals.centeredKeys],
   };
   t.runs += 1;
   t.greens += run.grades.green;
@@ -70,6 +95,29 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
     t.scaleKeys.push(run.key);
   const { green, yellow, red, missing } = run.grades;
   if (green >= PERFECT_MIN_NOTES && yellow + red + missing === 0) t.perfects += 1;
+  // Growth: a piece's first-ever score is its yardstick; beating it by enough
+  // counts the piece once (distinct keys — replaying an easy win can't farm it).
+  const base = t.baselines[run.key];
+  if (base == null) {
+    if (Object.keys(t.baselines).length < MAX_KEYS) t.baselines[run.key] = run.overall;
+  } else {
+    if (run.overall >= base + IMPROVE_STEP && !t.improvedKeys.includes(run.key))
+      t.improvedKeys.push(run.key);
+    if (run.overall >= base + BIG_IMPROVE && !t.bigImprovedKeys.includes(run.key))
+      t.bigImprovedKeys.push(run.key);
+  }
+  // Centering: only a meaningful first lean sets a mark (an already-centered
+  // piece has nothing to fix); halving it toward 0 later counts the piece once.
+  const lean = runTendency(run);
+  if (lean != null) {
+    const leanBase = t.leanBaselines[run.key];
+    if (leanBase == null) {
+      if (Math.abs(lean) >= LEAN_MEANINGFUL && Object.keys(t.leanBaselines).length < MAX_KEYS)
+        t.leanBaselines[run.key] = Math.abs(lean);
+    } else if (Math.abs(lean) <= leanBase / 2 && !t.centeredKeys.includes(run.key)) {
+      t.centeredKeys.push(run.key);
+    }
+  }
   const at = new Date(run.date);
   const hour = at.getHours();
   if (hour >= 22 || hour < 4) t.nightOwl = true;
@@ -86,6 +134,17 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
  */
 export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotals {
   const union = (x: string[], y: string[]) => [...new Set([...x, ...y])].slice(0, MAX_KEYS);
+  // Baselines reconcile to the WEAKER starting point (lower score, wider lean) —
+  // that never revokes an improvement either snapshot already counted.
+  const meld = (
+    x: Record<string, number>,
+    y: Record<string, number>,
+    pick: (p: number, q: number) => number,
+  ) => {
+    const out = { ...x };
+    for (const [k, v] of Object.entries(y)) out[k] = k in out ? pick(out[k], v) : v;
+    return out;
+  };
   return {
     runs: Math.max(a.runs, b.runs),
     greens: Math.max(a.greens, b.greens),
@@ -99,6 +158,11 @@ export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotal
     reportRuns: Math.max(a.reportRuns, b.reportRuns),
     greatRuns: Math.max(a.greatRuns, b.greatRuns),
     weekend: a.weekend || b.weekend,
+    baselines: meld(a.baselines, b.baselines, Math.min),
+    improvedKeys: union(a.improvedKeys, b.improvedKeys),
+    bigImprovedKeys: union(a.bigImprovedKeys, b.bigImprovedKeys),
+    leanBaselines: meld(a.leanBaselines, b.leanBaselines, Math.max),
+    centeredKeys: union(a.centeredKeys, b.centeredKeys),
   };
 }
 
@@ -480,6 +544,64 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     tier: "gold",
     condition: (c) => c.level >= 25,
     progress: (c) => ({ current: c.level, target: 25 }),
+  },
+
+  // ── Growth: beating your own baseline ───────────────────────────────────
+  {
+    id: "improve-one",
+    title: "On the rise",
+    blurb: "Beat a piece's first score by 10",
+    glyph: "bolt",
+    tier: "bronze",
+    condition: (c) => c.totals.improvedKeys.length >= 1,
+    progress: (c) => ({ current: c.totals.improvedKeys.length, target: 1 }),
+  },
+  {
+    id: "improve-five",
+    title: "Upward spiral",
+    blurb: "Lift 5 pieces 10 points past their first score",
+    glyph: "bolt",
+    tier: "silver",
+    condition: (c) => c.totals.improvedKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.improvedKeys.length, target: 5 }),
+  },
+  {
+    id: "improve-big",
+    title: "Leaps and bounds",
+    blurb: "Beat a piece's first score by 25",
+    glyph: "medal",
+    tier: "silver",
+    condition: (c) => c.totals.bigImprovedKeys.length >= 1,
+    progress: (c) => ({ current: c.totals.bigImprovedKeys.length, target: 1 }),
+  },
+  {
+    id: "improve-big-five",
+    title: "Metamorphosis",
+    blurb: "Lift 5 pieces 25 points past their first score",
+    glyph: "crown",
+    tier: "gold",
+    condition: (c) => c.totals.bigImprovedKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.bigImprovedKeys.length, target: 5 }),
+  },
+
+  // ── Centering: taming your intonation lean ──────────────────────────────
+  {
+    id: "centered-one",
+    title: "Finding center",
+    blurb: "Halve your intonation lean on a piece",
+    glyph: "target",
+    tier: "silver",
+    condition: (c) => c.totals.centeredKeys.length >= 1,
+    progress: (c) => ({ current: c.totals.centeredKeys.length, target: 1 }),
+  },
+  {
+    id: "centered-five",
+    title: "True north",
+    blurb: "Halve your intonation lean on 5 pieces",
+    glyph: "target",
+    tier: "gold",
+    condition: (c) => c.totals.centeredKeys.length >= 5,
+    progress: (c) => ({ current: c.totals.centeredKeys.length, target: 5 }),
   },
 
   // ── Habit & character (one-shot fun) ────────────────────────────────────

@@ -127,3 +127,15 @@ describe("xp + levels", () => {
     expect(hoursToRollover(new Date(2026, 5, 12, 0, 0, 1))).toBe(24);
   });
 });
+
+describe("dialed-in quest", () => {
+  it("needs a run whose average lean sits within 5¢ of center", () => {
+    const dialed = QUEST_POOL.find((q) => q.id === "dialed-in")!;
+    const detail = (cents: number) =>
+      ({ notes: [{ cents_off: cents }] }) as PracticeRun["detail"];
+    const off = run({ date: todayAt(9), detail: detail(12) });
+    const centered = run({ date: todayAt(10), overall: 81, detail: detail(-3) });
+    expect(questProgress([dialed], [off], NOW)[0].done).toBe(false);
+    expect(questProgress([dialed], [centered, off], NOW)[0].done).toBe(true);
+  });
+});

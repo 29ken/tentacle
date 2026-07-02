@@ -183,8 +183,12 @@ export const useGamification = create<GamifyState>((set, get) => ({
     const fresh: Celebration[] = [];
 
     // New runs = recorded since the last sync (run dates are recording-time
-    // ISO strings, so a plain string compare orders them).
-    const newRuns = runs.filter((r) => r.date > s.lastSync);
+    // ISO strings, so a plain string compare orders them). History lists newest
+    // first, but totals fold order-sensitively (a piece's FIRST run sets its
+    // growth baseline) — so fold oldest → newest.
+    const newRuns = runs
+      .filter((r) => r.date > s.lastSync)
+      .sort((x, y) => (x.date < y.date ? -1 : 1));
     let xp = s.xp;
     let totals = s.totals;
     for (const r of newRuns) {

@@ -7,7 +7,7 @@
  * PracticeRuns; the persisted store (useGamification) only remembers which
  * quests already paid their XP so a quest can't pay twice.
  */
-import { dayOf, type PracticeRun } from "./history.ts";
+import { dayOf, runTendency, type PracticeRun } from "./history.ts";
 
 /** Small glyph vocabulary the quest/badge widgets know how to draw. */
 export type Glyph =
@@ -118,6 +118,19 @@ export const QUEST_POOL: QuestDef[] = [
       today.filter((r) => {
         const prior = all.filter((o) => o.key === r.key && o.date < r.date);
         return prior.length > 0 && r.overall > Math.max(...prior.map((o) => o.overall));
+      }).length,
+  },
+  {
+    id: "dialed-in",
+    title: "Dialed in",
+    blurb: "Finish a run within 5¢ of center",
+    glyph: "target",
+    target: 1,
+    xp: 35,
+    progress: (today) =>
+      today.filter((r) => {
+        const lean = runTendency(r);
+        return lean != null && Math.abs(lean) <= 5;
       }).length,
   },
 ];
