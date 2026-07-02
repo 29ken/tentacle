@@ -166,6 +166,47 @@ export interface PieceGroup {
   /** Chronological intonation-lean trend in cents (+sharp/−flat), oldest → newest;
    *  null for runs that kept no per-note detail to derive it from. */
   tendencyTrend: (number | null)[];
+  /** The measure that keeps coming back as this piece's weakest, if any. */
+  trouble: TroubleSpot | null;
+}
+
+/** A measure that recurs at the bottom of a piece's graded takes. */
+export interface TroubleSpot {
+  measure: number;
+  /** Graded takes whose weakest-measure set included it. */
+  hits: number;
+  /** Graded takes that carried measure data at all. */
+  reports: number;
+  /** Average intonation credit (/100) it scored when it appeared. */
+  avgScore: number;
+}
+
+/** The measure that keeps coming back as a piece's weakest across graded takes
+ *  (the server's per-report `weakest_measures`) — a recurrence no single report
+ *  can show. Needs the same measure at the bottom of ≥2 reports (once is noise);
+ *  most hits wins, ties break toward the worse average score. */
+export function troubleSpot(runs: PracticeRun[]): TroubleSpot | null {
+  const stats = new Map<number, { hits: number; total: number }>();
+  let reports = 0;
+  for (const r of runs) {
+    const weak = r.detail?.analysis?.weakest_measures;
+    if (!weak || weak.length === 0) continue;
+    reports += 1;
+    for (const w of weak) {
+      const s = stats.get(w.measure) ?? { hits: 0, total: 0 };
+      s.hits += 1;
+      s.total += w.score;
+      stats.set(w.measure, s);
+    }
+  }
+  let best: TroubleSpot | null = null;
+  for (const [measure, s] of stats) {
+    if (s.hits < 2) continue;
+    const spot = { measure, hits: s.hits, reports, avgScore: s.total / s.hits };
+    if (!best || spot.hits > best.hits || (spot.hits === best.hits && spot.avgScore < best.avgScore))
+      best = spot;
+  }
+  return best;
 }
 
 /** A run's average intonation lean in cents (+ sharp, − flat), or null when it kept
@@ -197,6 +238,7 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
     best: Math.max(...list.map((r) => r.overall)),
     trend: [...list].reverse().map((r) => r.overall),
     tendencyTrend: [...list].reverse().map(runTendency),
+    trouble: troubleSpot(list),
   }));
 }
 
