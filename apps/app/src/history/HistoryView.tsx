@@ -3,6 +3,12 @@ import { groupByPiece, streakDays } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { RunDetail } from "./RunDetail.tsx";
 
+/** Cap a long "a → b → c" chain to its recent tail so the row never runs off screen. */
+const TRAIL = 6;
+function trail(parts: string[]): string {
+  return parts.length > TRAIL ? `… → ${parts.slice(-TRAIL).join(" → ")}` : parts.join(" → ");
+}
+
 function dateLabel(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -100,8 +106,8 @@ export function HistoryView() {
                     <span className="hint" style={{ margin: 0, flex: "none" }}>
                       Score progression
                     </span>
-                    <span className="history-trend mono">
-                      {g.trend.map((s) => Math.round(s)).join(" → ")}
+                    <span className="history-trend mono" style={{ flex: "0 1 auto", minWidth: 0 }}>
+                      {trail(g.trend.map((s) => String(Math.round(s))))}
                     </span>
                   </div>
                   {g.tendencyTrend.some((t) => t != null) && (
@@ -116,11 +122,12 @@ export function HistoryView() {
                       <span className="hint" style={{ margin: 0, flex: "none" }}>
                         Intonation lean
                       </span>
-                      <span className="history-trend mono">
-                        {g.tendencyTrend
-                          .filter((t): t is number => t != null)
-                          .map((t) => `${t > 0 ? "+" : ""}${Math.round(t)}¢`)
-                          .join(" → ")}
+                      <span className="history-trend mono" style={{ flex: "0 1 auto", minWidth: 0 }}>
+                        {trail(
+                          g.tendencyTrend
+                            .filter((t): t is number => t != null)
+                            .map((t) => `${t > 0 ? "+" : ""}${Math.round(t)}¢`),
+                        )}
                       </span>
                     </div>
                   )}
@@ -154,8 +161,35 @@ export function HistoryView() {
                       <span className="hint" style={{ margin: 0, flex: "none" }}>
                         Tempo cleared
                       </span>
-                      <span className="history-trend mono">
-                        {g.tempoLadder.join(" → ")} bpm
+                      <span className="history-trend mono" style={{ flex: "0 1 auto", minWidth: 0 }}>
+                        {trail(g.tempoLadder.map(String))} bpm
+                      </span>
+                    </div>
+                  )}
+                  {g.measureDiff.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 10,
+                        padding: "2px 0 6px",
+                      }}
+                    >
+                      <span className="hint" style={{ margin: 0, flex: "none" }}>
+                        Since last take
+                      </span>
+                      <span className="history-trend mono" style={{ flex: "0 1 auto", minWidth: 0 }}>
+                        {g.measureDiff
+                          .slice(0, 4)
+                          .map((d) =>
+                            d.kind === "cleared"
+                              ? `m${d.measure} cleared`
+                              : d.kind === "new"
+                                ? `m${d.measure} new`
+                                : `m${d.measure} ${d.from}→${d.to}`,
+                          )
+                          .join(" · ")}
+                        {g.measureDiff.length > 4 ? " · …" : ""}
                       </span>
                     </div>
                   )}
