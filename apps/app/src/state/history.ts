@@ -163,6 +163,23 @@ export interface PieceGroup {
   best: number;
   /** Chronological score trend, oldest → newest, e.g. [72, 81, 88]. */
   trend: number[];
+  /** Chronological intonation-lean trend in cents (+sharp/−flat), oldest → newest;
+   *  null for runs that kept no per-note detail to derive it from. */
+  tendencyTrend: (number | null)[];
+}
+
+/** A run's average intonation lean in cents (+ sharp, − flat), or null when it kept
+ *  no per-note detail. Uploads carry the server's pitch_tendency_cents; other runs
+ *  average the graded notes' signed cents. Surfacing this — a signal the grader
+ *  already computes and then discarded — lets a player watch their pitch trend to 0. */
+export function runTendency(run: PracticeRun): number | null {
+  const a = run.detail?.analysis?.pitch_tendency_cents;
+  if (a != null) return Math.round(a * 10) / 10;
+  const cents = (run.detail?.notes ?? [])
+    .map((n) => n.cents_off)
+    .filter((c): c is number => c != null);
+  if (cents.length === 0) return null;
+  return Math.round((cents.reduce((s, c) => s + c, 0) / cents.length) * 10) / 10;
 }
 
 /** Group runs per piece, most recently practiced piece first. */
@@ -179,6 +196,7 @@ export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
     runs: list,
     best: Math.max(...list.map((r) => r.overall)),
     trend: [...list].reverse().map((r) => r.overall),
+    tendencyTrend: [...list].reverse().map(runTendency),
   }));
 }
 

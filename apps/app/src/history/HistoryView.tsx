@@ -104,6 +104,26 @@ export function HistoryView() {
                       {g.trend.map((s) => Math.round(s)).join(" → ")}
                     </span>
                   </div>
+                  {g.tendencyTrend.some((t) => t != null) && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 10,
+                        padding: "2px 0 6px",
+                      }}
+                    >
+                      <span className="hint" style={{ margin: 0, flex: "none" }}>
+                        Intonation lean
+                      </span>
+                      <span className="history-trend mono">
+                        {g.tendencyTrend
+                          .filter((t): t is number => t != null)
+                          .map((t) => `${t > 0 ? "+" : ""}${Math.round(t)}¢`)
+                          .join(" → ")}
+                      </span>
+                    </div>
+                  )}
                   <ul className="history-runs">
                     {g.runs.map((r) => (
                       <li key={r.id} className="history-run">
