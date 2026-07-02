@@ -53,6 +53,8 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
+import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
+import { LockPrompt } from "./ui/LockPrompt.tsx";
 
 /** Full-screen views pushed over the tab shell (own app bar + back; no nav bar). */
 type Push =
@@ -142,6 +144,10 @@ export function App() {
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
+  // "Lock into practice" (Settings): while a session is live, drive the device
+  // lock (Assessment Mode / Guided Access) plus a screen wake lock.
+  const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
+  useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
@@ -503,6 +509,7 @@ export function App() {
         )}
         <BottomNav active={tab} onSelect={selectTab} />
       </div>
+      <LockPrompt />
       {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
     </>
