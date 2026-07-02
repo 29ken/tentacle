@@ -7,7 +7,7 @@
  * PracticeRuns; the persisted store (useGamification) only remembers which
  * quests already paid their XP so a quest can't pay twice.
  */
-import { dayOf, runTendency, type PracticeRun } from "./history.ts";
+import { dayOf, runTendency, troubleSpot, type PracticeRun } from "./history.ts";
 
 /** Small glyph vocabulary the quest/badge widgets know how to draw. */
 export type Glyph =
@@ -131,6 +131,21 @@ export const QUEST_POOL: QuestDef[] = [
       today.filter((r) => {
         const lean = runTendency(r);
         return lean != null && Math.abs(lean) <= 5;
+      }).length,
+  },
+  {
+    id: "trouble-shooter",
+    title: "Trouble shooter",
+    blurb: "Clear a piece's repeat trouble spot in a graded take",
+    glyph: "bolt",
+    target: 1,
+    xp: 40,
+    progress: (today, all) =>
+      today.filter((r) => {
+        const weak = r.detail?.analysis?.weakest_measures;
+        if (!weak) return false; // needs a graded take with measure data
+        const spot = troubleSpot(all.filter((o) => o.key === r.key && o.date < r.date));
+        return spot != null && !weak.some((w) => w.measure === spot.measure);
       }).length,
   },
 ];

@@ -124,6 +124,24 @@ export function HistoryView() {
                       </span>
                     </div>
                   )}
+                  {g.trouble && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 10,
+                        padding: "2px 0 6px",
+                      }}
+                    >
+                      <span className="hint" style={{ margin: 0, flex: "none" }}>
+                        Trouble spot
+                      </span>
+                      <span className="history-trend mono">
+                        measure {g.trouble.measure} · weakest in {g.trouble.hits} of{" "}
+                        {g.trouble.reports} graded takes
+                      </span>
+                    </div>
+                  )}
                   <ul className="history-runs">
                     {g.runs.map((r) => (
                       <li key={r.id} className="history-run">

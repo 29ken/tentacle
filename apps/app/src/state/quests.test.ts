@@ -139,3 +139,34 @@ describe("dialed-in quest", () => {
     expect(questProgress([dialed], [centered, off], NOW)[0].done).toBe(true);
   });
 });
+
+describe("trouble-shooter quest", () => {
+  const shooter = QUEST_POOL.find((q) => q.id === "trouble-shooter")!;
+  const report = (measures: number[], over: Partial<PracticeRun> = {}) =>
+    run({
+      kind: "upload",
+      detail: {
+        notes: [],
+        analysis: {
+          weakest_measures: measures.map((measure) => ({ measure, score: 60, note_count: 4 })),
+        },
+      } as unknown as PracticeRun["detail"],
+      ...over,
+    });
+
+  it("done when a graded take clears the piece's repeat trouble spot", () => {
+    const prior = [
+      report([7], { date: "2026-06-10T10:00:00.000Z" }),
+      report([7, 2], { date: "2026-06-11T10:00:00.000Z" }),
+    ];
+    const still = report([7], { date: todayAt(9) });
+    const cleared = report([2], { date: todayAt(10), overall: 82 });
+    expect(questProgress([shooter], [...prior, still], NOW)[0].done).toBe(false);
+    expect(questProgress([shooter], [...prior, still, cleared], NOW)[0].done).toBe(true);
+  });
+
+  it("no repeat trouble spot yet → no credit", () => {
+    const first = report([7], { date: todayAt(9) });
+    expect(questProgress([shooter], [first], NOW)[0].done).toBe(false);
+  });
+});

@@ -17,6 +17,7 @@ import {
   runTendency,
   slimNotes,
   streakDays,
+  troubleSpot,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -347,5 +348,67 @@ describe("countGrades", () => {
     expect(
       countGrades(["green", "green", "yellow", "red", "missing", null, undefined, "rest"]),
     ).toEqual({ green: 2, yellow: 1, red: 1, missing: 1 });
+  });
+});
+
+describe("troubleSpot", () => {
+  const report = (measures: [number, number][], over: Partial<PracticeRun> = {}) =>
+    run({
+      kind: "upload",
+      detail: {
+        notes: [],
+        analysis: {
+          weakest_measures: measures.map(([measure, score]) => ({
+            measure,
+            score,
+            note_count: 4,
+          })),
+        } as unknown as ReportAnalysis,
+      },
+      ...over,
+    });
+
+  it("needs the same measure at the bottom of two reports — once is noise", () => {
+    expect(troubleSpot([report([[7, 60]])])).toBeNull();
+    expect(
+      troubleSpot([report([[7, 60]]), report([[3, 55]], { date: "2026-06-13T10:00:00.000Z" })]),
+    ).toBeNull();
+    const spot = troubleSpot([
+      report([[7, 60]], { date: "2026-06-10T10:00:00.000Z" }),
+      report(
+        [
+          [7, 50],
+          [2, 70],
+        ],
+        { date: "2026-06-11T10:00:00.000Z" },
+      ),
+    ]);
+    expect(spot).toMatchObject({ measure: 7, hits: 2, reports: 2, avgScore: 55 });
+  });
+
+  it("most-repeated measure wins; ties break toward the worse score", () => {
+    const spot = troubleSpot([
+      report([
+        [7, 60],
+        [3, 40],
+      ]),
+      report(
+        [
+          [7, 62],
+          [3, 42],
+        ],
+        { date: "2026-06-13T10:00:00.000Z" },
+      ),
+    ]);
+    expect(spot?.measure).toBe(3); // same hits, lower average credit
+  });
+
+  it("groupByPiece carries the spot", () => {
+    const runs = [
+      report([[7, 60]], { date: "2026-06-13T10:00:00.000Z" }),
+      report([[7, 50]], { date: "2026-06-12T10:00:00.000Z" }),
+    ];
+    const [g] = groupByPiece(runs);
+    expect(g.trouble?.measure).toBe(7);
   });
 });
