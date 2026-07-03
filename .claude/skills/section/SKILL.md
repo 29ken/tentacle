@@ -21,6 +21,7 @@ Tentacle keeps **one long-lived branch per app section**. Feature work goes on t
 | `apps/app/src/{practice,scales,quests,history}/`                    | `practice`       |
 | `apps/app/src/home/`                                                | `home`           |
 | `apps/app/src/settings/`                                            | `settings`       |
+| `apps/server/app/student/` (Student Model core + `/student/*` API)  | `student-model`  |
 | Intentional native source (Info.plist, manifest, icons), deps/tooling | `infra`        |
 
 - Branch name = **bare section name**. UI uses **`ui-theme`** (not `ui` — it collides with the `ui/*` remote namespace).
