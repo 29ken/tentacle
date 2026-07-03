@@ -6335,6 +6335,17 @@ button.chip:active {
 .studio-door-mascot .mascot {
   color: var(--md-on-primary);
 }
+/* The eyes and mouth otherwise inherit the cream body colour and vanish — give
+   Inky white eyes, dark pupils and a contrasting mouth (mirrors the Home hero). */
+.studio-door-mascot .mascot-eyes > circle {
+  fill: #fdf6e8;
+}
+.studio-door-mascot .mascot-pupils circle {
+  fill: #241b12;
+}
+.studio-door-mascot .mascot-mouth {
+  stroke: var(--md-primary);
+}
 
 /* — section label — */
 .studio-door-label {
