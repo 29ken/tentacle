@@ -356,12 +356,15 @@ def _note_metrics(
     hop_s: float,
     start_ms: float,
     end_ms: float,
+    raw_points: list[PitchPoint] | None = None,
 ) -> NoteMetrics:
     times_s, cents = _cents_series(points, target_hz)
     m = NoteMetrics()
     m.loudness_db = _window_loudness_db(db, hop_s, start_ms, end_ms)
     if len(cents) >= 3:
         # Steadiness: spread of the contour after removing slow drift.
+        # Stays on the SMOOTHED contour on purpose — it measures residual
+        # instability (bow wobble), not the intentional vibrato oscillation.
         if len(cents) >= 4 and times_s[-1] > times_s[0]:
             coeffs = np.polyfit(times_s, cents, 1)
             resid = cents - np.polyval(coeffs, times_s)
@@ -370,7 +373,15 @@ def _note_metrics(
         else:
             m.steadiness_cents = round(float(np.std(cents)), 1)
         if (end_ms - start_ms) >= VIBRATO_MIN_MS:
-            rate, extent = _vibrato(times_s, cents)
+            # Vibrato reads the PRE-smoothing contour when available: the 150 ms
+            # grading median attenuates the 5-7 Hz oscillation (extent especially),
+            # under-reporting real vibrato and missing subtle vibrato entirely.
+            vib_t, vib_c = times_s, cents
+            if raw_points:
+                rt, rc = _cents_series(raw_points, target_hz)
+                if len(rc) >= 6:
+                    vib_t, vib_c = rt, rc
+            rate, extent = _vibrato(vib_t, vib_c)
             m.vibrato_rate_hz = rate
             m.vibrato_extent_cents = extent
     return m
@@ -389,11 +400,15 @@ def attach_note_metrics(
     onsets: list[float] | None,
     audio_path: str,
     engine: str | None = None,
+    raw_points: list[PitchPoint] | None = None,
 ) -> None:
     """Compute + attach a ``NoteMetrics`` to every non-rest, detected note (in place).
 
     ``engine`` is the active detector (for the gesture classifier's engine-correct
     confidence floor); defaults to the auto-selected engine when omitted.
+    ``raw_points`` is the pre-smoothing contour from ``analyze_audio_tracks`` —
+    vibrato is measured from it (the smoothed track crushes the oscillation);
+    everything else (alignment, steadiness, gestures) stays on ``points``.
     """
     windows = align_notes(expected, bpm, onsets or [])
     try:
@@ -417,8 +432,10 @@ def attach_note_metrics(
         if note is None or note.is_rest or res.detected_hz is None:
             continue
         win_points = _points_in_window(points, start_ms, end_ms)
+        raw_win = _points_in_window(raw_points, start_ms, end_ms) if raw_points else None
         target = res.target_hz or note.target_hz
-        res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms)
+        res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms,
+                                    raw_points=raw_win)
         # How the player reached the pitch (scoop / land-then-correct). Reads the FULL
         # untrimmed window — the gesture lives in the attack the grader trims. Skip
         # chords: a double stop's detected_hz is only its lowest pitch, so a single-
