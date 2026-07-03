@@ -3,6 +3,7 @@ import { type LibraryScore } from "../api/client.ts";
 import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
+import { fetchStudentModel, type StudentModelOut } from "../api/student.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -182,6 +183,8 @@ export function HomeView({
       </div>
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
+
+      <SkillsPeek />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -483,6 +486,77 @@ function HomeSpotlight({
                 See all <ChevronRightIcon />
               </span>
             </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** "intonation" -> "Intonation", "double_stops" -> "Double stops". */
+function skillLabel(id: string): string {
+  const words = id.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Your skills — the student model's per-skill estimates as bars (weakest
+ * first), plus the top open recommendation and why. Renders nothing when
+ * signed out / offline (the model lives server-side); shows a starter hint
+ * when signed in but no graded take has been ingested yet.
+ */
+function SkillsPeek() {
+  // undefined = loading, null = signed out / unreachable (render nothing).
+  const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
+
+  useEffect(() => {
+    let live = true;
+    fetchStudentModel().then((m) => live && setModel(m));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (!model) return null;
+  const skills = Object.values(model.technical.skills)
+    .filter((s) => s.level != null)
+    .sort((a, b) => a.level! - b.level!);
+  const rec = model.recommendations.find((r) => r.status === "open");
+
+  return (
+    <section className="feed-section">
+      <div className="feed-section-head">
+        <h2>Your skills</h2>
+      </div>
+      {skills.length === 0 ? (
+        <p className="hint" style={{ margin: 0 }}>
+          Play a graded take (karaoke, a piece, or a scale) to start your skill map.
+        </p>
+      ) : (
+        <div style={{ display: "grid", gap: 8 }}>
+          {skills.map((s) => (
+            <div
+              key={s.skill_id}
+              style={{ display: "flex", alignItems: "center", gap: 10 }}
+              title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
+                s.confidence * 100,
+              )}%`}
+            >
+              <span style={{ width: 110, flexShrink: 0, fontSize: "0.85rem" }}>
+                {skillLabel(s.skill_id)}
+              </span>
+              {/* Confidence shows as bar opacity: a faint bar is an early guess,
+                  a solid one is well-evidenced. */}
+              <span className="meter" style={{ opacity: 0.4 + 0.6 * s.confidence }}>
+                <span style={{ width: `${Math.max(2, s.level!)}%` }} />
+              </span>
+              <span className={`chip grade-${scoreBand(s.level!)}`}>{Math.round(s.level!)}</span>
+            </div>
+          ))}
+          {rec && (
+            <p className="hint" style={{ margin: "4px 0 0" }}>
+              Try: <strong>{rec.title}</strong> — {rec.reason}
+            </p>
           )}
         </div>
       )}
