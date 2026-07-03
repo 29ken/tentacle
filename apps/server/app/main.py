@@ -44,7 +44,7 @@ from .library.providers import get_provider
 from .library.titles import normalize_title
 from .scoring import (
     ChordAnalyzer,
-    analyze_audio,
+    analyze_audio_tracks,
     attach_note_metrics,
     audio_quality,
     bands_for_level,
@@ -521,7 +521,7 @@ def analyze(
             except Exception:  # noqa: BLE001
                 graded_path = audio_path
         try:
-            points = analyze_audio(graded_path, engine=pitch_engine)
+            points, raw_points = analyze_audio_tracks(graded_path, engine=pitch_engine)
             onsets = detect_onsets(graded_path)
         except Exception:  # noqa: BLE001
             raise HTTPException(
@@ -561,7 +561,8 @@ def analyze(
         # Enrich with expressive/tone metrics + plain-language coaching. Best-effort:
         # a failure here must not lose the user their grade, so we keep the report.
         try:
-            attach_note_metrics(report, expected, bpm, points, onsets, graded_path, engine=pitch_engine)
+            attach_note_metrics(report, expected, bpm, points, onsets, graded_path,
+                                engine=pitch_engine, raw_points=raw_points)
             report.analysis = build_analysis(report, engine=pitch_engine)
         except Exception as e:  # noqa: BLE001
             logging.getLogger("tentacle").warning("report enrichment failed: %s", e)

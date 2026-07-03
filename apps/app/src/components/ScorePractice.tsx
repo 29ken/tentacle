@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+import { recordAnalyzedTake } from "../api/student.ts";
 import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
 import { PlayAlong } from "../live/PlayAlong.tsx";
 import {
@@ -275,6 +276,20 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
             warnings: r.warnings,
             sheetKey,
             sheetUrl: !usingOwn && libraryScore ? libraryScore.musicxml_url : undefined,
+          },
+        });
+        // Fold the graded take into the server-side student model (best-effort;
+        // signed-out / offline are silent no-ops).
+        void recordAnalyzedTake({
+          report: r,
+          source: "practice",
+          piece: { key, title: pieceTitle },
+          metadata: {
+            mode: "upload",
+            a4: tuningA,
+            expressive,
+            auto_tempo: true,
+            tempo_bpm: r.tempo_bpm ?? null,
           },
         });
       } catch (e) {

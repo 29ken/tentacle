@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+import { recordAnalyzedTake } from "../api/student.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "./liveReport.ts";
@@ -273,6 +274,32 @@ export function PlayAlong({
             gradedNotes,
           );
       setFullReport(r);
+      // Fold the graded take into the server-side student model. Best-effort —
+      // signed-out / offline are silent no-ops. Capture cheap context with the
+      // take now; it cannot be reconstructed later.
+      void recordAnalyzedTake({
+        report: r,
+        source: "karaoke",
+        piece: {
+          key:
+            typeof target === "string"
+              ? `builtin:${target}`
+              : target
+                ? `${target.source}:${target.id}`
+                : "own",
+          title: title ?? null,
+        },
+        metadata: {
+          mode: "live",
+          a4: live.a4,
+          expressive,
+          lead_ms: lead ?? null,
+          graded_notes: gradedNotes ?? null,
+          partial: live.partial,
+          bars: play?.sliceTag ?? null, // "bars 3–8" when a slice was practised
+          tempo_bpm: r.tempo_bpm ?? null,
+        },
+      });
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -286,6 +313,7 @@ export function PlayAlong({
     live.notes,
     play,
     target,
+    title,
     analyzeScoreFile,
     expressive,
   ]);

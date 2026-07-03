@@ -13,6 +13,7 @@ from .analysis import attach_note_metrics, build_analysis
 from .audio_pipeline import (
     ChordAnalyzer,
     analyze_audio,
+    analyze_audio_tracks,
     audio_duration,
     audio_quality,
     clear_decoded_audio_cache,
@@ -51,6 +52,7 @@ from .scoring import (
 
 __all__ = [
     "analyze_audio",
+    "analyze_audio_tracks",
     "audio_duration",
     "audio_quality",
     "ChordAnalyzer",

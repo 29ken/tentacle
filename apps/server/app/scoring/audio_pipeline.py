@@ -319,19 +319,9 @@ def fix_octave_jumps(freqs: np.ndarray, window: int = 15) -> np.ndarray:
     return out
 
 
-def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
-    """Full audio pipeline: load -> trim silence -> detect -> de-octave -> smooth.
-
-    ``engine`` is an optional per-request detector override (the client's dropdown);
-    when None the env-configured engine is used.
-    """
-    y, sr = load_trimmed(wav_path)
-
-    freqs, confs, hop_seconds = detect_pitch(y, sr, engine)
-    freqs = fix_octave_jumps(freqs)
-    freqs = smooth_vibrato(freqs)
-
-    floor = active_floor(engine)  # engine-appropriate voicing gate (YIN=energy, pYIN=prob)
+def _track_points(
+    freqs: np.ndarray, confs: np.ndarray, hop_seconds: float, floor: float
+) -> list[PitchPoint]:
     points: list[PitchPoint] = []
     for i, (hz, conf) in enumerate(zip(freqs, confs)):
         if hz > 0 and conf >= floor:
@@ -343,6 +333,41 @@ def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
                 )
             )
     return points
+
+
+def analyze_audio_tracks(
+    wav_path: str, engine: str | None = None
+) -> tuple[list[PitchPoint], list[PitchPoint]]:
+    """Full pipeline returning BOTH contours: ``(smoothed, raw)``.
+
+    ``smoothed`` is the graded track (octave-fixed + vibrato-smoothed) — what
+    alignment, scoring and the gesture classifier are calibrated to. ``raw`` is
+    the same detection after octave fixing but BEFORE vibrato smoothing: the
+    contour that still contains the oscillation. Vibrato metrics must read
+    ``raw`` — the 150 ms grading median attenuates the very wobble they measure
+    (a violin's 5-7 Hz vibrato has a 140-200 ms period, so rate survives the
+    filter but extent is crushed).
+    """
+    y, sr = load_trimmed(wav_path)
+
+    freqs, confs, hop_seconds = detect_pitch(y, sr, engine)
+    fixed = fix_octave_jumps(freqs)
+    smoothed = smooth_vibrato(fixed)
+
+    floor = active_floor(engine)  # engine-appropriate voicing gate (YIN=energy, pYIN=prob)
+    return (
+        _track_points(smoothed, confs, hop_seconds, floor),
+        _track_points(fixed, confs, hop_seconds, floor),
+    )
+
+
+def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
+    """Full audio pipeline: load -> trim silence -> detect -> de-octave -> smooth.
+
+    ``engine`` is an optional per-request detector override (the client's dropdown);
+    when None the env-configured engine is used.
+    """
+    return analyze_audio_tracks(wav_path, engine)[0]
 
 
 # --- recording quality (bad-take detection) ---------------------------------
