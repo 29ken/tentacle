@@ -30,6 +30,7 @@ _uploads/
 # must be removed from git deliberately; see the security report.)
 _community/
 _analytics/
+_student/
 _results/
 *.db
 *.db-shm
