@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
-import { recordAnalyzedTake } from "./student.ts";
+import { fetchStudentModel, recordAnalyzedTake } from "./student.ts";
 
 const mockedGetToken = vi.mocked(getToken);
 
@@ -65,5 +65,40 @@ describe("recordAnalyzedTake", () => {
     mockedGetToken.mockResolvedValue("tok-123");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await recordAnalyzedTake({ report: REPORT, source: "practice" })).toBe(false);
+  });
+});
+
+describe("fetchStudentModel", () => {
+  it("returns null when signed out, without touching the network", async () => {
+    mockedGetToken.mockResolvedValue(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchStudentModel()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns the model with auth when signed in", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const model = {
+      user_id: 1,
+      technical: { skills: { intonation: { skill_id: "intonation", level: 72 } } },
+      stats: { sessions_count: 3 },
+      recommendations: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => model });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await fetchStudentModel();
+    expect(out?.technical.skills.intonation.level).toBe(72);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/model");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+  });
+
+  it("returns null on server errors and offline", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(await fetchStudentModel()).toBeNull();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await fetchStudentModel()).toBeNull();
   });
 });
