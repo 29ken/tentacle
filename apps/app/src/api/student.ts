@@ -1,0 +1,97 @@
+/**
+ * Student Model API (/student/*) — the client half of apps/server/app/student/.
+ *
+ * One job today: after a take is graded by /analyze, fold it into the student's
+ * server-side model with POST /student/sessions. `recordAnalyzedTake` is the
+ * fire-and-forget entry point the practice surfaces call. It must NEVER disturb
+ * the practice flow: signed-out users, offline/older servers, and any ingest
+ * error are silent no-ops (the take's local history entry is unaffected).
+ *
+ * Capture-time completeness beats schema elegance here: context that isn't
+ * recorded with the take (tempo, tuning, mode, bar range…) can never be
+ * reconstructed later — so callers pass everything cheap they know, and the
+ * server keeps the full payload for future re-analysis.
+ */
+
+import { apiBaseUrl, isCleartextBase } from "./client.ts";
+import type { PerformanceReport } from "./client.ts";
+import { getToken } from "../state/secureToken.ts";
+
+export interface StudentAnalysisIn {
+  kind?: string; // defaults to "performance_report" server-side
+  payload: unknown; // the full /analyze report JSON, per-note detail included
+  engine_version?: string;
+}
+
+export interface StudentSessionIn {
+  started_at?: string;
+  ended_at?: string;
+  duration_minutes?: number;
+  source?: string; // "karaoke" | "practice" | "scales" | "tuner" | …
+  piece?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  analyses?: StudentAnalysisIn[];
+}
+
+export interface StudentSessionOut {
+  session: { id: string };
+  updated_skills: string[];
+  recommendations: unknown[];
+}
+
+/** Low-level POST /student/sessions. Throws on any non-2xx. */
+export async function postStudentSession(
+  token: string,
+  body: StudentSessionIn,
+): Promise<StudentSessionOut> {
+  if (isCleartextBase()) {
+    // Same stance as community.ts: warn, don't block — LAN/Tailscale dev hosts
+    // are already exempted inside isCleartextBase.
+    console.warn(
+      "[tentacle] Sending a student session over cleartext http to a non-local host; use https.",
+    );
+  }
+  const res = await fetch(`${apiBaseUrl()}/student/sessions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`student session ingest failed (${res.status})`);
+  return (await res.json()) as StudentSessionOut;
+}
+
+export interface AnalyzedTake {
+  report: PerformanceReport;
+  source: "karaoke" | "practice" | "scales" | "tuner";
+  /** Piece identity, e.g. { key: "builtin:minuet_g", title: "Minuet in G" }. */
+  piece?: Record<string, unknown>;
+  /** Capture-time context: tempo, a4, expressive, mode, bar range, lead_ms… */
+  metadata?: Record<string, unknown>;
+  durationMinutes?: number;
+}
+
+/**
+ * Record a graded take into the student model. Best-effort by contract:
+ * resolves true when ingested, false otherwise — never throws, never blocks
+ * the report UI (callers `void` it).
+ */
+export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false; // signed-out practice stays local-only
+    await postStudentSession(token, {
+      started_at: new Date().toISOString(),
+      duration_minutes: take.durationMinutes,
+      source: take.source,
+      piece: take.piece,
+      metadata: take.metadata,
+      analyses: [{ kind: "performance_report", payload: take.report }],
+    });
+    return true;
+  } catch {
+    return false; // ingest must never disturb practice
+  }
+}

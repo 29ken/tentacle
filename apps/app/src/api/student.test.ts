@@ -1,0 +1,69 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
+
+import { getToken } from "../state/secureToken.ts";
+import { recordAnalyzedTake } from "./student.ts";
+
+const mockedGetToken = vi.mocked(getToken);
+
+const REPORT = {
+  overall_score: 80,
+  pitch_score: 75,
+  notes: [],
+} as unknown as import("./client.ts").PerformanceReport;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("recordAnalyzedTake", () => {
+  it("no-ops without a session token (signed-out practice stays local)", async () => {
+    mockedGetToken.mockResolvedValue(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await recordAnalyzedTake({ report: REPORT, source: "karaoke" })).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("posts the take with auth, source, piece, metadata and the full report", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ session: { id: "ses_x" }, updated_skills: [], recommendations: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ok = await recordAnalyzedTake({
+      report: REPORT,
+      source: "scales",
+      piece: { key: "scale:G major", title: "G major" },
+      metadata: { bpm: 80, a4: 440 },
+    });
+
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/sessions");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+    const body = JSON.parse(init.body);
+    expect(body.source).toBe("scales");
+    expect(body.piece.title).toBe("G major");
+    expect(body.metadata.bpm).toBe(80);
+    expect(body.analyses[0].kind).toBe("performance_report");
+    expect(body.analyses[0].payload.overall_score).toBe(80);
+    expect(body.started_at).toBeTruthy();
+  });
+
+  it("swallows server errors (older backends without /student are a no-op)", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(await recordAnalyzedTake({ report: REPORT, source: "karaoke" })).toBe(false);
+  });
+
+  it("swallows network failures", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await recordAnalyzedTake({ report: REPORT, source: "practice" })).toBe(false);
+  });
+});
