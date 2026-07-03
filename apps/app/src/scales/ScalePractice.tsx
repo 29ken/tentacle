@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PerformanceReport } from "../api/client.ts";
+import { recordAnalyzedTake } from "../api/student.ts";
 import { useLiveScore } from "../live/useLiveScore.ts";
 import { useWakeLock } from "../live/useWakeLock.ts";
 import { countInBeatsFor, exerciseToTimeline } from "../live/timeline.ts";
@@ -348,6 +349,22 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
       const lead = live.recordingLeadMs ?? undefined;
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
       setFullReport(rep);
+      // Fold the graded take into the server-side student model (best-effort;
+      // signed-out / offline are silent no-ops).
+      void recordAnalyzedTake({
+        report: rep,
+        source: "scales",
+        piece: { key: `scale:${label}`, title: label, kind: "scale" },
+        metadata: {
+          mode: "live",
+          bpm,
+          a4,
+          expressive,
+          key_fifths: fifths,
+          lead_ms: lead ?? null,
+          tempo_bpm: rep.tempo_bpm ?? null,
+        },
+      });
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -366,6 +383,20 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
         const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
         setReport(rep);
+        // Same student-model ingest as the live path, tagged as an upload.
+        void recordAnalyzedTake({
+          report: rep,
+          source: "scales",
+          piece: { key: `scale:${label}`, title: label, kind: "scale" },
+          metadata: {
+            mode: "upload",
+            bpm,
+            a4,
+            expressive,
+            key_fifths: fifths,
+            tempo_bpm: rep.tempo_bpm ?? null,
+          },
+        });
         const date = new Date().toISOString();
         saveSheet(`scale:${label}`, displayXml);
         recordRun({
