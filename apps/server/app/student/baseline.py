@@ -85,6 +85,11 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         if rec.kind != "performance_report":
             continue
         report = rec.payload or {}
+        if report.get("warnings"):
+            # The engine flagged this take as unreliable (clipping, too quiet,
+            # wrong piece…). Its numbers must not move any skill estimate —
+            # a garbage take folded into an EWMA poisons weeks of history.
+            continue
         notes = [n for n in (report.get("notes") or []) if isinstance(n, dict)]
         n_notes = float(len(notes)) or 1.0
 
@@ -146,6 +151,11 @@ class BaselineUpdater(StudentModelUpdater):
         engine = self.name + _V
         upd = ModelUpdate(engine=engine)
 
+        flagged = sum(1 for r in session.analyses
+                      if r.kind == "performance_report" and (r.payload or {}).get("warnings"))
+        if flagged:
+            upd.notes.append(f"skipped {flagged} flagged take(s) — bad-take warnings")
+
         for skill_id, (value, _weight) in sorted(extract_observations(session).items()):
             prev = model.technical.get(skill_id)
             n = prev.observations
@@ -188,6 +198,8 @@ class BaselineUpdater(StudentModelUpdater):
             stats.last_session_at = session.started_at
 
         for rec in session.analyses:
+            if (rec.payload or {}).get("warnings"):
+                continue  # a clipped/quiet take can't set a personal best
             overall = (rec.summary or {}).get("overall")
             if isinstance(overall, (int, float)):
                 if stats.best_overall_score is None or overall > stats.best_overall_score:
