@@ -1,0 +1,267 @@
+"""Abstract engine interfaces — the sockets the future AI plugs into.
+
+Contract shared by every engine:
+
+- **Pure functions of their inputs.** Engines read the ``StudentModel`` (and
+  sessions) they are handed and return typed results; they never touch the
+  database. Persistence and orchestration belong to ``service.py``. This is
+  what makes an engine swappable: rule-based today, probabilistic or LLM-based
+  tomorrow, with zero changes outside the registry.
+- **Self-identifying.** Every result carries ``engine`` (name@version) so any
+  stored artifact can be traced to the algorithm that produced it.
+- **Explainable.** Findings, recommendations, and plan segments carry
+  human-readable rationale fields. An engine that cannot say *why* should not
+  say anything.
+
+Implementations register in ``service.ENGINE_SETS`` and are selected with the
+``TENTACLE_STUDENT_ENGINES`` env var — swapping intelligence is configuration,
+not a refactor.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass, field
+
+from .model import (
+    PerformanceStatistics,
+    PracticeSession,
+    Recommendation,
+    SkillEstimate,
+    StudentModel,
+)
+
+# ---------------------------------------------------------------------------
+# Updater
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ModelUpdate:
+    """The delta an updater proposes after seeing one session.
+
+    Returned (not applied) so the service can persist it atomically, journal it
+    to skill history, and so a future replay/rebuild is exactly "fold updates
+    over the session log".
+    """
+
+    skill_estimates: dict[str, SkillEstimate] = field(default_factory=dict)  # new values
+    stats: PerformanceStatistics | None = None    # replacement totals, if changed
+    notes: list[str] = field(default_factory=list)  # audit trail ("intonation: obs 74.2")
+    engine: str = ""
+
+
+class StudentModelUpdater(ABC):
+    """Turns one observed PracticeSession into changes to the StudentModel.
+
+    This is the measurement half of the system: extract per-skill observations
+    from the session's analyses and fold them into the running estimates."""
+
+    name: str = "updater"
+
+    @abstractmethod
+    def update(self, model: StudentModel, session: PracticeSession) -> ModelUpdate: ...
+
+
+# ---------------------------------------------------------------------------
+# Diagnosis
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CauseHypothesis:
+    """One hypothesized underlying cause for a finding. ``confidence`` must be
+    honest: baseline heuristics stay low (<0.5); only evidence should raise it."""
+
+    skill_id: str
+    confidence: float                    # 0–1
+    evidence: str                        # why this cause is suspected, in plain words
+
+
+@dataclass
+class Finding:
+    """One diagnosed problem: a symptom (what the data shows) plus ranked
+    hypotheses about the underlying cause (what to actually work on)."""
+
+    id: str
+    summary: str                         # "Double stops run consistently flat"
+    symptom_skills: list[str] = field(default_factory=list)
+    causes: list[CauseHypothesis] = field(default_factory=list)  # best first
+    severity: float = 0.5                # 0–1
+    evidence: str = ""                   # data supporting the symptom itself
+
+
+@dataclass
+class Diagnosis:
+    findings: list[Finding] = field(default_factory=list)  # most severe first
+    generated_at: str = ""
+    engine: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class DiagnosisEngine(ABC):
+    """Reasons from the model (and recent sessions) to what is wrong and why.
+
+    Future implementations may reason over a typed skill graph or probe
+    actively; the contract is only: findings ranked by severity, causes ranked
+    by confidence, everything explained."""
+
+    name: str = "diagnosis"
+
+    @abstractmethod
+    def diagnose(
+        self, model: StudentModel, recent_sessions: list[PracticeSession]
+    ) -> Diagnosis: ...
+
+
+# ---------------------------------------------------------------------------
+# Recommendation
+# ---------------------------------------------------------------------------
+
+
+class RecommendationEngine(ABC):
+    """Maps a diagnosis to concrete next actions: exercises and repertoire.
+
+    Returns fresh ``Recommendation`` objects (ids/timestamps unset — the
+    service mints them). Must not repeat still-open recommendations already on
+    the model unless it deliberately re-prioritizes them."""
+
+    name: str = "recommendation"
+
+    @abstractmethod
+    def recommend(
+        self, model: StudentModel, diagnosis: Diagnosis
+    ) -> list[Recommendation]: ...
+
+
+# ---------------------------------------------------------------------------
+# Practice planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PlanConstraints:
+    minutes: int = 30
+    focus_skill: str | None = None       # user override: "today I want shifting"
+    exclude: list[str] = field(default_factory=list)  # activity kinds to avoid
+
+
+@dataclass
+class PlanSegment:
+    activity: str                        # "warmup" | "exercise" | "repertoire" | "review"
+    title: str
+    minutes: int
+    why: str                             # rationale shown to the student
+    ref: str = ""                        # exercise/piece reference, if any
+    target_skills: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PracticePlan:
+    segments: list[PlanSegment] = field(default_factory=list)
+    total_minutes: int = 0
+    generated_at: str = ""
+    engine: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class PracticePlanner(ABC):
+    """Composes recommendations + goals + constraints into a timed session plan."""
+
+    name: str = "planner"
+
+    @abstractmethod
+    def plan(
+        self,
+        model: StudentModel,
+        recommendations: list[Recommendation],
+        constraints: PlanConstraints,
+    ) -> PracticePlan: ...
+
+
+# ---------------------------------------------------------------------------
+# Exercise generation
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ExerciseSpec:
+    """What kind of exercise is wanted; generators decide how to satisfy it."""
+
+    target_skills: list[str] = field(default_factory=list)
+    difficulty: float = 50.0             # 0–100, aligned with skill levels
+    key: str = ""                        # "D major"; "" = generator's choice
+    constraints: dict = field(default_factory=dict)  # positions, strings, tempo…
+
+
+@dataclass
+class GeneratedExercise:
+    """Either a pointer into a catalog (baseline) or generated notation (future).
+    Exactly one of ``catalog_ref`` / ``musicxml`` should be set."""
+
+    id: str
+    title: str
+    target_skills: list[str] = field(default_factory=list)
+    difficulty: float = 50.0
+    catalog_ref: str = ""                # id of a pre-authored exercise
+    musicxml: str = ""                   # generated notation, playable by the app
+    instructions: str = ""               # how to practise it
+    engine: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class ExerciseGenerator(ABC):
+    """Produces an exercise for a spec. The baseline selects from a catalog;
+    future engines compose notation tailored to the student's exact weakness."""
+
+    name: str = "exercise"
+
+    @abstractmethod
+    def generate(self, model: StudentModel, spec: ExerciseSpec) -> GeneratedExercise: ...
+
+
+# ---------------------------------------------------------------------------
+# Progress analysis
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SkillTrend:
+    skill_id: str
+    slope_per_week: float | None         # level-points per week; None = insufficient data
+    points: list[dict] = field(default_factory=list)  # [{"at": iso, "level": x}] oldest first
+    plateau: bool = False                # flat despite continued observations
+
+
+@dataclass
+class ProgressReport:
+    window_days: int = 30
+    trends: list[SkillTrend] = field(default_factory=list)
+    milestones: list[str] = field(default_factory=list)  # human-readable wins
+    summary: str = ""
+    generated_at: str = ""
+    engine: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class ProgressAnalyzer(ABC):
+    """Reads the skill history time series and reports trends, milestones and
+    plateaus over a window. Read-only by contract."""
+
+    name: str = "progress"
+
+    @abstractmethod
+    def analyze(
+        self,
+        model: StudentModel,
+        history: dict[str, list[dict]],  # skill_id -> [{"at": iso, "level": x}] oldest first
+        window_days: int,
+    ) -> ProgressReport: ...

@@ -1,0 +1,252 @@
+"""Student Model: domain round-trips, baseline engines, and the /student/* API."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.student.baseline import BaselineUpdater, extract_observations
+from app.student.model import (
+    AnalysisRecord,
+    PracticeSession,
+    SkillEstimate,
+    StudentModel,
+    now_iso,
+)
+
+
+def analysis(payload, summary=None):
+    return AnalysisRecord(id="ana_t", kind="performance_report",
+                          created_at=now_iso(), summary=summary or {}, payload=payload)
+
+GOOD_PW = "violin-sunrise-meadow-7"
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", str(tmp_path / "student.db"))
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, username="misha"):
+    r = client.post(
+        "/community/register",
+        json={"username": username, "email": f"{username}@example.com",
+              "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+    )
+    assert r.status_code == 200, r.text
+    v = client.post("/community/verify-email",
+                    json={"username": username, "code": r.json()["dev_code"]})
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}
+
+
+def report(pitch=55.0, rhythm=60.0, with_chords=True):
+    """A minimal but realistic /analyze-shaped payload."""
+    notes = [
+        {"index": i, "pitch_name": "A4", "target_hz": 440.0, "detected_hz": 441.0,
+         "cents_off": 4.0, "grade": "green", "timing_ms_off": 12.0, "chord_notes": []}
+        for i in range(8)
+    ]
+    if with_chords:
+        notes.append({
+            "index": 8, "pitch_name": "D4", "target_hz": 293.66, "detected_hz": 290.0,
+            "cents_off": -21.0, "grade": "red", "timing_ms_off": 30.0,
+            "chord_notes": [
+                {"pitch_name": "D4", "target_hz": 293.66, "detected_hz": 290.0,
+                 "cents_off": -21.0, "grade": "red"},
+                {"pitch_name": "A4", "target_hz": 440.0, "detected_hz": 439.0,
+                 "cents_off": -4.0, "grade": "green"},
+            ],
+        })
+    return {
+        "overall_score": (pitch + rhythm) / 2, "pitch_score": pitch, "rhythm_score": rhythm,
+        "notes": notes,
+        "analysis": {"steadiness_cents": 8.0, "dynamic_range_db": 12.0,
+                     "pitch_tendency_cents": -6.0},
+    }
+
+
+def session_body(minutes=20.0, **overrides):
+    body = {
+        "duration_minutes": minutes,
+        "source": "karaoke",
+        "piece": {"title": "Minuet in G"},
+        "analyses": [{"kind": "performance_report", "payload": report()}],
+    }
+    body.update(overrides)
+    return body
+
+
+# --- Domain objects -----------------------------------------------------------
+
+
+def test_model_roundtrip_and_forward_tolerance():
+    est = SkillEstimate(skill_id="intonation", level=72.5, confidence=0.4,
+                        observations=3, recent_observations=[70.0, 72.0, 75.0])
+    assert SkillEstimate.from_dict(est.to_dict()) == est
+
+    ses = PracticeSession(id="ses_x", user_id=1, started_at=now_iso(),
+                          source="scales", piece={"title": "G major"})
+    assert PracticeSession.from_dict(ses.to_dict()) == ses
+
+    # Unknown keys (from a future schema) must be ignored, not fatal.
+    data = est.to_dict() | {"a_field_from_the_future": 123}
+    assert SkillEstimate.from_dict(data).skill_id == "intonation"
+
+
+def test_extract_observations_reads_report_fields():
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [analysis(report())]
+    obs = extract_observations(ses)
+    assert obs["intonation"][0] == 55.0
+    assert obs["rhythm"][0] == 60.0
+    assert obs["double_stops"][0] == 20.0          # single red chord note
+    assert obs["tone"][0] == pytest.approx(68.0)   # 100 - 4*8
+    assert "dynamics" in obs
+
+
+def test_updater_ewma_and_stats():
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    ses1 = PracticeSession(id="s1", user_id=1, started_at="2026-07-01T10:00:00.000Z",
+                           duration_minutes=20.0, source="karaoke")
+    ses1.analyses = [analysis(report(pitch=50.0), summary={"overall": 55.0})]
+    delta1 = upd.update(model, ses1)
+    assert delta1.skill_estimates["intonation"].level == 50.0   # first obs defines level
+    assert delta1.stats.sessions_count == 1
+    assert delta1.stats.current_streak_days == 1
+
+    model.technical.skills.update(delta1.skill_estimates)
+    model.stats = delta1.stats
+    ses2 = PracticeSession(id="s2", user_id=1, started_at="2026-07-02T10:00:00.000Z",
+                           duration_minutes=10.0, source="karaoke")
+    ses2.analyses = [analysis(report(pitch=70.0), summary={"overall": 65.0})]
+    delta2 = upd.update(model, ses2)
+    intonation = delta2.skill_estimates["intonation"]
+    assert 50.0 < intonation.level < 70.0          # moved toward, not to, the new obs
+    assert intonation.observations == 2
+    assert delta2.stats.current_streak_days == 2   # consecutive days
+    assert delta2.stats.total_minutes == 30.0
+
+
+# --- API flow -------------------------------------------------------------------
+
+
+def test_requires_auth(client):
+    assert client.get("/student/model").status_code == 401
+    assert client.post("/student/sessions", json=session_body()).status_code == 401
+
+
+def test_ingest_updates_model_and_recommends(client):
+    auth = register(client)
+
+    r = client.post("/student/sessions", json=session_body(), headers=auth)
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert "intonation" in out["updated_skills"]
+    assert "double_stops" in out["updated_skills"]
+
+    model = client.get("/student/model", headers=auth).json()
+    assert model["stats"]["sessions_count"] == 1
+    assert model["technical"]["skills"]["intonation"]["level"] == 55.0
+    assert model["technical"]["skills"]["intonation"]["observations"] == 1
+
+    # One observation -> low confidence -> no findings yet (the engine must not
+    # diagnose from thin evidence). A second session crosses the threshold.
+    assert client.get("/student/diagnosis", headers=auth).json()["findings"] == []
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    diagnosis = client.get("/student/diagnosis", headers=auth).json()
+    assert diagnosis["findings"], "weak skills with evidence should produce findings"
+    assert all(f["summary"] for f in diagnosis["findings"])
+
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    assert recs and all(r_["reason"] for r_ in recs)
+
+    skills = client.get("/student/skills", headers=auth).json()["skills"]
+    by_id = {s["def"]["id"]: s for s in skills}
+    assert by_id["intonation"]["estimate"]["observations"] == 2
+    assert by_id["shifting"]["estimate"]["level"] is None   # never observed
+
+    history = client.get("/student/skills/intonation/history", headers=auth).json()
+    assert len(history["points"]) == 2
+
+
+def test_plan_fills_requested_minutes(client):
+    auth = register(client, "planner")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    client.post("/student/sessions", json=session_body(), headers=auth)
+
+    plan = client.get("/student/plan", params={"minutes": 30}, headers=auth).json()
+    assert plan["total_minutes"] == 30
+    assert sum(s["minutes"] for s in plan["segments"]) == 30
+    assert plan["segments"][0]["activity"] == "warmup"
+    assert all(s["why"] for s in plan["segments"])
+
+
+def test_goals_notes_and_rec_status(client):
+    auth = register(client, "goals")
+
+    g = client.post("/student/goals",
+                    json={"title": "Learn Meditation", "kind": "piece"}, headers=auth)
+    assert g.status_code == 201
+    goal_id = g.json()["id"]
+    assert client.patch(f"/student/goals/{goal_id}",
+                        json={"status": "done"}, headers=auth).json()["status"] == "done"
+    assert client.patch(f"/student/goals/{goal_id}",
+                        json={"status": "nope"}, headers=auth).status_code == 422
+
+    n = client.post("/student/notes", json={"text": "Watch the bow arm."}, headers=auth)
+    assert n.status_code == 201
+    assert n.json()["author_name"] == "goals"
+
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    assert recs
+    rec_id = recs[0]["id"]
+    patched = client.patch(f"/student/recommendations/{rec_id}",
+                           json={"status": "dismissed"}, headers=auth)
+    assert patched.json()["status"] == "dismissed"
+    still_open = client.get("/student/model", headers=auth).json()["recommendations"]
+    assert rec_id not in [r_["id"] for r_ in still_open]
+
+
+def test_rebuild_replays_to_same_state(client):
+    auth = register(client, "rebuild")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    client.post("/student/sessions",
+                json=session_body(analyses=[{"payload": report(pitch=75.0)}]), headers=auth)
+
+    before = client.get("/student/model", headers=auth).json()
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.json()["replayed_sessions"] == 2
+    after = client.get("/student/model", headers=auth).json()
+
+    assert after["technical"]["skills"]["intonation"]["level"] == \
+        before["technical"]["skills"]["intonation"]["level"]
+    assert after["stats"]["sessions_count"] == before["stats"]["sessions_count"]
+    # Raw sessions are untouched by a rebuild.
+    assert len(client.get("/student/sessions", headers=auth).json()["sessions"]) == 2
+
+
+def test_exercise_generator_matches_spec(client):
+    auth = register(client, "exgen")
+    ex = client.post("/student/exercise",
+                     json={"target_skills": ["shifting"], "difficulty": 50}, headers=auth).json()
+    assert "shifting" in ex["target_skills"]
+    assert ex["catalog_ref"] or ex["musicxml"]
+    assert ex["instructions"]
+
+
+def test_delete_data_erases_everything(client):
+    auth = register(client, "eraser")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    assert client.delete("/student/data", headers=auth).json()["deleted"] is True
+
+    model = client.get("/student/model", headers=auth).json()
+    assert model["technical"]["skills"] == {}
+    assert model["stats"]["sessions_count"] == 0
+    assert client.get("/student/sessions", headers=auth).json()["sessions"] == []
