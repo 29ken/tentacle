@@ -108,6 +108,23 @@ def test_extract_observations_reads_report_fields():
     assert "dynamics" in obs
 
 
+def test_flagged_takes_do_not_move_estimates():
+    """A take the engine warned about (clipping, too quiet, wrong piece) must not
+    touch any skill estimate or set a personal best — only count as a session."""
+    bad = report(pitch=5.0)
+    bad["warnings"] = ["Recording is clipping (too loud / distorted)"]
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso(),
+                          duration_minutes=10.0)
+    ses.analyses = [analysis(bad, summary={"overall": 99.0})]
+
+    assert extract_observations(ses) == {}
+    delta = BaselineUpdater().update(StudentModel(user_id=1), ses)
+    assert delta.skill_estimates == {}
+    assert delta.stats.best_overall_score is None
+    assert delta.stats.sessions_count == 1          # the session itself still counts
+    assert any("flagged" in n for n in delta.notes)  # audit trail says why
+
+
 def test_updater_ewma_and_stats():
     upd = BaselineUpdater()
     model = StudentModel(user_id=1)
