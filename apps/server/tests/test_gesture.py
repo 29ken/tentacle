@@ -168,6 +168,82 @@ def test_smoothed_land_flat_still_step():
     assert _label(_pts_from_array(_rolling_median(raw))) == "land_flat_then_correct"
 
 
+# --- late notes are timing, not scoops (neighbour carryover + arrival gate) ---
+
+
+def test_late_legato_from_below_is_not_a_scoop():
+    # Player ~35% late on an ascending step: the window head holds the PREVIOUS
+    # note (−200¢), then the pre-smoothing ramp, then the settled body. Without
+    # the neighbour-aware strip this read "scoop_up"; it must read steady —
+    # rhythm's timing_ms_off owns the lateness.
+    def fn(u):
+        if u < 0.35:
+            return -200.0
+        if u < 0.50:
+            return -200.0 * (1.0 - (u - 0.35) / 0.15)
+        return 0.0
+
+    g = classify_gesture(
+        _pts_from_fn(fn), TARGET, 0.0, DUR_MS, engine="yin", prev_interval_cents=-200.0
+    )
+    assert g.label == "steady"
+
+
+def test_late_legato_from_above_is_not_a_slide_down():
+    def fn(u):
+        if u < 0.35:
+            return 300.0
+        if u < 0.50:
+            return 300.0 * (1.0 - (u - 0.35) / 0.15)
+        return 0.0
+
+    g = classify_gesture(
+        _pts_from_fn(fn), TARGET, 0.0, DUR_MS, engine="yin", prev_interval_cents=300.0
+    )
+    assert g.label == "steady"
+
+
+def test_smoothed_late_step_is_not_a_scoop():
+    # The realistic shape: a hard late step pushed through the pipeline's rolling
+    # median — the smear is exactly what used to masquerade as portamento.
+    raw = np.where(np.linspace(0.0, 1.0, N) < 0.40, -200.0, 0.0)
+    g = classify_gesture(
+        _pts_from_array(_rolling_median(raw)),
+        TARGET, 0.0, DUR_MS, engine="yin", prev_interval_cents=-200.0,
+    )
+    assert g.label == "steady"
+
+
+def test_genuine_scoop_survives_neighbor_below():
+    # An on-time scoop from −90¢ never sits NEAR the neighbour's −200¢, so
+    # nothing is stripped and the scoop must still read.
+    fn = lambda u: -90.0 * (1 - u / 0.30) if u < 0.30 else 0.0
+    g = classify_gesture(
+        _pts_from_fn(fn), TARGET, 0.0, DUR_MS, engine="yin", prev_interval_cents=-200.0
+    )
+    assert g.label == "scoop_up"
+
+
+def test_late_scoop_without_carryover_still_scoop():
+    # Detached late entry that REALLY scoops: silence for the first 20% (no
+    # frames at any neighbour pitch), then a slow glide up from −80¢. Late, but
+    # a genuine gesture — the label survives (timing reports the lateness too).
+    n0 = int(N * 0.20)
+    fn = lambda u: -80.0 * (1 - u / 0.55) if u < 0.55 else 0.0
+    pts = _pts_from_fn(fn)[n0:]
+    g = classify_gesture(
+        pts, TARGET, 0.0, DUR_MS, engine="yin", prev_interval_cents=-200.0
+    )
+    assert g.label == "scoop_up"
+
+
+def test_third_sized_entry_offset_is_artifact_not_scoop():
+    # A ~300¢ "entry" is a boundary/detector artefact (too small for the fold
+    # guard, too big for any played scoop) — steady even with no neighbour hint.
+    fn = lambda u: -300.0 if u < 0.18 else 0.0
+    assert _label(_pts_from_fn(fn)) == "steady"
+
+
 # --- anchors + magnitude are populated ---------------------------------------
 
 
