@@ -1,0 +1,481 @@
+"""Baseline (rule-based) implementations of every engine interface.
+
+These are deliberately simple, transparent, and honest about uncertainty —
+placeholders that make the architecture run end-to-end, not intelligence.
+Each is registered under the "baseline" engine set in ``service.py`` and can
+be replaced independently (probabilistic updater + baseline planner is fine).
+
+What the baseline does:
+
+- Updater: extracts per-skill observations from PerformanceReport payloads
+  (pitch/rhythm scores, chord-note grades, steadiness/vibrato/dynamics) and
+  folds them into estimates with an EWMA. No inference, no transfer.
+- Diagnosis: flags well-evidenced weak skills; cause hypotheses come from a
+  tiny seed map and are only offered when the suspected cause is itself weak,
+  with confidence capped low — heuristic, and labeled as such.
+- Recommendation/Generator: select from a small static exercise catalog.
+- Planner: proportional time split — warmup, targeted exercises, repertoire.
+- Progress: least-squares trend per skill over the snapshot window.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from datetime import datetime
+from statistics import pstdev
+
+from .model import (
+    PerformanceStatistics,
+    PracticeSession,
+    Recommendation,
+    SkillEstimate,
+    StudentModel,
+    now_iso,
+)
+from .interfaces import (
+    CauseHypothesis,
+    Diagnosis,
+    DiagnosisEngine,
+    ExerciseGenerator,
+    ExerciseSpec,
+    Finding,
+    GeneratedExercise,
+    ModelUpdate,
+    PlanConstraints,
+    PlanSegment,
+    PracticePlan,
+    PracticePlanner,
+    ProgressAnalyzer,
+    ProgressReport,
+    RecommendationEngine,
+    SkillTrend,
+    StudentModelUpdater,
+)
+
+_V = "@0.1"
+_RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
+_GRADE_POINTS = {"green": 100.0, "yellow": 60.0, "red": 20.0, "missing": 0.0}
+
+
+def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, x))
+
+
+def _day(iso: str) -> str:
+    return (iso or "")[:10]
+
+
+# ---------------------------------------------------------------------------
+# Observation extraction — report JSON -> {skill_id: (value 0-100, weight)}
+# ---------------------------------------------------------------------------
+
+
+def extract_observations(session: PracticeSession) -> dict[str, tuple[float, float]]:
+    """Read every analysis payload on the session and produce per-skill
+    observations. Defensive throughout: payloads are client-supplied JSON and
+    older reports lack newer fields. Weight ~ amount of evidence (note count)."""
+
+    obs: dict[str, list[tuple[float, float]]] = {}
+
+    def add(skill: str, value: float, weight: float) -> None:
+        obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1)))
+
+    for rec in session.analyses:
+        if rec.kind != "performance_report":
+            continue
+        report = rec.payload or {}
+        notes = [n for n in (report.get("notes") or []) if isinstance(n, dict)]
+        n_notes = float(len(notes)) or 1.0
+
+        pitch = report.get("pitch_score")
+        if isinstance(pitch, (int, float)):
+            add("intonation", float(pitch), n_notes)
+
+        rhythm = report.get("rhythm_score")
+        if isinstance(rhythm, (int, float)):
+            add("rhythm", float(rhythm), n_notes)
+
+        chords = [n for n in notes if n.get("chord_notes")]
+        if chords:
+            pts = [_GRADE_POINTS.get(str(n.get("grade")), 0.0) for n in chords]
+            add("double_stops", sum(pts) / len(pts), float(len(chords)))
+
+        analysis = report.get("analysis") or {}
+        steadiness = analysis.get("steadiness_cents")
+        if isinstance(steadiness, (int, float)):
+            # 0c wobble -> 100; 25c -> 0. Crude but monotone in the right direction.
+            add("tone", 100.0 - 4.0 * float(steadiness), n_notes)
+
+        coverage = analysis.get("vibrato_coverage")
+        if isinstance(coverage, (int, float)):
+            # Coverage of sustained notes stands in for vibrato skill until a
+            # real model of rate/extent quality exists. Low weight on purpose.
+            add("vibrato", 100.0 * float(coverage), n_notes / 4.0)
+
+        rng = analysis.get("dynamic_range_db")
+        if isinstance(rng, (int, float)):
+            # 0dB spread -> 20 (flat playing), >=20dB -> ~90.
+            add("dynamics", 20.0 + 3.5 * float(rng), n_notes / 4.0)
+
+        # A take explicitly flagged as a first read also observes sight reading.
+        if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
+            base = [float(pitch)] + ([float(rhythm)] if isinstance(rhythm, (int, float)) else [])
+            add("sight_reading", sum(base) / len(base), n_notes / 2.0)
+
+    # Weighted mean when one session carries several analyses of the same skill.
+    out: dict[str, tuple[float, float]] = {}
+    for skill, pairs in obs.items():
+        total_w = sum(w for _, w in pairs)
+        out[skill] = (sum(v * w for v, w in pairs) / total_w, total_w)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Updater
+# ---------------------------------------------------------------------------
+
+
+class BaselineUpdater(StudentModelUpdater):
+    """EWMA per skill. α starts at 1 (first observation defines the level) and
+    settles to 0.15, so estimates converge yet keep tracking real change."""
+
+    name = "baseline-updater"
+
+    def update(self, model: StudentModel, session: PracticeSession) -> ModelUpdate:
+        engine = self.name + _V
+        upd = ModelUpdate(engine=engine)
+
+        for skill_id, (value, _weight) in sorted(extract_observations(session).items()):
+            prev = model.technical.get(skill_id)
+            n = prev.observations
+            alpha = max(0.15, 1.0 / (n + 1))
+            level = value if prev.level is None else (1 - alpha) * prev.level + alpha * value
+            recent = (list(prev.recent_observations) + [round(value, 2)])[-_RECENT_MAX:]
+            consistency = None
+            if len(recent) >= 3:
+                # 0 spread -> 100; a 15-point take-to-take std -> 0.
+                consistency = _clamp(100.0 - pstdev(recent) * (100.0 / 15.0))
+            upd.skill_estimates[skill_id] = replace(
+                prev,
+                level=round(level, 2),
+                confidence=round(min(0.95, 1.0 - math.exp(-(n + 1) / 6.0)), 3),
+                observations=n + 1,
+                consistency=None if consistency is None else round(consistency, 1),
+                last_observed_at=session.started_at,
+                engine=engine,
+                recent_observations=recent,
+            )
+            upd.notes.append(f"{skill_id}: observed {value:.1f} -> level {level:.1f}")
+
+        upd.stats = self._fold_stats(model.stats, session)
+        return upd
+
+    @staticmethod
+    def _fold_stats(prev: PerformanceStatistics, session: PracticeSession) -> PerformanceStatistics:
+        stats = replace(prev, sources=dict(prev.sources))
+        stats.sessions_count += 1
+        stats.total_minutes = round(stats.total_minutes + (session.duration_minutes or 0.0), 1)
+        stats.sources[session.source] = stats.sources.get(session.source, 0) + 1
+
+        today, last = _day(session.started_at), _day(prev.last_session_at or "")
+        if today != last:
+            gap = None
+            if last:
+                gap = (datetime.fromisoformat(today) - datetime.fromisoformat(last)).days
+            stats.current_streak_days = stats.current_streak_days + 1 if gap == 1 else 1
+        if not last or today >= last:
+            stats.last_session_at = session.started_at
+
+        for rec in session.analyses:
+            overall = (rec.summary or {}).get("overall")
+            if isinstance(overall, (int, float)):
+                if stats.best_overall_score is None or overall > stats.best_overall_score:
+                    stats.best_overall_score = float(overall)
+        stats.updated_at = now_iso()
+        return stats
+
+
+# ---------------------------------------------------------------------------
+# Diagnosis
+# ---------------------------------------------------------------------------
+
+# Seed cause map: symptom -> skills whose weakness plausibly explains it.
+# Heuristic pedagogy, not learned structure — confidences stay low by contract.
+_CAUSE_SEEDS: dict[str, list[str]] = {
+    "double_stops": ["intonation", "shifting"],
+    "shifting": ["intonation"],
+    "string_crossing": ["bow_control"],
+    "articulation": ["bow_control"],
+    "tone": ["bow_control"],
+    "vibrato": ["tone"],
+    "rhythm": ["tempo_stability"],
+    "sight_reading": ["rhythm", "intonation"],
+}
+
+_WEAK_LEVEL = 65.0
+_MIN_CONFIDENCE = 0.25
+
+
+class BaselineDiagnosisEngine(DiagnosisEngine):
+    """Symptoms = well-evidenced weak skills. Causes = seed-map suspects that
+    are themselves measurably weak (never blames an unobserved skill)."""
+
+    name = "baseline-diagnosis"
+
+    def diagnose(
+        self, model: StudentModel, recent_sessions: list[PracticeSession]
+    ) -> Diagnosis:
+        skills = model.technical.skills
+        weak = sorted(
+            (e for e in skills.values()
+             if e.level is not None and e.level < _WEAK_LEVEL and e.confidence >= _MIN_CONFIDENCE),
+            key=lambda e: e.level,
+        )
+        findings: list[Finding] = []
+        for est in weak[:5]:
+            causes = []
+            for cause_id in _CAUSE_SEEDS.get(est.skill_id, []):
+                cause = skills.get(cause_id)
+                if cause and cause.level is not None and cause.level < est.level + 10:
+                    causes.append(CauseHypothesis(
+                        skill_id=cause_id,
+                        confidence=round(min(0.45, 0.2 + cause.confidence / 4), 2),
+                        evidence=(f"{cause_id} is also weak (level {cause.level:.0f}) and "
+                                  f"commonly underlies {est.skill_id} problems"),
+                    ))
+            findings.append(Finding(
+                id=f"f_{est.skill_id}",
+                summary=f"{est.skill_id.replace('_', ' ')} is weak (level {est.level:.0f})",
+                symptom_skills=[est.skill_id],
+                causes=sorted(causes, key=lambda c: -c.confidence),
+                severity=round(min(1.0, (_WEAK_LEVEL - est.level) / _WEAK_LEVEL + 0.2), 2),
+                evidence=f"{est.observations} observations, confidence {est.confidence:.2f}",
+            ))
+        findings.sort(key=lambda f: -f.severity)
+        return Diagnosis(findings=findings, generated_at=now_iso(), engine=self.name + _V)
+
+
+# ---------------------------------------------------------------------------
+# Exercise catalog (shared by recommender and generator)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CatalogExercise:
+    id: str
+    title: str
+    target_skills: tuple[str, ...]
+    difficulty: float
+    instructions: str
+
+
+EXERCISE_CATALOG: list[CatalogExercise] = [
+    CatalogExercise("ex_scale_long_tones", "Slow scale with long tones", ("intonation", "tone"), 30,
+                    "One octave, 4 beats per note against the drone. Adjust until beats disappear."),
+    CatalogExercise("ex_octave_frame", "Octave hand-frame drill", ("double_stops", "intonation"), 55,
+                    "Silent-place both fingers, check lower note, then upper, then together."),
+    CatalogExercise("ex_shift_ladder", "One-finger shifting ladders", ("shifting",), 50,
+                    "Slide 1st finger 1st→3rd position on one string, slow glissando, land silently."),
+    CatalogExercise("ex_rhythm_subdivision", "Metronome subdivision switches", ("rhythm", "tempo_stability"), 35,
+                    "Alternate quarters, eighths and triplets on one pitch; metronome on 2 and 4."),
+    CatalogExercise("ex_open_string_lanes", "Open-string bow lanes", ("bow_control", "tone"), 25,
+                    "Whole bows in one contact-point lane; watch the bridge gap stay constant."),
+    CatalogExercise("ex_string_crossing_arps", "String-crossing arpeggios", ("string_crossing", "bow_control"), 45,
+                    "Slur 3-string arpeggios; minimise elbow travel between levels."),
+    CatalogExercise("ex_articulation_patterns", "Articulation patterns on a scale", ("articulation",), 50,
+                    "Same scale four ways: legato, détaché, staccato, two-slurred-two-separate."),
+    CatalogExercise("ex_vibrato_pulses", "Vibrato pulse drill", ("vibrato",), 55,
+                    "Metronome 60: 2, then 3, then 4 even pulses per beat on a stopped note."),
+    CatalogExercise("ex_dynamic_swells", "Dynamic swells", ("dynamics", "bow_control"), 40,
+                    "4-beat crescendo + 4-beat decrescendo per note; keep pitch dead level."),
+]
+
+# Starter repertoire ladder: (built-in score id, title, rough level to start it).
+_REPERTOIRE_LADDER: list[tuple[str, str, float]] = [
+    ("twinkle", "Twinkle Variations", 0),
+    ("scale", "Two-octave scale study", 25),
+    ("minuet_g", "Minuet in G", 45),
+    ("double_stops", "Double-stop study", 60),
+]
+
+
+class BaselineRecommendationEngine(RecommendationEngine):
+    """Top finding (root cause first) -> catalog exercises; plus one repertoire
+    suggestion matched to overall level. Skips refs already open on the model."""
+
+    name = "baseline-recommendation"
+
+    def recommend(self, model: StudentModel, diagnosis: Diagnosis) -> list[Recommendation]:
+        engine = self.name + _V
+        open_refs = {r.ref for r in model.recommendations if r.status == "open"}
+        recs: list[Recommendation] = []
+
+        for finding in diagnosis.findings[:3]:
+            # Address the most confident cause if there is one, else the symptom.
+            target = finding.causes[0].skill_id if finding.causes else finding.symptom_skills[0]
+            for ex in EXERCISE_CATALOG:
+                if target in ex.target_skills and ex.id not in open_refs:
+                    why = finding.summary
+                    if finding.causes:
+                        why += f" — likely rooted in {target.replace('_', ' ')}"
+                    recs.append(Recommendation(
+                        id="", kind="exercise", ref=ex.id, title=ex.title,
+                        reason=why, target_skills=list(ex.target_skills),
+                        priority=round(finding.severity, 2), engine=engine,
+                    ))
+                    open_refs.add(ex.id)
+                    break
+
+        if not any(r.kind == "repertoire" and r.status == "open" for r in model.recommendations):
+            levels = [e.level for e in model.technical.skills.values() if e.level is not None]
+            overall = sum(levels) / len(levels) if levels else 0.0
+            fits = [r for r in _REPERTOIRE_LADDER if r[2] <= overall + 5]
+            if fits:
+                score_id, title, _ = fits[-1]
+                recs.append(Recommendation(
+                    id="", kind="repertoire", ref=f"builtin:{score_id}", title=title,
+                    reason=f"Matches your current overall level ({overall:.0f})",
+                    priority=0.4, engine=engine,
+                ))
+        return recs
+
+
+class CatalogExerciseGenerator(ExerciseGenerator):
+    """Selects the closest catalog entry. Future engines compose MusicXML
+    tailored to the student (set ``musicxml`` instead of ``catalog_ref``)."""
+
+    name = "catalog-exercise"
+
+    def generate(self, model: StudentModel, spec: ExerciseSpec) -> GeneratedExercise:
+        def fit(ex: CatalogExercise) -> tuple[int, float]:
+            overlap = len(set(spec.target_skills) & set(ex.target_skills))
+            return (-overlap, abs(ex.difficulty - spec.difficulty))
+
+        best = min(EXERCISE_CATALOG, key=fit)
+        return GeneratedExercise(
+            id=best.id, title=best.title, target_skills=list(best.target_skills),
+            difficulty=best.difficulty, catalog_ref=best.id,
+            instructions=best.instructions, engine=self.name + _V,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Planner
+# ---------------------------------------------------------------------------
+
+
+class BaselinePracticePlanner(PracticePlanner):
+    """Warmup ~15%, targeted exercises ~55%, repertoire the rest. A
+    ``focus_skill`` constraint reorders exercises toward that skill."""
+
+    name = "baseline-planner"
+
+    def plan(
+        self,
+        model: StudentModel,
+        recommendations: list[Recommendation],
+        constraints: PlanConstraints,
+    ) -> PracticePlan:
+        total = max(5, constraints.minutes)
+        segments: list[PlanSegment] = []
+
+        exercises = [r for r in recommendations
+                     if r.kind == "exercise" and r.status == "open"
+                     and "exercise" not in constraints.exclude]
+        if constraints.focus_skill:
+            exercises.sort(key=lambda r: (constraints.focus_skill not in r.target_skills, -r.priority))
+        else:
+            exercises.sort(key=lambda r: -r.priority)
+        exercises = exercises[:3]
+
+        warmup = max(3, round(total * 0.15))
+        segments.append(PlanSegment(
+            activity="warmup", title="Slow scale with drone", minutes=warmup,
+            why="Ears on before fingers fast — tune the hand frame for everything after.",
+            ref="ex_scale_long_tones", target_skills=["intonation", "tone"],
+        ))
+
+        exercise_budget = round(total * 0.55) if exercises else 0
+        for i, rec in enumerate(exercises):
+            share = exercise_budget // len(exercises) + (1 if i < exercise_budget % len(exercises) else 0)
+            if share >= 2:
+                segments.append(PlanSegment(
+                    activity="exercise", title=rec.title, minutes=share,
+                    why=rec.reason, ref=rec.ref, target_skills=list(rec.target_skills),
+                ))
+
+        used = sum(s.minutes for s in segments)
+        if total - used >= 2:
+            rep = next((r for r in recommendations if r.kind == "repertoire" and r.status == "open"), None)
+            segments.append(PlanSegment(
+                activity="repertoire",
+                title=rep.title if rep else "Current piece",
+                minutes=total - used,
+                why="Apply today's technical work inside real music.",
+                ref=rep.ref if rep else "",
+            ))
+        else:
+            segments[-1].minutes += total - used
+
+        return PracticePlan(segments=segments, total_minutes=total,
+                            generated_at=now_iso(), engine=self.name + _V)
+
+
+# ---------------------------------------------------------------------------
+# Progress
+# ---------------------------------------------------------------------------
+
+
+class BaselineProgressAnalyzer(ProgressAnalyzer):
+    """Least-squares slope per skill over the window; milestone = a tens
+    boundary crossed upward; plateau = flat slope despite steady evidence."""
+
+    name = "baseline-progress"
+
+    def analyze(
+        self,
+        model: StudentModel,
+        history: dict[str, list[dict]],
+        window_days: int,
+    ) -> ProgressReport:
+        trends: list[SkillTrend] = []
+        milestones: list[str] = []
+
+        for skill_id, points in sorted(history.items()):
+            pts = [p for p in points if p.get("level") is not None]
+            slope = None
+            plateau = False
+            if len(pts) >= 3:
+                t0 = datetime.fromisoformat(_day(pts[0]["at"]))
+                xs = [(datetime.fromisoformat(_day(p["at"])) - t0).days for p in pts]
+                ys = [float(p["level"]) for p in pts]
+                span = max(xs) - min(xs)
+                if span >= 7:
+                    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+                    denom = sum((x - mx) ** 2 for x in xs)
+                    if denom > 0:
+                        slope = round(sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom * 7, 2)
+                        current = model.technical.get(skill_id)
+                        plateau = (abs(slope) < 1.0 and len(pts) >= 4
+                                   and (current.level or 0) < 85)
+                if len(pts) >= 2 and int(ys[-1] // 10) > int(ys[0] // 10):
+                    milestones.append(
+                        f"{skill_id.replace('_', ' ')} crossed {int(ys[-1] // 10) * 10}"
+                    )
+            trends.append(SkillTrend(skill_id=skill_id, slope_per_week=slope,
+                                     points=pts, plateau=plateau))
+
+        improving = [t for t in trends if t.slope_per_week and t.slope_per_week > 0]
+        parts = []
+        if improving:
+            best = max(improving, key=lambda t: t.slope_per_week)
+            parts.append(f"fastest improvement: {best.skill_id} "
+                         f"(+{best.slope_per_week:.1f}/week)")
+        stuck = [t.skill_id for t in trends if t.plateau]
+        if stuck:
+            parts.append("plateaued: " + ", ".join(stuck))
+        return ProgressReport(
+            window_days=window_days, trends=trends, milestones=milestones,
+            summary="; ".join(parts), generated_at=now_iso(), engine=self.name + _V,
+        )
