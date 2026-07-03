@@ -79,6 +79,18 @@ GESTURE_SETTLED_ABS = 20.0       # |body| must be this in-tune for a correction 
 GESTURE_MID_TOL = 18.0            # late-attack within this of body ⇒ it has plateaued
 GESTURE_FALL_CENTS = 40.0         # tail must drop this far below a centred body
 GESTURE_TAIL_MONO_FRAC = 0.60     # ≥60% of tail steps downward ⇒ a slide (not a jump)
+# Rhythm-vs-gesture disambiguation. Frames are windowed by the CLOCK, so a LATE
+# player's window head holds the PREVIOUS note still sounding — and the ~150 ms
+# pre-smoothing then smears that late step into a ramp that reads exactly like a
+# scoop (the classic false positive: "I was late and it said I scooped"). The
+# score tells us the neighbour's pitch, so carryover is identifiable and timing
+# (timing_ms_off) owns those notes instead.
+GESTURE_CARRY_TOL = 55.0          # frames this close to the prev note's pitch = carryover
+GESTURE_CARRY_MIN_INTERVAL = 80.0 # nearer neighbours are indistinguishable from a flat onset
+GESTURE_LATE_ARRIVAL_FRAC = 0.30  # after carryover, body reached later than this ⇒ late note
+GESTURE_ARRIVE_TOL = 40.0         # "arrived" = within this of the body centre …
+GESTURE_ARRIVE_RUN = 3            # … for this many consecutive frames
+GESTURE_ENTRY_MAX_CENTS = 250.0   # entry offsets beyond this are boundary artefacts, not scoops
 
 
 class GestureResult(NamedTuple):
@@ -101,6 +113,7 @@ def classify_gesture(
     start_ms: float,
     end_ms: float,
     engine: str | None = None,
+    prev_interval_cents: float | None = None,
 ) -> GestureResult:
     """Classify how the player approached a note's pitch from its FULL (untrimmed)
     window points. Read-only — never affects the grade. Returns ``_NO_GESTURE``
@@ -109,6 +122,14 @@ def classify_gesture(
 
     Pass the untrimmed window points (NOT ``points_in_window`` / ``_points_in_window``,
     which strip the first/last 15% — exactly where the scoop / landing lives).
+
+    ``prev_interval_cents`` is the PREVIOUS pitched note's target expressed in cents
+    vs this note's target (``cents_between(prev_hz, target_hz)``; None when there is
+    no neighbour). It lets a late legato transition — the neighbour ringing into the
+    window head, smeared into a fake portamento by the pre-smoothing — be told apart
+    from a real scoop: carryover at the neighbour's pitch is stripped, and if the
+    contour only settles at the body deep into the window the note was simply LATE
+    (timing_ms_off owns it) and no entry gesture is reported.
     """
     try:
         if target_hz <= 0 or (end_ms - start_ms) < GESTURE_MIN_DURATION_MS:
@@ -140,6 +161,25 @@ def classify_gesture(
         if len(c) < GESTURE_MIN_POINTS:
             return _NO_GESTURE
 
+        # Leading carryover strip: frames still at the PREVIOUS note's own pitch
+        # are the neighbour sounding across the boundary (a dragging player),
+        # not part of this note's gesture — mirror of the live scorer's
+        # splitAtBoundaries. Only a LEADING run is stripped, and only when the
+        # neighbour is far enough away to be distinguishable from a flat onset.
+        carried = False
+        if (
+            prev_interval_cents is not None
+            and abs(prev_interval_cents) >= GESTURE_CARRY_MIN_INTERVAL
+        ):
+            k = 0
+            while k < len(c) and abs(c[k] - prev_interval_cents) <= GESTURE_CARRY_TOL:
+                k += 1
+            if k:
+                carried = True
+                t, c = t[k:], c[k:]
+                if len(c) < GESTURE_MIN_POINTS:
+                    return _NO_GESTURE
+
         u = (t - t[0]) / max(t[-1] - t[0], 1e-6)
         att_m = u <= GESTURE_ATTACK_FRAC
         attack = c[att_m]
@@ -155,6 +195,27 @@ def classify_gesture(
         tail_centre = float(np.median(tail)) if len(tail) else body_centre
         onset_c = round(attack_centre, 1)
         body_c = round(body_centre, 1)
+
+        # Arrival gate (only after carryover was stripped): if what remains
+        # still settles at the body deep into the window, the player was LATE —
+        # the "entry shape" is the smeared boundary step, and reporting it as a
+        # scoop is exactly the false positive we're killing. Timing owns the
+        # note; the gesture reads steady. A genuinely late SCOOP (no plateau at
+        # the neighbour's pitch → nothing stripped) still classifies below.
+        if carried:
+            arrive_i = None
+            for i in range(0, len(c) - GESTURE_ARRIVE_RUN + 1):
+                seg = c[i : i + GESTURE_ARRIVE_RUN]
+                if bool(np.all(np.abs(seg - body_centre) <= GESTURE_ARRIVE_TOL)):
+                    arrive_i = i
+                    break
+            arrive_frac = (
+                (t[arrive_i] - start_ms) / max(end_ms - start_ms, 1e-6)
+                if arrive_i is not None
+                else 1.0
+            )
+            if arrive_frac > GESTURE_LATE_ARRIVAL_FRAC:
+                return GestureResult("steady", None, onset_c, body_c)
 
         # The note must SETTLE for a discrete gesture to mean anything; an unsettled
         # body is general instability/tremolo, which the grade/steadiness already own.
@@ -200,6 +261,10 @@ def classify_gesture(
 
         # (b/c/d) ENTRY gestures, only when the onset is clearly off the body.
         if abs(attack_off) >= GESTURE_SCOOP_CENTS:
+            # Nobody scoops in by a third — an entry offset that size is a
+            # boundary/detector artefact the fold guard was too small to catch.
+            if abs(attack_off) > GESTURE_ENTRY_MAX_CENTS:
+                return GestureResult("steady", None, onset_c, body_c)
             up = attack_off < 0
             if (
                 late_at_body
@@ -338,6 +403,15 @@ def attach_note_metrics(
         db, hop_s = np.array([]), 0.01
 
     by_index = {n.index: n for n in expected}
+    # Previous PITCHED note per index — the gesture classifier uses it to tell a
+    # late legato transition (neighbour carryover in the window head) from a scoop.
+    prev_hz_by_index: dict[int, float | None] = {}
+    last_hz: float | None = None
+    for n in sorted(expected, key=lambda n: n.index):
+        if n.is_rest:
+            continue
+        prev_hz_by_index[n.index] = last_hz
+        last_hz = n.target_hz
     for res, (start_ms, end_ms, _timing) in zip(report.notes, windows):
         note = by_index.get(res.index)
         if note is None or note.is_rest or res.detected_hz is None:
@@ -352,7 +426,11 @@ def attach_note_metrics(
         if note.is_chord:
             continue
         full_window = [p for p in points if start_ms <= p.timestamp_ms <= end_ms]
-        g = classify_gesture(full_window, target, start_ms, end_ms, engine)
+        prev_hz = prev_hz_by_index.get(res.index)
+        prev_iv = cents_between(prev_hz, target) if prev_hz and target > 0 else None
+        g = classify_gesture(
+            full_window, target, start_ms, end_ms, engine, prev_interval_cents=prev_iv
+        )
         res.metrics.intonation_gesture = g.label
         res.metrics.gesture_magnitude_cents = g.magnitude_cents
         res.metrics.onset_cents = g.onset_cents
