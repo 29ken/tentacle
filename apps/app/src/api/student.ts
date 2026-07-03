@@ -39,6 +39,58 @@ export interface StudentSessionOut {
   recommendations: unknown[];
 }
 
+export interface StudentSkillEstimate {
+  skill_id: string;
+  level: number | null; // 0–100; null until first observed
+  confidence: number; // 0–1
+  observations: number;
+  consistency: number | null;
+  trend: number | null;
+  last_observed_at: string | null;
+}
+
+export interface StudentRecommendation {
+  id: string;
+  kind: string; // "exercise" | "repertoire"
+  ref: string;
+  title: string;
+  reason: string;
+  target_skills: string[];
+  priority: number;
+  status: string;
+}
+
+export interface StudentModelOut {
+  user_id: number;
+  technical: { skills: Record<string, StudentSkillEstimate> };
+  stats: {
+    sessions_count: number;
+    total_minutes: number;
+    current_streak_days: number;
+    best_overall_score: number | null;
+  };
+  recommendations: StudentRecommendation[];
+}
+
+/**
+ * The signed-in user's student model, or null when there's nothing to show:
+ * signed out, offline, or a server without /student. Read-only surfaces
+ * (the Home skills card) render nothing on null.
+ */
+export async function fetchStudentModel(): Promise<StudentModelOut | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/model`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as StudentModelOut;
+  } catch {
+    return null;
+  }
+}
+
 /** Low-level POST /student/sessions. Throws on any non-2xx. */
 export async function postStudentSession(
   token: string,
