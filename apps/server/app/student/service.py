@@ -35,7 +35,9 @@ from .baseline import (
     BaselineUpdater,
     CatalogExerciseGenerator,
 )
+from .behavior import BaselineBehaviorAnalyzer
 from .interfaces import (
+    BehaviorAnalyzer,
     Diagnosis,
     DiagnosisEngine,
     ExerciseGenerator,
@@ -74,6 +76,7 @@ class EngineSet:
     planner: PracticePlanner
     exercise: ExerciseGenerator
     progress: ProgressAnalyzer
+    behavior: BehaviorAnalyzer
 
 
 ENGINE_SETS: dict[str, Callable[[], EngineSet]] = {}  # name -> zero-arg factory
@@ -92,6 +95,7 @@ register_engine_set(
         planner=BaselinePracticePlanner(),
         exercise=CatalogExerciseGenerator(),
         progress=BaselineProgressAnalyzer(),
+        behavior=BaselineBehaviorAnalyzer(),
     ),
 )
 
@@ -126,6 +130,7 @@ class StudentModelService:
             technical=TechnicalProfile(skills=store.get_skill_state(self.conn, user_id)),
             learning=learning,
             stats=stats,
+            hypotheses=store.list_hypotheses(self.conn, user_id),
             goals=store.list_goals(self.conn, user_id, status="active"),
             teacher_notes=store.list_teacher_notes(self.conn, user_id),
             recommendations=store.list_recommendations(self.conn, user_id, status="open"),
@@ -187,6 +192,7 @@ class StudentModelService:
         )
         store.insert_session(self.conn, session)
         result = self._apply(session, snapshot=True)
+        self._refresh_hypotheses(user_id)
         self.conn.commit()
         return result
 
@@ -264,8 +270,19 @@ class StudentModelService:
             session.recommendation_ids = []
             self._apply(session, snapshot=True)
             count += 1
+        self._refresh_hypotheses(user_id)
         self.conn.commit()
         return count
+
+    def _refresh_hypotheses(self, user_id: int) -> None:
+        """Recompute behavioral beliefs from the full log (see BehaviorAnalyzer:
+        a wholesale recompute, not a fold). O(sessions) per ingest — fine at
+        one-student-one-device scale; a smarter engine can cache when it isn't."""
+        sessions = list(store.iter_sessions_oldest_first(self.conn, user_id))
+        model = self.get_model(user_id, snapshots=0)
+        store.replace_hypotheses(
+            self.conn, user_id, self.engines.behavior.analyze(model, sessions)
+        )
 
     # -- documents ------------------------------------------------------------
 
