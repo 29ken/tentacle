@@ -10,8 +10,13 @@
  * The session must outlive the StudioView component (opening a tool unmounts the
  * karaoke tab — see App.tsx), so it lives here in the store, not in component
  * state. useStudioTicker drives accrual + break detection at the app root.
+ *
+ * On leave, the finished session's active time (and which tools were used) is
+ * posted to the server-side student model — leave() is the single choke point,
+ * so the wiring lives here rather than in call sites.
  */
 import { create } from "zustand";
+import { recordStudioSession } from "../api/student.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import {
   addMs,
@@ -85,6 +90,9 @@ function persistTotals(totals: StudioTotals, force = false): void {
   }
 }
 
+/** Don't bother the student model with sub-minute studio visits. */
+const MIN_RECORD_MS = 60_000;
+
 interface StudioState {
   session: StudioSession | null;
   /** True while the practice clock is paused for inactivity (see useStudioTicker). */
@@ -93,6 +101,12 @@ interface StudioState {
   /** What the player is practising right now ("" in the lobby) — reported to
    *  anyone watching a public/friends studio (see useStudioPresence). */
   activeTool: string;
+  /** Active ms accrued in the CURRENT session (runtime only, resets on enter).
+   *  Feeds the student model on leave; the daily buckets stay the display truth. */
+  sessionMs: number;
+  /** Tools opened this session, first-use order — capture-time context for the
+   *  student model (what kind of practice filled those minutes). */
+  sessionTools: string[];
 
   /** Open the studio and start a practice session. */
   enter: (visibility?: StudioVisibility) => void;
@@ -112,19 +126,42 @@ export const useStudioSession = create<StudioState>((set, get) => ({
   onBreak: false,
   totals: loadTotals(),
   activeTool: "",
+  sessionMs: 0,
+  sessionTools: [],
 
   enter: (visibility = "private") =>
     set({
       session: { startedAt: new Date().toISOString(), visibility },
       onBreak: false,
       activeTool: "",
+      sessionMs: 0,
+      sessionTools: [],
     }),
 
-  setActiveTool: (activeTool) => set((s) => (s.activeTool === activeTool ? s : { activeTool })),
+  setActiveTool: (activeTool) =>
+    set((s) => {
+      if (s.activeTool === activeTool) return s;
+      const sessionTools =
+        activeTool && s.session && !s.sessionTools.includes(activeTool)
+          ? [...s.sessionTools, activeTool]
+          : s.sessionTools;
+      return { activeTool, sessionTools };
+    }),
 
   leave: () => {
-    persistTotals(get().totals, true);
-    set({ session: null, onBreak: false, activeTool: "" });
+    const { session, sessionMs, sessionTools, totals } = get();
+    persistTotals(totals, true);
+    // Fold the finished session into the server-side student model. Best-effort
+    // (signed-out / offline are silent no-ops). If the app is killed instead of
+    // leaving, this session is not posted — the local buckets still have it.
+    if (session && sessionMs >= MIN_RECORD_MS) {
+      void recordStudioSession({
+        startedAt: session.startedAt,
+        durationMinutes: Math.round(sessionMs / 6_000) / 10,
+        tools: sessionTools,
+      });
+    }
+    set({ session: null, onBreak: false, activeTool: "", sessionMs: 0, sessionTools: [] });
   },
 
   setVisibility: (visibility) =>
@@ -136,7 +173,7 @@ export const useStudioSession = create<StudioState>((set, get) => ({
     if (!(ms > 0)) return;
     const totals = addMs(get().totals, ms);
     persistTotals(totals);
-    set({ totals });
+    set({ totals, sessionMs: get().sessionMs + ms });
   },
 
   flush: () => persistTotals(get().totals, true),
