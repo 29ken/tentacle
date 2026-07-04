@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
-import { fetchStudentModel, recordAnalyzedTake } from "./student.ts";
+import { fetchStudentModel, recordAnalyzedTake, recordStudioSession } from "./student.ts";
 
 const mockedGetToken = vi.mocked(getToken);
 
@@ -65,6 +65,65 @@ describe("recordAnalyzedTake", () => {
     mockedGetToken.mockResolvedValue("tok-123");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await recordAnalyzedTake({ report: REPORT, source: "practice" })).toBe(false);
+  });
+});
+
+describe("recordStudioSession", () => {
+  it("posts a duration-only studio session with tools metadata", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ session: { id: "ses_x" }, updated_skills: [], recommendations: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ok = await recordStudioSession({
+      startedAt: "2026-07-04T10:00:00.000Z",
+      durationMinutes: 42.5,
+      tools: ["tuner", "metronome"],
+    });
+
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/sessions");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+    const body = JSON.parse(init.body);
+    expect(body.source).toBe("studio");
+    expect(body.started_at).toBe("2026-07-04T10:00:00.000Z");
+    expect(body.ended_at).toBeTruthy();
+    expect(body.duration_minutes).toBe(42.5);
+    expect(body.metadata.tools).toEqual(["tuner", "metronome"]);
+    expect(body.analyses).toBeUndefined();
+  });
+
+  it("clamps runaway durations to the server's 24h ceiling", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 9999 });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).duration_minutes).toBe(1440);
+  });
+
+  it("no-ops on zero duration and when signed out", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    mockedGetToken.mockResolvedValue("tok-123");
+    expect(
+      await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 0 }),
+    ).toBe(false);
+    mockedGetToken.mockResolvedValue(null);
+    expect(
+      await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 30 }),
+    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("swallows server errors (older backends are a no-op)", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(
+      await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 30 }),
+    ).toBe(false);
   });
 });
 

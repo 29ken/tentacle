@@ -191,6 +191,34 @@ def test_ingest_updates_model_and_recommends(client):
     assert len(history["points"]) == 2
 
 
+def test_duration_only_studio_session_counts_time_not_skills(client):
+    """The Studio posts duration-only sessions (no analyses) on leave: they must
+    make total_minutes/streak honest without inventing skill observations."""
+    auth = register(client, "studioist")
+
+    r = client.post("/student/sessions", headers=auth, json={
+        "started_at": "2026-07-04T10:00:00+00:00",
+        "duration_minutes": 42.5,
+        "source": "studio",
+        "metadata": {"tools": ["tuner", "metronome"]},
+    })
+    assert r.status_code == 201, r.text
+    assert r.json()["updated_skills"] == []
+
+    model = client.get("/student/model", headers=auth).json()
+    assert model["stats"]["sessions_count"] == 1
+    assert model["stats"]["total_minutes"] == 42.5
+    assert model["stats"]["current_streak_days"] == 1
+    assert all(s["level"] is None for s in model["technical"]["skills"].values())
+
+    # A graded take alongside keeps the studio minutes and adds the skills.
+    client.post("/student/sessions", json=session_body(minutes=None), headers=auth)
+    model = client.get("/student/model", headers=auth).json()
+    assert model["stats"]["sessions_count"] == 2
+    assert model["stats"]["total_minutes"] == 42.5
+    assert model["technical"]["skills"]["intonation"]["level"] is not None
+
+
 def test_plan_fills_requested_minutes(client):
     auth = register(client, "planner")
     client.post("/student/sessions", json=session_body(), headers=auth)

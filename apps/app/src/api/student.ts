@@ -27,7 +27,7 @@ export interface StudentSessionIn {
   started_at?: string;
   ended_at?: string;
   duration_minutes?: number;
-  source?: string; // "karaoke" | "practice" | "scales" | "tuner" | …
+  source?: string; // "karaoke" | "practice" | "scales" | "tuner" | "studio" | …
   piece?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   analyses?: StudentAnalysisIn[];
@@ -123,6 +123,42 @@ export interface AnalyzedTake {
   /** Capture-time context: tempo, a4, expressive, mode, bar range, lead_ms… */
   metadata?: Record<string, unknown>;
   durationMinutes?: number;
+}
+
+/** A finished Studio practice session, as the studio store hands it over. */
+export interface StudioSessionSummary {
+  /** ISO wall-clock start (the studio session's startedAt). */
+  startedAt: string;
+  /** Active practice minutes — the studio ticker already excludes breaks and
+   *  backgrounded time, so this is engaged time, not wall time. */
+  durationMinutes: number;
+  /** Tools opened during the session ("tuner", "metronome", …), first-use order. */
+  tools?: string[];
+}
+
+/**
+ * Record a finished Studio session into the student model. Duration-only —
+ * graded takes post their own sessions with analyses; this one is what makes
+ * `stats.total_minutes` honest, since takes are seconds of a session that
+ * lasts an hour. Same best-effort contract as `recordAnalyzedTake`.
+ */
+export async function recordStudioSession(s: StudioSessionSummary): Promise<boolean> {
+  if (!(s.durationMinutes > 0)) return false;
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    await postStudentSession(token, {
+      started_at: s.startedAt,
+      ended_at: new Date().toISOString(),
+      // Server validates 0–1440; a clock bug shouldn't turn into a lost session.
+      duration_minutes: Math.min(s.durationMinutes, 24 * 60),
+      source: "studio",
+      metadata: s.tools?.length ? { tools: s.tools } : {},
+    });
+    return true;
+  } catch {
+    return false; // ingest must never disturb practice
+  }
 }
 
 /**
