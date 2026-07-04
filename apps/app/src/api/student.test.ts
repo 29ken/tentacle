@@ -96,6 +96,28 @@ describe("recordStudioSession", () => {
     expect(body.analyses).toBeUndefined();
   });
 
+  it("forwards the session timeline, capped to the most recent 500 events", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const timeline = Array.from({ length: 600 }, (_, i) => ({
+      at_ms: i * 1000,
+      active_ms: i * 900,
+      kind: "tool" as const,
+      detail: `tool-${i}`,
+    }));
+    await recordStudioSession({
+      startedAt: "2026-07-04T10:00:00.000Z",
+      durationMinutes: 30,
+      timeline,
+    });
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.metadata.timeline).toHaveLength(500);
+    expect(body.metadata.timeline[499].detail).toBe("tool-599"); // newest kept
+  });
+
   it("clamps runaway durations to the server's 24h ceiling", async () => {
     mockedGetToken.mockResolvedValue("tok-123");
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
