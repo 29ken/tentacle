@@ -15,6 +15,7 @@ beforeEach(() => {
     activeTool: "",
     sessionMs: 0,
     sessionTools: [],
+    sessionEvents: [],
   });
 });
 
@@ -48,11 +49,13 @@ describe("useStudioSession — per-session tracking", () => {
       startedAt,
       durationMinutes: 2.5, // 150 000 ms, rounded to one decimal
       tools: ["tuner"],
+      timeline: [expect.objectContaining({ kind: "tool", detail: "tuner", active_ms: 0 })],
     });
     const s = useStudioSession.getState();
     expect(s.session).toBeNull();
     expect(s.sessionMs).toBe(0);
     expect(s.sessionTools).toEqual([]);
+    expect(s.sessionEvents).toEqual([]);
   });
 
   it("does not post sub-minute visits", () => {
@@ -61,5 +64,45 @@ describe("useStudioSession — per-session tracking", () => {
     useStudioSession.getState().leave();
     expect(mockedRecord).not.toHaveBeenCalled();
     expect(useStudioSession.getState().session).toBeNull();
+  });
+});
+
+describe("useStudioSession — passive session journal", () => {
+  it("records tool changes and break transitions stamped with the active clock", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(60_000);
+    useStudioSession.getState().setActiveTool("metronome");
+    useStudioSession.getState().accrue(120_000);
+    useStudioSession.getState().setBreak(true);
+    useStudioSession.getState().setBreak(true); // ticker repeats are not transitions
+    useStudioSession.getState().setBreak(false);
+
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events.map((e) => e.kind)).toEqual(["tool", "break_start", "break_end"]);
+    expect(events[0]).toMatchObject({ detail: "metronome", active_ms: 60_000 });
+    expect(events[1].active_ms).toBe(180_000); // break began 3 active minutes in
+    expect(events.every((e) => e.at_ms >= 0)).toBe(true);
+  });
+
+  it("journals nothing outside a session and resets on enter", () => {
+    useStudioSession.getState().setBreak(true);
+    useStudioSession.getState().setBreak(false);
+    expect(useStudioSession.getState().sessionEvents).toEqual([]);
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setActiveTool("tuner");
+    expect(useStudioSession.getState().sessionEvents).toHaveLength(1);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().sessionEvents).toEqual([]);
+  });
+
+  it("caps the journal at 500 events, keeping the newest", () => {
+    useStudioSession.getState().enter();
+    for (let i = 0; i < 300; i++) {
+      useStudioSession.getState().setActiveTool("tuner");
+      useStudioSession.getState().setActiveTool("metronome");
+    }
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events).toHaveLength(500);
+    expect(events[499].detail).toBe("metronome"); // newest kept, oldest dropped
   });
 });
