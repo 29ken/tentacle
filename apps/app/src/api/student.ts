@@ -47,6 +47,19 @@ export interface StudentSkillEstimate {
   consistency: number | null;
   trend: number | null;
   last_observed_at: string | null;
+  // Presented honesty (read-time, absent on older servers): show the band,
+  // not the point — and trust confidence_now, which decays with staleness.
+  level_low?: number | null;
+  level_high?: number | null;
+  confidence_now?: number;
+}
+
+/** A skill the model cannot currently measure, and which sense would let it
+ *  ("vision", "teacher", "audio", "graded_take"). */
+export interface StudentUnknown {
+  skill_id: string;
+  name: string;
+  needs: string[];
 }
 
 export interface StudentRecommendation {
@@ -83,6 +96,8 @@ export interface StudentModelOut {
   recommendations: StudentRecommendation[];
   /** Absent on servers that predate the behavior engine. */
   hypotheses?: StudentHypothesis[];
+  /** The model's stated blind spots. Absent on older servers. */
+  unknowns?: StudentUnknown[];
 }
 
 /**
