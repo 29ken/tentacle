@@ -144,6 +144,9 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     void clearToken();
     saveUser(null);
     clearAuthStrikes();
+    // Also drop the Firebase identity (best-effort, lazy — a no-op when Firebase
+    // isn't configured or was never used this run) so the next sign-in starts clean.
+    void import("./firebaseAuth.ts").then((m) => m.firebaseSignOut());
     // Back to the anonymous scope: this account's data stays cached on the
     // device under its suffix, but is no longer shown.
     accountScope.switchTo(null);
