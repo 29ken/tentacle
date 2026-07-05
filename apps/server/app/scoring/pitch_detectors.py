@@ -21,7 +21,7 @@ and real takes (``scripts/eval_pitch_bench.py`` / ``scripts/eval_engines.py``):
   but still far under realtime. **Optional and self-disabling**: it needs the
   ``swift_f0`` package, so if it is absent it silently degrades to YIN. Availability
   is probed with ``importlib.util.find_spec`` and a missing engine never raises at
-  import time (mirrors the OMR optional-engine pattern in ``app/omr/vision.py``).
+  import time.
 
 Two engines were evaluated and DROPPED — they survive only as reference baselines
 in the research bench (``tests/bench_eval.py``), never shipped:

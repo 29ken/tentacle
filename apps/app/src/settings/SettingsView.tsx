@@ -78,7 +78,7 @@ function AnalysisEngineRow() {
 /**
  * The player's instrument — one app-wide choice that tunes the scale section's
  * default scale + range, the practice drills (open-string scales in the right
- * register), and the clef/range the OMR server reads a part against.
+ * register), and the clef/range used when reading a part.
  */
 function InstrumentRow() {
   const id = useInstrument((s) => s.id);

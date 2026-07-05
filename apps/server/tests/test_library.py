@@ -14,7 +14,7 @@ from app.library.mxl import read_musicxml
 from app.library.providers.base import REGISTRY, register
 from app.library.providers.pdmx import PdmxProvider
 from app.library.providers.thesession import TheSessionProvider
-from app.omr.musicxml import load_score
+from music21 import converter
 
 _CONTAINER = (
     '<?xml version="1.0"?><container><rootfiles>'
@@ -175,7 +175,7 @@ def test_read_mxl_round_trips(tmp_path, truth_xml):
     _make_mxl(p, truth_xml)
     xml = read_musicxml(p)
     assert "score-partwise" in xml
-    assert len(load_score(xml).parts) >= 1  # parseable MusicXML
+    assert len(converter.parse(xml, format="musicxml").parts) >= 1  # parseable MusicXML
 
 
 def test_ingest_skips_license_conflicts(pdmx_dataset):
@@ -274,7 +274,7 @@ def test_thesession_ingest_and_abc_to_musicxml(tmp_path, monkeypatch):
     assert row["title"] == "Test Reel" and row["genre"] == "reel"
     xml = prov.musicxml("thesession:1")  # ABC -> MusicXML via music21
     assert "score-partwise" in xml
-    assert len(load_score(xml).parts) >= 1
+    assert len(converter.parse(xml, format="musicxml").parts) >= 1
 
 
 def test_search_spans_sources(tmp_path, monkeypatch, truth_xml):

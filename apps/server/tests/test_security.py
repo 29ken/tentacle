@@ -7,12 +7,9 @@ re-open the hole:
   - brute-force / mass-signup rate limiting on login & register
   - constant-shape login (no username-existence oracle)
   - bearer-session TTL + password-change/logout-all session revocation
-  - unguessable OMR job ids (results are served by id alone)
 """
 
-import asyncio
 import io
-import re
 
 import pytest
 from fastapi import HTTPException
@@ -231,22 +228,6 @@ def test_logout_all_drops_every_session(client):
     assert client.post("/community/logout-all", headers=auth1).status_code == 200
     assert client.get("/community/me", headers=auth1).status_code == 401
     assert client.get("/community/me", headers=auth2).status_code == 401
-
-
-# --- Unguessable OMR job ids --------------------------------------------------
-
-def test_job_id_is_unguessable():
-    async def go():
-        q = main.JobQueue(num_workers=0)  # 0 workers: nothing runs the pipeline
-        await q.start()
-        job = q.create(filename="x.png", input_path=None)
-        await q.stop()
-        return job.id
-
-    jid = asyncio.run(go())
-    assert len(jid) >= 20 and "/" not in jid and "." not in jid
-    # Not the old 48-bit uuid4 hex[:12] form.
-    assert not re.fullmatch(r"[0-9a-f]{12}", jid)
 
 
 # --- Password policy (NIST SP 800-63B-4: length + breach/common blocklist) ----

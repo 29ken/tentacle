@@ -8,8 +8,6 @@ import { StudioView } from "../studio/StudioView.tsx";
 interface KaraokeViewProps {
   /** Leave the full-screen studio flow (back arrow → previous tab). */
   onExit: () => void;
-  /** "My sheet music" → the OMR import wizard (used inside the Studio). */
-  onImport: () => void;
   /** "Find a piece" → the Library tab (used inside the Studio). */
   onFindMusic: () => void;
   /** Open strings & bow control warm-up (used inside the Studio). */
@@ -35,7 +33,6 @@ interface KaraokeViewProps {
  */
 export function KaraokeView({
   onExit,
-  onImport,
   onFindMusic,
   onWarmup,
   onScales,
@@ -57,7 +54,6 @@ export function KaraokeView({
         onOpenBowcheck={onWarmup}
         onOpenPracticeSet={onOpenPracticeSet}
         onFindMusic={onFindMusic}
-        onImport={onImport}
       />
     );
   }

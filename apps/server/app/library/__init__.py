@@ -1,6 +1,6 @@
 """Searchable sheet-music library (Phase 1.5 — new direction).
 
-Instead of converting the user's own sheet music with OMR, the library lets users
+The library lets users
 search a large corpus of ready-made public-domain MusicXML and open/practise it.
 
 The first (and currently only) source is **PDMX** — ~250K public-domain MusicXML

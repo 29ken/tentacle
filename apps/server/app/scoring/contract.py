@@ -8,9 +8,8 @@ exact shapes that flow between the two halves of the scoring engine:
     audio pipeline  (recording)  -> list[PitchPoint]     ("what was played")
     alignment + scoring          -> PerformanceReport
 
-These are intentionally distinct from `app.omr.musicxml.NoteEvent` (which serves
-OMR/validators/accuracy). Scoring wants target_hz + beats directly; OMR wants
-MIDI + quarterLengths. Keeping them separate avoids coupling the two subsystems.
+Scoring wants target_hz + beats directly, so these types stay self-contained
+rather than sharing note structs with other subsystems.
 """
 
 from __future__ import annotations
