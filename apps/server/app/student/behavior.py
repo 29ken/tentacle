@@ -123,6 +123,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             self._warmup_style,
             self._warmup_outcome,
             self._tool_affinity,
+            self._fatigue_curve,
         ):
             hyp = template(sessions)
             if hyp is not None:
@@ -298,6 +299,54 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             evidence=len(studio),
             extras={"tool": tool, "used_sessions": used, "studio_sessions": len(studio),
                     "share": round(share, 2)},
+        )
+
+    @staticmethod
+    def _fatigue_curve(sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """Does intonation degrade as the session wears on? From the passive
+        Studio listener's by-minute buckets (``m`` = active-minute bucket start,
+        5-minute buckets): pool early (first 15 active minutes) vs late (30+)
+        across sessions. Only degradation is asserted — 'you get better as you
+        warm up' is already the warm-up templates' job."""
+        early = [0.0, 0.0]  # weighted cents sum, sample count
+        late = [0.0, 0.0]
+        contributing = 0
+        for s in sessions:
+            if s.source != "studio":
+                continue
+            counted = False
+            for rec in s.analyses:
+                if rec.kind != "studio_observation":
+                    continue
+                buckets = ((rec.payload or {}).get("intonation") or {}).get("by_minute")
+                for b in buckets if isinstance(buckets, list) else []:
+                    if not isinstance(b, dict):
+                        continue
+                    m, n, mac = b.get("m"), b.get("n"), b.get("mean_abs_cents")
+                    if not all(isinstance(v, (int, float)) for v in (m, n, mac)) or n <= 0:
+                        continue
+                    target = early if m < 15 else late if m >= 30 else None
+                    if target is not None:
+                        target[0] += float(mac) * float(n)
+                        target[1] += float(n)
+                        counted = True
+            if counted:
+                contributing += 1
+        if early[1] < 2000 or late[1] < 2000 or contributing < 3:
+            return None  # thousands of judged notes per phase, or say nothing
+        drift = late[0] / late[1] - early[0] / early[1]
+        if drift < 3.0:
+            return None
+        return LearningHypothesis(
+            id="fatigue_curve", kind="habit",
+            statement=(f"Intonation drifts about {drift:.0f} cents wider after 30+ minutes "
+                       "of playing — a break before then may keep quality up"),
+            confidence=round(_conf(contributing, 5.0) * min(1.0, drift / 8.0), 2),
+            evidence=contributing,
+            extras={"drift_cents": round(drift, 1),
+                    "early_mean_cents": round(early[0] / early[1], 1),
+                    "late_mean_cents": round(late[0] / late[1], 1),
+                    "early_samples": int(early[1]), "late_samples": int(late[1])},
         )
 
     @staticmethod

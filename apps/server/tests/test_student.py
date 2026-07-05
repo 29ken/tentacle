@@ -150,6 +150,31 @@ def test_flagged_takes_do_not_move_estimates():
     assert any("flagged" in n for n in delta.notes)  # audit trail says why
 
 
+def test_passive_studio_observation_folds_intonation_low_weight():
+    """The passive Studio listener's summaries observe intonation only, at low
+    weight: they nudge a well-evidenced estimate, never yank it."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="studio")
+    ses.analyses = [AnalysisRecord(
+        id="a", kind="studio_observation", created_at=now_iso(),
+        payload={"intonation": {"n": 5000, "mean_abs_cents": 12.0}})]
+    obs = extract_observations(ses)
+    assert obs["intonation"][0] == pytest.approx(76.0)  # 100 - 2*12
+    assert obs["intonation"][1] == 2.0                   # low weight, on purpose
+
+    # Thin passive evidence (a few seconds of playing) is ignored entirely.
+    ses.analyses[0].payload = {"intonation": {"n": 50, "mean_abs_cents": 5.0}}
+    assert extract_observations(ses) == {}
+
+    # Folding: a strong graded estimate barely moves under passive evidence.
+    model = StudentModel(user_id=1)
+    model.technical.skills["intonation"] = SkillEstimate(
+        skill_id="intonation", level=80.0, confidence=0.8, observations=10)
+    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 25.0}}  # -> 50
+    est = BaselineUpdater().update(model, ses).skill_estimates["intonation"]
+    assert est.observations == 11
+    assert 78.0 < est.level < 80.0  # nudged toward 50, not yanked
+
+
 def test_updater_ewma_and_stats():
     upd = BaselineUpdater()
     model = StudentModel(user_id=1)
