@@ -1,11 +1,13 @@
-"""SQLite storage for the community (users, follows, posts, likes, comments).
+"""Postgres storage for the community (users, follows, posts, likes, comments).
 
-Stdlib ``sqlite3`` only, mirroring the library catalog's posture: the schema is
-created on connect so a fresh database works without a setup step, and the path
-is env-overridable (``TENTACLE_COMMUNITY_DB``) so tests run against a temp file.
+Uses psycopg via the shared ``app.db_pg`` adapter, which lets the existing
+``conn.execute("... ?", params)`` call sites keep their sqlite-style shape. The
+schema is created on first connect (``CREATE TABLE IF NOT EXISTS``) so a fresh
+database works without a separate setup step, and the DSN is env-overridable
+(``TENTACLE_COMMUNITY_DB``, else ``DATABASE_URL``) so tests point at a test DB.
 
-Connections are opened per request (cheap for SQLite) — FastAPI runs sync
-endpoints in a threadpool, and sqlite3 connections must not cross threads.
+A fresh connection is opened per request; FastAPI runs sync endpoints in a
+threadpool, and one psycopg connection must not be shared across threads.
 """
 
 from __future__ import annotations
@@ -14,11 +16,9 @@ import hashlib
 import hmac
 import os
 import secrets
-import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-_FALLBACK_DB_PATH = Path(__file__).resolve().parent.parent.parent / "_community" / "community.db"
+from .. import db_pg
 
 _PBKDF2_ITERATIONS = 200_000
 
@@ -27,46 +27,22 @@ _PBKDF2_ITERATIONS = 200_000
 SESSION_TTL_DAYS = int(os.environ.get("TENTACLE_SESSION_TTL_DAYS", "90"))
 
 
-def _resolve_db_path(db_path: str | Path | None) -> Path:
-    # Read the env var at call time (not import) so tests/config can override it.
-    if db_path:
-        return Path(db_path)
-    env = os.environ.get("TENTACLE_COMMUNITY_DB")
-    return Path(env) if env else _FALLBACK_DB_PATH
+def connect(dsn: str | None = None) -> db_pg.Conn:
+    # Read env at call time (not import) so tests/config can override it. In
+    # Postgres, foreign keys are always enforced and there's no WAL/busy_timeout
+    # knob to set — the connection just opens; init runs once per process per DSN.
+    return db_pg.connect(db_pg.resolve_dsn(dsn, "TENTACLE_COMMUNITY_DB"), init_db)
 
 
-def connect(db_path: str | Path | None = None) -> sqlite3.Connection:
-    path = _resolve_db_path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # check_same_thread=False: the connection is per-request but FastAPI dispatches
-    # each sync dependency (get_db, then current_user, then the endpoint) to its own
-    # threadpool thread, so one request's connection legitimately moves between
-    # threads. Those deps run sequentially (never concurrently on the same conn), so
-    # relaxing the thread guard is safe here.
-    conn = sqlite3.connect(str(path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    # The community DB takes concurrent writes (posts/likes/follows + ~12s studio
-    # presence heartbeats) alongside many readers (feed/profile/studios), all over
-    # per-request threadpool connections. WAL lets readers and one writer proceed
-    # without blocking each other (rollback journaling serialises them); busy_timeout
-    # makes the lock-wait explicit (Python already defaults it to 5s). cf. library/catalog.py
-    conn.execute("PRAGMA busy_timeout = 5000")
-    try:
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-    except sqlite3.Error:
-        pass
-    init_db(conn)
-    _migrate(conn)
-    return conn
-
-
-def init_db(conn: sqlite3.Connection) -> None:
+def init_db(conn: db_pg.Conn) -> None:
+    # This is the *complete* current schema: columns that older sqlite builds added
+    # via a runtime migration (email_verified, google_sub, birth_year, tos_*,
+    # consent_status, the assignment piece_* columns) are all declared here, so a
+    # fresh Postgres database has them from the start — no ALTER-based migration.
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS users (
-            id           INTEGER PRIMARY KEY,
+            id           SERIAL PRIMARY KEY,
             username     TEXT NOT NULL UNIQUE,
             display_name TEXT NOT NULL,
             bio          TEXT NOT NULL DEFAULT '',
@@ -81,13 +57,27 @@ def init_db(conn: sqlite3.Connection) -> None:
             -- and must enter an emailed code before they can post/comment/follow.
             email_verified INTEGER NOT NULL DEFAULT 0,
             google_sub   TEXT,
-            pass_salt    BLOB NOT NULL,
-            pass_hash    BLOB NOT NULL,
-            created_at   TEXT NOT NULL
+            pass_salt    BYTEA NOT NULL,
+            pass_hash    BYTEA NOT NULL,
+            created_at   TEXT NOT NULL,
+            -- Age gate + Terms/EULA acceptance (COPPA neutral age screen + Apple 1.2
+            -- EULA). consent_status: 'none' (legacy / Google), 'granted' (13+),
+            -- 'pending' (under-13 — needs verifiable parental consent, owner-built).
+            birth_year      INTEGER,
+            tos_accepted_at TEXT,
+            tos_version     TEXT,
+            consent_status  TEXT NOT NULL DEFAULT 'none'
         );
-        -- One account per Google identity. SQLite treats NULLs as distinct, so
-        -- the many password-only accounts (google_sub IS NULL) don't collide.
+        -- One account per Google identity. Postgres treats NULLs as distinct in a
+        -- unique index, so the many password-only accounts (google_sub IS NULL)
+        -- don't collide.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub);
+        -- One VERIFIED account per email (partial unique index — NULL emails and
+        -- unverified rows are exempt, so legacy password accounts and pending
+        -- sign-ups don't collide). Atomic backstop for the register/verify dup-email
+        -- checks: a concurrent double-verify fails closed here instead of racing.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email
+            ON users(email) WHERE email_verified = 1;
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -111,7 +101,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (follower_id, followee_id)
         );
         CREATE TABLE IF NOT EXISTS posts (
-            id          INTEGER PRIMARY KEY,
+            id          SERIAL PRIMARY KEY,
             user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             caption     TEXT NOT NULL,
             piece_title TEXT,
@@ -130,7 +120,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (post_id, user_id)
         );
         CREATE TABLE IF NOT EXISTS comments (
-            id         INTEGER PRIMARY KEY,
+            id         SERIAL PRIMARY KEY,
             post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             text       TEXT NOT NULL,
@@ -146,7 +136,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (blocker_id, blocked_id)
         );
         CREATE TABLE IF NOT EXISTS reports (
-            id          INTEGER PRIMARY KEY,
+            id          SERIAL PRIMARY KEY,
             reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             target_type TEXT NOT NULL,
             target_id   INTEGER NOT NULL,
@@ -157,7 +147,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             UNIQUE (reporter_id, target_type, target_id)
         );
         CREATE TABLE IF NOT EXISTS repertoire (
-            id           INTEGER PRIMARY KEY,
+            id           SERIAL PRIMARY KEY,
             user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             source       TEXT NOT NULL,
             ext_id       TEXT NOT NULL,
@@ -191,7 +181,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         -- join it while it's live: public (anyone), friends (mutual follows), or
         -- private (solo — no presence is published at all).
         CREATE TABLE IF NOT EXISTS studios (
-            id          INTEGER PRIMARY KEY,
+            id          SERIAL PRIMARY KEY,
             owner_id    INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
             name        TEXT NOT NULL DEFAULT '',
             visibility  TEXT NOT NULL DEFAULT 'private',
@@ -214,7 +204,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_studio_presence_seen ON studio_presence(last_seen_at);
         -- The live comment wall inside a studio room.
         CREATE TABLE IF NOT EXISTS studio_comments (
-            id         INTEGER PRIMARY KEY,
+            id         SERIAL PRIMARY KEY,
             studio_id  INTEGER NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             text       TEXT NOT NULL,
@@ -225,7 +215,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         -- The code is a short, human-typable handle (see new_class_code) the
         -- teacher shares; it's unique so a join request resolves to one class.
         CREATE TABLE IF NOT EXISTS classrooms (
-            id          INTEGER PRIMARY KEY,
+            id          SERIAL PRIMARY KEY,
             owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             name        TEXT NOT NULL,
             code        TEXT NOT NULL UNIQUE,
@@ -249,7 +239,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         -- play along (legacy/free-text assignments leave them null). `due_at` is an
         -- optional ISO date/time.
         CREATE TABLE IF NOT EXISTS assignments (
-            id                 INTEGER PRIMARY KEY,
+            id                 SERIAL PRIMARY KEY,
             classroom_id       INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
             author_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             title              TEXT NOT NULL,
@@ -275,88 +265,6 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
         """
     )
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    """Add columns introduced after the first release to an existing database.
-
-    ``init_db`` only runs ``CREATE TABLE IF NOT EXISTS``, so a users table created
-    by an older build never gains the gamification columns. Add them in place —
-    SQLite ``ALTER TABLE ... ADD COLUMN`` is cheap and idempotent once guarded.
-    """
-    have = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
-    if "xp" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN xp INTEGER NOT NULL DEFAULT 0")
-    if "badges" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN badges TEXT NOT NULL DEFAULT '[]'")
-    if "featured_badges" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN featured_badges TEXT NOT NULL DEFAULT '[]'")
-    if "avatar" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
-    # Google Sign-In (added later): an optional email + the stable Google account
-    # id we link by. Nullable so every existing password account stays valid.
-    if "email" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
-    if "google_sub" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)")
-
-    # Email verification (added later): a per-account flag. Backfill every existing
-    # account as verified so accounts that predate this feature aren't locked out of
-    # posting — this UPDATE runs only when the column is first added, and new
-    # registrations insert 0 explicitly, so it never re-verifies a pending account.
-    if "email_verified" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
-        conn.execute("UPDATE users SET email_verified = 1")
-
-    # Age gate + Terms/EULA acceptance (COPPA neutral age screen + Apple 1.2 EULA).
-    # consent_status: 'none' (legacy / Google accounts), 'granted' (13+), 'pending'
-    # (under-13 — data needs verifiable parental consent; that VPC flow is owner-built).
-    if "birth_year" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN birth_year INTEGER")
-    if "tos_accepted_at" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN tos_accepted_at TEXT")
-    if "tos_version" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN tos_version TEXT")
-    if "consent_status" not in have:
-        conn.execute("ALTER TABLE users ADD COLUMN consent_status TEXT NOT NULL DEFAULT 'none'")
-
-    # Library-piece attachment on assignments (added later): a teacher can attach a
-    # specific Library score so students open its sheet music, not just read a name.
-    # Nullable so every existing free-text / piece-less assignment stays valid.
-    assign_cols = {row["name"] for row in conn.execute("PRAGMA table_info(assignments)")}
-    for col in (
-        "piece_source",
-        "piece_ext_id",
-        "piece_composer",
-        "piece_instrument",
-        "piece_kind",
-        "piece_musicxml_url",
-    ):
-        if col not in assign_cols:
-            conn.execute(f"ALTER TABLE assignments ADD COLUMN {col} TEXT")
-
-    # One VERIFIED account per email (a partial unique index — NULL emails and
-    # unverified rows are exempt, so legacy password accounts and pending sign-ups
-    # don't collide). This is the atomic backstop for the register/verify dup-email
-    # checks: a concurrent double-verify fails closed here instead of racing. Guarded
-    # so a pre-existing duplicate (shouldn't happen — legacy accounts have NULL email)
-    # can't wedge startup; the app-level checks still apply if it can't be created.
-    try:
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email "
-            "ON users(email) WHERE email_verified = 1"
-        )
-    except sqlite3.Error:  # pragma: no cover - only if unexpected legacy dup data exists
-        pass
-
-    # Persist the migration NOW rather than relying on the request's get_db commit:
-    # get_db only commits on a clean return, so if the first request to run this
-    # migration raises (e.g. a 401 on an expired token), the email_verified backfill
-    # UPDATE above would roll back while the ALTER'd column persists — permanently
-    # leaving every grandfathered account at 0 (locked out of posting), since the
-    # one-time backfill never re-runs. Committing here makes it durable regardless.
-    conn.commit()
 
 
 def utcnow_iso() -> str:
@@ -390,7 +298,7 @@ def new_salt() -> bytes:
 
 
 def verify_password(password: str, salt: bytes, expected: bytes) -> bool:
-    return hmac.compare_digest(hash_password(password, salt), expected)
+    return hmac.compare_digest(hash_password(password, salt), bytes(expected))
 
 
 # A fixed dummy salt+hash so login can do the SAME PBKDF2 work whether or not the

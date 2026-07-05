@@ -11,8 +11,8 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+def client(pg_db, monkeypatch):
+    # pg_db points the community DB at a clean Postgres schema (see conftest).
     # No mail server in tests — echo the verification code back so the flow is
     # exercisable end-to-end (register() below reads it to complete sign-up).
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
@@ -166,8 +166,9 @@ def test_under_13_is_flagged_pending(client):
     )
     assert r.status_code == 200, r.text
     # account exists but is flagged for parental consent
-    import sqlite3, os
-    conn = sqlite3.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    from app.community import db as cdb
+
+    conn = cdb.connect()
     status = conn.execute("SELECT consent_status FROM users WHERE username='kid'").fetchone()[0]
     conn.close()
     assert status == "pending"
@@ -346,42 +347,6 @@ def test_email_is_private_to_others(client):
     # Anna's own /me does expose them.
     me = client.get("/community/me", headers=anna).json()
     assert me["email"] == "anna.private@example.com" and me["email_verified"] is True
-
-
-def test_migration_backfill_is_durable(tmp_path):
-    # Regression: the email_verified grandfather backfill must survive even if the
-    # first request that triggers the migration closes its connection WITHOUT an
-    # endpoint commit (get_db commits only on a clean return; a raised request does
-    # not). _migrate commits the backfill itself, so it can't be rolled back.
-    import sqlite3
-
-    from app.community import db as cdb
-
-    dbp = str(tmp_path / "legacy.db")
-    raw = sqlite3.connect(dbp)
-    # A users table one version back: everything EXCEPT email_verified (google_sub is
-    # present so init_db's idx_users_google_sub can be created before _migrate runs).
-    raw.executescript(
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, "
-        "display_name TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', "
-        "instrument TEXT NOT NULL DEFAULT '', google_sub TEXT, pass_salt BLOB NOT NULL, "
-        "pass_hash BLOB NOT NULL, created_at TEXT NOT NULL);"
-    )
-    raw.execute(
-        "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
-        "VALUES ('legacy', 'Legacy', x'00', x'00', '2020-01-01T00:00:00Z')"
-    )
-    raw.commit()
-    raw.close()
-
-    # connect() runs init_db + _migrate (adds email_verified, backfills =1, commits).
-    conn = cdb.connect(dbp)
-    conn.close()  # NO endpoint commit — mirrors get_db when the first request raises.
-
-    check = sqlite3.connect(dbp)
-    val = check.execute("SELECT email_verified FROM users WHERE username='legacy'").fetchone()[0]
-    check.close()
-    assert val == 1  # grandfathered account stays able to post — not locked out
 
 
 def test_register_reclaims_unverified_username(client):
