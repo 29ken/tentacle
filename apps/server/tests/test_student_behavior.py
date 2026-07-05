@@ -124,6 +124,30 @@ def test_mixed_warmup_habit_is_not_asserted():
     assert "warmup_style" not in {h.id for h in hyps}
 
 
+def test_intervention_outcome_pairs():
+    """Pre-registered tool->outcome pairs fire on real contrast; pairs with no
+    usage data stay silent."""
+    sessions = []
+    for day in range(1, 11):
+        if day <= 5:
+            sessions.append(studio(day, 30.0, tools=["Metronome"]))
+        s = graded(day, "karaoke", 70.0)
+        s.analyses[0].summary["rhythm"] = 75.0 if day <= 5 else 62.0
+        sessions.append(s)
+
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    by_id = {h.id: h for h in hyps}
+    assert "intervention:metronome->rhythm" in by_id
+    h = by_id["intervention:metronome->rhythm"]
+    assert h.extras["delta"] == pytest.approx(13.0, abs=0.01)
+    assert h.extras["days_with"] == 5 and h.extras["days_without"] == 5
+    assert "association" in h.statement
+    assert 0.0 < h.confidence <= 0.9
+    # No tuner/drone usage recorded -> those pairs must not guess.
+    assert "intervention:tuner->pitch" not in by_id
+    assert "intervention:drone->pitch" not in by_id
+
+
 def test_persistent_weakness_from_estimates():
     model = StudentModel(user_id=1)
     model.technical.skills["intonation"] = SkillEstimate(

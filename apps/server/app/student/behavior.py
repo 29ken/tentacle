@@ -9,7 +9,7 @@ Design rules, in order of importance:
 - **Pre-registered templates only.** Each hypothesis below is a fixed question
   with a fixed test and a minimum-evidence bar. No open-ended mining: with a
   few dozen sessions per student, searching many candidate patterns guarantees
-  false discoveries (multiple comparisons); asking five fixed questions does not.
+  false discoveries (multiple comparisons); a handful of fixed questions does not.
 - **Quiet beats wrong.** Below the evidence bar a template emits nothing. The
   model would rather say nothing than dress a guess in a percentage.
 - **Association, not causation.** Observational practice data is confounded
@@ -41,6 +41,17 @@ _GRADED_SOURCES = {"karaoke", "practice", "scales"}
 # A break only counts toward the focus window if real playing preceded it.
 _MIN_ACTIVE_BEFORE_BREAK_MS = 5 * 60_000
 _CONF_CAP = 0.9
+
+# Pre-registered intervention -> outcome pairs: (tool-name substring, graded
+# summary key, human label). v1 is observational — days the student happened
+# to use the tool vs days they didn't; the causal upgrade is the planner
+# deliberately alternating these (n-of-1 trials). A fixed list on purpose:
+# adding a pair is a code-review decision, never a runtime search.
+_INTERVENTION_PAIRS = (
+    ("metronome", "rhythm", "Rhythm"),
+    ("tuner", "pitch", "Intonation"),
+    ("drone", "pitch", "Intonation"),  # activates when a drone tool ships
+)
 
 
 def _conf(n: int, k: float = 8.0) -> float:
@@ -86,6 +97,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             hyp = template(sessions)
             if hyp is not None:
                 out.append(hyp)
+        out.extend(self._intervention_outcomes(sessions))
         out.extend(self._persistent_weaknesses(model))
         stamp = now_iso()
         for h in out:
@@ -256,6 +268,67 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             extras={"tool": tool, "used_sessions": used, "studio_sessions": len(studio),
                     "share": round(share, 2)},
         )
+
+    @staticmethod
+    def _intervention_outcomes(sessions: list[PracticeSession]) -> list[LearningHypothesis]:
+        """The pre-registered pairs: does using a practice aid on a day go with
+        better graded outcomes that day? Observational v1 (see _INTERVENTION_PAIRS);
+        the wording stays 'associated' until the planner runs real alternation."""
+        # Days on which each tool was opened (from studio session metadata).
+        tool_days: dict[str, set[str]] = {}
+        for s in sessions:
+            if s.source != "studio":
+                continue
+            tools = (s.metadata or {}).get("tools")
+            if not isinstance(tools, list):
+                continue
+            for t in tools:
+                if isinstance(t, str) and t:
+                    tool_days.setdefault(t.lower(), set()).add(_day(s.started_at))
+
+        # Per-day mean of each graded summary key we pre-registered.
+        keys = {key for _, key, _ in _INTERVENTION_PAIRS}
+        day_scores: dict[str, dict[str, list[float]]] = {k: {} for k in keys}
+        for s in sessions:
+            if s.source not in _GRADED_SOURCES:
+                continue
+            d = _day(s.started_at)
+            for rec in s.analyses:
+                if (rec.payload or {}).get("warnings"):
+                    continue
+                for key in keys:
+                    val = (rec.summary or {}).get(key)
+                    if isinstance(val, (int, float)):
+                        day_scores[key].setdefault(d, []).append(float(val))
+
+        out: list[LearningHypothesis] = []
+        for tool_sub, key, label in _INTERVENTION_PAIRS:
+            used_days = {d for tool, days in tool_days.items() if tool_sub in tool for d in days}
+            daily = {d: statistics.fmean(v) for d, v in day_scores[key].items()}
+            with_tool = [v for d, v in daily.items() if d in used_days]
+            without = [v for d, v in daily.items() if d not in used_days]
+            if len(with_tool) < 4 or len(without) < 4:
+                continue
+            delta = statistics.fmean(with_tool) - statistics.fmean(without)
+            if abs(delta) < 2.0:
+                continue
+            pooled = statistics.pstdev(with_tool + without) or 5.0
+            effect = min(1.0, abs(delta) / pooled)
+            direction = "higher" if delta > 0 else "lower"
+            out.append(LearningHypothesis(
+                id=f"intervention:{tool_sub}->{key}", kind="learning",
+                statement=(f"{label} runs {delta:+.0f} points on days with {tool_sub} "
+                           f"practice ({direction} on {len(with_tool)} of "
+                           f"{len(with_tool) + len(without)} days; observed association — "
+                           "planned experiments would firm this up)"),
+                confidence=round(_conf(min(len(with_tool), len(without)), 6.0) * effect, 2),
+                evidence=len(with_tool) + len(without),
+                extras={"tool": tool_sub, "outcome": key, "delta": round(delta, 1),
+                        "days_with": len(with_tool), "days_without": len(without),
+                        "mean_with": round(statistics.fmean(with_tool), 1),
+                        "mean_without": round(statistics.fmean(without), 1)},
+            ))
+        return out
 
     # -- technique (bridges skills into beliefs) --------------------------------
 
