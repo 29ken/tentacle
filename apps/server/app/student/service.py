@@ -22,10 +22,10 @@ needs.
 from __future__ import annotations
 
 import os
-import sqlite3
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
+from .. import db_pg
 from . import store
 from .baseline import (
     BaselineDiagnosisEngine,
@@ -118,7 +118,7 @@ class IngestResult:
 
 
 class StudentModelService:
-    def __init__(self, conn: sqlite3.Connection, engines: EngineSet | None = None):
+    def __init__(self, conn: db_pg.Conn, engines: EngineSet | None = None):
         self.conn = conn
         self.engines = engines or build_engine_set()
 

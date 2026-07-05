@@ -29,9 +29,24 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
-    monkeypatch.setenv("TENTACLE_STUDENT_DB", str(tmp_path / "student.db"))
+def client(monkeypatch):
+    # The student + community stores run on Postgres; point both at a throwaway
+    # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
+    import os
+
+    dsn = os.environ.get("TENTACLE_TEST_PG")
+    if not dsn:
+        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the student tests")
+    import psycopg
+
+    from app import db_pg
+
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    db_pg.reset_init_cache()
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c

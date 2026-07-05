@@ -9,7 +9,7 @@ This package is deliberately an *architecture*, not an intelligence:
     interfaces.py  abstract engines: Diagnosis / Recommendation / Planner /
                    ExerciseGenerator / ProgressAnalyzer / StudentModelUpdater
     baseline.py    rule-based placeholder implementations of every engine
-    store.py       SQLite persistence: append-only session log + projections
+    store.py       Postgres persistence: append-only session log + projections
     service.py     orchestration + engine registry (swap engines via env)
     api.py         /student/* HTTP surface
 
