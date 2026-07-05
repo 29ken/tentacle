@@ -17,11 +17,22 @@ convention (lexicographic order == chronological order).
 
 from __future__ import annotations
 
+import math
+import statistics
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 
 SCHEMA_VERSION = 1
+
+# After this many unobserved days, presented confidence has decayed to ~37% of
+# the stored value. Staleness widens what we ADMIT to not knowing — it never
+# lowers a level (asserting unobserved decay would be a conclusion, not evidence).
+STALENESS_TAU_DAYS = 45.0
+
+
+def _parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
 def now_iso() -> str:
@@ -69,6 +80,38 @@ class SkillEstimate:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def presented(self, now: str | None = None) -> dict:
+        """The estimate as it should be *shown*: stored fields plus derived
+        honesty — a ``level_low``/``level_high`` band instead of a bare point,
+        and ``confidence_now`` decayed for staleness. The stored belief is
+        untouched; these keys are read-time only (``from_dict`` drops them).
+        """
+        data = self.to_dict()
+        conf = self.confidence
+        if self.last_observed_at:
+            try:
+                days = ((_parse_iso(now or now_iso()) - _parse_iso(self.last_observed_at))
+                        .total_seconds() / 86_400.0)
+                conf = self.confidence * math.exp(-max(0.0, days) / STALENESS_TAU_DAYS)
+            except ValueError:
+                pass  # malformed timestamp -> no decay rather than a crash
+        if self.level is None:
+            data["level_low"] = data["level_high"] = None
+        else:
+            # Spread from actual recent observations when we have them; else from
+            # consistency; else a wide default. Low current confidence widens it.
+            if len(self.recent_observations) >= 3:
+                spread = statistics.pstdev(self.recent_observations)
+            elif self.consistency is not None:
+                spread = (100.0 - self.consistency) / 4.0
+            else:
+                spread = 12.0
+            half = min(25.0, max(3.0, spread * (2.0 - conf)))
+            data["level_low"] = round(max(0.0, self.level - half), 1)
+            data["level_high"] = round(min(100.0, self.level + half), 1)
+        data["confidence_now"] = round(min(conf, self.confidence), 3)
+        return data
+
     @staticmethod
     def from_dict(data: dict) -> "SkillEstimate":
         return _from(SkillEstimate, data)
@@ -84,7 +127,9 @@ class TechnicalProfile:
         return self.skills.get(skill_id) or SkillEstimate(skill_id=skill_id)
 
     def to_dict(self) -> dict:
-        return {"skills": {k: v.to_dict() for k, v in self.skills.items()}}
+        # Serves API reads (storage serializes estimates individually), so the
+        # presented form — bands + staleness-decayed confidence — is the default.
+        return {"skills": {k: v.presented() for k, v in self.skills.items()}}
 
     @staticmethod
     def from_dict(data: dict) -> "TechnicalProfile":

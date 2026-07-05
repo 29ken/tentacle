@@ -25,6 +25,12 @@ class SkillDef:
     description: str
     # Seed relations for the future skill graph (untyped for now — see module doc).
     related: tuple[str, ...] = field(default=())
+    # Which senses can actually measure this skill — the model's honesty about
+    # its own blind spots. "graded_take" = score-referenced audio analysis;
+    # "audio" = reference-free passive listening; "vision" = camera (future);
+    # "teacher" = human assessment (lesson notes). A skill whose modalities
+    # aren't connected yet is *stated* as unknown, not silently omitted.
+    observable_via: tuple[str, ...] = field(default=("graded_take",))
 
 
 _SKILLS: dict[str, SkillDef] = {}
@@ -50,7 +56,8 @@ def all_skills() -> list[SkillDef]:
 def _seed() -> None:
     for s in [
         SkillDef("intonation", "Intonation", "left_hand",
-                 "Playing in tune — pitch accuracy against the score's targets."),
+                 "Playing in tune — pitch accuracy against the score's targets.",
+                 observable_via=("graded_take", "audio")),
         SkillDef("rhythm", "Rhythm", "timing",
                  "Placing notes at the right time — onset accuracy against the beat.",
                  related=("tempo_stability",)),
@@ -58,26 +65,33 @@ def _seed() -> None:
                  "Holding a steady pulse across a passage without drifting."),
         SkillDef("shifting", "Shifting", "left_hand",
                  "Moving cleanly and accurately between positions.",
-                 related=("intonation",)),
+                 related=("intonation",),
+                 observable_via=("vision", "teacher")),
         SkillDef("double_stops", "Double stops", "left_hand",
                  "Tuning and balancing two simultaneous pitches.",
                  related=("intonation", "shifting")),
         SkillDef("bow_control", "Bow control", "right_hand",
                  "Straight, controlled bowing — contact point, speed and pressure.",
-                 related=("tone",)),
+                 related=("tone",),
+                 observable_via=("vision", "teacher")),
         SkillDef("string_crossing", "String crossing", "right_hand",
                  "Clean level changes between strings without extra noise.",
-                 related=("bow_control",)),
+                 related=("bow_control",),
+                 observable_via=("vision", "teacher")),
         SkillDef("articulation", "Articulation", "right_hand",
                  "Realising the score's attack markings — staccato, legato, accents.",
-                 related=("bow_control",)),
+                 related=("bow_control",),
+                 observable_via=("graded_take", "teacher")),
         SkillDef("tone", "Tone", "expression",
-                 "Steady, resonant sound quality within sustained notes."),
+                 "Steady, resonant sound quality within sustained notes.",
+                 observable_via=("graded_take", "teacher")),
         SkillDef("vibrato", "Vibrato", "expression",
                  "Controlled oscillation on sustained notes — rate, width, coverage.",
-                 related=("tone",)),
+                 related=("tone",),
+                 observable_via=("graded_take", "audio")),
         SkillDef("dynamics", "Dynamics", "expression",
-                 "Shaping loudness — range and contrast across a piece."),
+                 "Shaping loudness — range and contrast across a piece.",
+                 observable_via=("graded_take", "teacher")),
         SkillDef("sight_reading", "Sight reading", "musicianship",
                  "Playing unfamiliar notation accurately on a first pass."),
     ]:
