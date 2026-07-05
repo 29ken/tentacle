@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..community.api import current_user
 from . import store
+from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
 from .interfaces import ExerciseSpec, PlanConstraints
 from .model import Goal, LearningProfile, TeacherNote
 from .service import StudentModelService
@@ -120,6 +121,21 @@ def get_model(user=Depends(current_user), svc: StudentModelService = Depends(get
         for s in all_skills()
         if est.get(s.id) is None or est[s.id].level is None
     ]
+    # Honest progress of the active n-of-1 experiment: enrolled days per arm and
+    # the evidence bar — never an interim delta (that invites expectation effects;
+    # results appear only as a hypothesis once they clear the bar).
+    days = {"with": 0, "without": 0}
+    for a in store.list_assignments(svc.conn, user["id"]):
+        if a["experiment"] == ACTIVE_EXPERIMENT["id"] and a["arm"] in days:
+            days[a["arm"]] += 1
+    out["experiment"] = {
+        "id": ACTIVE_EXPERIMENT["id"],
+        "label": ACTIVE_EXPERIMENT["label"],
+        "outcome": ACTIVE_EXPERIMENT["outcome"],
+        "days_with": days["with"],
+        "days_without": days["without"],
+        "needed_per_arm": EXPERIMENT_MIN_DAYS_PER_ARM,
+    }
     return out
 
 

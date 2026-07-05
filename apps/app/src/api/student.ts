@@ -84,6 +84,18 @@ export interface StudentHypothesis {
   extras?: Record<string, unknown>;
 }
 
+/** Progress of the active n-of-1 experiment: enrolled days per arm and the
+ *  evidence bar. Deliberately no interim delta — results appear only as a
+ *  hypothesis once they clear the bar. */
+export interface StudentExperimentStatus {
+  id: string;
+  label: string;
+  outcome: string;
+  days_with: number;
+  days_without: number;
+  needed_per_arm: number;
+}
+
 export interface StudentModelOut {
   user_id: number;
   technical: { skills: Record<string, StudentSkillEstimate> };
@@ -98,6 +110,8 @@ export interface StudentModelOut {
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
   unknowns?: StudentUnknown[];
+  /** Active n-of-1 experiment progress. Absent on older servers. */
+  experiment?: StudentExperimentStatus;
 }
 
 /**
@@ -114,6 +128,30 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
     });
     if (!res.ok) return null;
     return (await res.json()) as StudentModelOut;
+  } catch {
+    return null;
+  }
+}
+
+export interface SkillHistoryPoint {
+  at: string;
+  level: number | null;
+  confidence: number | null;
+}
+
+/** One skill's observation time series, oldest first — or null when signed
+ *  out / offline / older server. Feeds the profile screen's sparklines. */
+export async function fetchSkillHistory(skillId: string): Promise<SkillHistoryPoint[] | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/student/skills/${encodeURIComponent(skillId)}/history`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { points?: SkillHistoryPoint[] };
+    return data.points ?? [];
   } catch {
     return null;
   }
