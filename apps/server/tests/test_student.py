@@ -140,6 +140,26 @@ def test_extract_observations_reads_report_fields():
     assert obs["intonation"][2] == "graded_take"
 
 
+def test_goal_boosts_and_cites_recommendation(client):
+    auth = register(client, "goalist")
+    g = client.post("/student/goals", headers=auth, json={
+        "title": "Conservatoire audition", "kind": "skill",
+        "target": {"skill_id": "intonation", "level": 85}}).json()
+    assert g["id"]
+
+    # Two weak-intonation takes -> a finding -> an intonation exercise rec.
+    for _ in range(2):
+        client.post("/student/sessions", headers=auth,
+                    json=session_body(analyses=[{"payload": report(pitch=40.0)}]))
+
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    into = next(r for r in recs if "intonation" in r["target_skills"])
+    assert "Conservatoire audition" in into["reason"]   # cites the goal
+    assert into["priority"] >= 0.5                       # boosted above bare severity
+    # Goal-aligned recommendation leads the list.
+    assert recs[0]["target_skills"] and "intonation" in recs[0]["target_skills"]
+
+
 def test_diagnosis_ranks_causes_by_typed_edge():
     """A weak prerequisite is a stronger suspect than a weak shared-mechanism
     skill, and an unobserved skill is never blamed."""

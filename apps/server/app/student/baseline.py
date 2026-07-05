@@ -27,6 +27,7 @@ from statistics import pstdev
 
 from .behavior import ACTIVE_EXPERIMENT, assignment_arm
 from .model import (
+    Goal,
     PerformanceStatistics,
     PracticeSession,
     Recommendation,
@@ -375,15 +376,36 @@ _REPERTOIRE_LADDER: list[tuple[str, str, float]] = [
 ]
 
 
+def _goal_skills(model: StudentModel) -> dict[str, Goal]:
+    """skill_id -> the active goal targeting it, so recommendations serving a
+    stated objective (an audition, an exam) can be prioritized over generic
+    weaknesses. Keeps the first (most recently updated) goal per skill."""
+    out: dict[str, Goal] = {}
+    for g in model.goals:
+        if g.status != "active":
+            continue
+        sid = (g.target or {}).get("skill_id")
+        if isinstance(sid, str) and sid:
+            out.setdefault(sid, g)
+    return out
+
+
+# How much an active goal lifts a recommendation that serves it (priority is 0-1).
+_GOAL_BOOST = 0.3
+
+
 class BaselineRecommendationEngine(RecommendationEngine):
     """Top finding (root cause first) -> catalog exercises; plus one repertoire
-    suggestion matched to overall level. Skips refs already open on the model."""
+    suggestion matched to overall level. Recommendations that serve an active
+    goal are boosted and cite it, so objectives outrank generic weaknesses.
+    Skips refs already open on the model."""
 
     name = "baseline-recommendation"
 
     def recommend(self, model: StudentModel, diagnosis: Diagnosis) -> list[Recommendation]:
         engine = self.name + _V
         open_refs = {r.ref for r in model.recommendations if r.status == "open"}
+        goal_skills = _goal_skills(model)
         recs: list[Recommendation] = []
 
         for finding in diagnosis.findings[:3]:
@@ -394,10 +416,15 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     why = finding.summary
                     if finding.causes:
                         why += f" — likely rooted in {target.replace('_', ' ')}"
+                    priority = finding.severity
+                    goal = next((goal_skills[s] for s in ex.target_skills if s in goal_skills), None)
+                    if goal is not None:
+                        priority = min(1.0, priority + _GOAL_BOOST)
+                        why += f" · supports your goal “{goal.title}”"
                     recs.append(Recommendation(
                         id="", kind="exercise", ref=ex.id, title=ex.title,
                         reason=why, target_skills=list(ex.target_skills),
-                        priority=round(finding.severity, 2), engine=engine,
+                        priority=round(priority, 2), engine=engine,
                     ))
                     open_refs.add(ex.id)
                     break
@@ -413,6 +440,8 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     reason=f"Matches your current overall level ({overall:.0f})",
                     priority=0.4, engine=engine,
                 ))
+        # Highest priority first, so goal-aligned work leads the plan.
+        recs.sort(key=lambda r: -r.priority)
         return recs
 
 
