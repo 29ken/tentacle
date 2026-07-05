@@ -22,12 +22,13 @@ import logging
 import os
 import tempfile
 import threading
+import time
 import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -83,6 +84,39 @@ SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
 MAX_IMAGE_MB = int(os.environ.get("TENTACLE_MAX_IMAGE_MB", "20"))
+
+# Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
+# unauthenticated until real auth (Firebase) lands, so bound what any single
+# address can burn. Sliding one-hour window; 0 disables (trusted LAN / load
+# tests). Behind a proxy this sees the client IP via --proxy-headers.
+# ponytail: per-process state — right for a single instance; move to an
+# ALB/WAF rate rule or a shared store when scaling past one instance.
+ANALYZE_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYZE_MAX_PER_HOUR", "60"))
+_RATE_WINDOW_S = 3600.0
+_rate_hits: dict[str, list[float]] = {}
+_rate_lock = threading.Lock()
+
+
+def _check_rate_limit(request: Request) -> None:
+    """429 when one client IP exceeds the hourly analysis budget."""
+    if ANALYZE_MAX_PER_HOUR <= 0:
+        return
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(ip, []) if now - t < _RATE_WINDOW_S]
+        if len(hits) >= ANALYZE_MAX_PER_HOUR:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many analyses from this address — try again later.",
+            )
+        hits.append(now)
+        _rate_hits[ip] = hits
+        # Keep the table bounded: drop IPs whose window has fully expired.
+        if len(_rate_hits) > 10_000:
+            stale = [k for k, v in _rate_hits.items() if not v or now - v[-1] >= _RATE_WINDOW_S]
+            for k in stale:
+                del _rate_hits[k]
 
 
 def _read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
@@ -370,6 +404,7 @@ def score_notes_from_upload(score: UploadFile = File(...), part: int | None = No
 
 @app.post("/compare")
 def compare(
+    request: Request,
     audio: UploadFile = File(...),
     reference: UploadFile = File(...),
     segments: int = Form(12),
@@ -383,6 +418,7 @@ def compare(
 
     Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
     """
+    _check_rate_limit(request)
     paths: list[str] = []
     _ANALYSIS_SLOTS.acquire()
     try:
@@ -412,6 +448,7 @@ def compare(
 
 @app.post("/analyze")
 def analyze(
+    request: Request,
     audio: UploadFile = File(...),
     score_id: str | None = Form(None),
     score: UploadFile | None = File(None),
@@ -458,6 +495,7 @@ def analyze(
     Defined as a sync endpoint so FastAPI runs the (blocking) librosa analysis in
     its threadpool instead of stalling the event loop.
     """
+    _check_rate_limit(request)
     if not score_id and score is None and not (library_source and library_id):
         raise HTTPException(
             status_code=400,
