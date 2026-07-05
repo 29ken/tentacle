@@ -12,6 +12,7 @@ Layout = event sourcing in miniature:
 - ``skill_state``         current SkillEstimate per (user, skill). Projection.
 - ``skill_history``       per-session observation time series. Projection.
 - ``progress_snapshots``  daily whole-profile snapshots. Projection.
+- ``hypotheses``          behavioral beliefs recomputed from the log. Projection.
 - ``student_meta``        LearningProfile + PerformanceStatistics per user. Projection.
 - ``goals`` / ``teacher_notes`` / ``recommendations``  user-authored / engine-authored
   documents (not derivable from sessions, so not projections).
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from .model import (
     Goal,
+    LearningHypothesis,
     LearningProfile,
     PerformanceStatistics,
     PracticeSession,
@@ -114,6 +116,14 @@ def init_db(conn: sqlite3.Connection) -> None:
             learning_profile TEXT NOT NULL DEFAULT '{}',
             stats            TEXT NOT NULL DEFAULT '{}',
             updated_at       TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hypotheses (
+            user_id    INTEGER NOT NULL,
+            id         TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, id)
         );
 
         CREATE TABLE IF NOT EXISTS goals (
@@ -284,6 +294,25 @@ def put_meta(
     )
 
 
+def replace_hypotheses(
+    conn: sqlite3.Connection, user_id: int, hyps: list[LearningHypothesis]
+) -> None:
+    """The behavior engine recomputes the full set each time (see interfaces),
+    so persistence is a wholesale swap — no per-row merge semantics to get wrong."""
+    conn.execute("DELETE FROM hypotheses WHERE user_id = ?", (user_id,))
+    conn.executemany(
+        "INSERT INTO hypotheses (user_id, id, payload, updated_at) VALUES (?, ?, ?, ?)",
+        [(user_id, h.id, json.dumps(h.to_dict()), h.updated_at or now_iso()) for h in hyps],
+    )
+
+
+def list_hypotheses(conn: sqlite3.Connection, user_id: int) -> list[LearningHypothesis]:
+    rows = conn.execute(
+        "SELECT payload FROM hypotheses WHERE user_id = ? ORDER BY id", (user_id,)
+    ).fetchall()
+    return [LearningHypothesis.from_dict(json.loads(r["payload"])) for r in rows]
+
+
 def insert_snapshot(conn: sqlite3.Connection, user_id: int, snap: ProgressSnapshot) -> None:
     conn.execute(
         "INSERT INTO progress_snapshots (id, user_id, taken_at, payload) VALUES (?, ?, ?, ?)",
@@ -394,6 +423,7 @@ def clear_projections(conn: sqlite3.Connection, user_id: int) -> None:
     conn.execute("DELETE FROM skill_state WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM skill_history WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM progress_snapshots WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM hypotheses WHERE user_id = ?", (user_id,))
     learning, _ = get_meta(conn, user_id)
     put_meta(conn, user_id, learning=learning, stats=PerformanceStatistics())
     # Engine-minted recommendations are re-derived on replay; user-set statuses
@@ -404,5 +434,5 @@ def clear_projections(conn: sqlite3.Connection, user_id: int) -> None:
 def delete_user_data(conn: sqlite3.Connection, user_id: int) -> None:
     """Full erase for account deletion / privacy requests."""
     for table in ("sessions", "skill_state", "skill_history", "progress_snapshots",
-                  "student_meta", "goals", "teacher_notes", "recommendations"):
+                  "hypotheses", "student_meta", "goals", "teacher_notes", "recommendations"):
         conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))  # noqa: S608

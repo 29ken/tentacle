@@ -180,6 +180,37 @@ class LearningProfile:
 
 
 @dataclass
+class LearningHypothesis:
+    """One evidence-based belief about how this student practices or learns.
+
+    The model's answer to "how does this student actually learn?" is a set of
+    these, not a set of scores. Each is a *statement plus the evidence behind
+    it*: ``confidence`` grows with consistent evidence and falls when new
+    sessions contradict the pattern, and templates below their minimum evidence
+    are simply not emitted — the model stays quiet rather than guessing.
+    ``extras`` carries the raw numbers (means, counts, deltas) so future
+    engines and UIs can re-derive or re-word the belief. Correlational by
+    nature: statements say "associated with", never "causes".
+    """
+
+    id: str                              # stable template id, e.g. "focus_window"
+    kind: str                            # "habit" | "learning" | "technique"
+    statement: str                       # human-readable belief
+    confidence: float = 0.0              # 0–1, honest (capped well below 1)
+    evidence: int = 0                    # sessions/days the analysis rests on
+    extras: dict = field(default_factory=dict)
+    engine: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: dict) -> "LearningHypothesis":
+        return _from(LearningHypothesis, data)
+
+
+@dataclass
 class Goal:
     id: str
     title: str
@@ -302,6 +333,7 @@ class StudentModel:
     technical: TechnicalProfile = field(default_factory=TechnicalProfile)
     learning: LearningProfile = field(default_factory=LearningProfile)
     stats: PerformanceStatistics = field(default_factory=PerformanceStatistics)
+    hypotheses: list[LearningHypothesis] = field(default_factory=list)  # behavioral beliefs
     goals: list[Goal] = field(default_factory=list)                 # active first
     teacher_notes: list[TeacherNote] = field(default_factory=list)  # newest first
     recommendations: list[Recommendation] = field(default_factory=list)  # open only
@@ -315,6 +347,7 @@ class StudentModel:
             "technical": self.technical.to_dict(),
             "learning": self.learning.to_dict(),
             "stats": self.stats.to_dict(),
+            "hypotheses": [h.to_dict() for h in self.hypotheses],
             "goals": [g.to_dict() for g in self.goals],
             "teacher_notes": [n.to_dict() for n in self.teacher_notes],
             "recommendations": [r.to_dict() for r in self.recommendations],

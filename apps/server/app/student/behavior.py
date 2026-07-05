@@ -1,0 +1,283 @@
+"""BaselineBehaviorAnalyzer — pre-registered hypothesis templates, honest math.
+
+Turns the raw session log (including Studio timelines the client captures
+passively) into ``LearningHypothesis`` beliefs like "focus tends to fade after
+~35 minutes" or "repertoire scores better on days that start with scales".
+
+Design rules, in order of importance:
+
+- **Pre-registered templates only.** Each hypothesis below is a fixed question
+  with a fixed test and a minimum-evidence bar. No open-ended mining: with a
+  few dozen sessions per student, searching many candidate patterns guarantees
+  false discoveries (multiple comparisons); asking five fixed questions does not.
+- **Quiet beats wrong.** Below the evidence bar a template emits nothing. The
+  model would rather say nothing than dress a guess in a percentage.
+- **Association, not causation.** Observational practice data is confounded
+  (days a student warms up may be days they're fresher). Statements are worded
+  accordingly; upgrading to quasi-experiments is a future engine's job.
+- **Deterministic recompute.** ``analyze`` is a pure function of the log, so a
+  rebuild reproduces the same beliefs — same event-sourcing payoff as skills.
+
+Confidence is ``1 - exp(-n/k)`` in the evidence count (like skill estimates),
+scaled down by inconsistency, and capped at 0.9 — behavioral inferences from
+one student's observational data never deserve more.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections import Counter
+from datetime import datetime
+
+from .interfaces import BehaviorAnalyzer
+from .model import LearningHypothesis, PracticeSession, StudentModel, now_iso
+from .skills import get_skill
+
+ENGINE = "behavior-baseline@1"
+
+# Sources that carry graded takes (a per-take session with analyses).
+_GRADED_SOURCES = {"karaoke", "practice", "scales"}
+# A break only counts toward the focus window if real playing preceded it.
+_MIN_ACTIVE_BEFORE_BREAK_MS = 5 * 60_000
+_CONF_CAP = 0.9
+
+
+def _conf(n: int, k: float = 8.0) -> float:
+    """Evidence-count confidence, same shape as skill estimates."""
+    return min(_CONF_CAP, 1.0 - math.exp(-n / k))
+
+
+def _day(iso: str) -> str:
+    return (iso or "")[:10]
+
+
+def _overall(session: PracticeSession) -> float | None:
+    """Best headline score of a graded session's clean takes, else None."""
+    scores = []
+    for rec in session.analyses:
+        if (rec.payload or {}).get("warnings"):
+            continue  # flagged takes don't count as evidence anywhere
+        val = (rec.summary or {}).get("overall")
+        if isinstance(val, (int, float)):
+            scores.append(float(val))
+    return max(scores) if scores else None
+
+
+def _timeline(session: PracticeSession) -> list[dict]:
+    events = (session.metadata or {}).get("timeline")
+    return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+
+class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
+    name = ENGINE
+
+    def analyze(
+        self, model: StudentModel, sessions: list[PracticeSession]
+    ) -> list[LearningHypothesis]:
+        out: list[LearningHypothesis] = []
+        for template in (
+            self._practice_cadence,
+            self._focus_window,
+            self._warmup_style,
+            self._warmup_outcome,
+            self._tool_affinity,
+        ):
+            hyp = template(sessions)
+            if hyp is not None:
+                out.append(hyp)
+        out.extend(self._persistent_weaknesses(model))
+        stamp = now_iso()
+        for h in out:
+            h.engine = ENGINE
+            h.updated_at = stamp
+        return out
+
+    # -- habits ----------------------------------------------------------------
+
+    @staticmethod
+    def _practice_cadence(sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """How often, and how long per day, this student actually practices."""
+        days = sorted({_day(s.started_at) for s in sessions if s.started_at})
+        if len(days) < 3:
+            return None
+        span = (datetime.fromisoformat(days[-1]) - datetime.fromisoformat(days[0])).days + 1
+        if span < 7:
+            return None  # under a week of history, cadence is not a pattern yet
+        per_week = round(7.0 * len(days) / span, 1)
+        minutes_by_day: dict[str, float] = {}
+        for s in sessions:
+            if s.duration_minutes:
+                d = _day(s.started_at)
+                minutes_by_day[d] = minutes_by_day.get(d, 0.0) + s.duration_minutes
+        median_min = round(statistics.median(minutes_by_day.values())) if minutes_by_day else None
+        statement = f"Practices about {per_week:g} days a week"
+        if median_min:
+            statement += f", typically ~{median_min} min on a practice day"
+        return LearningHypothesis(
+            id="practice_cadence", kind="habit", statement=statement,
+            confidence=round(_conf(len(days), 6.0) * min(1.0, span / 14.0), 2),
+            evidence=len(days),
+            extras={"days_per_week": per_week, "median_minutes": median_min,
+                    "active_days": len(days), "span_days": span},
+        )
+
+    @staticmethod
+    def _focus_window(sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """Active minutes before the first real break, from Studio timelines."""
+        firsts: list[float] = []
+        for s in sessions:
+            if s.source != "studio":
+                continue
+            for ev in _timeline(s):
+                if ev.get("kind") == "break_start":
+                    active = ev.get("active_ms")
+                    if isinstance(active, (int, float)) and active >= _MIN_ACTIVE_BEFORE_BREAK_MS:
+                        firsts.append(active / 60_000.0)
+                    break  # only the first break says anything about focus
+        if len(firsts) < 3:
+            return None
+        med = statistics.median(firsts)
+        # Tight cluster -> believable window; huge spread -> just noise.
+        if len(firsts) >= 4:
+            q = statistics.quantiles(firsts, n=4)
+            spread = q[2] - q[0]
+        else:
+            spread = statistics.pstdev(firsts)
+        tightness = max(0.0, 1.0 - spread / max(med, 1.0))
+        if tightness <= 0.0:
+            return None
+        return LearningHypothesis(
+            id="focus_window", kind="habit",
+            statement=(f"Focus tends to fade after about {round(med)} minutes of playing — "
+                       "a planned break around then may help"),
+            confidence=round(_conf(len(firsts), 5.0) * tightness, 2),
+            evidence=len(firsts),
+            extras={"median_minutes": round(med, 1), "spread_minutes": round(spread, 1),
+                    "sessions_with_breaks": len(firsts)},
+        )
+
+    @staticmethod
+    def _first_graded_by_day(sessions: list[PracticeSession]) -> dict[str, PracticeSession]:
+        first: dict[str, PracticeSession] = {}
+        for s in sessions:  # sessions arrive oldest-first
+            if s.source in _GRADED_SOURCES and s.started_at:
+                first.setdefault(_day(s.started_at), s)
+        return first
+
+    def _warmup_style(self, sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """Does the day's playing start with scales, or dive into repertoire?"""
+        first = self._first_graded_by_day(sessions)
+        if len(first) < 5:
+            return None
+        scales_days = sum(1 for s in first.values() if s.source == "scales")
+        share = scales_days / len(first)
+        if share >= 0.6:
+            statement = f"Usually starts with scales before repertoire ({scales_days} of {len(first)} days)"
+        elif share <= 0.25:
+            statement = (f"Usually dives straight into repertoire without a scales warm-up "
+                         f"({len(first) - scales_days} of {len(first)} days)")
+        else:
+            return None  # mixed habits — nothing worth asserting
+        return LearningHypothesis(
+            id="warmup_style", kind="habit", statement=statement,
+            confidence=round(max(share, 1.0 - share) * _conf(len(first), 8.0), 2),
+            evidence=len(first),
+            extras={"scales_first_days": scales_days, "graded_days": len(first),
+                    "share": round(share, 2)},
+        )
+
+    # -- learning --------------------------------------------------------------
+
+    def _warmup_outcome(self, sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """Do repertoire takes go better on days that started with scales?
+        Association only — worded as such."""
+        by_day: dict[str, list[PracticeSession]] = {}
+        for s in sessions:
+            if s.source in _GRADED_SOURCES and s.started_at:
+                by_day.setdefault(_day(s.started_at), []).append(s)
+
+        warm_scores: list[float] = []
+        cold_scores: list[float] = []
+        for day_sessions in by_day.values():
+            rep = [s for s in day_sessions if s.source != "scales"]
+            if not rep:
+                continue
+            outcomes = [o for o in (_overall(s) for s in rep) if o is not None]
+            if not outcomes:
+                continue
+            first_rep_at = min(s.started_at for s in rep)
+            warmed = any(s.source == "scales" and s.started_at < first_rep_at
+                         for s in day_sessions)
+            (warm_scores if warmed else cold_scores).append(statistics.fmean(outcomes))
+
+        if len(warm_scores) < 4 or len(cold_scores) < 4:
+            return None
+        delta = statistics.fmean(warm_scores) - statistics.fmean(cold_scores)
+        if abs(delta) < 2.0:
+            return None  # too small to be worth a belief
+        pooled = statistics.pstdev(warm_scores + cold_scores) or 5.0
+        effect = min(1.0, abs(delta) / pooled)
+        direction = ("seem to go better" if delta > 0 else "don't seem to go better")
+        return LearningHypothesis(
+            id="warmup_outcome", kind="learning",
+            statement=(f"Repertoire takes {direction} on days that start with scales "
+                       f"({delta:+.0f} points on average; association, not proof)"),
+            confidence=round(_conf(min(len(warm_scores), len(cold_scores)), 6.0) * effect, 2),
+            evidence=len(warm_scores) + len(cold_scores),
+            extras={"delta": round(delta, 1), "warm_days": len(warm_scores),
+                    "cold_days": len(cold_scores),
+                    "warm_mean": round(statistics.fmean(warm_scores), 1),
+                    "cold_mean": round(statistics.fmean(cold_scores), 1)},
+        )
+
+    @staticmethod
+    def _tool_affinity(sessions: list[PracticeSession]) -> LearningHypothesis | None:
+        """Which practice aid this student actually reaches for in Studio."""
+        studio = [s for s in sessions if s.source == "studio"]
+        if len(studio) < 5:
+            return None
+        counts: Counter[str] = Counter()
+        for s in studio:
+            tools = (s.metadata or {}).get("tools")
+            if isinstance(tools, list):
+                counts.update(t for t in tools if isinstance(t, str) and t)
+        if not counts:
+            return None
+        tool, used = counts.most_common(1)[0]
+        share = used / len(studio)
+        if share < 0.5:
+            return None
+        return LearningHypothesis(
+            id="tool_affinity", kind="habit",
+            statement=f"Leans on the {tool} — opened in {used} of {len(studio)} studio sessions",
+            confidence=round(share * _conf(len(studio), 8.0), 2),
+            evidence=len(studio),
+            extras={"tool": tool, "used_sessions": used, "studio_sessions": len(studio),
+                    "share": round(share, 2)},
+        )
+
+    # -- technique (bridges skills into beliefs) --------------------------------
+
+    @staticmethod
+    def _persistent_weaknesses(model: StudentModel) -> list[LearningHypothesis]:
+        """Weak skills that stay weak despite real evidence — the 'which
+        weaknesses are becoming persistent' answer, from existing estimates."""
+        out: list[LearningHypothesis] = []
+        for est in model.technical.skills.values():
+            if (est.level is None or est.observations < 8 or est.confidence < 0.6
+                    or est.level >= 60 or (est.trend or 0.0) > 0.5):
+                continue
+            skill_def = get_skill(est.skill_id)
+            label = skill_def.name if skill_def else est.skill_id
+            out.append(LearningHypothesis(
+                id=f"persistent_weakness:{est.skill_id}", kind="technique",
+                statement=(f"{label} has stayed low ({est.level:.0f}) across "
+                           f"{est.observations} observations — likely needs targeted work, "
+                           "not just more repetition"),
+                confidence=round(min(_CONF_CAP, est.confidence), 2),
+                evidence=est.observations,
+                extras={"skill_id": est.skill_id, "level": est.level,
+                        "trend": est.trend, "consistency": est.consistency},
+            ))
+        return out

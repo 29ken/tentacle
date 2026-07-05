@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 
 from .model import (
+    LearningHypothesis,
     PerformanceStatistics,
     PracticeSession,
     Recommendation,
@@ -61,6 +62,30 @@ class StudentModelUpdater(ABC):
 
     @abstractmethod
     def update(self, model: StudentModel, session: PracticeSession) -> ModelUpdate: ...
+
+
+# ---------------------------------------------------------------------------
+# Behavior — how this student practices and learns, not what they can play
+# ---------------------------------------------------------------------------
+
+
+class BehaviorAnalyzer(ABC):
+    """Distills the whole session log into ``LearningHypothesis`` beliefs.
+
+    Unlike the updater (one session at a time), this engine reads the full
+    history — behavioral patterns only exist across sessions. It must be
+    **pre-registered**: a fixed library of hypothesis templates, each with its
+    own minimum-evidence bar, rather than open-ended pattern mining — with tens
+    (not thousands) of sessions per student, mining would mostly find noise.
+    Output replaces the previous hypothesis set wholesale (a recompute, not a
+    fold), which keeps it trivially rebuild-consistent."""
+
+    name: str = "behavior"
+
+    @abstractmethod
+    def analyze(
+        self, model: StudentModel, sessions: list[PracticeSession]
+    ) -> list[LearningHypothesis]: ...
 
 
 # ---------------------------------------------------------------------------

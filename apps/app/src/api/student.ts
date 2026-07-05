@@ -60,6 +60,17 @@ export interface StudentRecommendation {
   status: string;
 }
 
+/** One evidence-based belief about how this student practices or learns —
+ *  a statement plus the evidence behind it, never a bare score. */
+export interface StudentHypothesis {
+  id: string; // stable template id, e.g. "focus_window"
+  kind: string; // "habit" | "learning" | "technique"
+  statement: string;
+  confidence: number; // 0–1, capped well below 1 by the engine
+  evidence: number;
+  extras?: Record<string, unknown>;
+}
+
 export interface StudentModelOut {
   user_id: number;
   technical: { skills: Record<string, StudentSkillEstimate> };
@@ -70,6 +81,8 @@ export interface StudentModelOut {
     best_overall_score: number | null;
   };
   recommendations: StudentRecommendation[];
+  /** Absent on servers that predate the behavior engine. */
+  hypotheses?: StudentHypothesis[];
 }
 
 /**
@@ -125,6 +138,19 @@ export interface AnalyzedTake {
   durationMinutes?: number;
 }
 
+/** One passively observed moment in a Studio session: a tool opened, a break
+ *  started or ended. Stamped in both wall time and active (playing) time so the
+ *  server can reason about focus windows and break rhythm. No audio, ever. */
+export interface StudioTimelineEvent {
+  /** Wall ms since the session started. */
+  at_ms: number;
+  /** Active (accrued) ms at that moment — the practice clock, breaks excluded. */
+  active_ms: number;
+  kind: "tool" | "break_start" | "break_end";
+  /** The tool name for kind "tool". */
+  detail?: string;
+}
+
 /** A finished Studio practice session, as the studio store hands it over. */
 export interface StudioSessionSummary {
   /** ISO wall-clock start (the studio session's startedAt). */
@@ -134,6 +160,8 @@ export interface StudioSessionSummary {
   durationMinutes: number;
   /** Tools opened during the session ("tuner", "metronome", …), first-use order. */
   tools?: string[];
+  /** What happened when — feeds the server's behavior analysis. */
+  timeline?: StudioTimelineEvent[];
 }
 
 /**
@@ -147,13 +175,17 @@ export async function recordStudioSession(s: StudioSessionSummary): Promise<bool
   try {
     const token = await getToken();
     if (!token) return false;
+    const metadata: Record<string, unknown> = {};
+    if (s.tools?.length) metadata.tools = s.tools;
+    // Bound the payload; the tail of a marathon session matters more than its start.
+    if (s.timeline?.length) metadata.timeline = s.timeline.slice(-500);
     await postStudentSession(token, {
       started_at: s.startedAt,
       ended_at: new Date().toISOString(),
       // Server validates 0–1440; a clock bug shouldn't turn into a lost session.
       duration_minutes: Math.min(s.durationMinutes, 24 * 60),
       source: "studio",
-      metadata: s.tools?.length ? { tools: s.tools } : {},
+      metadata,
     });
     return true;
   } catch {
