@@ -5,6 +5,7 @@ vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 import { getToken } from "../state/secureToken.ts";
 import {
   fetchPracticePlan,
+  fetchSkillHistory,
   fetchStudentModel,
   recordAnalyzedTake,
   recordStudioSession,
@@ -189,6 +190,33 @@ describe("fetchPracticePlan", () => {
     expect(await fetchPracticePlan()).toBeNull();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await fetchPracticePlan()).toBeNull();
+  });
+});
+
+describe("fetchSkillHistory", () => {
+  it("fetches a skill's points with auth", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const points = [{ at: "2026-07-01T10:00:00.000Z", level: 62, confidence: 0.3 }];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ skill_id: "intonation", points }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchSkillHistory("intonation")).toEqual(points);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/skills/intonation/history");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+  });
+
+  it("returns null signed out and on errors", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    mockedGetToken.mockResolvedValue(null);
+    expect(await fetchSkillHistory("intonation")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await fetchSkillHistory("intonation")).toBeNull();
   });
 });
 

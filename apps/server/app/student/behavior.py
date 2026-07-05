@@ -43,6 +43,10 @@ _GRADED_SOURCES = {"karaoke", "practice", "scales"}
 _MIN_ACTIVE_BEFORE_BREAK_MS = 5 * 60_000
 _CONF_CAP = 0.9
 
+# Evidence bar for the n-of-1 experiment: this many outcome-days per arm before
+# the template may speak. Exported so the API can report honest progress.
+EXPERIMENT_MIN_DAYS_PER_ARM = 4
+
 # Pre-registered intervention -> outcome pairs: (tool-name substring, graded
 # summary key, human label). v1 is observational — days the student happened
 # to use the tool vs days they didn't; the causal upgrade is the planner
@@ -384,7 +388,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             if val is not None and a.get("arm") in arms:
                 arms[a["arm"]].append(val)
         n_w, n_o = len(arms["with"]), len(arms["without"])
-        if n_w < 4 or n_o < 4:
+        if n_w < EXPERIMENT_MIN_DAYS_PER_ARM or n_o < EXPERIMENT_MIN_DAYS_PER_ARM:
             return []
         delta = statistics.fmean(arms["with"]) - statistics.fmean(arms["without"])
         if abs(delta) < 2.0:

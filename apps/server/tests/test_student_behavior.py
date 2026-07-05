@@ -219,6 +219,13 @@ def test_plan_assigns_and_journals_experiment_arm(client, tmp_path):
     finally:
         conn.close()
 
+    # The model reports enrolled days per arm — progress, never an interim delta.
+    exp = client.get("/student/model", headers=auth).json()["experiment"]
+    assert exp["id"] == ACTIVE_EXPERIMENT["id"]
+    assert exp["days_with"] + exp["days_without"] == 1
+    assert exp["needed_per_arm"] == 4
+    assert "delta" not in exp
+
 
 def test_persistent_weakness_from_estimates():
     model = StudentModel(user_id=1)
