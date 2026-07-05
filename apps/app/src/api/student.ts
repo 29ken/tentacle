@@ -45,13 +45,15 @@ export interface StudentSkillEstimate {
   confidence: number; // 0–1
   observations: number;
   consistency: number | null;
-  trend: number | null;
+  trend: number | null; // learning velocity: level-points/week (null until enough history)
   last_observed_at: string | null;
   // Presented honesty (read-time, absent on older servers): show the band,
   // not the point — and trust confidence_now, which decays with staleness.
   level_low?: number | null;
   level_high?: number | null;
   confidence_now?: number;
+  // Additive engine extras — e.g. { source_counts: { graded_take: 14, passive_studio: 20 } }.
+  extras?: { source_counts?: Record<string, number> } & Record<string, unknown>;
 }
 
 /** A skill the model cannot currently measure, and which sense would let it
