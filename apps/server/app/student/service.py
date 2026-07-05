@@ -35,7 +35,7 @@ from .baseline import (
     BaselineUpdater,
     CatalogExerciseGenerator,
 )
-from .behavior import BaselineBehaviorAnalyzer
+from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
 from .interfaces import (
     BehaviorAnalyzer,
     Diagnosis,
@@ -148,7 +148,16 @@ class StudentModelService:
 
     def plan(self, user_id: int, constraints: PlanConstraints) -> PracticePlan:
         model = self.get_model(user_id)
-        return self.engines.planner.plan(model, model.recommendations, constraints)
+        plan = self.engines.planner.plan(model, model.recommendations, constraints)
+        # Journal today's experiment arm — BOTH arms (control days are half the
+        # experiment). First write of the day fixes it; re-requests can't flip it.
+        day = now_iso()[:10]
+        store.record_assignment(
+            self.conn, user_id, day, ACTIVE_EXPERIMENT["id"],
+            assignment_arm(user_id, day, ACTIVE_EXPERIMENT["id"]),
+        )
+        self.conn.commit()
+        return plan
 
     def generate_exercise(self, user_id: int, spec: ExerciseSpec) -> GeneratedExercise:
         return self.engines.exercise.generate(self.get_model(user_id), spec)
@@ -280,8 +289,9 @@ class StudentModelService:
         one-student-one-device scale; a smarter engine can cache when it isn't."""
         sessions = list(store.iter_sessions_oldest_first(self.conn, user_id))
         model = self.get_model(user_id, snapshots=0)
+        assignments = store.list_assignments(self.conn, user_id)
         store.replace_hypotheses(
-            self.conn, user_id, self.engines.behavior.analyze(model, sessions)
+            self.conn, user_id, self.engines.behavior.analyze(model, sessions, assignments)
         )
 
     # -- documents ------------------------------------------------------------

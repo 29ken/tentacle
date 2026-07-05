@@ -47,6 +47,19 @@ export interface StudentSkillEstimate {
   consistency: number | null;
   trend: number | null;
   last_observed_at: string | null;
+  // Presented honesty (read-time, absent on older servers): show the band,
+  // not the point — and trust confidence_now, which decays with staleness.
+  level_low?: number | null;
+  level_high?: number | null;
+  confidence_now?: number;
+}
+
+/** A skill the model cannot currently measure, and which sense would let it
+ *  ("vision", "teacher", "audio", "graded_take"). */
+export interface StudentUnknown {
+  skill_id: string;
+  name: string;
+  needs: string[];
 }
 
 export interface StudentRecommendation {
@@ -83,6 +96,8 @@ export interface StudentModelOut {
   recommendations: StudentRecommendation[];
   /** Absent on servers that predate the behavior engine. */
   hypotheses?: StudentHypothesis[];
+  /** The model's stated blind spots. Absent on older servers. */
+  unknowns?: StudentUnknown[];
 }
 
 /**
@@ -99,6 +114,46 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
     });
     if (!res.ok) return null;
     return (await res.json()) as StudentModelOut;
+  } catch {
+    return null;
+  }
+}
+
+export interface StudentPlanSegment {
+  activity: string; // "warmup" | "exercise" | "repertoire" | "review"
+  title: string;
+  minutes: number;
+  why: string; // rationale shown to the student — engines must explain
+  ref?: string;
+  target_skills?: string[];
+  /** n-of-1 experiment id when this segment is an assigned arm ("" otherwise). */
+  experiment?: string;
+}
+
+export interface StudentPlanOut {
+  segments: StudentPlanSegment[];
+  total_minutes: number;
+  generated_at?: string;
+  engine?: string;
+}
+
+/**
+ * Today's practice plan, or null when signed out / offline / older server.
+ *
+ * Requesting a plan has one deliberate side effect: the server journals
+ * today's n-of-1 experiment arm (both arms — control days count). Surfaces
+ * that show the plan are therefore what make the experiments actually run.
+ */
+export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/student/plan?minutes=${Math.max(5, Math.min(240, Math.round(minutes)))}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as StudentPlanOut;
   } catch {
     return null;
   }

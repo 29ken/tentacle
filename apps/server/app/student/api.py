@@ -109,7 +109,18 @@ class ExerciseSpecIn(BaseModel):
 
 @router.get("/model")
 def get_model(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
-    return svc.get_model(user["id"]).to_dict()
+    model = svc.get_model(user["id"])
+    out = model.to_dict()
+    # The model's stated blind spots: skills it has never measured, and which
+    # senses (modalities) would let it — "I can't see your bowing without a
+    # camera or a teacher's note" beats silently omitting the skill.
+    est = model.technical.skills
+    out["unknowns"] = [
+        {"skill_id": s.id, "name": s.name, "needs": list(s.observable_via)}
+        for s in all_skills()
+        if est.get(s.id) is None or est[s.id].level is None
+    ]
+    return out
 
 
 @router.get("/skills")
@@ -119,8 +130,9 @@ def get_skills(user=Depends(current_user), svc: StudentModelService = Depends(ge
     return {
         "skills": [
             {"def": {"id": s.id, "name": s.name, "category": s.category,
-                     "description": s.description, "related": list(s.related)},
-             "estimate": estimates.get(s.id).to_dict()}
+                     "description": s.description, "related": list(s.related),
+                     "observable_via": list(s.observable_via)},
+             "estimate": estimates.get(s.id).presented()}
             for s in all_skills()
         ]
     }

@@ -9,7 +9,7 @@ Design rules, in order of importance:
 - **Pre-registered templates only.** Each hypothesis below is a fixed question
   with a fixed test and a minimum-evidence bar. No open-ended mining: with a
   few dozen sessions per student, searching many candidate patterns guarantees
-  false discoveries (multiple comparisons); asking five fixed questions does not.
+  false discoveries (multiple comparisons); a handful of fixed questions does not.
 - **Quiet beats wrong.** Below the evidence bar a template emits nothing. The
   model would rather say nothing than dress a guess in a percentage.
 - **Association, not causation.** Observational practice data is confounded
@@ -25,6 +25,7 @@ one student's observational data never deserve more.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import statistics
 from collections import Counter
@@ -41,6 +42,39 @@ _GRADED_SOURCES = {"karaoke", "practice", "scales"}
 # A break only counts toward the focus window if real playing preceded it.
 _MIN_ACTIVE_BEFORE_BREAK_MS = 5 * 60_000
 _CONF_CAP = 0.9
+
+# Pre-registered intervention -> outcome pairs: (tool-name substring, graded
+# summary key, human label). v1 is observational — days the student happened
+# to use the tool vs days they didn't; the causal upgrade is the planner
+# deliberately alternating these (n-of-1 trials). A fixed list on purpose:
+# adding a pair is a code-review decision, never a runtime search.
+_INTERVENTION_PAIRS = (
+    ("metronome", "rhythm", "Rhythm"),
+    ("tuner", "pitch", "Intonation"),
+    ("drone", "pitch", "Intonation"),  # activates when a drone tool ships
+)
+
+# The single active n-of-1 experiment. One at a time on purpose: parallel
+# experiments confound each other and split statistical power. The planner
+# assigns the arm per (user, day) — see ``assignment_arm`` — records it in the
+# assignments ledger, and this engine compares outcomes BY ASSIGNMENT
+# (intent-to-treat): analyzing by what the student actually did would
+# reintroduce the self-selection this exists to remove. Both arms are
+# legitimate practice (equipoise) and the plan segment says it is an experiment.
+ACTIVE_EXPERIMENT = {
+    "id": "tuner_warmup",
+    "outcome": "pitch",           # graded-summary key measured per day
+    "label": "Intonation",
+    "segment_title": "Tuner warm-up (experiment)",
+}
+
+
+def assignment_arm(user_id: int, day: str, experiment_id: str) -> str:
+    """Deterministic pseudo-random arm for (user, day, experiment): reproducible
+    (rebuild-safe, testable), effectively random across days, and uncorrelated
+    with weekday — unlike date-parity alternation."""
+    digest = hashlib.sha256(f"{user_id}:{day}:{experiment_id}".encode()).digest()
+    return "with" if digest[0] % 2 == 0 else "without"
 
 
 def _conf(n: int, k: float = 8.0) -> float:
@@ -73,7 +107,10 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
     name = ENGINE
 
     def analyze(
-        self, model: StudentModel, sessions: list[PracticeSession]
+        self,
+        model: StudentModel,
+        sessions: list[PracticeSession],
+        assignments: list[dict] | None = None,
     ) -> list[LearningHypothesis]:
         out: list[LearningHypothesis] = []
         for template in (
@@ -86,6 +123,8 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             hyp = template(sessions)
             if hyp is not None:
                 out.append(hyp)
+        out.extend(self._intervention_outcomes(sessions))
+        out.extend(self._experiment_outcomes(sessions, assignments or []))
         out.extend(self._persistent_weaknesses(model))
         stamp = now_iso()
         for h in out:
@@ -256,6 +295,115 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
             extras={"tool": tool, "used_sessions": used, "studio_sessions": len(studio),
                     "share": round(share, 2)},
         )
+
+    @staticmethod
+    def _daily_outcomes(
+        sessions: list[PracticeSession], keys: set[str]
+    ) -> dict[str, dict[str, float]]:
+        """key -> day -> mean of that graded summary value across the day's
+        clean takes. The shared outcome measure for interventions/experiments."""
+        scores: dict[str, dict[str, list[float]]] = {k: {} for k in keys}
+        for s in sessions:
+            if s.source not in _GRADED_SOURCES:
+                continue
+            d = _day(s.started_at)
+            for rec in s.analyses:
+                if (rec.payload or {}).get("warnings"):
+                    continue
+                for key in keys:
+                    val = (rec.summary or {}).get(key)
+                    if isinstance(val, (int, float)):
+                        scores[key].setdefault(d, []).append(float(val))
+        return {k: {d: statistics.fmean(v) for d, v in per.items()}
+                for k, per in scores.items()}
+
+    def _intervention_outcomes(
+        self, sessions: list[PracticeSession]
+    ) -> list[LearningHypothesis]:
+        """The pre-registered pairs: does using a practice aid on a day go with
+        better graded outcomes that day? Observational v1 (see _INTERVENTION_PAIRS);
+        the wording stays 'associated' until the planner runs real alternation."""
+        # Days on which each tool was opened (from studio session metadata).
+        tool_days: dict[str, set[str]] = {}
+        for s in sessions:
+            if s.source != "studio":
+                continue
+            tools = (s.metadata or {}).get("tools")
+            if not isinstance(tools, list):
+                continue
+            for t in tools:
+                if isinstance(t, str) and t:
+                    tool_days.setdefault(t.lower(), set()).add(_day(s.started_at))
+
+        outcomes = self._daily_outcomes(sessions, {key for _, key, _ in _INTERVENTION_PAIRS})
+
+        out: list[LearningHypothesis] = []
+        for tool_sub, key, label in _INTERVENTION_PAIRS:
+            used_days = {d for tool, days in tool_days.items() if tool_sub in tool for d in days}
+            daily = outcomes[key]
+            with_tool = [v for d, v in daily.items() if d in used_days]
+            without = [v for d, v in daily.items() if d not in used_days]
+            if len(with_tool) < 4 or len(without) < 4:
+                continue
+            delta = statistics.fmean(with_tool) - statistics.fmean(without)
+            if abs(delta) < 2.0:
+                continue
+            pooled = statistics.pstdev(with_tool + without) or 5.0
+            effect = min(1.0, abs(delta) / pooled)
+            direction = "higher" if delta > 0 else "lower"
+            out.append(LearningHypothesis(
+                id=f"intervention:{tool_sub}->{key}", kind="learning",
+                statement=(f"{label} runs {delta:+.0f} points on days with {tool_sub} "
+                           f"practice ({direction} on {len(with_tool)} of "
+                           f"{len(with_tool) + len(without)} days; observed association — "
+                           "planned experiments would firm this up)"),
+                confidence=round(_conf(min(len(with_tool), len(without)), 6.0) * effect, 2),
+                evidence=len(with_tool) + len(without),
+                extras={"tool": tool_sub, "outcome": key, "delta": round(delta, 1),
+                        "days_with": len(with_tool), "days_without": len(without),
+                        "mean_with": round(statistics.fmean(with_tool), 1),
+                        "mean_without": round(statistics.fmean(without), 1)},
+            ))
+        return out
+
+    def _experiment_outcomes(
+        self, sessions: list[PracticeSession], assignments: list[dict]
+    ) -> list[LearningHypothesis]:
+        """The n-of-1 experiment: outcomes compared BY ASSIGNED ARM (intent-to-
+        treat), not by what the student did — non-compliance dilutes the effect
+        but cannot bias it. This is the one template allowed causal wording."""
+        if not assignments:
+            return []
+        exp = ACTIVE_EXPERIMENT
+        daily = self._daily_outcomes(sessions, {exp["outcome"]})[exp["outcome"]]
+        arms: dict[str, list[float]] = {"with": [], "without": []}
+        for a in assignments:
+            if a.get("experiment") != exp["id"]:
+                continue
+            val = daily.get(a.get("day"))
+            if val is not None and a.get("arm") in arms:
+                arms[a["arm"]].append(val)
+        n_w, n_o = len(arms["with"]), len(arms["without"])
+        if n_w < 4 or n_o < 4:
+            return []
+        delta = statistics.fmean(arms["with"]) - statistics.fmean(arms["without"])
+        if abs(delta) < 2.0:
+            return []  # no detectable effect yet; keep collecting
+        pooled = statistics.pstdev(arms["with"] + arms["without"]) or 5.0
+        effect = min(1.0, abs(delta) / pooled)
+        return [LearningHypothesis(
+            id=f"experiment:{exp['id']}", kind="learning",
+            statement=(f"{exp['label']} ran {delta:+.0f} points on assigned tuner-warm-up "
+                       f"days vs control days ({n_w}+{n_o} days). Tentacle assigned the "
+                       "days, so this is your own n-of-1 experiment — evidence, "
+                       "not just association"),
+            confidence=round(_conf(min(n_w, n_o), 5.0) * effect, 2),
+            evidence=n_w + n_o,
+            extras={"experiment": exp["id"], "outcome": exp["outcome"],
+                    "delta": round(delta, 1), "days_with": n_w, "days_without": n_o,
+                    "mean_with": round(statistics.fmean(arms["with"]), 1),
+                    "mean_without": round(statistics.fmean(arms["without"]), 1)},
+        )]
 
     # -- technique (bridges skills into beliefs) --------------------------------
 

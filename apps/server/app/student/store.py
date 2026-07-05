@@ -13,6 +13,9 @@ Layout = event sourcing in miniature:
 - ``skill_history``       per-session observation time series. Projection.
 - ``progress_snapshots``  daily whole-profile snapshots. Projection.
 - ``hypotheses``          behavioral beliefs recomputed from the log. Projection.
+- ``assignments``         n-of-1 experiment-arm ledger — what the system
+  *assigned* (an action log like sessions, NOT a projection: it survives
+  rebuilds, or replayed analyses would lose their experiments).
 - ``student_meta``        LearningProfile + PerformanceStatistics per user. Projection.
 - ``goals`` / ``teacher_notes`` / ``recommendations``  user-authored / engine-authored
   documents (not derivable from sessions, so not projections).
@@ -124,6 +127,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             payload    TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             PRIMARY KEY (user_id, id)
+        );
+
+        CREATE TABLE IF NOT EXISTS assignments (
+            user_id    INTEGER NOT NULL,
+            day        TEXT NOT NULL,
+            experiment TEXT NOT NULL,
+            arm        TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, day, experiment)
         );
 
         CREATE TABLE IF NOT EXISTS goals (
@@ -313,6 +325,26 @@ def list_hypotheses(conn: sqlite3.Connection, user_id: int) -> list[LearningHypo
     return [LearningHypothesis.from_dict(json.loads(r["payload"])) for r in rows]
 
 
+def record_assignment(
+    conn: sqlite3.Connection, user_id: int, day: str, experiment: str, arm: str
+) -> None:
+    """Journal an experiment-arm assignment. First write per (user, day,
+    experiment) wins — re-requesting a plan the same day can't flip the arm."""
+    conn.execute(
+        "INSERT OR IGNORE INTO assignments (user_id, day, experiment, arm, created_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (user_id, day, experiment, arm, now_iso()),
+    )
+
+
+def list_assignments(conn: sqlite3.Connection, user_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT day, experiment, arm FROM assignments WHERE user_id = ? ORDER BY day",
+        (user_id,),
+    ).fetchall()
+    return [{"day": r["day"], "experiment": r["experiment"], "arm": r["arm"]} for r in rows]
+
+
 def insert_snapshot(conn: sqlite3.Connection, user_id: int, snap: ProgressSnapshot) -> None:
     conn.execute(
         "INSERT INTO progress_snapshots (id, user_id, taken_at, payload) VALUES (?, ?, ?, ?)",
@@ -434,5 +466,6 @@ def clear_projections(conn: sqlite3.Connection, user_id: int) -> None:
 def delete_user_data(conn: sqlite3.Connection, user_id: int) -> None:
     """Full erase for account deletion / privacy requests."""
     for table in ("sessions", "skill_state", "skill_history", "progress_snapshots",
-                  "hypotheses", "student_meta", "goals", "teacher_notes", "recommendations"):
+                  "hypotheses", "assignments", "student_meta", "goals", "teacher_notes",
+                  "recommendations"):
         conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))  # noqa: S608

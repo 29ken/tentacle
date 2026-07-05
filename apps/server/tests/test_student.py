@@ -1,5 +1,7 @@
 """Student Model: domain round-trips, baseline engines, and the /student/* API."""
 
+import math
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -95,6 +97,29 @@ def test_model_roundtrip_and_forward_tolerance():
     # Unknown keys (from a future schema) must be ignored, not fatal.
     data = est.to_dict() | {"a_field_from_the_future": 123}
     assert SkillEstimate.from_dict(data).skill_id == "intonation"
+
+
+def test_presented_band_and_staleness_decay():
+    """Presented estimates are honest: a level band, and confidence that decays
+    with staleness — while the level itself never slides (we widen what we
+    admit to not knowing; we don't invent unobserved regression)."""
+    est = SkillEstimate(skill_id="intonation", level=70.0, confidence=0.8,
+                        observations=6, consistency=80.0,
+                        last_observed_at="2026-06-01T10:00:00.000Z",
+                        recent_observations=[60.0, 70.0, 80.0])
+    fresh = est.presented(now="2026-06-01T10:00:00.000Z")
+    stale = est.presented(now="2026-07-16T10:00:00.000Z")  # 45 days = one tau
+
+    assert fresh["confidence_now"] == pytest.approx(0.8, abs=0.01)
+    assert stale["confidence_now"] == pytest.approx(0.8 * math.exp(-1), abs=0.01)
+    assert stale["level"] == 70.0  # never silently lowered
+    assert fresh["level_low"] < 70.0 < fresh["level_high"]
+    fresh_width = fresh["level_high"] - fresh["level_low"]
+    stale_width = stale["level_high"] - stale["level_low"]
+    assert stale_width > fresh_width  # staleness widens the band
+
+    # Presentation keys are read-time only — the stored form round-trips clean.
+    assert SkillEstimate.from_dict(fresh) == est
 
 
 def test_extract_observations_reads_report_fields():
@@ -217,6 +242,28 @@ def test_duration_only_studio_session_counts_time_not_skills(client):
     assert model["stats"]["sessions_count"] == 2
     assert model["stats"]["total_minutes"] == 42.5
     assert model["technical"]["skills"]["intonation"]["level"] is not None
+
+
+def test_model_reports_bands_and_unknowns(client):
+    """The API presents estimates as bands with current confidence, and states
+    which skills it cannot see plus the modality that would let it."""
+    auth = register(client, "honest")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+
+    model = client.get("/student/model", headers=auth).json()
+    intonation = model["technical"]["skills"]["intonation"]
+    assert intonation["level_low"] <= intonation["level"] <= intonation["level_high"]
+    assert 0 < intonation["confidence_now"] <= intonation["confidence"]
+
+    needs = {u["skill_id"]: u["needs"] for u in model["unknowns"]}
+    assert "intonation" not in needs                 # observed -> not unknown
+    assert "vision" in needs["bow_control"]          # states the missing sense
+    assert "vision" in needs["shifting"]
+
+    skills = client.get("/student/skills", headers=auth).json()["skills"]
+    by_id = {s["def"]["id"]: s for s in skills}
+    assert by_id["bow_control"]["def"]["observable_via"] == ["vision", "teacher"]
+    assert "confidence_now" in by_id["intonation"]["estimate"]
 
 
 def test_plan_fills_requested_minutes(client):

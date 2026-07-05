@@ -4,7 +4,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.student.behavior import BaselineBehaviorAnalyzer
+from app.student.behavior import (
+    ACTIVE_EXPERIMENT,
+    BaselineBehaviorAnalyzer,
+    assignment_arm,
+)
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
@@ -122,6 +126,98 @@ def test_mixed_warmup_habit_is_not_asserted():
         sessions.append(graded(day, "karaoke", 70.0, hour=10))
     hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
     assert "warmup_style" not in {h.id for h in hyps}
+
+
+def test_intervention_outcome_pairs():
+    """Pre-registered tool->outcome pairs fire on real contrast; pairs with no
+    usage data stay silent."""
+    sessions = []
+    for day in range(1, 11):
+        if day <= 5:
+            sessions.append(studio(day, 30.0, tools=["Metronome"]))
+        s = graded(day, "karaoke", 70.0)
+        s.analyses[0].summary["rhythm"] = 75.0 if day <= 5 else 62.0
+        sessions.append(s)
+
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    by_id = {h.id: h for h in hyps}
+    assert "intervention:metronome->rhythm" in by_id
+    h = by_id["intervention:metronome->rhythm"]
+    assert h.extras["delta"] == pytest.approx(13.0, abs=0.01)
+    assert h.extras["days_with"] == 5 and h.extras["days_without"] == 5
+    assert "association" in h.statement
+    assert 0.0 < h.confidence <= 0.9
+    # No tuner/drone usage recorded -> those pairs must not guess.
+    assert "intervention:tuner->pitch" not in by_id
+    assert "intervention:drone->pitch" not in by_id
+
+
+def test_assignment_arm_deterministic_and_balanced():
+    days = [f"2026-{m:02d}-{d:02d}" for m in range(1, 8) for d in range(1, 29)]
+    arms = [assignment_arm(7, day, "tuner_warmup") for day in days]
+    assert arms == [assignment_arm(7, day, "tuner_warmup") for day in days]  # reproducible
+    assert 0.35 < arms.count("with") / len(arms) < 0.65  # effectively random split
+    # Different user or experiment -> a different (still deterministic) sequence.
+    assert arms != [assignment_arm(8, day, "tuner_warmup") for day in days]
+
+
+def test_experiment_outcomes_compare_by_assignment():
+    """Intent-to-treat: outcome days are grouped by the ASSIGNED arm."""
+    sessions, assignments = [], []
+    for day in range(1, 13):
+        arm = "with" if day % 2 else "without"
+        assignments.append({"day": f"2026-06-{day:02d}",
+                            "experiment": ACTIVE_EXPERIMENT["id"], "arm": arm})
+        s = graded(day, "karaoke", 70.0)
+        s.analyses[0].summary["pitch"] = 74.0 if arm == "with" else 66.0
+        sessions.append(s)
+
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions, assignments)
+    by_id = {h.id: h for h in hyps}
+    h = by_id[f"experiment:{ACTIVE_EXPERIMENT['id']}"]
+    assert h.extras["delta"] == pytest.approx(8.0, abs=0.01)
+    assert h.extras["days_with"] == 6 and h.extras["days_without"] == 6
+    assert "n-of-1" in h.statement
+    assert 0.0 < h.confidence <= 0.9
+
+    # No assignments -> no experiment claims, even with the same sessions.
+    quiet = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    assert f"experiment:{ACTIVE_EXPERIMENT['id']}" not in {h.id for h in quiet}
+
+
+def test_plan_assigns_and_journals_experiment_arm(client, tmp_path):
+    from app.student import store as student_store
+
+    auth = register(client, "trialist")
+    plan = client.get("/student/plan?minutes=30", headers=auth).json()
+    user_id = client.get("/student/model", headers=auth).json()["user_id"]
+
+    conn = student_store.connect(tmp_path / "student.db")
+    try:
+        ledger = student_store.list_assignments(conn, user_id)
+    finally:
+        conn.close()
+    assert len(ledger) == 1
+    entry = ledger[0]
+    assert entry["experiment"] == ACTIVE_EXPERIMENT["id"]
+    assert entry["arm"] == assignment_arm(user_id, entry["day"], ACTIVE_EXPERIMENT["id"])
+
+    # The plan itself matches the journaled arm, and stays transparent about it.
+    exp_segments = [s for s in plan["segments"] if s["experiment"] == ACTIVE_EXPERIMENT["id"]]
+    if entry["arm"] == "with":
+        assert len(exp_segments) == 1
+        assert "experiment" in exp_segments[0]["title"].lower() or "testing" in exp_segments[0]["why"]
+    else:
+        assert exp_segments == []
+    assert sum(s["minutes"] for s in plan["segments"]) == plan["total_minutes"] == 30
+
+    # Re-requesting the plan cannot flip today's arm.
+    client.get("/student/plan?minutes=45", headers=auth)
+    conn = student_store.connect(tmp_path / "student.db")
+    try:
+        assert student_store.list_assignments(conn, user_id) == ledger
+    finally:
+        conn.close()
 
 
 def test_persistent_weakness_from_estimates():
