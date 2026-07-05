@@ -3,6 +3,7 @@ fastapi>=0.115,<0.116
 uvicorn[standard]>=0.32,<0.35
 pydantic>=2.9,<3
 python-multipart>=0.0.9      # multipart/form-data uploads (image/PDF -> OMR)
+psycopg[binary]>=3.2,<4      # Postgres driver for the community + analytics data layers
 
 # --- Phase 1: OMR pipeline ---
 oemer>=0.1.5                  # MIT-licensed OMR engine (PRIMARY). Pulls in onnxruntime/opencv.

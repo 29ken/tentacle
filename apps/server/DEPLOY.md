@@ -46,7 +46,7 @@ All three terminate TLS in front and forward to the app over HTTP — no app cha
 | Var | Why |
 |-----|-----|
 | `TENTACLE_CORS_ORIGINS` | **Required.** The app's origins. For the Capacitor app: `capacitor://localhost` (iOS) and `https://localhost` (Android); add your web origin if you ship the site. Defaults to `*` (dev only). |
-| `TENTACLE_COMMUNITY_DB` | Path to the accounts DB on a **persistent volume** (the Dockerfile defaults it to `/data/community.db`). |
+| `DATABASE_URL` / `TENTACLE_COMMUNITY_DB` / `TENTACLE_ANALYTICS_DB` | **Required.** Postgres connection URLs. `DATABASE_URL` is the fallback for both stores; the per-section vars override it. Use separate databases in prod (analytics ingest is write-heavy). See §5. |
 | `ANTHROPIC_API_KEY` | Vision OMR + measure repair (only if you expose OMR). |
 | `TENTACLE_GOOGLE_CLIENT_IDS` | Comma-separated client IDs if you enable Google Sign-In. See `apps/app/GOOGLE_SIGNIN.md`. |
 | `TENTACLE_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | **Required for email sign-up in prod.** SMTP server that delivers the sign-up verification code. If `TENTACLE_SMTP_HOST` is unset, codes are only *logged*, not sent — fine for dev, but real users can never verify. `_STARTTLS` (default on) / `_SSL` pick the transport. |
@@ -71,9 +71,23 @@ VITE_API_BASE_URL=https://api.yourdomain.com
 Then rebuild + redeploy the app (`npm run build` → `cap sync` → device/store). The prod
 build now talks to your TLS endpoint and will refuse any cleartext fallback.
 
-## 5. Database note (real users)
+## 5. Database (Postgres)
 
-SQLite on a single instance + a persistent volume is fine to start. For multiple
-instances / real scale, move the community DB to **Postgres (RDS)** — the data layer is
-small and isolated (`app/community/db.py`). Never bake a real DB into the image
-(`.dockerignore` already excludes `*.db` / `_community/`).
+The community + analytics stores run on **Postgres** (`app/db_pg.py` is the shared
+driver layer; `app/community/db.py` and `app/analytics/db.py` own the schemas). Point
+the app at your databases with `DATABASE_URL` (or the per-section `TENTACLE_COMMUNITY_DB`
+/ `TENTACLE_ANALYTICS_DB`). Provision e.g. an RDS Postgres instance and create two
+databases (`tentacle_community`, `tentacle_analytics`) — the schema is created
+automatically on first connect (`CREATE TABLE IF NOT EXISTS`), so no manual DDL step.
+
+A fresh connection is opened per request; that's fine to start. Under real load, add
+connection pooling (`psycopg_pool`) in `app/db_pg.py`.
+
+**Migrating from the old SQLite files:** if you have existing `_community/community.db`
+/ `_analytics/analytics.db`, copy their rows into an empty Postgres with:
+
+```bash
+export TENTACLE_COMMUNITY_DB=postgresql://user:pass@host/tentacle_community
+export TENTACLE_ANALYTICS_DB=postgresql://user:pass@host/tentacle_analytics
+python -m scripts.sqlite_to_pg --community _community/community.db --analytics _analytics/analytics.db
+```

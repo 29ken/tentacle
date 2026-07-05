@@ -19,10 +19,9 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
 
-# Community SQLite DB — mount a persistent volume here in production so accounts
-# survive restarts/redeploys (see DEPLOY.md; move to Postgres for multi-instance).
-ENV TENTACLE_COMMUNITY_DB=/data/community.db
-VOLUME ["/data"]
+# The community + analytics data live in external Postgres (see DEPLOY.md). Set the
+# connection URLs at deploy time — DATABASE_URL, or the per-section overrides
+# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB. No DB is baked into the image.
 
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator
