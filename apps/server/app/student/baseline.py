@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import pstdev
 
+from .behavior import ACTIVE_EXPERIMENT, assignment_arm
 from .model import (
     PerformanceStatistics,
     PracticeSession,
@@ -391,6 +392,19 @@ class BaselinePracticePlanner(PracticePlanner):
     ) -> PracticePlan:
         total = max(5, constraints.minutes)
         segments: list[PlanSegment] = []
+
+        # n-of-1 experiment arm for today (see behavior.ACTIVE_EXPERIMENT). On
+        # "with" days a short tuner warm-up leads the plan; on "without" days it
+        # is deliberately absent. Transparent by design — the why says so.
+        if assignment_arm(model.user_id, now_iso()[:10], ACTIVE_EXPERIMENT["id"]) == "with":
+            segments.append(PlanSegment(
+                activity="warmup", title=ACTIVE_EXPERIMENT["segment_title"], minutes=3,
+                why=("Tentacle is testing whether tuner warm-ups improve YOUR intonation. "
+                     "Today is a with-tuner day; some days deliberately aren't — that "
+                     "contrast is what makes the answer trustworthy. Skip freely."),
+                ref="tool:tuner", target_skills=["intonation"],
+                experiment=ACTIVE_EXPERIMENT["id"],
+            ))
 
         exercises = [r for r in recommendations
                      if r.kind == "exercise" and r.status == "open"

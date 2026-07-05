@@ -78,13 +78,20 @@ class BehaviorAnalyzer(ABC):
     own minimum-evidence bar, rather than open-ended pattern mining — with tens
     (not thousands) of sessions per student, mining would mostly find noise.
     Output replaces the previous hypothesis set wholesale (a recompute, not a
-    fold), which keeps it trivially rebuild-consistent."""
+    fold), which keeps it trivially rebuild-consistent.
+
+    ``assignments`` is the experiment-arm ledger (which intervention the planner
+    assigned on which day) — the input that lets an analyzer make causal-grade
+    claims by intent-to-treat comparison instead of observational association."""
 
     name: str = "behavior"
 
     @abstractmethod
     def analyze(
-        self, model: StudentModel, sessions: list[PracticeSession]
+        self,
+        model: StudentModel,
+        sessions: list[PracticeSession],
+        assignments: list[dict] | None = None,
     ) -> list[LearningHypothesis]: ...
 
 
@@ -181,6 +188,7 @@ class PlanSegment:
     why: str                             # rationale shown to the student
     ref: str = ""                        # exercise/piece reference, if any
     target_skills: list[str] = field(default_factory=list)
+    experiment: str = ""                 # n-of-1 experiment id when segment is an assigned arm
 
 
 @dataclass
