@@ -531,6 +531,10 @@ def analyze(
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust
         # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
+        # Preserve the score's INTENDED tempo first — the fit overwrites `bpm`, and
+        # without keeping it a uniform rush/drag becomes invisible (tempo adherence,
+        # measured downstream, needs both the intended and the fitted tempo).
+        score_bpm = bpm
         if auto_tempo:
             bpm = fit_tempo_from_onsets(expected, onsets, bpm)
         # Double stops / chords are measured straight from the spectrum by the
@@ -544,6 +548,7 @@ def analyze(
         # the ORIGINAL take (untrimmed — the client plays the whole recording back),
         # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
+        report.score_bpm = round(score_bpm, 2) if score_bpm else None
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.

@@ -94,9 +94,12 @@ class NoteMetrics:
 
     vibrato_rate_hz: float | None = None      # oscillations per second (~5-7 is typical)
     vibrato_extent_cents: float | None = None # peak-to-peak pitch swing of the vibrato
+    vibrato_eligible: bool = False            # note was long enough to LOOK for vibrato
+                                              # (the honest denominator for coverage)
     steadiness_cents: float | None = None     # how much the pitch centre wavers (std, detrended)
     drift_cents: float | None = None          # net pitch drift across the note (+sharp / -flat)
-    loudness_db: float | None = None          # loudness relative to the take's loudest note (<= 0)
+    duration_ms: float | None = None          # note window length, for sustained-only stats
+    loudness_db: float | None = None          # absolute median dBFS of the note window (<= 0)
     # How the player approached the note's pitch WITHIN it (a coaching cue, not a
     # grade): "scoop_up" / "scoop_down" (slid into/off the note), "land_flat_then_
     # correct" / "land_sharp_then_correct" (landed off, then fixed it), or "steady".
@@ -208,6 +211,11 @@ class PerformanceReport:
     # With these, cursor_beat(t) = (t - audio_offset_ms/1000) * tempo_bpm / 60.
     tempo_bpm: float | None = None
     audio_offset_ms: float | None = None
+    # The score's INTENDED tempo (before onset-fitting), preserved so a consumer
+    # can measure tempo ADHERENCE — how far the player's fitted pace drifted from
+    # the marked one. Without this the fitted tempo absorbs a uniform rush/drag,
+    # making it invisible. None when there is no meaningful score marking.
+    score_bpm: float | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)

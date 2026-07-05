@@ -360,19 +360,29 @@ def _note_metrics(
 ) -> NoteMetrics:
     times_s, cents = _cents_series(points, target_hz)
     m = NoteMetrics()
+    m.duration_ms = round(end_ms - start_ms, 1)
     m.loudness_db = _window_loudness_db(db, hop_s, start_ms, end_ms)
     if len(cents) >= 3:
-        # Steadiness: spread of the contour after removing slow drift.
-        # Stays on the SMOOTHED contour on purpose — it measures residual
-        # instability (bow wobble), not the intentional vibrato oscillation.
-        if len(cents) >= 4 and times_s[-1] > times_s[0]:
-            coeffs = np.polyfit(times_s, cents, 1)
-            resid = cents - np.polyval(coeffs, times_s)
-            m.steadiness_cents = round(float(np.std(resid)), 1)
-            m.drift_cents = round(float(np.polyval(coeffs, times_s[-1]) - np.polyval(coeffs, times_s[0])), 1)
-        else:
-            m.steadiness_cents = round(float(np.std(cents)), 1)
+        # Steadiness: spread of the contour after removing slow drift. Stays on
+        # the SMOOTHED contour on purpose — it measures residual instability (bow
+        # wobble), not the intentional vibrato oscillation. Guarded like
+        # classify_gesture: drop frames hugging the ±600¢ octave-fold seam so a
+        # single detector octave-flicker can't masquerade as an unsteady note.
+        keep = np.abs(np.abs(cents) - 600.0) >= GESTURE_FOLD_NEAR
+        st, sc = times_s[keep], cents[keep]
+        if len(sc) >= 4 and st[-1] > st[0]:
+            coeffs = np.polyfit(st, sc, 1)
+            resid = sc - np.polyval(coeffs, st)
+            # MAD-clamp the residual so one flicker frame doesn't blow up the std.
+            mad = float(np.median(np.abs(resid - np.median(resid))))
+            if mad > 0:
+                resid = resid[np.abs(resid - np.median(resid)) <= 5.0 * mad]
+            m.steadiness_cents = round(float(np.std(resid)) if len(resid) else 0.0, 1)
+            m.drift_cents = round(float(np.polyval(coeffs, st[-1]) - np.polyval(coeffs, st[0])), 1)
+        elif len(sc) >= 1:
+            m.steadiness_cents = round(float(np.std(sc)), 1)
         if (end_ms - start_ms) >= VIBRATO_MIN_MS:
+            m.vibrato_eligible = True  # honest denominator for vibrato coverage
             # Vibrato reads the PRE-smoothing contour when available: the 150 ms
             # grading median attenuates the 5-7 Hz oscillation (extent especially),
             # under-reporting real vibrato and missing subtle vibrato entirely.
@@ -476,7 +486,12 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
     analysis.flat_note_count = sum(1 for c in cents_vals if c < -15)
 
     # --- Steadiness + vibrato + dynamics (from attached metrics) -----------
-    steadiness = [r.metrics.steadiness_cents for r in report.notes if r.metrics and r.metrics.steadiness_cents is not None]
+    # Median over SUSTAINED notes only: short/staccato notes are dominated by
+    # attack-transient residual and would inflate the take's "unsteadiness"
+    # (measured: all-notes 22¢ vs sustained-only 1¢ on a fast passage).
+    steadiness = [r.metrics.steadiness_cents for r in report.notes
+                  if r.metrics and r.metrics.steadiness_cents is not None
+                  and (r.metrics.duration_ms or 0.0) >= SUSTAINED_MS]
     if steadiness:
         analysis.steadiness_cents = round(float(np.median(steadiness)), 1)
 
@@ -493,7 +508,13 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
         analysis.vibrato_coverage = round(with_vib / len(sustained), 2)
 
     louds = [r.metrics.loudness_db for r in report.notes if r.metrics and r.metrics.loudness_db is not None]
-    if len(louds) >= 2:
+    if len(louds) >= 5:
+        # Robust 10th–90th percentile spread once there are enough notes: raw
+        # max−min is a 2-sample extreme, so one bow crunch or ghost-soft note
+        # sets the whole dynamics score. (Mirrors _vibrato's p5..p95.)
+        analysis.dynamic_range_db = round(
+            float(np.percentile(louds, 90) - np.percentile(louds, 10)), 1)
+    elif len(louds) >= 2:
         analysis.dynamic_range_db = round(float(max(louds) - min(louds)), 1)
 
     # --- Weakest notes (worst graded, then largest |cents|) ----------------
@@ -552,10 +573,11 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
 
 
 def _is_sustained(r: NoteResult) -> bool:
-    """Heuristic: a note carrying vibrato-eligible metrics is treated as sustained."""
-    return r.metrics is not None and (
-        r.metrics.vibrato_rate_hz is not None or r.metrics.steadiness_cents is not None
-    )
+    """Vibrato-coverage denominator: only notes long enough that we actually
+    LOOKED for vibrato (>= VIBRATO_MIN_MS). Previously this returned True for any
+    note with steadiness_cents (>= ~30 ms), inflating the denominator so coverage
+    read far below the true fraction of sustained notes carrying vibrato."""
+    return r.metrics is not None and r.metrics.vibrato_eligible
 
 
 def _recommendations(report: PerformanceReport, a: ReportAnalysis) -> list[str]:
