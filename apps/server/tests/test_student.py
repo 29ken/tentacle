@@ -140,6 +140,46 @@ def test_extract_observations_reads_report_fields():
     assert obs["intonation"][2] == "graded_take"
 
 
+def test_double_stops_ignores_abstained_voice():
+    """A chord where the analyzer heard one voice but ABSTAINED on the other
+    (detected_hz None) must be graded on the heard voice, not hard-zeroed."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [analysis({"notes": [
+        {"index": 0, "grade": "missing", "chord_notes": [
+            {"pitch_name": "D4", "detected_hz": 293.0, "grade": "green"},
+            {"pitch_name": "A4", "detected_hz": None, "grade": "missing"},
+        ]},
+    ]})]
+    assert extract_observations(ses)["double_stops"][0] == 100.0  # the one heard voice
+
+    # But a chord with NO assessed voice produces no observation (not a 0).
+    ses.analyses = [analysis({"notes": [
+        {"index": 0, "grade": "missing", "chord_notes": [
+            {"detected_hz": None, "grade": "missing"},
+            {"detected_hz": None, "grade": "missing"},
+        ]},
+    ]})]
+    assert "double_stops" not in extract_observations(ses)
+
+
+def test_tempo_stability_jitter_and_scale_adherence():
+    """tempo_stability = pulse steadiness (jitter) AND, for scales, playing at the
+    student's intended tempo (catching uniform rush the onset-fit would hide)."""
+    notes = [{"index": i, "timing_ms_off": v} for i, v in enumerate([5, -5, 5, -5, 5, -5])]
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="scales")
+
+    ses.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 100.0})]
+    assert extract_observations(ses)["tempo_stability"][0] > 90   # even + on-tempo
+
+    ses.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 120.0})]
+    assert extract_observations(ses)["tempo_stability"][0] < 60    # even but 20% rush
+
+    # A non-scale source has no student-set target, so no adherence penalty.
+    ses2 = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="karaoke")
+    ses2.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 120.0})]
+    assert extract_observations(ses2)["tempo_stability"][0] > 90
+
+
 def test_goal_boosts_and_cites_recommendation(client):
     auth = register(client, "goalist")
     g = client.post("/student/goals", headers=auth, json={
@@ -266,7 +306,7 @@ def test_passive_studio_observation_folds_intonation_low_weight():
         id="a", kind="studio_observation", created_at=now_iso(),
         payload={"intonation": {"n": 5000, "mean_abs_cents": 12.0}})]
     obs = extract_observations(ses)
-    assert obs["intonation"][0] == pytest.approx(76.0)  # 100 - 2*12
+    assert obs["intonation"][0] == pytest.approx(80.0)  # 100*(1 - 12/60), aligned to graded ramp
     assert obs["intonation"][1] == 2.0                   # low weight, on purpose
 
     # Thin passive evidence (a few seconds of playing) is ignored entirely.
@@ -276,11 +316,11 @@ def test_passive_studio_observation_folds_intonation_low_weight():
     # Folding: a strong graded estimate barely moves under passive evidence.
     model = StudentModel(user_id=1)
     model.technical.skills["intonation"] = SkillEstimate(
-        skill_id="intonation", level=80.0, confidence=0.8, observations=10)
-    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 25.0}}  # -> 50
+        skill_id="intonation", level=85.0, confidence=0.8, observations=10)
+    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 42.0}}  # 100*(1-42/60)=30
     est = BaselineUpdater().update(model, ses).skill_estimates["intonation"]
     assert est.observations == 11
-    assert 78.0 < est.level < 80.0  # nudged toward 50, not yanked
+    assert 82.0 < est.level < 85.0  # nudged toward 30, not yanked
 
 
 def test_updater_ewma_and_stats():

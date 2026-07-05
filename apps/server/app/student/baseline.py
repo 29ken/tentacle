@@ -144,7 +144,12 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             mac = into.get("mean_abs_cents")
             if (isinstance(n, (int, float)) and n >= 200
                     and isinstance(mac, (int, float))):
-                add("intonation", 100.0 - 2.0 * float(mac), 2.0, "passive_studio")
+                # Same cents->score ramp as graded takes (100*(1-cents/60), zero
+                # at 60¢) so the shared intonation EWMA doesn't drift with the
+                # graded/passive evidence mix. Raw mean cents has no expressive
+                # allowance, so this stays a slight over-penalty — acceptable at
+                # this low weight.
+                add("intonation", 100.0 * (1.0 - float(mac) / 60.0), 2.0, "passive_studio")
             continue
         if rec.kind != "performance_report":
             continue
@@ -165,16 +170,52 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         if isinstance(rhythm, (int, float)):
             add("rhythm", float(rhythm), n_notes, "graded_take")
 
+        # Tempo stability = consistency of the pulse, measured as the jitter
+        # (spread) of per-note timing offsets around the grid. Distinct from
+        # rhythm accuracy: a player can be inaccurate-but-even or accurate-but-
+        # erratic. Derived from data already in the report; low weight, provisional
+        # slope (0 ms jitter -> 100, 150 ms -> 0) pending calibration.
+        timings = [float(x["timing_ms_off"]) for x in notes
+                   if isinstance(x.get("timing_ms_off"), (int, float))]
+        if len(timings) >= 4:
+            jitter = pstdev(timings)
+            stability = 100.0 - jitter * (100.0 / 150.0)
+            # For scales the student set a target tempo, so also penalise playing
+            # at the WRONG tempo — a uniform rush/drag the onset-fit hides from
+            # rhythm_score. score_bpm = the marked tempo, tempo_bpm = what they held.
+            if session.source == "scales":
+                intended, fitted = report.get("score_bpm"), report.get("tempo_bpm")
+                if (isinstance(intended, (int, float)) and isinstance(fitted, (int, float))
+                        and intended > 0):
+                    dev = abs(float(fitted) - float(intended)) / float(intended)
+                    adherence = 100.0 - min(1.0, max(0.0, (dev - 0.05) / 0.25)) * 100.0
+                    stability = min(stability, adherence)  # either fault lowers it
+            add("tempo_stability", stability, n_notes / 4.0, "graded_take")
+
         chords = [n for n in notes if n.get("chord_notes")]
         if chords:
-            pts = [_GRADE_POINTS.get(str(n.get("grade")), 0.0) for n in chords]
-            add("double_stops", sum(pts) / len(pts), float(len(chords)), "graded_take")
+            # Grade each chord over its ASSESSED voices only. The chord analyzer
+            # honestly abstains (detected_hz None) on a voice it can't isolate;
+            # the PARENT grade folds that abstention to "missing" -> 0, hard-zeroing
+            # a double stop that was otherwise in tune. Use the worst *heard* voice
+            # instead (a double stop is only as good as its worse audible note),
+            # skipping chords where no voice was assessed.
+            pts = []
+            for ch in chords:
+                heard = [v for v in (ch.get("chord_notes") or [])
+                         if isinstance(v, dict) and v.get("detected_hz")]
+                if heard:
+                    pts.append(min(_GRADE_POINTS.get(str(v.get("grade")), 0.0) for v in heard))
+            if pts:
+                add("double_stops", sum(pts) / len(pts), float(len(pts)), "graded_take")
 
         analysis = report.get("analysis") or {}
         steadiness = analysis.get("steadiness_cents")
         if isinstance(steadiness, (int, float)):
-            # 0c wobble -> 100; 25c -> 0. Crude but monotone in the right direction.
-            add("tone", 100.0 - 4.0 * float(steadiness), n_notes, "graded_take")
+            # 0c wobble -> 100; 25c -> 0. A PITCH-stability proxy, not true timbre —
+            # so low weight (like vibrato/dynamics) until a spectral tone feature
+            # exists; it must not move the estimate as hard as calibrated pitch.
+            add("tone", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
 
         coverage = analysis.get("vibrato_coverage")
         if isinstance(coverage, (int, float)):
