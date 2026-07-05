@@ -49,6 +49,9 @@ interface HomeViewProps {
   onResumePiece: (xml: string, title: string) => void;
   /** Open the full daily practice-set screen (start / edit / record). */
   onOpenPracticeSet: () => void;
+  /** Open the "Your playing" student-profile screen. Optional so the card
+   *  degrades gracefully while the profile view ships separately. */
+  onOpenProfile?: () => void;
 }
 
 /** Rebuild the minimal LibraryScore a play session needs from a history group.
@@ -103,6 +106,7 @@ export function HomeView({
   onPlayScore,
   onResumePiece,
   onOpenPracticeSet,
+  onOpenProfile,
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
@@ -191,7 +195,7 @@ export function HomeView({
 
       <PlanPeek />
 
-      <SkillsPeek />
+      <SkillsPeek onOpenProfile={onOpenProfile} />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -559,11 +563,12 @@ function PlanPeek() {
 
 /**
  * Your skills — the student model's per-skill estimates as bars (weakest
- * first), plus the top open recommendation and why. Renders nothing when
+ * first), the top open recommendation, and one behavioral insight (rotating
+ * daily — the teaser for the full "Your playing" screen). Renders nothing when
  * signed out / offline (the model lives server-side); shows a starter hint
  * when signed in but no graded take has been ingested yet.
  */
-function SkillsPeek() {
+function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
   // undefined = loading, null = signed out / unreachable (render nothing).
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
 
@@ -580,11 +585,21 @@ function SkillsPeek() {
     .filter((s) => s.level != null)
     .sort((a, b) => a.level! - b.level!);
   const rec = model.recommendations.find((r) => r.status === "open");
+  // One insight a day, rotating through the model's beliefs (highest
+  // confidence first) — a teaser, not the full list; that's the profile's job.
+  const hyps = (model.hypotheses ?? []).slice().sort((a, b) => b.confidence - a.confidence);
+  const dayIndex = Math.floor(Date.now() / 86_400_000);
+  const insight = hyps.length > 0 ? hyps[dayIndex % hyps.length] : null;
 
   return (
     <section className="feed-section">
       <div className="feed-section-head">
         <h2>Your skills</h2>
+        {onOpenProfile && (
+          <button className="text-btn" onClick={onOpenProfile}>
+            Your playing
+          </button>
+        )}
       </div>
       {skills.length === 0 ? (
         <p className="hint" style={{ margin: 0 }}>
@@ -611,6 +626,11 @@ function SkillsPeek() {
               <span className={`chip grade-${scoreBand(s.level!)}`}>{Math.round(s.level!)}</span>
             </div>
           ))}
+          {insight && (
+            <p className="hint" style={{ margin: "4px 0 0" }}>
+              Noticed: {insight.statement} ({Math.round(insight.confidence * 100)}% sure)
+            </p>
+          )}
           {rec && (
             <p className="hint" style={{ margin: "4px 0 0" }}>
               Try: <strong>{rec.title}</strong> — {rec.reason}

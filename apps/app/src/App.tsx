@@ -1,6 +1,7 @@
 import { track } from "./analytics/track.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
+import { StudentProfileView } from "./student/StudentProfileView.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
@@ -67,7 +68,8 @@ type Push =
   | "settings"
   | "soundcheck"
   | "bowcheck"
-  | "practiceset";
+  | "practiceset"
+  | "skills";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
@@ -91,6 +93,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
+  skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
 };
 
 /** Timing tracks the CSS page-turn animation (see styles.css "Motion"). */
@@ -464,6 +467,7 @@ export function App() {
             onPlayScore={playScore}
             onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
+            onOpenProfile={() => push("skills")}
           />
         );
       case "community":
@@ -563,5 +567,7 @@ function pushedNode(
       );
     case "soundcheck":
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
+    case "skills":
+      return <StudentProfileView />;
   }
 }
