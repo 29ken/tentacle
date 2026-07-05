@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
-import { fetchStudentModel, recordAnalyzedTake, recordStudioSession } from "./student.ts";
+import {
+  fetchPracticePlan,
+  fetchStudentModel,
+  recordAnalyzedTake,
+  recordStudioSession,
+} from "./student.ts";
 
 const mockedGetToken = vi.mocked(getToken);
 
@@ -146,6 +151,44 @@ describe("recordStudioSession", () => {
     expect(
       await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 30 }),
     ).toBe(false);
+  });
+});
+
+describe("fetchPracticePlan", () => {
+  it("returns null when signed out, without touching the network", async () => {
+    mockedGetToken.mockResolvedValue(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchPracticePlan()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fetches the plan with auth and a clamped minutes constraint", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const plan = {
+      segments: [
+        { activity: "warmup", title: "Tuner warm-up (experiment)", minutes: 3,
+          why: "…", experiment: "tuner_warmup" },
+        { activity: "repertoire", title: "Current piece", minutes: 17, why: "…", experiment: "" },
+      ],
+      total_minutes: 20,
+    };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => plan });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await fetchPracticePlan(1000); // silly value -> clamped to server max
+    expect(out?.segments[0].experiment).toBe("tuner_warmup");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/plan?minutes=240");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+  });
+
+  it("returns null on server errors and offline", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(await fetchPracticePlan()).toBeNull();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await fetchPracticePlan()).toBeNull();
   });
 });
 

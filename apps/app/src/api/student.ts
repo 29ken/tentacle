@@ -119,6 +119,46 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
   }
 }
 
+export interface StudentPlanSegment {
+  activity: string; // "warmup" | "exercise" | "repertoire" | "review"
+  title: string;
+  minutes: number;
+  why: string; // rationale shown to the student — engines must explain
+  ref?: string;
+  target_skills?: string[];
+  /** n-of-1 experiment id when this segment is an assigned arm ("" otherwise). */
+  experiment?: string;
+}
+
+export interface StudentPlanOut {
+  segments: StudentPlanSegment[];
+  total_minutes: number;
+  generated_at?: string;
+  engine?: string;
+}
+
+/**
+ * Today's practice plan, or null when signed out / offline / older server.
+ *
+ * Requesting a plan has one deliberate side effect: the server journals
+ * today's n-of-1 experiment arm (both arms — control days count). Surfaces
+ * that show the plan are therefore what make the experiments actually run.
+ */
+export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/student/plan?minutes=${Math.max(5, Math.min(240, Math.round(minutes)))}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as StudentPlanOut;
+  } catch {
+    return null;
+  }
+}
+
 /** Low-level POST /student/sessions. Throws on any non-2xx. */
 export async function postStudentSession(
   token: string,
