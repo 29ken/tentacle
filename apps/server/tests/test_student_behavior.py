@@ -55,17 +55,21 @@ def graded(day, source, overall, hour=10):
     return ses
 
 
-def studio(day, minutes, timeline=None, tools=None):
+def studio(day, minutes, timeline=None, tools=None, observation=None):
     meta = {}
     if timeline is not None:
         meta["timeline"] = timeline
     if tools is not None:
         meta["tools"] = tools
-    return PracticeSession(
+    ses = PracticeSession(
         id=f"ses_{next(_IDS)}", user_id=1,
         started_at=f"2026-06-{day:02d}T09:30:00.000Z", source="studio",
         duration_minutes=minutes, metadata=meta,
     )
+    if observation is not None:
+        ses.analyses = [AnalysisRecord(id=f"ana_{next(_IDS)}", kind="studio_observation",
+                                       created_at=now_iso(), payload=observation)]
+    return ses
 
 
 def break_at(active_min):
@@ -126,6 +130,36 @@ def test_mixed_warmup_habit_is_not_asserted():
         sessions.append(graded(day, "karaoke", 70.0, hour=10))
     hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
     assert "warmup_style" not in {h.id for h in hyps}
+
+
+def test_fatigue_curve_from_passive_observation_buckets():
+    """Passive by-minute intonation buckets across sessions -> a fatigue belief
+    when late playing is consistently wider than early playing."""
+    def buckets(early_cents, late_cents):
+        return {"intonation": {"n": 1500, "mean_abs_cents": (early_cents + late_cents) / 2,
+                               "by_minute": [
+                                   {"m": 0, "n": 400, "mean_abs_cents": early_cents},
+                                   {"m": 5, "n": 400, "mean_abs_cents": early_cents},
+                                   {"m": 30, "n": 400, "mean_abs_cents": late_cents},
+                                   {"m": 35, "n": 300, "mean_abs_cents": late_cents},
+                               ]}}
+
+    sessions = [studio(day, 45.0, observation=buckets(10.0, 16.5)) for day in range(1, 5)]
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    by_id = {h.id: h for h in hyps}
+    assert "fatigue_curve" in by_id
+    h = by_id["fatigue_curve"]
+    assert h.extras["drift_cents"] == pytest.approx(6.5, abs=0.1)
+    assert "cents wider" in h.statement
+    assert 0.0 < h.confidence <= 0.9
+
+    # Two sessions of evidence -> silence; and no drift -> silence.
+    thin = sessions[:2]
+    assert "fatigue_curve" not in {
+        h.id for h in BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), thin)}
+    steady = [studio(day, 45.0, observation=buckets(11.0, 12.0)) for day in range(1, 5)]
+    assert "fatigue_curve" not in {
+        h.id for h in BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), steady)}
 
 
 def test_intervention_outcome_pairs():

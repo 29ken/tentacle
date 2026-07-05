@@ -102,6 +102,23 @@ describe("recordStudioSession", () => {
     expect(body.analyses).toBeUndefined();
   });
 
+  it("attaches the passive observation as a studio_observation analysis", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await recordStudioSession({
+      startedAt: "2026-07-04T10:00:00.000Z",
+      durationMinutes: 30,
+      observation: { intonation: { n: 5000, mean_abs_cents: 11.5 } },
+    });
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.analyses).toHaveLength(1);
+    expect(body.analyses[0].kind).toBe("studio_observation");
+    expect(body.analyses[0].payload.intonation.mean_abs_cents).toBe(11.5);
+  });
+
   it("forwards the session timeline, capped to the most recent 500 events", async () => {
     mockedGetToken.mockResolvedValue("tok-123");
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });

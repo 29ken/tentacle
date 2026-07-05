@@ -255,6 +255,9 @@ export interface StudioSessionSummary {
   tools?: string[];
   /** What happened when — feeds the server's behavior analysis. */
   timeline?: StudioTimelineEvent[];
+  /** The passive listener's on-device summary (cents histograms, note events —
+   *  never audio). Attached as a "studio_observation" analysis. */
+  observation?: unknown;
 }
 
 /**
@@ -279,6 +282,9 @@ export async function recordStudioSession(s: StudioSessionSummary): Promise<bool
       duration_minutes: Math.min(s.durationMinutes, 24 * 60),
       source: "studio",
       metadata,
+      analyses: s.observation != null
+        ? [{ kind: "studio_observation", payload: s.observation }]
+        : undefined,
     });
     return true;
   } catch {

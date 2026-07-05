@@ -83,6 +83,20 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1)))
 
     for rec in session.analyses:
+        if rec.kind == "studio_observation":
+            # Passive Studio listening: on-device summaries of unscripted play.
+            # Only intonation is folded — the one skill measurable without a
+            # score reference — and at deliberately LOW weight (the updater
+            # scales fold-in speed by weight): the sample is huge, but free
+            # practice includes deliberate distortion and the cents->score
+            # mapping is provisional (a rebuild re-derives it when improved).
+            into = (rec.payload or {}).get("intonation") or {}
+            n = into.get("n")
+            mac = into.get("mean_abs_cents")
+            if (isinstance(n, (int, float)) and n >= 200
+                    and isinstance(mac, (int, float))):
+                add("intonation", 100.0 - 2.0 * float(mac), 2.0)
+            continue
         if rec.kind != "performance_report":
             continue
         report = rec.payload or {}
@@ -157,10 +171,14 @@ class BaselineUpdater(StudentModelUpdater):
         if flagged:
             upd.notes.append(f"skipped {flagged} flagged take(s) — bad-take warnings")
 
-        for skill_id, (value, _weight) in sorted(extract_observations(session).items()):
+        for skill_id, (value, weight) in sorted(extract_observations(session).items()):
             prev = model.technical.get(skill_id)
             n = prev.observations
-            alpha = max(0.15, 1.0 / (n + 1))
+            # Weight scales fold-in speed, capped at the normal rate: a typical
+            # graded take (~8+ notes) folds at full alpha; thin or passive
+            # evidence (a lone chord, unscripted studio listening) nudges the
+            # level instead of yanking it. First observation still defines it.
+            alpha = max(0.15, 1.0 / (n + 1)) * min(1.0, weight / 8.0)
             level = value if prev.level is None else (1 - alpha) * prev.level + alpha * value
             recent = (list(prev.recent_observations) + [round(value, 2)])[-_RECENT_MAX:]
             consistency = None
