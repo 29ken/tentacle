@@ -19,9 +19,10 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
 
-# The community + analytics data live in external Postgres (see DEPLOY.md). Set the
-# connection URLs at deploy time — DATABASE_URL, or the per-section overrides
-# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB. No DB is baked into the image.
+# All durable data lives in external Postgres (see DEPLOY.md). Set the connection
+# URLs at deploy time — DATABASE_URL, or the per-section overrides
+# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is
+# baked into the image.
 
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator

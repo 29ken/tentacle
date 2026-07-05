@@ -73,21 +73,12 @@ build now talks to your TLS endpoint and will refuse any cleartext fallback.
 
 ## 5. Database (Postgres)
 
-The community + analytics stores run on **Postgres** (`app/db_pg.py` is the shared
+The community, analytics, and student-model stores run on **Postgres** (`app/db_pg.py` is the shared
 driver layer; `app/community/db.py` and `app/analytics/db.py` own the schemas). Point
 the app at your databases with `DATABASE_URL` (or the per-section `TENTACLE_COMMUNITY_DB`
-/ `TENTACLE_ANALYTICS_DB`). Provision e.g. an RDS Postgres instance and create two
+/ `TENTACLE_ANALYTICS_DB` / `TENTACLE_STUDENT_DB`). Provision e.g. an RDS Postgres instance and create two
 databases (`tentacle_community`, `tentacle_analytics`) — the schema is created
 automatically on first connect (`CREATE TABLE IF NOT EXISTS`), so no manual DDL step.
 
 A fresh connection is opened per request; that's fine to start. Under real load, add
 connection pooling (`psycopg_pool`) in `app/db_pg.py`.
-
-**Migrating from the old SQLite files:** if you have existing `_community/community.db`
-/ `_analytics/analytics.db`, copy their rows into an empty Postgres with:
-
-```bash
-export TENTACLE_COMMUNITY_DB=postgresql://user:pass@host/tentacle_community
-export TENTACLE_ANALYTICS_DB=postgresql://user:pass@host/tentacle_analytics
-python -m scripts.sqlite_to_pg --community _community/community.db --analytics _analytics/analytics.db
-```
