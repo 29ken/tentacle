@@ -76,19 +76,40 @@ function friendly(err: unknown): Error {
   return new Error(map[code] ?? (err instanceof Error ? err.message : "sign-in failed"));
 }
 
-/** Create the Firebase account and send the verification-link email. The user
- *  stays signed in to Firebase (not to Tentacle) so the "I tapped the link"
- *  retry and resend can find them; the Tentacle session comes later, from
- *  firebaseVerifiedIdToken() + the token exchange. */
-export async function firebaseSignUp(email: string, password: string): Promise<void> {
+/** Create the Firebase account and send the verification-link email — or, when
+ *  the email is already registered, RESUME it by signing in with the same
+ *  password (a half-finished sign-up, or a retry after "that username is
+ *  taken", just continues; a wrong password surfaces "already uses that
+ *  email"). The user stays signed in to Firebase (not to Tentacle) so the "I
+ *  tapped the link" retry and resend can find them; the Tentacle session comes
+ *  later, from the token exchange. */
+export async function firebaseSignUp(
+  email: string,
+  password: string,
+): Promise<{ idToken: string; emailVerified: boolean }> {
   const a = await auth();
-  const { createUserWithEmailAndPassword, sendEmailVerification } = await import("firebase/auth");
+  const { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification } =
+    await import("firebase/auth");
+  let user: User;
   try {
-    const cred = await createUserWithEmailAndPassword(a, email, password);
-    await sendEmailVerification(cred.user);
+    user = (await createUserWithEmailAndPassword(a, email, password)).user;
   } catch (err) {
-    throw friendly(err);
+    if ((err as { code?: string })?.code !== "auth/email-already-in-use") throw friendly(err);
+    try {
+      user = (await signInWithEmailAndPassword(a, email, password)).user;
+    } catch {
+      // Same email, different password — a real "someone already has this".
+      throw friendly(err);
+    }
   }
+  if (!user.emailVerified) {
+    try {
+      await sendEmailVerification(user);
+    } catch (err) {
+      throw friendly(err);
+    }
+  }
+  return { idToken: await user.getIdToken(), emailVerified: user.emailVerified };
 }
 
 /** Sign in with email/password. Returns the ID token for the server exchange,
