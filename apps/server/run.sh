@@ -15,7 +15,7 @@ source .venv/bin/activate
 pip install --quiet --upgrade pip
 pip install --quiet -r requirements.txt
 
-# Load local secrets/config (gitignored) so e.g. ANTHROPIC_API_KEY reaches the app.
+# Load local secrets/config (gitignored) so e.g. DATABASE_URL reaches the app.
 if [ -f .env ]; then
   echo "Loading .env"
   set -a

@@ -1,10 +1,10 @@
 # Deploying the Tentacle API with HTTPS (AWS)
 
 The app runs the tuner / practice / live-scoring fully **on-device**; this server is
-only needed for **OMR** (sheet-photo → MusicXML), the **pro-recording compare**, and
-the **community / classroom** features. Until you have real users you can keep running
-it locally (or over Tailscale). When you open it to real users, host it behind HTTPS —
-this is that path.
+only needed for the **deep post-take report** (`/analyze`), the **pro-recording
+compare**, the **library** (score search + note timelines), and the **community /
+classroom** features. Until you have real users you can keep running it locally (or
+over Tailscale). When you open it to real users, host it behind HTTPS — this is that path.
 
 ## How TLS works here
 
@@ -22,13 +22,13 @@ Tailscale `100.x` stay exempt, so dev keeps working). You just point it at the h
 ```bash
 cd apps/server
 docker build -t tentacle-api .
-docker run -p 8000:8000 -v tentacle-data:/data \
+docker run -p 8000:8000 \
+  -e DATABASE_URL="postgresql://user:pass@host:5432/tentacle" \
   -e TENTACLE_CORS_ORIGINS="capacitor://localhost,https://localhost" \
   tentacle-api
 ```
-> First build is large + slow (oemer/onnxruntime/opencv/librosa). If you won't expose
-> OMR publicly, you can trim those from `requirements.txt` for a much smaller image.
-> Test-build once and add any missing system lib to the `apt-get` line if an import fails.
+> The heavyweight dependency is the audio stack (librosa/numba/scipy). Test-build once
+> and add any missing system lib to the `apt-get` line if an import fails.
 
 ## 2. Pick an AWS front door (gives you the HTTPS)
 
@@ -47,7 +47,7 @@ All three terminate TLS in front and forward to the app over HTTP — no app cha
 |-----|-----|
 | `TENTACLE_CORS_ORIGINS` | **Required.** The app's origins. For the Capacitor app: `capacitor://localhost` (iOS) and `https://localhost` (Android); add your web origin if you ship the site. Defaults to `*` (dev only). |
 | `DATABASE_URL` / `TENTACLE_COMMUNITY_DB` / `TENTACLE_ANALYTICS_DB` | **Required.** Postgres connection URLs. `DATABASE_URL` is the fallback for both stores; the per-section vars override it. Use separate databases in prod (analytics ingest is write-heavy). See §5. |
-| `ANTHROPIC_API_KEY` | Vision OMR + measure repair (only if you expose OMR). |
+| `TENTACLE_ANALYZE_MAX_PER_HOUR` | Per-IP hourly budget for the CPU-heavy `/analyze` + `/compare` endpoints (default 60; 0 disables). They are unauthenticated until real auth lands — keep a finite budget on any public deployment. |
 | `TENTACLE_GOOGLE_CLIENT_IDS` | Comma-separated client IDs if you enable Google Sign-In. See `apps/app/GOOGLE_SIGNIN.md`. |
 | `TENTACLE_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | **Required for email sign-up in prod.** SMTP server that delivers the sign-up verification code. If `TENTACLE_SMTP_HOST` is unset, codes are only *logged*, not sent — fine for dev, but real users can never verify. `_STARTTLS` (default on) / `_SSL` pick the transport. |
 

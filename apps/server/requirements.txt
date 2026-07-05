@@ -1,29 +1,18 @@
-# Phase 0 — API + async job queue scaffold.
+# Core API
 fastapi>=0.115,<0.116
 uvicorn[standard]>=0.32,<0.35
 pydantic>=2.9,<3
-python-multipart>=0.0.9      # multipart/form-data uploads (image/PDF -> OMR)
+python-multipart>=0.0.9      # multipart/form-data uploads (recordings + scores)
 psycopg[binary]>=3.2,<4      # Postgres driver for the community + analytics data layers
 
-# --- Phase 1: OMR pipeline ---
-oemer>=0.1.5                  # MIT-licensed OMR engine (PRIMARY). Pulls in onnxruntime/opencv.
-music21>=9,<11               # MusicXML parse/normalize, validators, accuracy harness
-pymupdf>=1.24                 # PDF -> raster in pipeline.preprocess (rasterizes uploads)
-pillow>=10                    # raster normalization (any image -> clean PNG for the engine)
-pillow-heif>=0.16            # HEIC/HEIF (iPhone photos) decoding for Pillow
-opencv-python-headless>=4.8  # preprocess deskew/denoise/contrast (layer 1); also a oemer dep
-numpy>=1.24                  # array ops for preprocessing (paired with opencv)
-anthropic>=0.69              # Claude VISION OMR (primary engine, reads the page) + flagged-measure repair
+# MusicXML + library
+music21>=9,<11               # MusicXML parse/normalize (scoring + library timelines)
 google-auth>=2.28            # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
-# python-rtmidi    # (optional) MIDI export helpers
-# NOTE: Audiveris (AGPL) is a separate JVM process invoked via CLI — NOT a pip dep.
-#       Run UNMODIFIED, process-isolated (AudiverisEngine), file-exchange only so its
-#       copyleft does not reach our code. Discovered via AUDIVERIS_CMD/AUDIVERIS_PATH/PATH.
-#       Ship only after legal review (see ROADMAP.md → Licensing).
 
-# --- Phase 4: score-based intonation scoring (adapted from 29ken/main-tentacles) ---
-librosa>=0.10                # pYIN pitch detection + onset detection; chroma + DTW (Phase 5)
+# Score-based intonation scoring (adapted from 29ken/main-tentacles)
+librosa>=0.10                # pYIN pitch detection + onset detection; chroma + DTW (compare)
 soundfile>=0.12              # WAV/AIFF I/O for librosa + sample generation
+numpy>=1.24                  # array ops for the scoring/compare pipelines
 # Optional, self-disabling neural pitch detectors (see app/scoring/pitch_detectors.py).
 # Both are probed at runtime and fall back when absent, so neither is required.
 #
@@ -39,11 +28,3 @@ soundfile>=0.12              # WAV/AIFF I/O for librosa + sample generation
 # Dev/test
 pytest>=8
 httpx>=0.27               # FastAPI TestClient transport
-verovio>=4                # render MusicXML -> SVG (engraver) for the OMR eval corpus
-resvg-py>=0.3             # SVG -> PNG rasterizer for the OMR eval corpus (self-contained, no system cairo)
-
-# Added in later phases (kept here as a roadmap, commented out until needed):
-# --- Phase 5: audio-to-audio comparison (DTW vs a reference recording) — IMPLEMENTED ---
-#   app/compare/dtw_compare.py; reuses librosa above (chroma + librosa.sequence.dtw).
-# --- LLM repair pass ---
-# anthropic        # Claude, used as targeted repair/validator on flagged spots only

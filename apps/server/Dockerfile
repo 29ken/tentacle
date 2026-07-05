@@ -5,9 +5,9 @@
 # DEPLOY.md for the full AWS + HTTPS walkthrough.
 FROM python:3.11-slim
 
-# Runtime libs the audio / OMR stack needs (opencv-headless, soundfile, numba).
+# Runtime libs the audio stack needs (soundfile, numba/librosa).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libglib2.0-0 libgomp1 libsndfile1 \
+      libgomp1 libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
