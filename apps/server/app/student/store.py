@@ -100,7 +100,10 @@ def init_db(conn: sqlite3.Connection) -> None:
             observed_at TEXT NOT NULL,
             level       REAL,
             confidence  REAL,
-            session_id  TEXT NOT NULL
+            session_id  TEXT NOT NULL,
+            obs_value   REAL,      -- the RAW observed value this session (pre-fold)
+            weight      REAL,      -- evidence weight of that observation
+            source      TEXT       -- modality: graded_take | passive_studio | teacher | vision
         );
         CREATE INDEX IF NOT EXISTS idx_skill_history_user
             ON skill_history(user_id, skill_id, observed_at);
@@ -165,7 +168,20 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_recs_user ON recommendations(user_id, status, created_at DESC);
         """
     )
+    _add_columns(conn, "skill_history",
+                 {"obs_value": "REAL", "weight": "REAL", "source": "TEXT"})
     conn.commit()
+
+
+def _add_columns(conn: sqlite3.Connection, table: str, cols: dict[str, str]) -> None:
+    """Idempotently add columns to an existing table (SQLite has no
+    ``ADD COLUMN IF NOT EXISTS``). New columns are nullable, so pre-existing
+    rows read as NULL — fine here since these are projection tables a rebuild
+    repopulates. ``table``/``cols`` are code constants, never user input."""
+    have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608
+    for name, decl in cols.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")  # noqa: S608
 
 
 # ---------------------------------------------------------------------------
@@ -242,22 +258,31 @@ def put_skill_estimate(conn: sqlite3.Connection, user_id: int, est: SkillEstimat
 
 
 def append_skill_history(
-    conn: sqlite3.Connection, user_id: int, est: SkillEstimate, session_id: str
+    conn: sqlite3.Connection,
+    user_id: int,
+    est: SkillEstimate,
+    session_id: str,
+    obs: tuple[float, float, str] | None = None,
 ) -> None:
+    """Journal the post-fold estimate plus the RAW observation (value, weight,
+    source) that produced it — so the evidence layer stays inspectable, not
+    just the projected level."""
+    obs_value, weight, source = obs if obs is not None else (None, None, None)
     conn.execute(
-        "INSERT INTO skill_history (user_id, skill_id, observed_at, level, confidence, session_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO skill_history"
+        " (user_id, skill_id, observed_at, level, confidence, session_id, obs_value, weight, source)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (user_id, est.skill_id, est.last_observed_at or now_iso(),
-         est.level, est.confidence, session_id),
+         est.level, est.confidence, session_id, obs_value, weight, source),
     )
 
 
 def skill_history(
     conn: sqlite3.Connection, user_id: int, since: str | None = None
 ) -> dict[str, list[dict]]:
-    """skill_id -> [{"at": iso, "level": x, "confidence": c}] oldest first."""
-    q = ("SELECT skill_id, observed_at, level, confidence FROM skill_history"
-         " WHERE user_id = ?")
+    """skill_id -> [{"at","level","confidence","obs_value","weight","source"}] oldest first."""
+    q = ("SELECT skill_id, observed_at, level, confidence, obs_value, weight, source"
+         " FROM skill_history WHERE user_id = ?")
     args: list = [user_id]
     if since:
         q += " AND observed_at >= ?"
@@ -266,9 +291,24 @@ def skill_history(
     out: dict[str, list[dict]] = {}
     for r in conn.execute(q, args):
         out.setdefault(r["skill_id"], []).append(
-            {"at": r["observed_at"], "level": r["level"], "confidence": r["confidence"]}
+            {"at": r["observed_at"], "level": r["level"], "confidence": r["confidence"],
+             "obs_value": r["obs_value"], "weight": r["weight"], "source": r["source"]}
         )
     return out
+
+
+def recent_skill_points(
+    conn: sqlite3.Connection, user_id: int, skill_id: str, limit: int = 12
+) -> list[tuple[str, float]]:
+    """The most recent (observed_at, level) points for one skill, oldest first —
+    the input to a learning-velocity (trend) fit."""
+    rows = conn.execute(
+        "SELECT observed_at, level FROM skill_history"
+        " WHERE user_id = ? AND skill_id = ? AND level IS NOT NULL"
+        " ORDER BY observed_at DESC LIMIT ?",
+        (user_id, skill_id, max(2, min(int(limit), 100))),
+    ).fetchall()
+    return [(r["observed_at"], r["level"]) for r in reversed(rows)]
 
 
 # ---------------------------------------------------------------------------

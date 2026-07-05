@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.student.baseline import BaselineUpdater, extract_observations
+from app.student.baseline import BaselineUpdater, extract_observations, trend_per_week
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
@@ -131,6 +131,50 @@ def test_extract_observations_reads_report_fields():
     assert obs["double_stops"][0] == 20.0          # single red chord note
     assert obs["tone"][0] == pytest.approx(68.0)   # 100 - 4*8
     assert "dynamics" in obs
+    # Every observation carries its modality (provenance).
+    assert obs["intonation"][2] == "graded_take"
+
+
+def test_trend_per_week_velocity():
+    # Steady +2/wk climb over 4 weekly points -> ~+14/wk (14 days -> +28? no:
+    # 4 points a week apart rising 10 each -> slope 10/wk).
+    pts = [(f"2026-06-{1 + 7 * i:02d}T10:00:00.000Z", 50.0 + 10.0 * i) for i in range(4)]
+    assert trend_per_week(pts) == pytest.approx(10.0, abs=0.01)
+    # Declining skill -> negative velocity.
+    down = [(f"2026-06-{1 + 7 * i:02d}T10:00:00.000Z", 80.0 - 5.0 * i) for i in range(4)]
+    assert trend_per_week(down) < 0
+    # Too few points, or under a week of span -> no claim.
+    assert trend_per_week(pts[:2]) is None
+    assert trend_per_week([("2026-06-01T10:00:00.000Z", 50.0),
+                           ("2026-06-02T10:00:00.000Z", 55.0),
+                           ("2026-06-03T10:00:00.000Z", 60.0)]) is None
+
+
+def test_source_counts_and_trend_persist_through_ingest(client):
+    auth = register(client, "prov")
+    # Two graded days a week apart, intonation climbing -> a positive trend and
+    # graded-take provenance recorded on the estimate.
+    for day, pitch in ((1, 50.0), (8, 66.0)):
+        client.post("/student/sessions", headers=auth, json={
+            "started_at": f"2026-06-{day:02d}T10:00:00.000Z",
+            "source": "karaoke", "duration_minutes": 15.0,
+            "analyses": [{"kind": "performance_report", "payload": report(pitch=pitch)}],
+        })
+    # A passive studio session also observes intonation (different source).
+    client.post("/student/sessions", headers=auth, json={
+        "started_at": "2026-06-09T10:00:00.000Z", "source": "studio",
+        "duration_minutes": 30.0,
+        "analyses": [{"kind": "studio_observation",
+                      "payload": {"intonation": {"n": 3000, "mean_abs_cents": 14.0}}}],
+    })
+    est = client.get("/student/model", headers=auth).json()["technical"]["skills"]["intonation"]
+    assert est["trend"] is not None and est["trend"] > 0        # learning velocity filled
+    counts = est["extras"]["source_counts"]
+    assert counts["graded_take"] == 2 and counts["passive_studio"] == 1
+
+    hist = client.get("/student/skills/intonation/history", headers=auth).json()["points"]
+    assert [p["source"] for p in hist] == ["graded_take", "graded_take", "passive_studio"]
+    assert hist[0]["obs_value"] == 50.0                         # raw value preserved
 
 
 def test_flagged_takes_do_not_move_estimates():

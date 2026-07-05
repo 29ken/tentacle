@@ -34,6 +34,7 @@ from .baseline import (
     BaselineRecommendationEngine,
     BaselineUpdater,
     CatalogExerciseGenerator,
+    trend_per_week,
 )
 from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
 from .interfaces import (
@@ -230,8 +231,13 @@ class StudentModelService:
         update = self.engines.updater.update(model, session)
 
         for est in update.skill_estimates.values():
+            # Journal the raw observation first so the trend fit below sees this
+            # session's point; then set learning velocity from the history.
+            store.append_skill_history(self.conn, session.user_id, est, session.id,
+                                       update.observations.get(est.skill_id))
+            points = store.recent_skill_points(self.conn, session.user_id, est.skill_id)
+            est.trend = trend_per_week(points)
             store.put_skill_estimate(self.conn, session.user_id, est)
-            store.append_skill_history(self.conn, session.user_id, est, session.id)
             model.technical.skills[est.skill_id] = est
         if update.stats is not None:
             store.put_meta(self.conn, session.user_id, stats=update.stats)
