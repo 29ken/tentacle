@@ -3,7 +3,12 @@ import { type LibraryScore } from "../api/client.ts";
 import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
-import { fetchStudentModel, type StudentModelOut } from "../api/student.ts";
+import {
+  fetchPracticePlan,
+  fetchStudentModel,
+  type StudentModelOut,
+  type StudentPlanOut,
+} from "../api/student.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -183,6 +188,8 @@ export function HomeView({
       </div>
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
+
+      <PlanPeek />
 
       <SkillsPeek />
 
@@ -497,6 +504,57 @@ function HomeSpotlight({
 function skillLabel(id: string): string {
   const words = id.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Today's plan — the student model's practice plan for today, segment by
+ * segment with each engine's rationale as the tooltip. Renders nothing when
+ * signed out / offline. Fetching it has one deliberate side effect: the server
+ * journals today's n-of-1 experiment arm, so opening Home is what enrolls the
+ * day in the experiment — experiment segments are marked, and their `why`
+ * says exactly what is being tested.
+ */
+function PlanPeek() {
+  const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
+
+  useEffect(() => {
+    let live = true;
+    fetchPracticePlan(20).then((p) => live && setPlan(p));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (!plan || plan.segments.length === 0) return null;
+  return (
+    <section className="feed-section">
+      <div className="feed-section-head">
+        <h2>Today&apos;s plan</h2>
+        <span className="hint">{plan.total_minutes} min</span>
+      </div>
+      <div style={{ display: "grid", gap: 6 }}>
+        {plan.segments.map((seg, i) => (
+          <div
+            key={i}
+            style={{ display: "flex", alignItems: "center", gap: 10 }}
+            title={seg.why}
+          >
+            <span className="chip" style={{ flexShrink: 0, width: 52, textAlign: "center" }}>
+              {seg.minutes} min
+            </span>
+            <span style={{ fontSize: "0.9rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {seg.title}
+            </span>
+            {seg.experiment ? (
+              <span className="chip" style={{ flexShrink: 0, opacity: 0.75 }}>
+                experiment
+              </span>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 /**
