@@ -147,6 +147,7 @@ def get_skills(user=Depends(current_user), svc: StudentModelService = Depends(ge
         "skills": [
             {"def": {"id": s.id, "name": s.name, "category": s.category,
                      "description": s.description, "related": list(s.related),
+                     "edges": [{"to": e.to, "relation": e.relation} for e in s.edges],
                      "observable_via": list(s.observable_via)},
              "estimate": estimates.get(s.id).presented()}
             for s in all_skills()

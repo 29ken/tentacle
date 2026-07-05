@@ -6,7 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.student.baseline import BaselineUpdater, extract_observations, trend_per_week
+from app.student.baseline import (
+    BaselineDiagnosisEngine,
+    BaselineUpdater,
+    extract_observations,
+    trend_per_week,
+)
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
@@ -133,6 +138,40 @@ def test_extract_observations_reads_report_fields():
     assert "dynamics" in obs
     # Every observation carries its modality (provenance).
     assert obs["intonation"][2] == "graded_take"
+
+
+def test_diagnosis_ranks_causes_by_typed_edge():
+    """A weak prerequisite is a stronger suspect than a weak shared-mechanism
+    skill, and an unobserved skill is never blamed."""
+    m = StudentModel(user_id=1)
+    # shifting (symptom) has intonation as a prerequisite; make both weak+evidenced.
+    m.technical.skills["shifting"] = SkillEstimate(
+        skill_id="shifting", level=45.0, confidence=0.7, observations=10)
+    m.technical.skills["intonation"] = SkillEstimate(
+        skill_id="intonation", level=40.0, confidence=0.7, observations=10)
+    # rhythm (symptom) has tempo_stability as only a shared_mechanism.
+    m.technical.skills["rhythm"] = SkillEstimate(
+        skill_id="rhythm", level=50.0, confidence=0.7, observations=10)
+    m.technical.skills["tempo_stability"] = SkillEstimate(
+        skill_id="tempo_stability", level=45.0, confidence=0.7, observations=10)
+
+    diag = BaselineDiagnosisEngine().diagnose(m, [])
+    by_symptom = {f.symptom_skills[0]: f for f in diag.findings}
+
+    shifting_cause = by_symptom["shifting"].causes[0]
+    rhythm_cause = by_symptom["rhythm"].causes[0]
+    assert shifting_cause.skill_id == "intonation"
+    assert rhythm_cause.skill_id == "tempo_stability"
+    # Prerequisite edge outranks shared-mechanism edge for equally-weak causes.
+    assert shifting_cause.confidence > rhythm_cause.confidence
+    assert "prerequisite of" in shifting_cause.evidence
+
+    # double_stops symptom whose prerequisites are unobserved -> no causes blamed.
+    m2 = StudentModel(user_id=1)
+    m2.technical.skills["double_stops"] = SkillEstimate(
+        skill_id="double_stops", level=40.0, confidence=0.7, observations=10)
+    diag2 = BaselineDiagnosisEngine().diagnose(m2, [])
+    assert diag2.findings[0].causes == []  # shifting/intonation never observed
 
 
 def test_trend_per_week_velocity():

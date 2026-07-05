@@ -53,6 +53,7 @@ from .interfaces import (
     SkillTrend,
     StudentModelUpdater,
 )
+from .skills import RELATION_WEIGHT, get_skill
 
 _V = "@0.1"
 _RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
@@ -280,26 +281,15 @@ class BaselineUpdater(StudentModelUpdater):
 # Diagnosis
 # ---------------------------------------------------------------------------
 
-# Seed cause map: symptom -> skills whose weakness plausibly explains it.
-# Heuristic pedagogy, not learned structure — confidences stay low by contract.
-_CAUSE_SEEDS: dict[str, list[str]] = {
-    "double_stops": ["intonation", "shifting"],
-    "shifting": ["intonation"],
-    "string_crossing": ["bow_control"],
-    "articulation": ["bow_control"],
-    "tone": ["bow_control"],
-    "vibrato": ["tone"],
-    "rhythm": ["tempo_stability"],
-    "sight_reading": ["rhythm", "intonation"],
-}
-
 _WEAK_LEVEL = 65.0
 _MIN_CONFIDENCE = 0.25
 
 
 class BaselineDiagnosisEngine(DiagnosisEngine):
-    """Symptoms = well-evidenced weak skills. Causes = seed-map suspects that
-    are themselves measurably weak (never blames an unobserved skill)."""
+    """Symptoms = well-evidenced weak skills. Causes = typed-graph neighbours
+    (see skills.SkillEdge) that are themselves measurably weak — never blames an
+    unobserved skill, and weights suspicion by relation type (a weak prerequisite
+    is a stronger suspect than a weak shared-mechanism skill)."""
 
     name = "baseline-diagnosis"
 
@@ -315,14 +305,19 @@ class BaselineDiagnosisEngine(DiagnosisEngine):
         findings: list[Finding] = []
         for est in weak[:5]:
             causes = []
-            for cause_id in _CAUSE_SEEDS.get(est.skill_id, []):
-                cause = skills.get(cause_id)
+            skill_def = get_skill(est.skill_id)
+            for edge in (skill_def.edges if skill_def else ()):
+                cause = skills.get(edge.to)
                 if cause and cause.level is not None and cause.level < est.level + 10:
+                    rel_w = RELATION_WEIGHT.get(edge.relation, 0.4)
                     causes.append(CauseHypothesis(
-                        skill_id=cause_id,
-                        confidence=round(min(0.45, 0.2 + cause.confidence / 4), 2),
-                        evidence=(f"{cause_id} is also weak (level {cause.level:.0f}) and "
-                                  f"commonly underlies {est.skill_id} problems"),
+                        skill_id=edge.to,
+                        # Relation-weighted, still capped low (pedagogy prior, not
+                        # learned) — a prerequisite can reach 0.45, a shared
+                        # mechanism only ~0.2.
+                        confidence=round(min(0.45, (0.2 + cause.confidence / 4) * rel_w), 2),
+                        evidence=(f"{edge.to} is also weak (level {cause.level:.0f}) and is a "
+                                  f"{edge.relation.replace('_', ' ')} {est.skill_id}"),
                     ))
             findings.append(Finding(
                 id=f"f_{est.skill_id}",
