@@ -1134,6 +1134,7 @@ select,
 .select-trigger,
 input[type="search"],
 input[type="text"],
+input[type="email"],
 input[type="number"] {
   -webkit-appearance: none;
   appearance: none;
@@ -1175,6 +1176,7 @@ select:focus,
 .select-trigger:focus-visible,
 input[type="search"]:focus,
 input[type="text"]:focus,
+input[type="email"]:focus,
 input[type="number"]:focus {
   outline: none;
   box-shadow: 0 0 0 2px var(--md-primary);
