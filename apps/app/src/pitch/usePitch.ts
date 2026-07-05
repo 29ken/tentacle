@@ -4,6 +4,7 @@ import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes.ts";
 import { getMicStream } from "../audio/mic.ts";
 import { markPlaying } from "../audio/playingSignal.ts";
+import { feedStudioPitch } from "../state/studioListener.ts";
 import { useA4 } from "../state/useA4.ts";
 import { useInstrument } from "../state/useInstrument.ts";
 
@@ -272,6 +273,9 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
           const medHz = smootherRef.current.push(estimate.hz);
           const smoothedMidi = euroRef.current.filter(midiFromHz(medHz, 440), performance.now());
           const smoothedHz = hzFromMidi(smoothedMidi, 440);
+          // Same clean-frame stream feeds the Studio's passive listener (a
+          // no-op unless a studio session is open — like markPlaying above).
+          feedStudioPitch(smoothedHz, a4Ref.current);
           emit(describePitch(smoothedHz, a4Ref.current), estimate.clarity);
         } else if (++silenceRef.current >= SILENCE_FRAMES) {
           smootherRef.current.reset();
