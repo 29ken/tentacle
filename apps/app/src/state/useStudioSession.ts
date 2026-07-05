@@ -19,6 +19,11 @@ import { create } from "zustand";
 import { recordStudioSession, type StudioTimelineEvent } from "../api/student.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import {
+  resetStudioListener,
+  setStudioListenerActiveMs,
+  takeStudioObservation,
+} from "./studioListener.ts";
+import {
   addMs,
   emptyTotals,
   pruneDaily,
@@ -155,7 +160,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
     sessionTools: [],
     sessionEvents: [],
 
-    enter: (visibility = "private") =>
+    enter: (visibility = "private") => {
+      resetStudioListener(); // passive observation starts with the session
       set({
         session: { startedAt: new Date().toISOString(), visibility },
         onBreak: false,
@@ -163,7 +169,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
         sessionMs: 0,
         sessionTools: [],
         sessionEvents: [],
-      }),
+      });
+    },
 
     setActiveTool: (activeTool) =>
       set((s) => {
@@ -181,6 +188,9 @@ export const useStudioSession = create<StudioState>((set, get) => {
     leave: () => {
       const { session, sessionMs, sessionTools, sessionEvents, totals } = get();
       persistTotals(totals, true);
+      // Always collect (and thereby stop) the passive listener, even for
+      // sessions too short to post — it must not keep observing after leave.
+      const observation = takeStudioObservation();
       // Fold the finished session into the server-side student model. Best-effort
       // (signed-out / offline are silent no-ops). If the app is killed instead of
       // leaving, this session is not posted — the local buckets still have it.
@@ -190,6 +200,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
           durationMinutes: Math.round(sessionMs / 6_000) / 10,
           tools: sessionTools,
           timeline: sessionEvents,
+          ...(observation != null ? { observation } : {}),
         });
       }
       set({
@@ -215,7 +226,9 @@ export const useStudioSession = create<StudioState>((set, get) => {
       if (!(ms > 0)) return;
       const totals = addMs(get().totals, ms);
       persistTotals(totals);
-      set({ totals, sessionMs: get().sessionMs + ms });
+      const sessionMs = get().sessionMs + ms;
+      setStudioListenerActiveMs(sessionMs); // keep the listener's fatigue clock in step
+      set({ totals, sessionMs });
     },
 
     flush: () => persistTotals(get().totals, true),

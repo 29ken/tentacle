@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
 
 import { recordStudioSession } from "../api/student.ts";
+import { feedStudioPitch } from "./studioListener.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const mockedRecord = vi.mocked(recordStudioSession);
@@ -56,6 +57,21 @@ describe("useStudioSession — per-session tracking", () => {
     expect(s.sessionMs).toBe(0);
     expect(s.sessionTools).toEqual([]);
     expect(s.sessionEvents).toEqual([]);
+  });
+
+  it("includes the passive observation when the listener heard real playing", () => {
+    useStudioSession.getState().enter(); // enter arms the listener
+    for (let i = 0; i < 200; i++) feedStudioPitch(440, 440);
+    useStudioSession.getState().accrue(120_000);
+    useStudioSession.getState().leave();
+
+    expect(mockedRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observation: expect.objectContaining({
+          intonation: expect.objectContaining({ n: 200, mean_abs_cents: 0 }),
+        }),
+      }),
+    );
   });
 
   it("does not post sub-minute visits", () => {
