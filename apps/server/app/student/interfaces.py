@@ -95,6 +95,8 @@ class BehaviorAnalyzer(ABC):
         model: StudentModel,
         sessions: list[PracticeSession],
         assignments: list[dict] | None = None,
+        completed_recs: list | None = None,
+        skill_history: dict | None = None,
     ) -> list[LearningHypothesis]: ...
 
 

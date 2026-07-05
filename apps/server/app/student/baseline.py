@@ -392,6 +392,8 @@ def _goal_skills(model: StudentModel) -> dict[str, Goal]:
 
 # How much an active goal lifts a recommendation that serves it (priority is 0-1).
 _GOAL_BOOST = 0.3
+# How much a proven-effective ref (feedback loop) lifts its recommendation.
+_EFFECT_BOOST = 0.2
 
 
 class BaselineRecommendationEngine(RecommendationEngine):
@@ -406,6 +408,10 @@ class BaselineRecommendationEngine(RecommendationEngine):
         engine = self.name + _V
         open_refs = {r.ref for r in model.recommendations if r.status == "open"}
         goal_skills = _goal_skills(model)
+        # Feedback loop: refs the model has learned tend to precede gains for
+        # this student (see behavior._recommendation_effects).
+        effective = {h.extras.get("ref"): h for h in model.hypotheses
+                     if h.id.startswith("rec_effect:") and h.extras.get("helpful")}
         recs: list[Recommendation] = []
 
         for finding in diagnosis.findings[:3]:
@@ -421,6 +427,9 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     if goal is not None:
                         priority = min(1.0, priority + _GOAL_BOOST)
                         why += f" · supports your goal “{goal.title}”"
+                    if ex.id in effective:
+                        priority = min(1.0, priority + _EFFECT_BOOST)
+                        why += " · has historically preceded your gains here"
                     recs.append(Recommendation(
                         id="", kind="exercise", ref=ex.id, title=ex.title,
                         reason=why, target_skills=list(ex.target_skills),
