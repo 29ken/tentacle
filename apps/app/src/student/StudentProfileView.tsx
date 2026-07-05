@@ -15,10 +15,12 @@
  * unlike the Home cards this is a destination screen, so silence would read
  * as breakage rather than tact.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   fetchSkillHistory,
   fetchStudentModel,
+  setRecommendationStatus,
+  setSkillFocusGoal,
   type SkillHistoryPoint,
   type StudentModelOut,
   type StudentSkillEstimate,
@@ -141,6 +143,11 @@ function SkillRow({ s }: { s: StudentSkillEstimate }) {
 
 export function StudentProfileView() {
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+
+  const reload = useCallback(() => {
+    fetchStudentModel().then(setModel);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -149,6 +156,26 @@ export function StudentProfileView() {
       live = false;
     };
   }, []);
+
+  const actOnRec = useCallback(
+    async (id: string, status: "done" | "dismissed") => {
+      setBusy(true);
+      await setRecommendationStatus(id, status);
+      reload();
+      setBusy(false);
+    },
+    [reload],
+  );
+
+  const setFocus = useCallback(
+    async (skillId: string, label: string) => {
+      setBusy(true);
+      await setSkillFocusGoal(skillId, label);
+      reload();
+      setBusy(false);
+    },
+    [reload],
+  );
 
   if (model === undefined) return <p className="hint">Loading your profile…</p>;
   if (model === null) {
@@ -163,6 +190,8 @@ export function StudentProfileView() {
   const skills = Object.values(model.technical.skills)
     .filter((s) => s.level != null)
     .sort((a, b) => a.level! - b.level!);
+  const openRecs = model.recommendations.filter((r) => r.status === "open");
+  const activeGoal = (model.goals ?? []).find((g) => g.status === "active");
   const hypotheses = model.hypotheses ?? [];
   const kinds = ["habit", "learning", "technique"].filter((k) =>
     hypotheses.some((h) => h.kind === k),
@@ -189,7 +218,59 @@ export function StudentProfileView() {
             ))}
           </div>
         )}
+        {skills.length > 0 && (
+          <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="hint">
+              {activeGoal ? `Focus: ${skillLabel(String(activeGoal.target.skill_id ?? ""))}` : "Set a focus"}
+            </span>
+            <select
+              className="chip"
+              disabled={busy}
+              value={String(activeGoal?.target.skill_id ?? "")}
+              onChange={(e) => {
+                const sid = e.target.value;
+                if (sid) void setFocus(sid, skillLabel(sid));
+              }}
+            >
+              <option value="">Choose a skill…</option>
+              {skills.map((s) => (
+                <option key={s.skill_id} value={s.skill_id}>
+                  {skillLabel(s.skill_id)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </section>
+
+      {openRecs.length > 0 && (
+        <section className="feed-section">
+          <div className="feed-section-head">
+            <h2>Suggested practice</h2>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {openRecs.map((r) => (
+              <div key={r.id} style={{ display: "grid", gap: 4 }}>
+                <span style={{ fontSize: "0.9rem", fontWeight: 600 }}>{r.title}</span>
+                <span className="hint">{r.reason}</span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="chip" disabled={busy} onClick={() => void actOnRec(r.id, "done")}>
+                    Done
+                  </button>
+                  <button
+                    className="chip"
+                    disabled={busy}
+                    style={{ opacity: 0.7 }}
+                    onClick={() => void actOnRec(r.id, "dismissed")}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {kinds.map((kind) => (
         <section className="feed-section" key={kind}>
