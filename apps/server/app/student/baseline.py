@@ -69,25 +69,36 @@ def _day(iso: str) -> str:
     return (iso or "")[:10]
 
 
+_TREND_WINDOW_DAYS = 56.0  # velocity reflects the last ~8 weeks, not all time
+
+
 def trend_per_week(points: list[tuple[str, float]]) -> float | None:
     """Learning velocity: least-squares slope of level over time, in
-    level-points per week, from timestamped (iso, level) points oldest first.
+    level-points per week, over a trailing window (see _TREND_WINDOW_DAYS) of
+    timestamped (iso, level) points oldest first.
 
-    Returns None when there is too little to claim a trend — under 3 points or
-    under a week of span. Least squares (not last-minus-first) so one noisy
-    take doesn't masquerade as a trend."""
-    pts = [(p[0], float(p[1])) for p in points if p[1] is not None]
-    if len(pts) < 3:
-        return None
+    Windowed by time, not point count, so a heavy-sampling day can't collapse
+    the span. Returns None when there is too little to claim a trend — under 3
+    points or under a week of span. Least squares (not last-minus-first) so one
+    noisy take doesn't masquerade as a trend."""
     try:
-        t0 = _parse_iso(pts[0][0])
-        days = [(_parse_iso(at) - t0).total_seconds() / 86_400.0 for at, _ in pts]
+        parsed = [(_parse_iso(p[0]), float(p[1])) for p in points if p[1] is not None]
     except ValueError:
         return None
+    if len(parsed) < 3:
+        return None
+    # Keep only the trailing window, measured back from the most recent point.
+    last = parsed[-1][0]
+    parsed = [(t, lv) for t, lv in parsed
+              if (last - t).total_seconds() / 86_400.0 <= _TREND_WINDOW_DAYS]
+    if len(parsed) < 3:
+        return None
+    t0 = parsed[0][0]
+    days = [(t - t0).total_seconds() / 86_400.0 for t, _ in parsed]
     span = days[-1] - days[0]
     if span < 7.0:
         return None
-    levels = [lv for _, lv in pts]
+    levels = [lv for _, lv in parsed]
     n = len(days)
     mean_d = sum(days) / n
     mean_l = sum(levels) / n

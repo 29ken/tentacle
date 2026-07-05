@@ -298,15 +298,17 @@ def skill_history(
 
 
 def recent_skill_points(
-    conn: sqlite3.Connection, user_id: int, skill_id: str, limit: int = 12
+    conn: sqlite3.Connection, user_id: int, skill_id: str, limit: int = 80
 ) -> list[tuple[str, float]]:
     """The most recent (observed_at, level) points for one skill, oldest first —
-    the input to a learning-velocity (trend) fit."""
+    the input to a learning-velocity (trend) fit. The cap is generous because a
+    heavy-sampling practicer can log many points per day; trend_per_week then
+    clips to a trailing time window."""
     rows = conn.execute(
         "SELECT observed_at, level FROM skill_history"
         " WHERE user_id = ? AND skill_id = ? AND level IS NOT NULL"
         " ORDER BY observed_at DESC LIMIT ?",
-        (user_id, skill_id, max(2, min(int(limit), 100))),
+        (user_id, skill_id, max(2, min(int(limit), 500))),
     ).fetchall()
     return [(r["observed_at"], r["level"]) for r in reversed(rows)]
 

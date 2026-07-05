@@ -207,6 +207,11 @@ def test_trend_per_week_velocity():
     assert trend_per_week([("2026-06-01T10:00:00.000Z", 50.0),
                            ("2026-06-02T10:00:00.000Z", 55.0),
                            ("2026-06-03T10:00:00.000Z", 60.0)]) is None
+    # Dense sampling (many points per day) over 10 days still yields a trend —
+    # windowed by time, not truncated to a fixed point count.
+    dense = [(f"2026-06-{1 + i // 5:02d}T{8 + i % 5:02d}:00:00.000Z", 40.0 + i * 0.5)
+             for i in range(50)]  # 5/day over 10 days
+    assert trend_per_week(dense) is not None and trend_per_week(dense) > 0
 
 
 def test_source_counts_and_trend_persist_through_ingest(client):
