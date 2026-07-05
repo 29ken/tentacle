@@ -1,0 +1,4 @@
+# Recorded takes are ground-truth for local tuning only — never committed (see README.md).
+*
+!README.md
+!.gitignore
