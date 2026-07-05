@@ -12,6 +12,7 @@ from app.student.behavior import (
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
+    Recommendation,
     SkillEstimate,
     StudentModel,
     now_iso,
@@ -259,6 +260,57 @@ def test_plan_assigns_and_journals_experiment_arm(client, tmp_path):
     assert exp["days_with"] + exp["days_without"] == 1
     assert exp["needed_per_arm"] == 4
     assert "delta" not in exp
+
+
+def test_recommendation_effect_feedback_loop():
+    """A completed recommendation class whose target skill rose in the following
+    week -> a 'preceded gains' belief, worded as association not proof."""
+    def rec(done_day):
+        return Recommendation(
+            id=f"rec_{done_day}", kind="exercise", ref="ex_scale_long_tones",
+            title="Slow scale with long tones", reason="", target_skills=["intonation"],
+            status="done", completed_at=f"2026-06-{done_day:02d}T10:00:00.000Z")
+
+    completed = [rec(1), rec(10), rec(20)]
+    # Intonation climbs ~6 points in the week after each completion.
+    history = {"intonation": [
+        {"at": "2026-06-01T09:00:00.000Z", "level": 50.0},
+        {"at": "2026-06-08T09:00:00.000Z", "level": 56.0},
+        {"at": "2026-06-10T09:00:00.000Z", "level": 56.0},
+        {"at": "2026-06-18T09:00:00.000Z", "level": 62.0},
+        {"at": "2026-06-20T09:00:00.000Z", "level": 62.0},
+        {"at": "2026-06-28T09:00:00.000Z", "level": 67.0},
+    ]}
+    hyps = BaselineBehaviorAnalyzer().analyze(
+        StudentModel(user_id=1), [], completed_recs=completed, skill_history=history)
+    by_id = {h.id: h for h in hyps}
+    h = by_id["rec_effect:ex_scale_long_tones"]
+    assert h.extras["helpful"] is True
+    assert h.extras["mean_delta"] > 4
+    assert h.extras["completions"] == 3
+    assert "association not proof" in h.statement
+
+    # Under the completions bar -> silence.
+    quiet = BaselineBehaviorAnalyzer().analyze(
+        StudentModel(user_id=1), [], completed_recs=completed[:2], skill_history=history)
+    assert "rec_effect:ex_scale_long_tones" not in {h.id for h in quiet}
+
+
+def test_completing_recommendation_stamps_time_and_feeds_recommender(client):
+    auth = register(client, "loop")
+    weak = {"pitch_score": 40.0,
+            "notes": [{"index": i, "grade": "red"} for i in range(8)]}
+    for _ in range(2):  # weak intonation -> a rec targeting it
+        client.post("/student/sessions", headers=auth, json={
+            "source": "karaoke", "duration_minutes": 15.0,
+            "analyses": [{"kind": "performance_report", "payload": weak}]})
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    ex = next(r for r in recs if r["kind"] == "exercise")
+    assert ex.get("completed_at", "") == ""
+
+    done = client.patch(f"/student/recommendations/{ex['id']}",
+                        headers=auth, json={"status": "done"}).json()
+    assert done["completed_at"]  # completion clock stamped
 
 
 def test_persistent_weakness_from_estimates():

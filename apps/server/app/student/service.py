@@ -34,6 +34,7 @@ from .baseline import (
     BaselineRecommendationEngine,
     BaselineUpdater,
     CatalogExerciseGenerator,
+    trend_per_week,
 )
 from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
 from .interfaces import (
@@ -230,8 +231,13 @@ class StudentModelService:
         update = self.engines.updater.update(model, session)
 
         for est in update.skill_estimates.values():
+            # Journal the raw observation first so the trend fit below sees this
+            # session's point; then set learning velocity from the history.
+            store.append_skill_history(self.conn, session.user_id, est, session.id,
+                                       update.observations.get(est.skill_id))
+            points = store.recent_skill_points(self.conn, session.user_id, est.skill_id)
+            est.trend = trend_per_week(points)
             store.put_skill_estimate(self.conn, session.user_id, est)
-            store.append_skill_history(self.conn, session.user_id, est, session.id)
             model.technical.skills[est.skill_id] = est
         if update.stats is not None:
             store.put_meta(self.conn, session.user_id, stats=update.stats)
@@ -290,8 +296,14 @@ class StudentModelService:
         sessions = list(store.iter_sessions_oldest_first(self.conn, user_id))
         model = self.get_model(user_id, snapshots=0)
         assignments = store.list_assignments(self.conn, user_id)
+        # The feedback loop: completed recommendations + the skill time series
+        # let the analyzer judge whether an intervention preceded improvement.
+        completed = store.list_recommendations(self.conn, user_id, status="done", limit=200)
+        history = store.skill_history(self.conn, user_id)
         store.replace_hypotheses(
-            self.conn, user_id, self.engines.behavior.analyze(model, sessions, assignments)
+            self.conn, user_id,
+            self.engines.behavior.analyze(model, sessions, assignments,
+                                          completed_recs=completed, skill_history=history),
         )
 
     # -- documents ------------------------------------------------------------
@@ -332,7 +344,13 @@ class StudentModelService:
         if rec is None:
             return None
         rec.status = status
+        # Stamp the completion clock the feedback loop measures from (first time only).
+        if status == "done" and not rec.completed_at:
+            rec.completed_at = now_iso()
         store.put_recommendation(self.conn, user_id, rec)
+        self.conn.commit()
+        # A completion changes the evidence for rec-effect hypotheses.
+        self._refresh_hypotheses(user_id)
         self.conn.commit()
         return rec
 

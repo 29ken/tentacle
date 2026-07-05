@@ -6,7 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.student.baseline import BaselineUpdater, extract_observations
+from app.student.baseline import (
+    BaselineDiagnosisEngine,
+    BaselineUpdater,
+    extract_observations,
+    trend_per_week,
+)
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
@@ -131,6 +136,104 @@ def test_extract_observations_reads_report_fields():
     assert obs["double_stops"][0] == 20.0          # single red chord note
     assert obs["tone"][0] == pytest.approx(68.0)   # 100 - 4*8
     assert "dynamics" in obs
+    # Every observation carries its modality (provenance).
+    assert obs["intonation"][2] == "graded_take"
+
+
+def test_goal_boosts_and_cites_recommendation(client):
+    auth = register(client, "goalist")
+    g = client.post("/student/goals", headers=auth, json={
+        "title": "Conservatoire audition", "kind": "skill",
+        "target": {"skill_id": "intonation", "level": 85}}).json()
+    assert g["id"]
+
+    # Two weak-intonation takes -> a finding -> an intonation exercise rec.
+    for _ in range(2):
+        client.post("/student/sessions", headers=auth,
+                    json=session_body(analyses=[{"payload": report(pitch=40.0)}]))
+
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    into = next(r for r in recs if "intonation" in r["target_skills"])
+    assert "Conservatoire audition" in into["reason"]   # cites the goal
+    assert into["priority"] >= 0.5                       # boosted above bare severity
+    # Goal-aligned recommendation leads the list.
+    assert recs[0]["target_skills"] and "intonation" in recs[0]["target_skills"]
+
+
+def test_diagnosis_ranks_causes_by_typed_edge():
+    """A weak prerequisite is a stronger suspect than a weak shared-mechanism
+    skill, and an unobserved skill is never blamed."""
+    m = StudentModel(user_id=1)
+    # shifting (symptom) has intonation as a prerequisite; make both weak+evidenced.
+    m.technical.skills["shifting"] = SkillEstimate(
+        skill_id="shifting", level=45.0, confidence=0.7, observations=10)
+    m.technical.skills["intonation"] = SkillEstimate(
+        skill_id="intonation", level=40.0, confidence=0.7, observations=10)
+    # rhythm (symptom) has tempo_stability as only a shared_mechanism.
+    m.technical.skills["rhythm"] = SkillEstimate(
+        skill_id="rhythm", level=50.0, confidence=0.7, observations=10)
+    m.technical.skills["tempo_stability"] = SkillEstimate(
+        skill_id="tempo_stability", level=45.0, confidence=0.7, observations=10)
+
+    diag = BaselineDiagnosisEngine().diagnose(m, [])
+    by_symptom = {f.symptom_skills[0]: f for f in diag.findings}
+
+    shifting_cause = by_symptom["shifting"].causes[0]
+    rhythm_cause = by_symptom["rhythm"].causes[0]
+    assert shifting_cause.skill_id == "intonation"
+    assert rhythm_cause.skill_id == "tempo_stability"
+    # Prerequisite edge outranks shared-mechanism edge for equally-weak causes.
+    assert shifting_cause.confidence > rhythm_cause.confidence
+    assert "prerequisite of" in shifting_cause.evidence
+
+    # double_stops symptom whose prerequisites are unobserved -> no causes blamed.
+    m2 = StudentModel(user_id=1)
+    m2.technical.skills["double_stops"] = SkillEstimate(
+        skill_id="double_stops", level=40.0, confidence=0.7, observations=10)
+    diag2 = BaselineDiagnosisEngine().diagnose(m2, [])
+    assert diag2.findings[0].causes == []  # shifting/intonation never observed
+
+
+def test_trend_per_week_velocity():
+    # Steady +2/wk climb over 4 weekly points -> ~+14/wk (14 days -> +28? no:
+    # 4 points a week apart rising 10 each -> slope 10/wk).
+    pts = [(f"2026-06-{1 + 7 * i:02d}T10:00:00.000Z", 50.0 + 10.0 * i) for i in range(4)]
+    assert trend_per_week(pts) == pytest.approx(10.0, abs=0.01)
+    # Declining skill -> negative velocity.
+    down = [(f"2026-06-{1 + 7 * i:02d}T10:00:00.000Z", 80.0 - 5.0 * i) for i in range(4)]
+    assert trend_per_week(down) < 0
+    # Too few points, or under a week of span -> no claim.
+    assert trend_per_week(pts[:2]) is None
+    assert trend_per_week([("2026-06-01T10:00:00.000Z", 50.0),
+                           ("2026-06-02T10:00:00.000Z", 55.0),
+                           ("2026-06-03T10:00:00.000Z", 60.0)]) is None
+
+
+def test_source_counts_and_trend_persist_through_ingest(client):
+    auth = register(client, "prov")
+    # Two graded days a week apart, intonation climbing -> a positive trend and
+    # graded-take provenance recorded on the estimate.
+    for day, pitch in ((1, 50.0), (8, 66.0)):
+        client.post("/student/sessions", headers=auth, json={
+            "started_at": f"2026-06-{day:02d}T10:00:00.000Z",
+            "source": "karaoke", "duration_minutes": 15.0,
+            "analyses": [{"kind": "performance_report", "payload": report(pitch=pitch)}],
+        })
+    # A passive studio session also observes intonation (different source).
+    client.post("/student/sessions", headers=auth, json={
+        "started_at": "2026-06-09T10:00:00.000Z", "source": "studio",
+        "duration_minutes": 30.0,
+        "analyses": [{"kind": "studio_observation",
+                      "payload": {"intonation": {"n": 3000, "mean_abs_cents": 14.0}}}],
+    })
+    est = client.get("/student/model", headers=auth).json()["technical"]["skills"]["intonation"]
+    assert est["trend"] is not None and est["trend"] > 0        # learning velocity filled
+    counts = est["extras"]["source_counts"]
+    assert counts["graded_take"] == 2 and counts["passive_studio"] == 1
+
+    hist = client.get("/student/skills/intonation/history", headers=auth).json()["points"]
+    assert [p["source"] for p in hist] == ["graded_take", "graded_take", "passive_studio"]
+    assert hist[0]["obs_value"] == 50.0                         # raw value preserved
 
 
 def test_flagged_takes_do_not_move_estimates():

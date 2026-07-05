@@ -311,6 +311,7 @@ class Recommendation:
     priority: float = 0.5                # 0–1, higher = more urgent
     status: str = "open"                 # "open" | "done" | "dismissed"
     created_at: str = ""
+    completed_at: str = ""               # set when marked "done" — the feedback-loop clock
     engine: str = ""
 
     def to_dict(self) -> dict:

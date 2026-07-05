@@ -1,10 +1,19 @@
 """The technical-skill taxonomy.
 
 Each skill is a first-class object (not a bare string or score) so it can carry
-metadata now and typed pedagogy relations later. ``related`` is deliberately a
-*seed* for a future typed graph (prerequisite-of / component-of /
-shared-mechanism); today it is untyped and unused by the baseline engines —
-do not build reasoning on it yet.
+metadata and typed pedagogy relations. Relations are a **typed graph**: each
+``SkillEdge`` on skill X names another skill Y and how Y relates to X —
+
+  * ``prerequisite_of`` — Y must be solid before X can improve (the strongest
+    causal signal: weak Y is a prime suspect when X is weak);
+  * ``component_of``     — Y is one ingredient X is built from;
+  * ``shared_mechanism`` — Y and X draw on the same underlying control, so they
+    tend to move together (weakest causal signal).
+
+These are **pedagogy priors, not learned facts** — centuries of violin teaching,
+not this student's data. The diagnosis engine traverses them (relation-weighted)
+to rank suspected causes; a future engine may learn edge *strengths*, but only
+once both endpoints become directly observable.
 
 The registry is open: future code (or server config) can register new skills
 without touching callers, which only ever iterate ``all_skills()`` or look up
@@ -16,6 +25,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+# Relation weights: how strongly a weak neighbour implicates itself as the cause
+# of a weak skill. Prerequisites dominate; shared mechanisms barely nudge.
+RELATION_WEIGHT: dict[str, float] = {
+    "prerequisite_of": 1.0,
+    "component_of": 0.7,
+    "shared_mechanism": 0.4,
+}
+
+
+@dataclass(frozen=True)
+class SkillEdge:
+    """An edge FROM the owning skill X TO skill ``to`` (=Y), read "Y ``relation``
+    X" — e.g. SkillEdge("intonation", "prerequisite_of") on `shifting` means
+    intonation is a prerequisite of shifting."""
+
+    to: str
+    relation: str  # see RELATION_WEIGHT
+
 
 @dataclass(frozen=True)
 class SkillDef:
@@ -23,14 +50,20 @@ class SkillDef:
     name: str
     category: str          # "left_hand" | "right_hand" | "timing" | "expression"
     description: str
-    # Seed relations for the future skill graph (untyped for now — see module doc).
-    related: tuple[str, ...] = field(default=())
+    # Typed pedagogy edges to skills that underlie this one (see module doc).
+    edges: tuple[SkillEdge, ...] = field(default=())
     # Which senses can actually measure this skill — the model's honesty about
     # its own blind spots. "graded_take" = score-referenced audio analysis;
     # "audio" = reference-free passive listening; "vision" = camera (future);
     # "teacher" = human assessment (lesson notes). A skill whose modalities
     # aren't connected yet is *stated* as unknown, not silently omitted.
     observable_via: tuple[str, ...] = field(default=("graded_take",))
+
+    @property
+    def related(self) -> tuple[str, ...]:
+        """The neighbour ids only — backward-compatible view for callers that
+        just want the adjacency (e.g. the skills API), not the relation types."""
+        return tuple(e.to for e in self.edges)
 
 
 _SKILLS: dict[str, SkillDef] = {}
@@ -53,6 +86,10 @@ def all_skills() -> list[SkillDef]:
     return list(_SKILLS.values())
 
 
+def _pre(*ids: str) -> tuple[SkillEdge, ...]:
+    return tuple(SkillEdge(i, "prerequisite_of") for i in ids)
+
+
 def _seed() -> None:
     for s in [
         SkillDef("intonation", "Intonation", "left_hand",
@@ -60,40 +97,42 @@ def _seed() -> None:
                  observable_via=("graded_take", "audio")),
         SkillDef("rhythm", "Rhythm", "timing",
                  "Placing notes at the right time — onset accuracy against the beat.",
-                 related=("tempo_stability",)),
+                 edges=(SkillEdge("tempo_stability", "shared_mechanism"),)),
         SkillDef("tempo_stability", "Tempo stability", "timing",
                  "Holding a steady pulse across a passage without drifting."),
         SkillDef("shifting", "Shifting", "left_hand",
                  "Moving cleanly and accurately between positions.",
-                 related=("intonation",),
+                 edges=_pre("intonation"),
                  observable_via=("vision", "teacher")),
         SkillDef("double_stops", "Double stops", "left_hand",
                  "Tuning and balancing two simultaneous pitches.",
-                 related=("intonation", "shifting")),
+                 edges=_pre("intonation", "shifting")),
         SkillDef("bow_control", "Bow control", "right_hand",
                  "Straight, controlled bowing — contact point, speed and pressure.",
-                 related=("tone",),
                  observable_via=("vision", "teacher")),
         SkillDef("string_crossing", "String crossing", "right_hand",
                  "Clean level changes between strings without extra noise.",
-                 related=("bow_control",),
+                 edges=_pre("bow_control"),
                  observable_via=("vision", "teacher")),
         SkillDef("articulation", "Articulation", "right_hand",
                  "Realising the score's attack markings — staccato, legato, accents.",
-                 related=("bow_control",),
+                 edges=_pre("bow_control"),
                  observable_via=("graded_take", "teacher")),
         SkillDef("tone", "Tone", "expression",
                  "Steady, resonant sound quality within sustained notes.",
+                 edges=(SkillEdge("bow_control", "component_of"),),
                  observable_via=("graded_take", "teacher")),
         SkillDef("vibrato", "Vibrato", "expression",
                  "Controlled oscillation on sustained notes — rate, width, coverage.",
-                 related=("tone",),
+                 edges=_pre("tone"),
                  observable_via=("graded_take", "audio")),
         SkillDef("dynamics", "Dynamics", "expression",
                  "Shaping loudness — range and contrast across a piece.",
                  observable_via=("graded_take", "teacher")),
         SkillDef("sight_reading", "Sight reading", "musicianship",
-                 "Playing unfamiliar notation accurately on a first pass."),
+                 "Playing unfamiliar notation accurately on a first pass.",
+                 edges=(SkillEdge("rhythm", "component_of"),
+                        SkillEdge("intonation", "component_of"))),
     ]:
         register_skill(s)
 

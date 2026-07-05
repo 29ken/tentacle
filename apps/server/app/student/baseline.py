@@ -27,6 +27,7 @@ from statistics import pstdev
 
 from .behavior import ACTIVE_EXPERIMENT, assignment_arm
 from .model import (
+    Goal,
     PerformanceStatistics,
     PracticeSession,
     Recommendation,
@@ -53,6 +54,7 @@ from .interfaces import (
     SkillTrend,
     StudentModelUpdater,
 )
+from .skills import RELATION_WEIGHT, get_skill
 
 _V = "@0.1"
 _RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
@@ -67,20 +69,56 @@ def _day(iso: str) -> str:
     return (iso or "")[:10]
 
 
+def trend_per_week(points: list[tuple[str, float]]) -> float | None:
+    """Learning velocity: least-squares slope of level over time, in
+    level-points per week, from timestamped (iso, level) points oldest first.
+
+    Returns None when there is too little to claim a trend — under 3 points or
+    under a week of span. Least squares (not last-minus-first) so one noisy
+    take doesn't masquerade as a trend."""
+    pts = [(p[0], float(p[1])) for p in points if p[1] is not None]
+    if len(pts) < 3:
+        return None
+    try:
+        t0 = _parse_iso(pts[0][0])
+        days = [(_parse_iso(at) - t0).total_seconds() / 86_400.0 for at, _ in pts]
+    except ValueError:
+        return None
+    span = days[-1] - days[0]
+    if span < 7.0:
+        return None
+    levels = [lv for _, lv in pts]
+    n = len(days)
+    mean_d = sum(days) / n
+    mean_l = sum(levels) / n
+    denom = sum((d - mean_d) ** 2 for d in days)
+    if denom == 0:
+        return None
+    slope_per_day = sum((d - mean_d) * (lv - mean_l) for d, lv in zip(days, levels)) / denom
+    return round(slope_per_day * 7.0, 2)
+
+
+def _parse_iso(ts: str):
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
 # ---------------------------------------------------------------------------
 # Observation extraction — report JSON -> {skill_id: (value 0-100, weight)}
 # ---------------------------------------------------------------------------
 
 
-def extract_observations(session: PracticeSession) -> dict[str, tuple[float, float]]:
+def extract_observations(session: PracticeSession) -> dict[str, tuple[float, float, str]]:
     """Read every analysis payload on the session and produce per-skill
-    observations. Defensive throughout: payloads are client-supplied JSON and
-    older reports lack newer fields. Weight ~ amount of evidence (note count)."""
+    observations as (value 0-100, weight, source). ``source`` is the modality
+    the evidence came from (``graded_take`` | ``passive_studio`` | future
+    ``teacher`` / ``vision``) — kept so the reasoning chain stays inspectable.
+    Defensive throughout: payloads are client-supplied JSON and older reports
+    lack newer fields. Weight ~ amount of evidence (note count)."""
 
-    obs: dict[str, list[tuple[float, float]]] = {}
+    obs: dict[str, list[tuple[float, float, str]]] = {}
 
-    def add(skill: str, value: float, weight: float) -> None:
-        obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1)))
+    def add(skill: str, value: float, weight: float, source: str) -> None:
+        obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1), source))
 
     for rec in session.analyses:
         if rec.kind == "studio_observation":
@@ -95,7 +133,7 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             mac = into.get("mean_abs_cents")
             if (isinstance(n, (int, float)) and n >= 200
                     and isinstance(mac, (int, float))):
-                add("intonation", 100.0 - 2.0 * float(mac), 2.0)
+                add("intonation", 100.0 - 2.0 * float(mac), 2.0, "passive_studio")
             continue
         if rec.kind != "performance_report":
             continue
@@ -110,44 +148,49 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
 
         pitch = report.get("pitch_score")
         if isinstance(pitch, (int, float)):
-            add("intonation", float(pitch), n_notes)
+            add("intonation", float(pitch), n_notes, "graded_take")
 
         rhythm = report.get("rhythm_score")
         if isinstance(rhythm, (int, float)):
-            add("rhythm", float(rhythm), n_notes)
+            add("rhythm", float(rhythm), n_notes, "graded_take")
 
         chords = [n for n in notes if n.get("chord_notes")]
         if chords:
             pts = [_GRADE_POINTS.get(str(n.get("grade")), 0.0) for n in chords]
-            add("double_stops", sum(pts) / len(pts), float(len(chords)))
+            add("double_stops", sum(pts) / len(pts), float(len(chords)), "graded_take")
 
         analysis = report.get("analysis") or {}
         steadiness = analysis.get("steadiness_cents")
         if isinstance(steadiness, (int, float)):
             # 0c wobble -> 100; 25c -> 0. Crude but monotone in the right direction.
-            add("tone", 100.0 - 4.0 * float(steadiness), n_notes)
+            add("tone", 100.0 - 4.0 * float(steadiness), n_notes, "graded_take")
 
         coverage = analysis.get("vibrato_coverage")
         if isinstance(coverage, (int, float)):
             # Coverage of sustained notes stands in for vibrato skill until a
             # real model of rate/extent quality exists. Low weight on purpose.
-            add("vibrato", 100.0 * float(coverage), n_notes / 4.0)
+            add("vibrato", 100.0 * float(coverage), n_notes / 4.0, "graded_take")
 
         rng = analysis.get("dynamic_range_db")
         if isinstance(rng, (int, float)):
             # 0dB spread -> 20 (flat playing), >=20dB -> ~90.
-            add("dynamics", 20.0 + 3.5 * float(rng), n_notes / 4.0)
+            add("dynamics", 20.0 + 3.5 * float(rng), n_notes / 4.0, "graded_take")
 
         # A take explicitly flagged as a first read also observes sight reading.
         if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
             base = [float(pitch)] + ([float(rhythm)] if isinstance(rhythm, (int, float)) else [])
-            add("sight_reading", sum(base) / len(base), n_notes / 2.0)
+            add("sight_reading", sum(base) / len(base), n_notes / 2.0, "graded_take")
 
-    # Weighted mean when one session carries several analyses of the same skill.
-    out: dict[str, tuple[float, float]] = {}
-    for skill, pairs in obs.items():
-        total_w = sum(w for _, w in pairs)
-        out[skill] = (sum(v * w for v, w in pairs) / total_w, total_w)
+    # Weighted mean when one session carries several analyses of the same skill;
+    # the source credited is the one that contributed the most weight.
+    out: dict[str, tuple[float, float, str]] = {}
+    for skill, triples in obs.items():
+        total_w = sum(w for _, w, _ in triples)
+        value = sum(v * w for v, w, _ in triples) / total_w
+        src_w: dict[str, float] = {}
+        for _, w, s in triples:
+            src_w[s] = src_w.get(s, 0.0) + w
+        out[skill] = (value, total_w, max(src_w, key=lambda s: src_w[s]))
     return out
 
 
@@ -171,7 +214,7 @@ class BaselineUpdater(StudentModelUpdater):
         if flagged:
             upd.notes.append(f"skipped {flagged} flagged take(s) — bad-take warnings")
 
-        for skill_id, (value, weight) in sorted(extract_observations(session).items()):
+        for skill_id, (value, weight, source) in sorted(extract_observations(session).items()):
             prev = model.technical.get(skill_id)
             n = prev.observations
             # Weight scales fold-in speed, capped at the normal rate: a typical
@@ -185,6 +228,11 @@ class BaselineUpdater(StudentModelUpdater):
             if len(recent) >= 3:
                 # 0 spread -> 100; a 15-point take-to-take std -> 0.
                 consistency = _clamp(100.0 - pstdev(recent) * (100.0 / 15.0))
+            # Per-source evidence counts, carried on the estimate so any reader
+            # can see the belief's provenance ("62, from 14 graded + 20 passive").
+            src_counts = dict((prev.extras or {}).get("source_counts", {}))
+            src_counts[source] = int(src_counts.get(source, 0)) + 1
+            extras = {**(prev.extras or {}), "source_counts": src_counts}
             upd.skill_estimates[skill_id] = replace(
                 prev,
                 level=round(level, 2),
@@ -194,8 +242,11 @@ class BaselineUpdater(StudentModelUpdater):
                 last_observed_at=session.started_at,
                 engine=engine,
                 recent_observations=recent,
+                extras=extras,
             )
-            upd.notes.append(f"{skill_id}: observed {value:.1f} -> level {level:.1f}")
+            # The raw observation (value, weight, source), for skill_history.
+            upd.observations[skill_id] = (round(value, 2), round(weight, 2), source)
+            upd.notes.append(f"{skill_id}: observed {value:.1f} ({source}) -> level {level:.1f}")
 
         upd.stats = self._fold_stats(model.stats, session)
         return upd
@@ -231,26 +282,15 @@ class BaselineUpdater(StudentModelUpdater):
 # Diagnosis
 # ---------------------------------------------------------------------------
 
-# Seed cause map: symptom -> skills whose weakness plausibly explains it.
-# Heuristic pedagogy, not learned structure — confidences stay low by contract.
-_CAUSE_SEEDS: dict[str, list[str]] = {
-    "double_stops": ["intonation", "shifting"],
-    "shifting": ["intonation"],
-    "string_crossing": ["bow_control"],
-    "articulation": ["bow_control"],
-    "tone": ["bow_control"],
-    "vibrato": ["tone"],
-    "rhythm": ["tempo_stability"],
-    "sight_reading": ["rhythm", "intonation"],
-}
-
 _WEAK_LEVEL = 65.0
 _MIN_CONFIDENCE = 0.25
 
 
 class BaselineDiagnosisEngine(DiagnosisEngine):
-    """Symptoms = well-evidenced weak skills. Causes = seed-map suspects that
-    are themselves measurably weak (never blames an unobserved skill)."""
+    """Symptoms = well-evidenced weak skills. Causes = typed-graph neighbours
+    (see skills.SkillEdge) that are themselves measurably weak — never blames an
+    unobserved skill, and weights suspicion by relation type (a weak prerequisite
+    is a stronger suspect than a weak shared-mechanism skill)."""
 
     name = "baseline-diagnosis"
 
@@ -266,14 +306,19 @@ class BaselineDiagnosisEngine(DiagnosisEngine):
         findings: list[Finding] = []
         for est in weak[:5]:
             causes = []
-            for cause_id in _CAUSE_SEEDS.get(est.skill_id, []):
-                cause = skills.get(cause_id)
+            skill_def = get_skill(est.skill_id)
+            for edge in (skill_def.edges if skill_def else ()):
+                cause = skills.get(edge.to)
                 if cause and cause.level is not None and cause.level < est.level + 10:
+                    rel_w = RELATION_WEIGHT.get(edge.relation, 0.4)
                     causes.append(CauseHypothesis(
-                        skill_id=cause_id,
-                        confidence=round(min(0.45, 0.2 + cause.confidence / 4), 2),
-                        evidence=(f"{cause_id} is also weak (level {cause.level:.0f}) and "
-                                  f"commonly underlies {est.skill_id} problems"),
+                        skill_id=edge.to,
+                        # Relation-weighted, still capped low (pedagogy prior, not
+                        # learned) — a prerequisite can reach 0.45, a shared
+                        # mechanism only ~0.2.
+                        confidence=round(min(0.45, (0.2 + cause.confidence / 4) * rel_w), 2),
+                        evidence=(f"{edge.to} is also weak (level {cause.level:.0f}) and is a "
+                                  f"{edge.relation.replace('_', ' ')} {est.skill_id}"),
                     ))
             findings.append(Finding(
                 id=f"f_{est.skill_id}",
@@ -331,15 +376,42 @@ _REPERTOIRE_LADDER: list[tuple[str, str, float]] = [
 ]
 
 
+def _goal_skills(model: StudentModel) -> dict[str, Goal]:
+    """skill_id -> the active goal targeting it, so recommendations serving a
+    stated objective (an audition, an exam) can be prioritized over generic
+    weaknesses. Keeps the first (most recently updated) goal per skill."""
+    out: dict[str, Goal] = {}
+    for g in model.goals:
+        if g.status != "active":
+            continue
+        sid = (g.target or {}).get("skill_id")
+        if isinstance(sid, str) and sid:
+            out.setdefault(sid, g)
+    return out
+
+
+# How much an active goal lifts a recommendation that serves it (priority is 0-1).
+_GOAL_BOOST = 0.3
+# How much a proven-effective ref (feedback loop) lifts its recommendation.
+_EFFECT_BOOST = 0.2
+
+
 class BaselineRecommendationEngine(RecommendationEngine):
     """Top finding (root cause first) -> catalog exercises; plus one repertoire
-    suggestion matched to overall level. Skips refs already open on the model."""
+    suggestion matched to overall level. Recommendations that serve an active
+    goal are boosted and cite it, so objectives outrank generic weaknesses.
+    Skips refs already open on the model."""
 
     name = "baseline-recommendation"
 
     def recommend(self, model: StudentModel, diagnosis: Diagnosis) -> list[Recommendation]:
         engine = self.name + _V
         open_refs = {r.ref for r in model.recommendations if r.status == "open"}
+        goal_skills = _goal_skills(model)
+        # Feedback loop: refs the model has learned tend to precede gains for
+        # this student (see behavior._recommendation_effects).
+        effective = {h.extras.get("ref"): h for h in model.hypotheses
+                     if h.id.startswith("rec_effect:") and h.extras.get("helpful")}
         recs: list[Recommendation] = []
 
         for finding in diagnosis.findings[:3]:
@@ -350,10 +422,18 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     why = finding.summary
                     if finding.causes:
                         why += f" — likely rooted in {target.replace('_', ' ')}"
+                    priority = finding.severity
+                    goal = next((goal_skills[s] for s in ex.target_skills if s in goal_skills), None)
+                    if goal is not None:
+                        priority = min(1.0, priority + _GOAL_BOOST)
+                        why += f" · supports your goal “{goal.title}”"
+                    if ex.id in effective:
+                        priority = min(1.0, priority + _EFFECT_BOOST)
+                        why += " · has historically preceded your gains here"
                     recs.append(Recommendation(
                         id="", kind="exercise", ref=ex.id, title=ex.title,
                         reason=why, target_skills=list(ex.target_skills),
-                        priority=round(finding.severity, 2), engine=engine,
+                        priority=round(priority, 2), engine=engine,
                     ))
                     open_refs.add(ex.id)
                     break
@@ -369,6 +449,8 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     reason=f"Matches your current overall level ({overall:.0f})",
                     priority=0.4, engine=engine,
                 ))
+        # Highest priority first, so goal-aligned work leads the plan.
+        recs.sort(key=lambda r: -r.priority)
         return recs
 
 

@@ -47,6 +47,9 @@ class ModelUpdate:
     """
 
     skill_estimates: dict[str, SkillEstimate] = field(default_factory=dict)  # new values
+    # Raw observation behind each estimate this session: skill -> (value, weight,
+    # source). Journaled to skill_history so the evidence layer stays inspectable.
+    observations: dict[str, tuple[float, float, str]] = field(default_factory=dict)
     stats: PerformanceStatistics | None = None    # replacement totals, if changed
     notes: list[str] = field(default_factory=list)  # audit trail ("intonation: obs 74.2")
     engine: str = ""
@@ -92,6 +95,8 @@ class BehaviorAnalyzer(ABC):
         model: StudentModel,
         sessions: list[PracticeSession],
         assignments: list[dict] | None = None,
+        completed_recs: list | None = None,
+        skill_history: dict | None = None,
     ) -> list[LearningHypothesis]: ...
 
 

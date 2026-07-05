@@ -47,6 +47,37 @@ _CONF_CAP = 0.9
 # the template may speak. Exported so the API can report honest progress.
 EXPERIMENT_MIN_DAYS_PER_ARM = 4
 
+# Feedback loop: a recommendation class needs this many completions before its
+# effect is reported, and the outcome is the target skill's change over this
+# many days after each completion.
+_REC_EFFECT_MIN_COMPLETIONS = 3
+_REC_EFFECT_WINDOW_DAYS = 7.0
+
+
+def _level_asof(points: list[tuple[str, float]], at: str) -> float | None:
+    """Skill level as of ``at`` — the last point at or before it."""
+    prior = [lv for t, lv in points if t <= at]
+    return prior[-1] if prior else None
+
+
+def _level_after(points: list[tuple[str, float]], at: str, window_days: float) -> float | None:
+    """Skill level ``window_days`` after ``at`` — the first point at/after that,
+    but only if it falls inside a sane horizon (twice the window), so a much
+    later observation isn't mistaken for the post-intervention level."""
+    try:
+        start = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    for t, lv in points:
+        try:
+            dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        days = (dt - start).total_seconds() / 86_400.0
+        if window_days <= days <= 2.0 * window_days + 1.0:
+            return lv
+    return None
+
 # Pre-registered intervention -> outcome pairs: (tool-name substring, graded
 # summary key, human label). v1 is observational — days the student happened
 # to use the tool vs days they didn't; the causal upgrade is the planner
@@ -115,6 +146,8 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
         model: StudentModel,
         sessions: list[PracticeSession],
         assignments: list[dict] | None = None,
+        completed_recs: list | None = None,
+        skill_history: dict | None = None,
     ) -> list[LearningHypothesis]:
         out: list[LearningHypothesis] = []
         for template in (
@@ -130,6 +163,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
                 out.append(hyp)
         out.extend(self._intervention_outcomes(sessions))
         out.extend(self._experiment_outcomes(sessions, assignments or []))
+        out.extend(self._recommendation_effects(completed_recs or [], skill_history or {}))
         out.extend(self._persistent_weaknesses(model))
         stamp = now_iso()
         for h in out:
@@ -457,6 +491,56 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
                     "mean_with": round(statistics.fmean(arms["with"]), 1),
                     "mean_without": round(statistics.fmean(arms["without"]), 1)},
         )]
+
+    @staticmethod
+    def _recommendation_effects(
+        completed_recs: list, skill_history: dict
+    ) -> list[LearningHypothesis]:
+        """The closed feedback loop: for each recommendation CLASS (catalog ref)
+        the student has completed enough times, did the target skill rise in the
+        week after completion? Descriptive tier — the student CHOSE to complete
+        these, so this is association ('preceded'), never proof; the causal tier
+        is the planner-assigned experiment. Class-level (not per-instance) so a
+        handful of completions clears the bar without multiple-comparison noise."""
+        by_ref: dict[str, list] = {}
+        for rec in completed_recs:
+            if getattr(rec, "completed_at", "") and rec.target_skills:
+                by_ref.setdefault(rec.ref, []).append(rec)
+
+        out: list[LearningHypothesis] = []
+        for ref, recs in by_ref.items():
+            if len(recs) < _REC_EFFECT_MIN_COMPLETIONS:
+                continue
+            skill = recs[0].target_skills[0]
+            pts = [(p["at"], p["level"]) for p in skill_history.get(skill, [])
+                   if p.get("level") is not None]
+            if len(pts) < 5:
+                continue
+            deltas: list[float] = []
+            for rec in recs:
+                before = _level_asof(pts, rec.completed_at)
+                after = _level_after(pts, rec.completed_at, _REC_EFFECT_WINDOW_DAYS)
+                if before is not None and after is not None:
+                    deltas.append(after - before)
+            if len(deltas) < _REC_EFFECT_MIN_COMPLETIONS:
+                continue
+            mean_delta = statistics.fmean(deltas)
+            if abs(mean_delta) < 2.0:
+                continue
+            title = recs[0].title
+            skill_label = get_skill(skill).name if get_skill(skill) else skill
+            verb = "preceded" if mean_delta > 0 else "did not precede"
+            out.append(LearningHypothesis(
+                id=f"rec_effect:{ref}", kind="learning",
+                statement=(f"Completing “{title}” has {verb} {skill_label.lower()} gains "
+                           f"({mean_delta:+.0f} over the following week, across {len(deltas)} "
+                           "times; you chose to do it, so association not proof)"),
+                confidence=round(_conf(len(deltas), 4.0) * min(1.0, abs(mean_delta) / 8.0), 2),
+                evidence=len(deltas),
+                extras={"ref": ref, "skill": skill, "mean_delta": round(mean_delta, 1),
+                        "completions": len(deltas), "helpful": mean_delta > 0},
+            ))
+        return out
 
     # -- technique (bridges skills into beliefs) --------------------------------
 
