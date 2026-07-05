@@ -27,6 +27,7 @@ from .. import db_pg
 from . import db as cdb
 from . import content_filter
 from . import email_send
+from . import firebase_oauth
 from . import google_oauth
 from .password_policy import validate_new_password
 
@@ -232,6 +233,20 @@ class UsernameChange(BaseModel):
 class GoogleAuth(BaseModel):
     # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
     id_token: str = Field(min_length=1, max_length=8192)
+
+
+class FirebaseAuth(BaseModel):
+    # The ID token (a signed JWT) the Firebase Auth client SDK holds after sign-in.
+    id_token: str = Field(min_length=1, max_length=8192)
+    # Everything below is only read when this Firebase identity has no account yet
+    # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
+    # + Terms acceptance a password registration collects. All optional — a provider
+    # sign-in (e.g. Google-through-Firebase) may create an account without them,
+    # exactly like /oauth/google does today.
+    username: str | None = Field(default=None, max_length=80)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class EmailVerify(BaseModel):
@@ -872,6 +887,105 @@ def oauth_google(
                 salt,
                 cdb.random_password_hash(),  # no password — Google is the credential
                 cdb.utcnow_iso(),
+            ),
+        )
+        user = cur.fetchone()
+
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/oauth/firebase")
+def oauth_firebase(
+    body: FirebaseAuth, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Sign in (or sign up) with Firebase Auth. The app signs in through the
+    Firebase client SDK (email/password or a provider), then sends the Firebase
+    ID token; we verify it, find-or-create the matching account and issue a
+    session — the same ``{token, user}`` shape as register/login. Firebase owns
+    the credentials (verification emails, password reset); the Tentacle session
+    stays the per-request credential."""
+    # Can create an account, so it shares the oauth/register per-IP brake.
+    ip_key = f"oauth:ip:{_client_ip(request)}"
+    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_record(ip_key, _REGISTER_WINDOW_S)
+
+    identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    if not identity.email_verified:
+        # Firebase sets email_verified once the user clicks the emailed link (or
+        # signs in via a provider that vouches for the address). Until then the
+        # address could belong to someone else — no account linking or creation.
+        raise HTTPException(
+            status_code=401,
+            detail="verify your email first — tap the link we sent, then try again",
+        )
+    email = identity.email.lower() if identity.email else None
+
+    # 1) Returning Firebase user — matched by Firebase's stable account id.
+    user = conn.execute(
+        "SELECT * FROM users WHERE firebase_uid = ?", (identity.uid,)
+    ).fetchone()
+
+    # 2) Else link to an existing account with the same (verified) email — a
+    #    pre-Firebase password or Google account continues instead of duplicating.
+    if user is None and email:
+        existing = conn.execute(
+            "SELECT * FROM users WHERE email = ? AND firebase_uid IS NULL", (email,)
+        ).fetchone()
+        if existing is not None:
+            # Firebase vouches for this (verified) email, so the linked account is
+            # email-verified from here on even if it was a pending password sign-up.
+            conn.execute(
+                "UPDATE users SET firebase_uid = ?, email_verified = 1 WHERE id = ?",
+                (identity.uid, existing["id"]),
+            )
+            conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (existing["id"],))
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
+
+    # 3) New player — provision an account. A sign-up form sends the chosen handle
+    #    plus the age gate + Terms acceptance; a bare provider sign-in sends none
+    #    and gets a derived handle (mirrors /oauth/google).
+    if user is None:
+        if body.username:
+            username = body.username.lower().strip()
+            if not USERNAME_RE.match(username):
+                raise HTTPException(
+                    status_code=400,
+                    detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
+                )
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+                raise HTTPException(status_code=409, detail="that username is taken")
+        else:
+            username = _unique_username(conn, email, identity.name)
+        # The age gate + Terms run whenever the form sent them (raising on a half
+        # answer); a bare provider sign-in stays 'none', like /oauth/google.
+        if body.birth_year is not None or body.accepted_terms:
+            consent_status = _check_age_and_terms(body)
+            tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
+        else:
+            consent_status, tos_at, tos_ver = "none", None, None
+        display = (body.display_name or identity.name or "").strip() or username
+        cur = conn.execute(
+            "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, "
+            "pass_hash, created_at, email_verified, birth_year, tos_accepted_at, "
+            "tos_version, consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) "
+            "RETURNING *",
+            (
+                username,
+                display,
+                email,
+                identity.uid,
+                cdb.new_salt(),
+                cdb.random_password_hash(),  # no local password — Firebase is the credential
+                cdb.utcnow_iso(),
+                body.birth_year,
+                tos_at,
+                tos_ver,
+                consent_status,
             ),
         )
         user = cur.fetchone()

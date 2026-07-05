@@ -497,6 +497,125 @@ def test_google_links_existing_email_account(client, google):
     assert r.json()["user"]["username"] == "returning"  # linked to the existing account
 
 
+# --- Firebase sign-in ----------------------------------------------------------
+# Same posture as the Google tests: monkeypatch firebase_oauth._verify so these
+# exercise the find/link/create logic without the network or google-auth.
+
+@pytest.fixture()
+def firebase(monkeypatch):
+    """Configure Firebase sign-in and stub token verification. Returns a dict you
+    fill as ``identities[id_token] = FirebaseIdentity(...)``."""
+    from app.community import firebase_oauth
+
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "test-project")
+    identities: dict[str, firebase_oauth.FirebaseIdentity] = {}
+
+    def fake_verify(id_token, project_id):
+        return identities[id_token]
+
+    monkeypatch.setattr(firebase_oauth, "_verify", fake_verify)
+    return identities
+
+
+def _fb_identity(uid, email="anna@example.com", verified=True, name=None, provider="password"):
+    from app.community import firebase_oauth
+
+    return firebase_oauth.FirebaseIdentity(
+        uid=uid, email=email, email_verified=verified, name=name, picture=None,
+        provider=provider,
+    )
+
+
+def test_firebase_sign_in_not_configured(client):
+    r = client.post("/community/oauth/firebase", json={"id_token": "anything"})
+    assert r.status_code == 503
+
+
+def test_firebase_signup_with_chosen_username(client, firebase):
+    firebase["tok"] = _fb_identity("fb-uid-1", email="anna@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={
+            "id_token": "tok",
+            "username": "Anna.Violin",
+            "display_name": "Anna K",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["username"] == "anna.violin"  # normalized, as chosen
+    assert body["user"]["display_name"] == "Anna K"
+    assert body["user"]["is_me"] is True
+
+    # Signing in again reuses the account (matched by uid) — the sign-up-only
+    # fields are ignored, a fresh session token is issued for the same user.
+    r2 = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r2.status_code == 200
+    assert r2.json()["user"]["username"] == "anna.violin"
+    assert r2.json()["token"] != body["token"]
+
+
+def test_firebase_unverified_email_rejected(client, firebase):
+    firebase["tok"] = _fb_identity("fb-uid-x", verified=False)
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 401
+
+
+def test_firebase_taken_username_rejected(client, firebase):
+    register(client, "anna")
+    firebase["tok"] = _fb_identity("fb-uid-2", email="other@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={"id_token": "tok", "username": "anna", "birth_year": 1995, "accepted_terms": True},
+    )
+    assert r.status_code == 409
+
+
+def test_firebase_signup_requires_terms_with_age(client, firebase):
+    # Half an answer to the age/terms gate is rejected, same as register.
+    firebase["tok"] = _fb_identity("fb-uid-3", email="kid@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={"id_token": "tok", "username": "kiddo", "birth_year": 2015, "accepted_terms": False},
+    )
+    assert r.status_code == 400
+
+
+def test_firebase_provider_signin_derives_username(client, firebase):
+    # A bare provider sign-in (e.g. Google-through-Firebase) sends no sign-up
+    # fields and still gets an account, handle derived from the email local part.
+    firebase["tok"] = _fb_identity("fb-uid-4", email="carla@gmail.com", provider="google.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "carla"
+
+
+def test_firebase_links_existing_email_account(client, firebase):
+    # A pre-Firebase password account with the same (verified) email is linked,
+    # not duplicated — the player keeps their posts/followers.
+    import os
+
+    from app.community import db as cdb
+
+    conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    salt = cdb.new_salt()
+    conn.execute(
+        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("returning", "Returning", "anna@example.com", salt, cdb.hash_password(GOOD_PW, salt),
+         cdb.utcnow_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+    firebase["tok"] = _fb_identity("fb-uid-5", email="Anna@Example.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "returning"
+
+
 def test_edit_profile(client):
     auth, _ = register(client, "anna")
     r = client.patch(

@@ -57,6 +57,7 @@ def init_db(conn: db_pg.Conn) -> None:
             -- and must enter an emailed code before they can post/comment/follow.
             email_verified INTEGER NOT NULL DEFAULT 0,
             google_sub   TEXT,
+            firebase_uid TEXT,
             pass_salt    BYTEA NOT NULL,
             pass_hash    BYTEA NOT NULL,
             created_at   TEXT NOT NULL,
@@ -72,6 +73,11 @@ def init_db(conn: db_pg.Conn) -> None:
         -- unique index, so the many password-only accounts (google_sub IS NULL)
         -- don't collide.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub);
+        -- Databases created before Firebase sign-in existed get the column added in
+        -- place (a no-op on a fresh table, which already has it from the CREATE above).
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid TEXT;
+        -- One account per Firebase identity (NULLs don't collide, same as google_sub).
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid);
         -- One VERIFIED account per email (partial unique index — NULL emails and
         -- unverified rows are exempt, so legacy password accounts and pending
         -- sign-ups don't collide). Atomic backstop for the register/verify dup-email
