@@ -3,6 +3,21 @@
 **Read this before any code work.** Tentacle organizes work into one long-lived git branch
 per app section. Follow this process every session.
 
+## AWS — ask first, explain every command
+
+The user is learning AWS and wants to stay in control of the account. For **any** AWS-touching
+action (`aws` CLI, CloudFormation deploys, SDK calls, console instructions):
+
+- **Before running it, show the command and explain in plain language what it does and why** —
+  one short line per command is enough.
+- **Wait for the user's go-ahead** before executing anything that creates, changes, or deletes
+  AWS resources. Read-only inspection (`list`/`describe`/`get`/`ls`, `sts get-caller-identity`,
+  `validate-template`) may run without asking, but still say what it's checking.
+- Destructive actions (delete/replace a bucket, distribution, stack, database) are **always**
+  proposed first and run by the user or only after an explicit yes — never inferred.
+- Infra is code: changes go through `infra/aws/*.yaml` (CloudFormation) on the `infra` branch,
+  not ad-hoc console/CLI edits. Local CLI auth: `aws sso login --profile tentacle`.
+
 ## How work reaches `main`
 
 - Each section has its own branch (see map). Do feature work **on that branch** — never commit
