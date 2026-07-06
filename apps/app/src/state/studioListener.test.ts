@@ -4,6 +4,7 @@ import {
   MAX_NOTE_EVENTS,
   resetStudioListener,
   setStudioListenerActiveMs,
+  setStudioReferenceTone,
   takeStudioObservation,
 } from "./studioListener.ts";
 
@@ -91,6 +92,14 @@ describe("studioListener", () => {
     expect(obs.truncated_notes).toBe(true);
     // Newest kept: the last event fed is the last event stored.
     expect(obs.notes[obs.notes.length - 1].p).toBe(60 + ((total - 1) % 2));
+  });
+
+  it("ignores frames while a reference tone (drone) is playing", () => {
+    resetStudioListener();
+    setStudioReferenceTone(true);
+    for (let i = 0; i < 300; i++) feedStudioPitch(hz(69), A4); // the app's own drone — must be ignored
+    setStudioReferenceTone(false);
+    expect(takeStudioObservation()).toBeNull(); // nothing counted
   });
 
   it("yields null (but deactivates) when there was barely any playing", () => {

@@ -41,6 +41,10 @@ interface NoteEvent {
 let active = false;
 let a4Seen = 440;
 let activeMs = 0;
+// The app is emitting an audible reference tone (the tuner drone). Its own sound
+// leaks into the mic and — being dead in tune — would be scored as flawless
+// passive intonation, silently inflating the estimate. Gate the feed while it plays.
+let referenceTone = false;
 
 let frames = 0;
 let sumAbsCents = 0;
@@ -88,12 +92,18 @@ export function setStudioListenerActiveMs(ms: number): void {
   activeMs = ms;
 }
 
+/** Called by the tuner drone when it starts/stops emitting an audible tone, so
+ *  the listener ignores frames that are really the app's own sound (see above). */
+export function setStudioReferenceTone(on: boolean): void {
+  referenceTone = on;
+}
+
 /**
  * One clean voiced frame from the pitch engine. Hot path: called ~dozens of
  * times per second while playing, so O(1) and allocation-free.
  */
 export function feedStudioPitch(hz: number, a4: number): void {
-  if (!active || !(hz > 0) || !(a4 > 0)) return;
+  if (!active || referenceTone || !(hz > 0) || !(a4 > 0)) return;
   a4Seen = a4;
   const midiFloat = 69 + 12 * Math.log2(hz / a4);
   const nearest = Math.round(midiFloat);
