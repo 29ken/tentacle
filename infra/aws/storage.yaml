@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle rendered-score storage: a private S3 bucket holding the pre-rendered
+  SVGs, served fast + secure through CloudFront (Origin Access Control). This is
+  the single source of truth for the storage layer — edit here, not in the console.
+
+Parameters:
+  BucketName:
+    Type: String
+    Default: jointentacle-scores
+    Description: Globally-unique S3 bucket name for the rendered SVGs.
+  CdnDomain:
+    Type: String
+    Default: cdn.jointentacle.com
+    Description: Public hostname served by the CloudFront distribution.
+  CertificateArn:
+    Type: String
+    Default: arn:aws:acm:us-east-1:354354997235:certificate/059dd328-17e5-43ea-8634-f7efafdbf88f
+    Description: Wildcard ACM cert (*.jointentacle.com) from the tentacle-cert stack; must be us-east-1.
+
+Resources:
+  # The vault: private, encrypted, nothing public.
+  ScoresBucket:
+    Type: AWS::S3::Bucket
+    # ponytail: default (Delete) while iterating; switch to Retain before the real
+    # SVG bulk-upload so tearing down the stack can't nuke the library.
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # The access badge: only CloudFront may read the bucket.
+  ScoresOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${BucketName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # The front door: HTTPS-only, compressed, aggressively cached (immutable assets).
+  ScoresDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Tentacle rendered scores CDN
+        HttpVersion: http2and3
+        Aliases:
+          - !Ref CdnDomain
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        DefaultCacheBehavior:
+          TargetOriginId: s3-scores
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # AWS managed: CachingOptimized
+        Origins:
+          - Id: s3-scores
+            DomainName: !GetAtt ScoresBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt ScoresOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+
+  # Tell the bucket to trust ONLY this distribution.
+  ScoresBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ScoresBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${ScoresBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ScoresDistribution.Id}'
+
+Outputs:
+  BucketNameOut:
+    Description: The S3 bucket holding the rendered SVGs.
+    Value: !Ref ScoresBucket
+  DistributionId:
+    Description: CloudFront distribution id.
+    Value: !Ref ScoresDistribution
+  DistributionDomain:
+    Description: Temporary CloudFront URL — test SVGs here before attaching cdn.jointentacle.com
+    Value: !GetAtt ScoresDistribution.DomainName
