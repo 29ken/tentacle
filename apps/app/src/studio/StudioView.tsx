@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import {
   MetronomeIcon,
+  MicIcon,
   ScoreIcon,
   SearchIcon,
   TargetIcon,
@@ -22,6 +23,8 @@ export interface StudioViewProps {
   onOpenPracticeSet: () => void;
   /** Browse the library for a piece to play along to. */
   onFindMusic: () => void;
+  /** Open the Lessons tool (record → transcribe → summarize). */
+  onOpenLessons: () => void;
 }
 
 interface Tool {
@@ -38,6 +41,7 @@ const TOOLS: Tool[] = [
   { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
   { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
   { label: "Find a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
+  { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
 ];
 
 const VIS_LABEL: Record<StudioVisibility, string> = {

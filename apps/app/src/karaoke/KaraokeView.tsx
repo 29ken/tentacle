@@ -20,6 +20,8 @@ interface KaraokeViewProps {
   onOpenMetronome: () => void;
   /** Daily practice set (used inside the Studio). */
   onOpenPracticeSet: () => void;
+  /** Lessons — record → transcribe → summarize (used inside the Studio). */
+  onOpenLessons: () => void;
 }
 
 /**
@@ -39,6 +41,7 @@ export function KaraokeView({
   onOpenTuner,
   onOpenMetronome,
   onOpenPracticeSet,
+  onOpenLessons,
 }: KaraokeViewProps) {
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
@@ -54,6 +57,7 @@ export function KaraokeView({
         onOpenBowcheck={onWarmup}
         onOpenPracticeSet={onOpenPracticeSet}
         onFindMusic={onFindMusic}
+        onOpenLessons={onOpenLessons}
       />
     );
   }
