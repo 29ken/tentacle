@@ -11,7 +11,7 @@ interface State {
 
 /**
  * Last-resort crash screen. The OSMD interop pokes at untyped internals and
- * library/OMR MusicXML is untrusted input — a render-time throw without a
+ * library MusicXML is untrusted input — a render-time throw without a
  * boundary is a permanent white screen on a phone. Mounted around the whole app
  * (main.tsx) and keyed per section in App.tsx so backing out clears the crash.
  */

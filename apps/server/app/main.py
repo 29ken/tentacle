@@ -2,17 +2,14 @@
 
 Endpoints:
   GET  /health                       -> liveness + version
-  POST /jobs                         -> upload an image/PDF, enqueue an OMR job
-  GET  /jobs/{job_id}                -> poll job status/result
-  GET  /results/{job_id}.musicxml    -> download the produced MusicXML
   GET  /scores                       -> built-in library pieces (for scoring)
   POST /analyze                      -> upload a recording (+ score) -> performance report
   /community/*                       -> accounts, profiles, follows, practice feed
   /student/*                         -> student model: sessions, skills, diagnosis, plans
 
-Heavy/off-device work lives here: OMR (Phase 1) and score-based intonation
-scoring (Phase 4, adapted from github.com/29ken/main-tentacles). The live tuner,
-pitch detection, practice, and playback all run on-device.
+Heavy/off-device work lives here: score-based intonation scoring (Phase 4,
+adapted from github.com/29ken/main-tentacles). The live tuner, pitch detection,
+practice, and playback all run on-device.
 """
 
 from __future__ import annotations
@@ -39,7 +36,6 @@ from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
 from .compare import compare_recordings
-from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
 from .library.api import router as library_router
 from .library.providers import get_provider
 from .library.titles import normalize_title
@@ -72,8 +68,6 @@ from .scoring import (
 # requests queue briefly instead of thrashing. No behavioural change.
 _ANALYSIS_SLOTS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))
 
-queue = JobQueue(num_workers=2)
-
 # Built-in, public-domain library pieces available for scoring.
 SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 
@@ -83,7 +77,6 @@ SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 # not hardened against malicious input).
 MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
-MAX_IMAGE_MB = int(os.environ.get("TENTACLE_MAX_IMAGE_MB", "20"))
 
 # Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
 # unauthenticated until real auth (Firebase) lands, so bound what any single
@@ -158,23 +151,20 @@ def _check_score_payload(data: bytes, what: str = "score") -> None:
 
 
 def _setup_logging() -> None:
-    """Make our OMR progress logs visible alongside uvicorn's output."""
-    omr_log = logging.getLogger("tentacle")
-    omr_log.setLevel(logging.INFO)
-    if not omr_log.handlers and not logging.getLogger().handlers:
+    """Make the app's progress logs visible alongside uvicorn's output."""
+    app_log = logging.getLogger("tentacle")
+    app_log.setLevel(logging.INFO)
+    if not app_log.handlers and not logging.getLogger().handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-        omr_log.addHandler(handler)
-    omr_log.propagate = True
+        app_log.addHandler(handler)
+    app_log.propagate = True
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _setup_logging()
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    await queue.start()
     yield
-    await queue.stop()
 
 
 app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
@@ -216,69 +206,9 @@ class HealthResponse(BaseModel):
     version: str
 
 
-class JobResponse(BaseModel):
-    id: str
-    status: str
-    stage: str | None = None
-    progress: float = 0.0
-    result_musicxml_url: str | None = None
-    flagged_measures: list[int] = []
-    engine: str | None = None
-    error: str | None = None
-
-
 @app.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     return HealthResponse(status="ok", service="tentacle-api", version=__version__)
-
-
-@app.post("/jobs", response_model=JobResponse)
-async def create_job(
-    file: UploadFile = File(...),
-    instrument: str | None = Form(default=None),
-    engine: str | None = Form(default=None),
-) -> JobResponse:
-    """Accept a sheet-music image/PDF and enqueue an OMR job.
-
-    ``engine`` selects the OMR engine: ``ensemble`` (default, AI vision + oemer +
-    Audiveris), or a single engine to run in isolation — ``oemer``, ``vision``,
-    or ``audiveris``. Singles run without the AI repair layer (a pure run).
-    """
-    if engine is not None and engine not in ENGINE_CHOICES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"unknown engine '{engine}'. Choose one of: {', '.join(ENGINE_CHOICES)}.",
-        )
-    original = Path(file.filename or "upload").name
-    suffix = Path(original).suffix or ".png"
-    data = _read_upload(file, MAX_IMAGE_MB, "image/PDF")
-    # Write the upload to a unique file BEFORE enqueueing, so a worker can never
-    # pick the job up before its input exists.
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(suffix=suffix, dir=str(UPLOAD_DIR))
-    dest = Path(tmp_name)
-    with open(fd, "wb") as out:
-        out.write(data)
-    job = queue.create(filename=original, input_path=dest, instrument=instrument, engine=engine)
-    return JobResponse(**job.to_dict())
-
-
-@app.get("/jobs/{job_id}", response_model=JobResponse)
-async def get_job(job_id: str) -> JobResponse:
-    job = queue.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="job not found")
-    return JobResponse(**job.to_dict())
-
-
-@app.get("/results/{job_id}.musicxml")
-async def get_result(job_id: str) -> FileResponse:
-    path = queue.result_path(job_id)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="result not ready")
-    return FileResponse(
-        path, media_type="application/vnd.recordare.musicxml+xml", filename=path.name
-    )
 
 
 # --- Score-based scoring (Phase 4) -----------------------------------------

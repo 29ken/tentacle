@@ -1,7 +1,7 @@
 """/library/* endpoints — search the corpus, fetch a score's MusicXML / notes.
 
 Thin layer over the provider registry. ``musicxml_url`` is server-built (and URL-
-encoded) so the frontend uses it directly, exactly like the OMR ``result_musicxml_url``.
+encoded) so the frontend uses it directly.
 """
 
 from __future__ import annotations

@@ -1,8 +1,7 @@
 """Read MusicXML out of a file, compressed (.mxl) or plain (.xml/.musicxml).
 
 A ``.mxl`` is a zip whose ``META-INF/container.xml`` names the root score file.
-This is the shared implementation used by both the library (serving corpus files)
-and the OMR Audiveris engine (which also emits .mxl). Serving *uncompressed*
+This is the implementation the library uses to serve corpus files. Serving *uncompressed*
 MusicXML keeps the frontend simple: OSMD's ``ScoreView`` fetches text and calls
 ``osmd.load(text)`` directly.
 """

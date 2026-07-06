@@ -7,7 +7,6 @@ import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
-import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
@@ -19,7 +18,6 @@ import {
   GearIcon,
   MetronomeIcon,
   MicIcon,
-  ScanIcon,
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
@@ -64,7 +62,6 @@ type Push =
   | "notifications"
   | "scales"
   | "play"
-  | "import"
   | "settings"
   | "soundcheck"
   | "bowcheck"
@@ -90,7 +87,6 @@ const PUSH_META: Record<Push, PushMeta> = {
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
-  import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
@@ -482,7 +478,6 @@ export function App() {
         return (
           <KaraokeView
             onExit={() => selectTab("home")}
-            onImport={() => push("import")}
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
@@ -555,8 +550,6 @@ function pushedNode(
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
       return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
-    case "import":
-      return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":
       return (
         <SettingsView
