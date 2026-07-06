@@ -35,8 +35,8 @@ def _client() -> TestClient:
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+def client(pg_db, monkeypatch):
+    # pg_db points the community DB at a clean Postgres schema (see conftest).
     # No mailer in tests — echo the verification code so register() can complete.
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
