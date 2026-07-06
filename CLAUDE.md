@@ -33,7 +33,7 @@ per app section. Follow this process every session.
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
 | Metronome  | `metronome` | `metronome/`                                                     |
 | Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
-| Studio     | `studio`    | `studio/`, `state/useStudio*`, `state/studioTime*`              |
+| Studio     | `studio`    | `studio/`, `lessons/`, `state/useStudio*`, `state/studioTime*`, `state/lessons.ts`, `apps/server/app/lessons/` (lesson recorder → transcribe → summarize rides on Studio) |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
 | Analytics  | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` (first-party product analytics) |
@@ -49,7 +49,8 @@ per app section. Follow this process every session.
   Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
 - The list is a starting set, not a ceiling — a genuinely new section gets a new bare-named branch
   (that's how `studio` was added). But fold sub-features into the closest existing section rather
-  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`).
+  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`,
+  `lessons/` — the lesson recorder/transcriber/summarizer — rides on `studio`).
 - **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
   branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) to avoid ever colliding
   with a `ui/<topic>` namespace.

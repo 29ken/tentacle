@@ -7,8 +7,9 @@ trending toward center — the feedback loop a mirror and a metronome can't give
 
 Around that core: live play-along with a metronome and synth melody guide, deep-analysis
 reports on recorded takes (tendency, weakest bars, practice plan), a tuner with a
-just-intonation drone mode, guided scale routines, practice history/streaks/quests, and
-sheet-music (image/PDF) → MusicXML conversion.
+just-intonation drone mode, guided scale routines, practice history/streaks/quests,
+sheet-music (image/PDF) → MusicXML conversion, and a lesson recorder that transcribes
+(multilingual) and summarizes your teacher's lesson.
 
 ## Git workflow
 
@@ -27,7 +28,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 | Tuner | `tuner` | `tuner/`, `pitch/` |
 | Metronome | `metronome` | `metronome/` |
 | Practice | `practice` | `practice/`, `scales/`, `quests/`, `history/` |
-| Studio | `studio` | `studio/`, studio state hooks |
+| Studio | `studio` | `studio/`, `lessons/`, studio state hooks, `apps/server/app/lessons/` |
 | Home | `home` | `home/` |
 | Settings | `settings` | `settings/` |
 | Analytics | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` |
