@@ -35,6 +35,7 @@ from . import __version__
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .lessons.api import router as lessons_router
 from .compare import compare_recordings
 from .library.api import router as library_router
 from .library.providers import get_provider
@@ -198,6 +199,9 @@ app.include_router(analytics_router)
 
 # Student Model: sessions, skills, diagnosis, plans (separate DB, event-sourced).
 app.include_router(student_router)
+
+# Lessons: record a lesson, transcribe (multilingual) + summarize (Claude).
+app.include_router(lessons_router)
 
 
 class HealthResponse(BaseModel):
