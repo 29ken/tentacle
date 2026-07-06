@@ -1,0 +1,37 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle container registry: a private ECR repo for the API image, with
+  scan-on-push and a "keep only the last 2 images" cleanup rule so storage
+  stays flat (~$0.10/GB-mo; the image is ~1.4 GB, so a few pennies/month).
+
+Resources:
+  ApiRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: tentacle-api
+      ImageScanningConfiguration:
+        ScanOnPush: true            # free vulnerability scan of every pushed image
+      ImageTagMutability: MUTABLE   # allows reusing the ':latest' tag across pushes
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "keep only the last 2 images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 2
+                },
+                "action": { "type": "expire" }
+              }
+            ]
+          }
+
+Outputs:
+  RepoUri:
+    Description: Push/pull URI for the image (used by docker push and the ECS task).
+    Value: !GetAtt ApiRepo.RepositoryUri
+  RepoName:
+    Value: !Ref ApiRepo
