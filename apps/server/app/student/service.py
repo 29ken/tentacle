@@ -1,0 +1,359 @@
+"""StudentModelService — the one place engines and storage meet.
+
+Engines are pure (see interfaces.py); the service owns the sequence and the
+transaction. Ingest flow:
+
+    store raw session (event log)          <- source of truth, never lossy
+    updater.update(model, session)         <- measurement
+    apply delta: skill_state + history + stats
+    daily progress snapshot (first session of the day)
+    diagnosis -> recommendations           <- advice, persisted with rationale
+    write back derived session summary
+
+``rebuild`` replays the whole event log through the current engine set — the
+payoff of event sourcing: upgrade the updater, rebuild, and every historical
+estimate reflects the better algorithm.
+
+Engine sets are chosen by name (``TENTACLE_STUDENT_ENGINES``, default
+"baseline"); registering a new set is the only code change a smarter stack
+needs.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field, replace
+from typing import Callable
+
+from .. import db_pg
+from . import store
+from .baseline import (
+    BaselineDiagnosisEngine,
+    BaselinePracticePlanner,
+    BaselineProgressAnalyzer,
+    BaselineRecommendationEngine,
+    BaselineUpdater,
+    CatalogExerciseGenerator,
+    trend_per_week,
+)
+from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
+from .interfaces import (
+    BehaviorAnalyzer,
+    Diagnosis,
+    DiagnosisEngine,
+    ExerciseGenerator,
+    ExerciseSpec,
+    GeneratedExercise,
+    PlanConstraints,
+    PracticePlan,
+    PracticePlanner,
+    ProgressAnalyzer,
+    ProgressReport,
+    RecommendationEngine,
+    StudentModelUpdater,
+)
+from .model import (
+    AnalysisRecord,
+    Goal,
+    LearningProfile,
+    PracticeSession,
+    ProgressSnapshot,
+    Recommendation,
+    StudentModel,
+    TeacherNote,
+    TechnicalProfile,
+    new_id,
+    now_iso,
+)
+
+
+@dataclass
+class EngineSet:
+    """One coherent stack of engines. Mix freely — each slot swaps alone."""
+
+    updater: StudentModelUpdater
+    diagnosis: DiagnosisEngine
+    recommendation: RecommendationEngine
+    planner: PracticePlanner
+    exercise: ExerciseGenerator
+    progress: ProgressAnalyzer
+    behavior: BehaviorAnalyzer
+
+
+ENGINE_SETS: dict[str, Callable[[], EngineSet]] = {}  # name -> zero-arg factory
+
+
+def register_engine_set(name: str, factory: Callable[[], EngineSet]) -> None:
+    ENGINE_SETS[name] = factory
+
+
+register_engine_set(
+    "baseline",
+    lambda: EngineSet(
+        updater=BaselineUpdater(),
+        diagnosis=BaselineDiagnosisEngine(),
+        recommendation=BaselineRecommendationEngine(),
+        planner=BaselinePracticePlanner(),
+        exercise=CatalogExerciseGenerator(),
+        progress=BaselineProgressAnalyzer(),
+        behavior=BaselineBehaviorAnalyzer(),
+    ),
+)
+
+
+def build_engine_set(name: str | None = None) -> EngineSet:
+    chosen = name or os.environ.get("TENTACLE_STUDENT_ENGINES", "baseline")
+    factory = ENGINE_SETS.get(chosen)
+    if factory is None:
+        raise ValueError(f"unknown student engine set: {chosen!r} (have {sorted(ENGINE_SETS)})")
+    return factory()
+
+
+@dataclass
+class IngestResult:
+    session: PracticeSession
+    updated_skills: list[str] = field(default_factory=list)
+    new_recommendations: list[Recommendation] = field(default_factory=list)
+    diagnosis: Diagnosis | None = None
+
+
+class StudentModelService:
+    def __init__(self, conn: db_pg.Conn, engines: EngineSet | None = None):
+        self.conn = conn
+        self.engines = engines or build_engine_set()
+
+    # -- reads --------------------------------------------------------------
+
+    def get_model(self, user_id: int, *, snapshots: int = 30) -> StudentModel:
+        learning, stats = store.get_meta(self.conn, user_id)
+        return StudentModel(
+            user_id=user_id,
+            technical=TechnicalProfile(skills=store.get_skill_state(self.conn, user_id)),
+            learning=learning,
+            stats=stats,
+            hypotheses=store.list_hypotheses(self.conn, user_id),
+            goals=store.list_goals(self.conn, user_id, status="active"),
+            teacher_notes=store.list_teacher_notes(self.conn, user_id),
+            recommendations=store.list_recommendations(self.conn, user_id, status="open"),
+            progress=store.list_snapshots(self.conn, user_id, limit=snapshots),
+            updated_at=stats.updated_at or "",
+        )
+
+    def sessions(self, user_id: int, limit: int = 20, before: str | None = None) -> list[PracticeSession]:
+        return store.list_sessions(self.conn, user_id, limit=limit, before=before)
+
+    def diagnose(self, user_id: int) -> Diagnosis:
+        model = self.get_model(user_id)
+        recent = store.list_sessions(self.conn, user_id, limit=10)
+        return self.engines.diagnosis.diagnose(model, recent)
+
+    def plan(self, user_id: int, constraints: PlanConstraints) -> PracticePlan:
+        model = self.get_model(user_id)
+        plan = self.engines.planner.plan(model, model.recommendations, constraints)
+        # Journal today's experiment arm — BOTH arms (control days are half the
+        # experiment). First write of the day fixes it; re-requests can't flip it.
+        day = now_iso()[:10]
+        store.record_assignment(
+            self.conn, user_id, day, ACTIVE_EXPERIMENT["id"],
+            assignment_arm(user_id, day, ACTIVE_EXPERIMENT["id"]),
+        )
+        self.conn.commit()
+        return plan
+
+    def generate_exercise(self, user_id: int, spec: ExerciseSpec) -> GeneratedExercise:
+        return self.engines.exercise.generate(self.get_model(user_id), spec)
+
+    def progress(self, user_id: int, window_days: int = 30) -> ProgressReport:
+        model = self.get_model(user_id)
+        since = None
+        if window_days > 0:
+            # Fixed-width ISO dates compare lexicographically; a date-only prefix
+            # is a valid lower bound for the full timestamps in skill_history.
+            from datetime import datetime, timedelta, timezone
+
+            since = (datetime.now(timezone.utc) - timedelta(days=window_days)).strftime("%Y-%m-%d")
+        history = store.skill_history(self.conn, user_id, since=since)
+        return self.engines.progress.analyze(model, history, window_days)
+
+    # -- ingest (the main write path) ----------------------------------------
+
+    def ingest_session(
+        self,
+        user_id: int,
+        *,
+        started_at: str | None = None,
+        ended_at: str | None = None,
+        duration_minutes: float | None = None,
+        source: str = "practice",
+        piece: dict | None = None,
+        metadata: dict | None = None,
+        analyses: list[dict] | None = None,
+    ) -> IngestResult:
+        session = PracticeSession(
+            id=new_id("ses"),
+            user_id=user_id,
+            started_at=started_at or now_iso(),
+            ended_at=ended_at,
+            duration_minutes=duration_minutes,
+            source=source or "practice",
+            piece=piece or {},
+            metadata=metadata or {},
+            analyses=[self._analysis_record(a) for a in (analyses or [])],
+        )
+        store.insert_session(self.conn, session)
+        result = self._apply(session, snapshot=True)
+        self._refresh_hypotheses(user_id)
+        self.conn.commit()
+        return result
+
+    def _analysis_record(self, raw: dict) -> AnalysisRecord:
+        payload = raw.get("payload") or {}
+        summary = raw.get("summary") or {}
+        if not summary and payload:
+            summary = {
+                k: payload.get(src)
+                for k, src in (("overall", "overall_score"), ("pitch", "pitch_score"),
+                               ("rhythm", "rhythm_score"))
+                if isinstance(payload.get(src), (int, float))
+            }
+        return AnalysisRecord(
+            id=new_id("ana"),
+            kind=raw.get("kind") or "performance_report",
+            created_at=now_iso(),
+            summary=summary,
+            payload=payload,
+            engine_version=str(raw.get("engine_version") or ""),
+        )
+
+    def _apply(self, session: PracticeSession, *, snapshot: bool) -> IngestResult:
+        """Fold one session into the projections. Shared by ingest and rebuild."""
+        model = self.get_model(session.user_id, snapshots=0)
+        update = self.engines.updater.update(model, session)
+
+        for est in update.skill_estimates.values():
+            # Journal the raw observation first so the trend fit below sees this
+            # session's point; then set learning velocity from the history.
+            store.append_skill_history(self.conn, session.user_id, est, session.id,
+                                       update.observations.get(est.skill_id))
+            points = store.recent_skill_points(self.conn, session.user_id, est.skill_id)
+            est.trend = trend_per_week(points)
+            store.put_skill_estimate(self.conn, session.user_id, est)
+            model.technical.skills[est.skill_id] = est
+        if update.stats is not None:
+            store.put_meta(self.conn, session.user_id, stats=update.stats)
+            model.stats = update.stats
+
+        if snapshot and store.latest_snapshot_day(self.conn, session.user_id) != session.started_at[:10]:
+            store.insert_snapshot(self.conn, session.user_id, ProgressSnapshot(
+                id=new_id("snap"),
+                taken_at=session.started_at,
+                skills={sid: e.level for sid, e in model.technical.skills.items()},
+                stats={"sessions": model.stats.sessions_count,
+                       "minutes": model.stats.total_minutes},
+            ))
+
+        diagnosis = self.engines.diagnosis.diagnose(model, [session])
+        new_recs: list[Recommendation] = []
+        for rec in self.engines.recommendation.recommend(model, diagnosis):
+            minted = replace(rec, id=new_id("rec"), created_at=now_iso())
+            store.put_recommendation(self.conn, session.user_id, minted)
+            new_recs.append(minted)
+
+        session.summary = {
+            "updated_skills": sorted(update.skill_estimates),
+            "engine": update.engine,
+            "notes": update.notes,
+        }
+        session.recommendation_ids = [r.id for r in new_recs]
+        store.update_session(self.conn, session)
+
+        return IngestResult(
+            session=session,
+            updated_skills=sorted(update.skill_estimates),
+            new_recommendations=new_recs,
+            diagnosis=diagnosis,
+        )
+
+    # -- rebuild (the event-sourcing payoff) ---------------------------------
+
+    def rebuild(self, user_id: int) -> int:
+        """Clear projections and replay the session log through the current
+        engine set. Returns the number of sessions replayed."""
+        store.clear_projections(self.conn, user_id)
+        count = 0
+        for session in store.iter_sessions_oldest_first(self.conn, user_id):
+            session.recommendation_ids = []
+            self._apply(session, snapshot=True)
+            count += 1
+        self._refresh_hypotheses(user_id)
+        self.conn.commit()
+        return count
+
+    def _refresh_hypotheses(self, user_id: int) -> None:
+        """Recompute behavioral beliefs from the full log (see BehaviorAnalyzer:
+        a wholesale recompute, not a fold). O(sessions) per ingest — fine at
+        one-student-one-device scale; a smarter engine can cache when it isn't."""
+        sessions = list(store.iter_sessions_oldest_first(self.conn, user_id))
+        model = self.get_model(user_id, snapshots=0)
+        assignments = store.list_assignments(self.conn, user_id)
+        # The feedback loop: completed recommendations + the skill time series
+        # let the analyzer judge whether an intervention preceded improvement.
+        completed = store.list_recommendations(self.conn, user_id, status="done", limit=200)
+        history = store.skill_history(self.conn, user_id)
+        store.replace_hypotheses(
+            self.conn, user_id,
+            self.engines.behavior.analyze(model, sessions, assignments,
+                                          completed_recs=completed, skill_history=history),
+        )
+
+    # -- documents ------------------------------------------------------------
+
+    def set_learning_profile(self, user_id: int, profile: LearningProfile) -> None:
+        store.put_meta(self.conn, user_id, learning=profile)
+        self.conn.commit()
+
+    def add_goal(self, user_id: int, goal: Goal) -> Goal:
+        goal.id = goal.id or new_id("goal")
+        goal.created_at = goal.created_at or now_iso()
+        goal.updated_at = now_iso()
+        store.put_goal(self.conn, user_id, goal)
+        self.conn.commit()
+        return goal
+
+    def update_goal_status(self, user_id: int, goal_id: str, status: str) -> Goal | None:
+        goal = store.get_goal(self.conn, user_id, goal_id)
+        if goal is None:
+            return None
+        goal.status = status
+        goal.updated_at = now_iso()
+        store.put_goal(self.conn, user_id, goal)
+        self.conn.commit()
+        return goal
+
+    def add_teacher_note(self, user_id: int, note: TeacherNote) -> TeacherNote:
+        note.id = note.id or new_id("note")
+        note.created_at = note.created_at or now_iso()
+        store.insert_teacher_note(self.conn, user_id, note)
+        self.conn.commit()
+        return note
+
+    def set_recommendation_status(
+        self, user_id: int, rec_id: str, status: str
+    ) -> Recommendation | None:
+        rec = store.get_recommendation(self.conn, user_id, rec_id)
+        if rec is None:
+            return None
+        rec.status = status
+        # Stamp the completion clock the feedback loop measures from (first time only).
+        if status == "done" and not rec.completed_at:
+            rec.completed_at = now_iso()
+        store.put_recommendation(self.conn, user_id, rec)
+        self.conn.commit()
+        # A completion changes the evidence for rec-effect hypotheses.
+        self._refresh_hypotheses(user_id)
+        self.conn.commit()
+        return rec
+
+    def delete_all_data(self, user_id: int) -> None:
+        store.delete_user_data(self.conn, user_id)
+        self.conn.commit()

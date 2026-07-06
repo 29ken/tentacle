@@ -1,0 +1,371 @@
+/**
+ * Student Model API (/student/*) — the client half of apps/server/app/student/.
+ *
+ * One job today: after a take is graded by /analyze, fold it into the student's
+ * server-side model with POST /student/sessions. `recordAnalyzedTake` is the
+ * fire-and-forget entry point the practice surfaces call. It must NEVER disturb
+ * the practice flow: signed-out users, offline/older servers, and any ingest
+ * error are silent no-ops (the take's local history entry is unaffected).
+ *
+ * Capture-time completeness beats schema elegance here: context that isn't
+ * recorded with the take (tempo, tuning, mode, bar range…) can never be
+ * reconstructed later — so callers pass everything cheap they know, and the
+ * server keeps the full payload for future re-analysis.
+ */
+
+import { apiBaseUrl, isCleartextBase } from "./client.ts";
+import type { PerformanceReport } from "./client.ts";
+import { getToken } from "../state/secureToken.ts";
+
+export interface StudentAnalysisIn {
+  kind?: string; // defaults to "performance_report" server-side
+  payload: unknown; // the full /analyze report JSON, per-note detail included
+  engine_version?: string;
+}
+
+export interface StudentSessionIn {
+  started_at?: string;
+  ended_at?: string;
+  duration_minutes?: number;
+  source?: string; // "karaoke" | "practice" | "scales" | "tuner" | "studio" | …
+  piece?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  analyses?: StudentAnalysisIn[];
+}
+
+export interface StudentSessionOut {
+  session: { id: string };
+  updated_skills: string[];
+  recommendations: unknown[];
+}
+
+export interface StudentSkillEstimate {
+  skill_id: string;
+  level: number | null; // 0–100; null until first observed
+  confidence: number; // 0–1
+  observations: number;
+  consistency: number | null;
+  trend: number | null; // learning velocity: level-points/week (null until enough history)
+  last_observed_at: string | null;
+  // Presented honesty (read-time, absent on older servers): show the band,
+  // not the point — and trust confidence_now, which decays with staleness.
+  level_low?: number | null;
+  level_high?: number | null;
+  confidence_now?: number;
+  // Additive engine extras — e.g. { source_counts: { graded_take: 14, passive_studio: 20 } }.
+  extras?: { source_counts?: Record<string, number> } & Record<string, unknown>;
+}
+
+/** A skill the model cannot currently measure, and which sense would let it
+ *  ("vision", "teacher", "audio", "graded_take"). */
+export interface StudentUnknown {
+  skill_id: string;
+  name: string;
+  needs: string[];
+}
+
+export interface StudentRecommendation {
+  id: string;
+  kind: string; // "exercise" | "repertoire"
+  ref: string;
+  title: string;
+  reason: string;
+  target_skills: string[];
+  priority: number;
+  status: string;
+}
+
+export interface StudentGoal {
+  id: string;
+  title: string;
+  kind: string; // "piece" | "skill" | "habit" | "event"
+  target: Record<string, unknown>; // e.g. { skill_id: "shifting", level: 75 }
+  status: string;
+}
+
+/** One evidence-based belief about how this student practices or learns —
+ *  a statement plus the evidence behind it, never a bare score. */
+export interface StudentHypothesis {
+  id: string; // stable template id, e.g. "focus_window"
+  kind: string; // "habit" | "learning" | "technique"
+  statement: string;
+  confidence: number; // 0–1, capped well below 1 by the engine
+  evidence: number;
+  extras?: Record<string, unknown>;
+}
+
+/** Progress of the active n-of-1 experiment: enrolled days per arm and the
+ *  evidence bar. Deliberately no interim delta — results appear only as a
+ *  hypothesis once they clear the bar. */
+export interface StudentExperimentStatus {
+  id: string;
+  label: string;
+  outcome: string;
+  days_with: number;
+  days_without: number;
+  needed_per_arm: number;
+}
+
+export interface StudentModelOut {
+  user_id: number;
+  technical: { skills: Record<string, StudentSkillEstimate> };
+  stats: {
+    sessions_count: number;
+    total_minutes: number;
+    current_streak_days: number;
+    best_overall_score: number | null;
+  };
+  recommendations: StudentRecommendation[];
+  /** Active goals (objectives that reprioritize recommendations). */
+  goals?: StudentGoal[];
+  /** Absent on servers that predate the behavior engine. */
+  hypotheses?: StudentHypothesis[];
+  /** The model's stated blind spots. Absent on older servers. */
+  unknowns?: StudentUnknown[];
+  /** Active n-of-1 experiment progress. Absent on older servers. */
+  experiment?: StudentExperimentStatus;
+}
+
+/**
+ * The signed-in user's student model, or null when there's nothing to show:
+ * signed out, offline, or a server without /student. Read-only surfaces
+ * (the Home skills card) render nothing on null.
+ */
+export async function fetchStudentModel(): Promise<StudentModelOut | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/model`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as StudentModelOut;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mark a recommendation done or dismissed. Completing one feeds the
+ * feedback loop (the server stamps completed_at and re-evaluates whether that
+ * exercise class precedes gains for this student). Resolves true on success.
+ */
+export async function setRecommendationStatus(
+  id: string,
+  status: "done" | "dismissed" | "open",
+): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(`${apiBaseUrl()}/student/recommendations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Set a focus goal on a skill. The recommender then boosts and cites work that
+ * serves it. Minimal by design — title + target skill; richer goals (pieces,
+ * dates) can come later. Resolves true on success.
+ */
+export async function setSkillFocusGoal(skillId: string, label: string): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(`${apiBaseUrl()}/student/goals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ title: `Focus: ${label}`, kind: "skill", target: { skill_id: skillId } }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export interface SkillHistoryPoint {
+  at: string;
+  level: number | null;
+  confidence: number | null;
+}
+
+/** One skill's observation time series, oldest first — or null when signed
+ *  out / offline / older server. Feeds the profile screen's sparklines. */
+export async function fetchSkillHistory(skillId: string): Promise<SkillHistoryPoint[] | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/student/skills/${encodeURIComponent(skillId)}/history`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { points?: SkillHistoryPoint[] };
+    return data.points ?? [];
+  } catch {
+    return null;
+  }
+}
+
+export interface StudentPlanSegment {
+  activity: string; // "warmup" | "exercise" | "repertoire" | "review"
+  title: string;
+  minutes: number;
+  why: string; // rationale shown to the student — engines must explain
+  ref?: string;
+  target_skills?: string[];
+  /** n-of-1 experiment id when this segment is an assigned arm ("" otherwise). */
+  experiment?: string;
+}
+
+export interface StudentPlanOut {
+  segments: StudentPlanSegment[];
+  total_minutes: number;
+  generated_at?: string;
+  engine?: string;
+}
+
+/**
+ * Today's practice plan, or null when signed out / offline / older server.
+ *
+ * Requesting a plan has one deliberate side effect: the server journals
+ * today's n-of-1 experiment arm (both arms — control days count). Surfaces
+ * that show the plan are therefore what make the experiments actually run.
+ */
+export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/student/plan?minutes=${Math.max(5, Math.min(240, Math.round(minutes)))}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as StudentPlanOut;
+  } catch {
+    return null;
+  }
+}
+
+/** Low-level POST /student/sessions. Throws on any non-2xx. */
+export async function postStudentSession(
+  token: string,
+  body: StudentSessionIn,
+): Promise<StudentSessionOut> {
+  if (isCleartextBase()) {
+    // Same stance as community.ts: warn, don't block — LAN/Tailscale dev hosts
+    // are already exempted inside isCleartextBase.
+    console.warn(
+      "[tentacle] Sending a student session over cleartext http to a non-local host; use https.",
+    );
+  }
+  const res = await fetch(`${apiBaseUrl()}/student/sessions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`student session ingest failed (${res.status})`);
+  return (await res.json()) as StudentSessionOut;
+}
+
+export interface AnalyzedTake {
+  report: PerformanceReport;
+  source: "karaoke" | "practice" | "scales" | "tuner";
+  /** Piece identity, e.g. { key: "builtin:minuet_g", title: "Minuet in G" }. */
+  piece?: Record<string, unknown>;
+  /** Capture-time context: tempo, a4, expressive, mode, bar range, lead_ms… */
+  metadata?: Record<string, unknown>;
+  durationMinutes?: number;
+}
+
+/** One passively observed moment in a Studio session: a tool opened, a break
+ *  started or ended. Stamped in both wall time and active (playing) time so the
+ *  server can reason about focus windows and break rhythm. No audio, ever. */
+export interface StudioTimelineEvent {
+  /** Wall ms since the session started. */
+  at_ms: number;
+  /** Active (accrued) ms at that moment — the practice clock, breaks excluded. */
+  active_ms: number;
+  kind: "tool" | "break_start" | "break_end";
+  /** The tool name for kind "tool". */
+  detail?: string;
+}
+
+/** A finished Studio practice session, as the studio store hands it over. */
+export interface StudioSessionSummary {
+  /** ISO wall-clock start (the studio session's startedAt). */
+  startedAt: string;
+  /** Active practice minutes — the studio ticker already excludes breaks and
+   *  backgrounded time, so this is engaged time, not wall time. */
+  durationMinutes: number;
+  /** Tools opened during the session ("tuner", "metronome", …), first-use order. */
+  tools?: string[];
+  /** What happened when — feeds the server's behavior analysis. */
+  timeline?: StudioTimelineEvent[];
+  /** The passive listener's on-device summary (cents histograms, note events —
+   *  never audio). Attached as a "studio_observation" analysis. */
+  observation?: unknown;
+}
+
+/**
+ * Record a finished Studio session into the student model. Duration-only —
+ * graded takes post their own sessions with analyses; this one is what makes
+ * `stats.total_minutes` honest, since takes are seconds of a session that
+ * lasts an hour. Same best-effort contract as `recordAnalyzedTake`.
+ */
+export async function recordStudioSession(s: StudioSessionSummary): Promise<boolean> {
+  if (!(s.durationMinutes > 0)) return false;
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const metadata: Record<string, unknown> = {};
+    if (s.tools?.length) metadata.tools = s.tools;
+    // Bound the payload; the tail of a marathon session matters more than its start.
+    if (s.timeline?.length) metadata.timeline = s.timeline.slice(-500);
+    await postStudentSession(token, {
+      started_at: s.startedAt,
+      ended_at: new Date().toISOString(),
+      // Server validates 0–1440; a clock bug shouldn't turn into a lost session.
+      duration_minutes: Math.min(s.durationMinutes, 24 * 60),
+      source: "studio",
+      metadata,
+      analyses: s.observation != null
+        ? [{ kind: "studio_observation", payload: s.observation }]
+        : undefined,
+    });
+    return true;
+  } catch {
+    return false; // ingest must never disturb practice
+  }
+}
+
+/**
+ * Record a graded take into the student model. Best-effort by contract:
+ * resolves true when ingested, false otherwise — never throws, never blocks
+ * the report UI (callers `void` it).
+ */
+export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false; // signed-out practice stays local-only
+    await postStudentSession(token, {
+      started_at: new Date().toISOString(),
+      duration_minutes: take.durationMinutes,
+      source: take.source,
+      piece: take.piece,
+      metadata: take.metadata,
+      analyses: [{ kind: "performance_report", payload: take.report }],
+    });
+    return true;
+  } catch {
+    return false; // ingest must never disturb practice
+  }
+}

@@ -1,17 +1,18 @@
-import { ClockIcon, MicIcon, ScanIcon, SearchIcon, TargetIcon, TuneIcon } from "../ui/icons.tsx";
+import { ArrowLeftIcon, ChevronRightIcon, PeopleIcon, PersonIcon, ShareIcon } from "../ui/icons.tsx";
+import { Mascot } from "../quests/widgets.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { formatDuration, todayMs } from "../state/studioTime.ts";
 import { StudioView } from "../studio/StudioView.tsx";
 
 interface KaraokeViewProps {
-  /** "I have my own sheet music" → the OMR import wizard. */
-  onImport: () => void;
-  /** "Find a piece to play" → the Library tab. */
+  /** Leave the full-screen studio flow (back arrow → previous tab). */
+  onExit: () => void;
+  /** "Find a piece" → the Library tab (used inside the Studio). */
   onFindMusic: () => void;
-  /** Open strings & bow control warm-up. */
+  /** Open strings & bow control warm-up (used inside the Studio). */
   onWarmup: () => void;
-  /** Scales & arpeggios. */
+  /** Scales & arpeggios (used inside the Studio). */
   onScales: () => void;
   /** Tuner (used inside the Studio). */
   onOpenTuner: () => void;
@@ -22,16 +23,16 @@ interface KaraokeViewProps {
 }
 
 /**
- * Karaoke — the "get a piece to play" funnel. Quick warm-up shortcuts (open
- * strings / scales & arpeggios) sit up top; below, the one question that forks
- * the flow: do you already have the sheet music, or want to find some?
- *
- * This tab also hosts the **Studio**: while a studio session is open the whole
- * tab becomes the StudioView (its session lives in useStudioSession so it
- * survives launching a tool, which unmounts this tab — see App.tsx).
+ * Karaoke — the Studio door. A full-screen, isolated "get ready to practice"
+ * screen (the bottom nav is hidden the whole time this tab is active — see
+ * App.tsx). It's built in the home screen's language: a dark hero with Inky,
+ * then a warm bento of "rooms". Tapping a room opens the studio in that
+ * visibility, forking the whole tab into StudioView (tools + the sheet-music
+ * funnel). The session lives in useStudioSession so it survives launching a
+ * tool, which unmounts this tab.
  */
 export function KaraokeView({
-  onImport,
+  onExit,
   onFindMusic,
   onWarmup,
   onScales,
@@ -53,101 +54,82 @@ export function KaraokeView({
         onOpenBowcheck={onWarmup}
         onOpenPracticeSet={onOpenPracticeSet}
         onFindMusic={onFindMusic}
-        onImport={onImport}
       />
     );
   }
 
   return (
-    <div className="karaoke-fork">
-      <div className="karaoke-fork-head">
-        <span className="karaoke-mark" aria-hidden="true">
-          <MicIcon />
-        </span>
-        <h1>Let's play something.</h1>
-        <p className="hint">
-          Warm up first, or jump straight to a piece — do you have your own sheet music, or want to
-          find one?
-        </p>
+    <div className="studio-door">
+      <div className="studio-door-top">
+        <button className="studio-door-back" onClick={onExit} aria-label="Back">
+          <ArrowLeftIcon />
+        </button>
       </div>
 
-      {/* Studio: track your practice time and reach every tool in one place.
-          Pick who can drop in before you open it. */}
-      <div className="karaoke-studio-card hue-violet">
-        <div className="karaoke-studio-head">
-          <span className="karaoke-studio-icon" aria-hidden="true">
-            <ClockIcon />
+      {/* Dark ink hero — the home screen's focal motif: kicker, big title, Inky
+          lounging over the concentric "sound rings". */}
+      <div className="studio-door-hero">
+        <span className="studio-door-rings" aria-hidden="true" />
+        <span className="studio-door-hero-body">
+          <span className="studio-door-kicker">Studio</span>
+          <span className="studio-door-title">Let&apos;s practice</span>
+          <span className="studio-door-sub">
+            {today > 0
+              ? `${formatDuration(today)} practised today — back for more?`
+              : "Your room for the tuner, metronome, scales and pieces — all in one place."}
           </span>
-          <span className="karaoke-studio-text">
-            <span className="karaoke-studio-title">Open your Studio</span>
-            <span className="karaoke-studio-sub">
-              {today > 0
-                ? `${formatDuration(today)} practised today — keep the streak going.`
-                : "Track your practice time with every tool in one place."}
+        </span>
+        <span className="studio-door-mascot" aria-hidden="true">
+          <Mascot happy size={104} />
+        </span>
+      </div>
+
+      <span className="studio-door-label">Choose your room</span>
+
+      <div className="studio-door-rooms">
+        <button className="studio-room-tile" onClick={() => enterStudio("private")}>
+          <span className="studio-room-ico" aria-hidden="true">
+            <PersonIcon />
+          </span>
+          <span className="studio-room-name">Just me</span>
+          <span className="studio-room-desc">A private room — no one watching.</span>
+        </button>
+
+        <button
+          className="studio-room-tile"
+          disabled={!signedIn}
+          onClick={() => enterStudio("friends")}
+        >
+          <span className="studio-room-ico" aria-hidden="true">
+            <PeopleIcon />
+          </span>
+          <span className="studio-room-name">Friends</span>
+          <span className="studio-room-desc">Let friends drop in and cheer you on.</span>
+        </button>
+
+        <button
+          className="studio-room-tile wide"
+          disabled={!signedIn}
+          onClick={() => enterStudio("public")}
+        >
+          <span className="studio-room-ico" aria-hidden="true">
+            <ShareIcon />
+          </span>
+          <span className="studio-room-text">
+            <span className="studio-room-name">Everyone</span>
+            <span className="studio-room-desc">
+              Go live — anyone in the community can watch you play.
             </span>
           </span>
-        </div>
-        {signedIn ? (
-          <>
-            <span className="karaoke-studio-q">Who can drop in?</span>
-            <div className="karaoke-studio-vis">
-              <button className="vis-opt" onClick={() => enterStudio("public")}>
-                Public
-              </button>
-              <button className="vis-opt" onClick={() => enterStudio("friends")}>
-                Friends
-              </button>
-              <button className="vis-opt" onClick={() => enterStudio("private")}>
-                Private
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="karaoke-studio-vis">
-            <button className="vis-opt vis-opt-wide" onClick={() => enterStudio("private")}>
-              Start a private session
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Warm-up shortcuts, above the sheet-music fork. */}
-      <div className="karaoke-warmups">
-        <button className="karaoke-warmup hue-green" onClick={onWarmup}>
-          <span className="karaoke-warmup-icon" aria-hidden="true">
-            <TuneIcon />
-          </span>
-          <span className="karaoke-warmup-label">Open strings &amp; bow control</span>
-        </button>
-        <button className="karaoke-warmup hue-pink" onClick={onScales}>
-          <span className="karaoke-warmup-icon" aria-hidden="true">
-            <TargetIcon />
-          </span>
-          <span className="karaoke-warmup-label">Scales &amp; arpeggios</span>
+          <ChevronRightIcon />
         </button>
       </div>
 
-      <div className="karaoke-choices">
-        <button className="karaoke-choice hue-cyan" onClick={onImport}>
-          <span className="karaoke-choice-icon" aria-hidden="true">
-            <ScanIcon />
-          </span>
-          <span className="karaoke-choice-title">I have my own sheet music</span>
-          <span className="karaoke-choice-sub">
-            Snap a photo or pick a PDF — we'll turn it into a playable score.
-          </span>
-        </button>
-
-        <button className="karaoke-choice hue-green" onClick={onFindMusic}>
-          <span className="karaoke-choice-icon" aria-hidden="true">
-            <SearchIcon />
-          </span>
-          <span className="karaoke-choice-title">Find a piece to play</span>
-          <span className="karaoke-choice-sub">
-            Browse 250,000+ public-domain scores and start a play-along.
-          </span>
-        </button>
-      </div>
+      {!signedIn && (
+        <p className="studio-door-hint">
+          Sign in (Account tab) to practise with friends or go live.
+        </p>
+      )}
     </div>
   );
 }

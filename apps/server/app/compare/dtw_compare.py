@@ -6,9 +6,7 @@ ahead of or behind the reference. No score / MusicXML needed: this works straigh
 from two audio files, so it covers pieces that aren't transcribed.
 
 Pure librosa/numpy (chroma + ``librosa.sequence.dtw``); reuses the scoring audio
-pipeline's silence-trim so both takes share a zero point. The same alignment is
-the seed for the Phase-1 OMR audio cross-check (score-vs-recording mismatches =>
-likely OMR errors).
+pipeline's silence-trim so both takes share a zero point.
 
 Run standalone:  python -m app.compare.dtw_compare take.wav reference.wav
 """

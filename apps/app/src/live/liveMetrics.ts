@@ -142,10 +142,53 @@ export interface RhythmSummary {
   earlyCount: number;
   /** Median |offset| of the off-the-beat notes, ms. */
   medianAbsMs: number;
+  /** Tempo drift across the take: ms of offset gained per beat (+ = falling
+   *  progressively behind the click, − = pulling ahead). Null when the take
+   *  holds steady or too few notes were measured to call it. */
+  trendMsPerBeat?: number | null;
 }
 
-/** Null when nothing was measurably off the beat — the summary line stays quiet. */
-export function summarizeTiming(timings: readonly (number | null | undefined)[]): RhythmSummary | null {
+/** Measured timings needed before a drift trend is trusted, and how far apart
+ *  (beats) they must reach — a slope over a cluster of neighbours is noise. */
+export const TREND_MIN_POINTS = 6;
+export const TREND_MIN_SPAN_BEATS = 4;
+/** |slope| below this (ms/beat) reads as holding tempo, not drifting. */
+export const TREND_MIN_MS_PER_BEAT = 8;
+
+/** Least-squares slope of timing offset over beat position — the player's drift
+ *  rate vs the metronome. Uses ALL measured notes (drift shows in the small
+ *  offsets too, well before each note individually trips TIMING_OFF_MS). */
+function timingTrend(
+  timings: readonly (number | null | undefined)[],
+  beatStarts: readonly number[],
+): number | null {
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i < timings.length && i < beatStarts.length; i++) {
+    const t = timings[i];
+    if (t != null) pts.push({ x: beatStarts[i], y: t });
+  }
+  if (pts.length < TREND_MIN_POINTS) return null;
+  const span = pts[pts.length - 1].x - pts[0].x;
+  if (span < TREND_MIN_SPAN_BEATS) return null;
+  const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+  const my = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+  let num = 0;
+  let den = 0;
+  for (const p of pts) {
+    num += (p.x - mx) * (p.y - my);
+    den += (p.x - mx) * (p.x - mx);
+  }
+  if (den === 0) return null;
+  const slope = num / den;
+  return Math.abs(slope) < TREND_MIN_MS_PER_BEAT ? null : Math.round(slope);
+}
+
+/** Null when nothing was measurably off the beat — the summary line stays quiet.
+ *  Pass `beatStarts` (aligned with `timings`) to also report tempo drift. */
+export function summarizeTiming(
+  timings: readonly (number | null | undefined)[],
+  beatStarts?: readonly number[],
+): RhythmSummary | null {
   const off = timings.filter((t): t is number => t != null && Math.abs(t) > TIMING_OFF_MS);
   if (off.length === 0) return null;
   const absSorted = off.map(Math.abs).sort((a, b) => a - b);
@@ -154,5 +197,6 @@ export function summarizeTiming(timings: readonly (number | null | undefined)[])
     lateCount: off.filter((t) => t > 0).length,
     earlyCount: off.filter((t) => t < 0).length,
     medianAbsMs: Math.round(absSorted[Math.floor(absSorted.length / 2)]),
+    trendMsPerBeat: beatStarts ? timingTrend(timings, beatStarts) : null,
   };
 }

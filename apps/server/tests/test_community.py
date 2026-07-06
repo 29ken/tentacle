@@ -11,8 +11,8 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
+def client(pg_db, monkeypatch):
+    # pg_db points the community DB at a clean Postgres schema (see conftest).
     # No mail server in tests — echo the verification code back so the flow is
     # exercisable end-to-end (register() below reads it to complete sign-up).
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
@@ -166,8 +166,9 @@ def test_under_13_is_flagged_pending(client):
     )
     assert r.status_code == 200, r.text
     # account exists but is flagged for parental consent
-    import sqlite3, os
-    conn = sqlite3.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    from app.community import db as cdb
+
+    conn = cdb.connect()
     status = conn.execute("SELECT consent_status FROM users WHERE username='kid'").fetchone()[0]
     conn.close()
     assert status == "pending"
@@ -348,42 +349,6 @@ def test_email_is_private_to_others(client):
     assert me["email"] == "anna.private@example.com" and me["email_verified"] is True
 
 
-def test_migration_backfill_is_durable(tmp_path):
-    # Regression: the email_verified grandfather backfill must survive even if the
-    # first request that triggers the migration closes its connection WITHOUT an
-    # endpoint commit (get_db commits only on a clean return; a raised request does
-    # not). _migrate commits the backfill itself, so it can't be rolled back.
-    import sqlite3
-
-    from app.community import db as cdb
-
-    dbp = str(tmp_path / "legacy.db")
-    raw = sqlite3.connect(dbp)
-    # A users table one version back: everything EXCEPT email_verified (google_sub is
-    # present so init_db's idx_users_google_sub can be created before _migrate runs).
-    raw.executescript(
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, "
-        "display_name TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', "
-        "instrument TEXT NOT NULL DEFAULT '', google_sub TEXT, pass_salt BLOB NOT NULL, "
-        "pass_hash BLOB NOT NULL, created_at TEXT NOT NULL);"
-    )
-    raw.execute(
-        "INSERT INTO users (username, display_name, pass_salt, pass_hash, created_at) "
-        "VALUES ('legacy', 'Legacy', x'00', x'00', '2020-01-01T00:00:00Z')"
-    )
-    raw.commit()
-    raw.close()
-
-    # connect() runs init_db + _migrate (adds email_verified, backfills =1, commits).
-    conn = cdb.connect(dbp)
-    conn.close()  # NO endpoint commit — mirrors get_db when the first request raises.
-
-    check = sqlite3.connect(dbp)
-    val = check.execute("SELECT email_verified FROM users WHERE username='legacy'").fetchone()[0]
-    check.close()
-    assert val == 1  # grandfathered account stays able to post — not locked out
-
-
 def test_register_reclaims_unverified_username(client):
     # A pending (unverified) sign-up can be re-registered under the same username —
     # e.g. to fix a mistyped email — and a fresh code goes to the corrected address.
@@ -530,6 +495,125 @@ def test_google_links_existing_email_account(client, google):
     r = client.post("/community/oauth/google", json={"id_token": "tok"})
     assert r.status_code == 200, r.text
     assert r.json()["user"]["username"] == "returning"  # linked to the existing account
+
+
+# --- Firebase sign-in ----------------------------------------------------------
+# Same posture as the Google tests: monkeypatch firebase_oauth._verify so these
+# exercise the find/link/create logic without the network or google-auth.
+
+@pytest.fixture()
+def firebase(monkeypatch):
+    """Configure Firebase sign-in and stub token verification. Returns a dict you
+    fill as ``identities[id_token] = FirebaseIdentity(...)``."""
+    from app.community import firebase_oauth
+
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "test-project")
+    identities: dict[str, firebase_oauth.FirebaseIdentity] = {}
+
+    def fake_verify(id_token, project_id):
+        return identities[id_token]
+
+    monkeypatch.setattr(firebase_oauth, "_verify", fake_verify)
+    return identities
+
+
+def _fb_identity(uid, email="anna@example.com", verified=True, name=None, provider="password"):
+    from app.community import firebase_oauth
+
+    return firebase_oauth.FirebaseIdentity(
+        uid=uid, email=email, email_verified=verified, name=name, picture=None,
+        provider=provider,
+    )
+
+
+def test_firebase_sign_in_not_configured(client):
+    r = client.post("/community/oauth/firebase", json={"id_token": "anything"})
+    assert r.status_code == 503
+
+
+def test_firebase_signup_with_chosen_username(client, firebase):
+    firebase["tok"] = _fb_identity("fb-uid-1", email="anna@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={
+            "id_token": "tok",
+            "username": "Anna.Violin",
+            "display_name": "Anna K",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["username"] == "anna.violin"  # normalized, as chosen
+    assert body["user"]["display_name"] == "Anna K"
+    assert body["user"]["is_me"] is True
+
+    # Signing in again reuses the account (matched by uid) — the sign-up-only
+    # fields are ignored, a fresh session token is issued for the same user.
+    r2 = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r2.status_code == 200
+    assert r2.json()["user"]["username"] == "anna.violin"
+    assert r2.json()["token"] != body["token"]
+
+
+def test_firebase_unverified_email_rejected(client, firebase):
+    firebase["tok"] = _fb_identity("fb-uid-x", verified=False)
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 401
+
+
+def test_firebase_taken_username_rejected(client, firebase):
+    register(client, "anna")
+    firebase["tok"] = _fb_identity("fb-uid-2", email="other@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={"id_token": "tok", "username": "anna", "birth_year": 1995, "accepted_terms": True},
+    )
+    assert r.status_code == 409
+
+
+def test_firebase_signup_requires_terms_with_age(client, firebase):
+    # Half an answer to the age/terms gate is rejected, same as register.
+    firebase["tok"] = _fb_identity("fb-uid-3", email="kid@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={"id_token": "tok", "username": "kiddo", "birth_year": 2015, "accepted_terms": False},
+    )
+    assert r.status_code == 400
+
+
+def test_firebase_provider_signin_derives_username(client, firebase):
+    # A bare provider sign-in (e.g. Google-through-Firebase) sends no sign-up
+    # fields and still gets an account, handle derived from the email local part.
+    firebase["tok"] = _fb_identity("fb-uid-4", email="carla@gmail.com", provider="google.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "carla"
+
+
+def test_firebase_links_existing_email_account(client, firebase):
+    # A pre-Firebase password account with the same (verified) email is linked,
+    # not duplicated — the player keeps their posts/followers.
+    import os
+
+    from app.community import db as cdb
+
+    conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    salt = cdb.new_salt()
+    conn.execute(
+        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("returning", "Returning", "anna@example.com", salt, cdb.hash_password(GOOD_PW, salt),
+         cdb.utcnow_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+    firebase["tok"] = _fb_identity("fb-uid-5", email="Anna@Example.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "returning"
 
 
 def test_edit_profile(client):

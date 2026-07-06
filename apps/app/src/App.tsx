@@ -1,12 +1,12 @@
 import { track } from "./analytics/track.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
+import { StudentProfileView } from "./student/StudentProfileView.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
-import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
@@ -18,7 +18,6 @@ import {
   GearIcon,
   MetronomeIcon,
   MicIcon,
-  ScanIcon,
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
@@ -53,6 +52,8 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
+import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
+import { LockPrompt } from "./ui/LockPrompt.tsx";
 
 /** Full-screen views pushed over the tab shell (own app bar + back; no nav bar). */
 type Push =
@@ -61,11 +62,11 @@ type Push =
   | "notifications"
   | "scales"
   | "play"
-  | "import"
   | "settings"
   | "soundcheck"
   | "bowcheck"
-  | "practiceset";
+  | "practiceset"
+  | "skills";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
@@ -86,9 +87,9 @@ const PUSH_META: Record<Push, PushMeta> = {
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
-  import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
+  skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
 };
 
 /** Timing tracks the CSS page-turn animation (see styles.css "Motion"). */
@@ -142,6 +143,10 @@ export function App() {
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
+  // "Lock into practice" (Settings): while a session is live, drive the device
+  // lock (Assessment Mode / Guided Access) plus a screen wake lock.
+  const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
+  useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
@@ -458,6 +463,7 @@ export function App() {
             onPlayScore={playScore}
             onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
+            onOpenProfile={() => push("skills")}
           />
         );
       case "community":
@@ -471,7 +477,7 @@ export function App() {
       case "karaoke":
         return (
           <KaraokeView
-            onImport={() => push("import")}
+            onExit={() => selectTab("home")}
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
@@ -501,8 +507,12 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        <BottomNav active={tab} onSelect={selectTab} />
+        {/* Karaoke is a full-screen, isolated studio flow — both the setup door
+            and an open session hide the nav (each carries its own back / leave
+            control), so practice stays distraction-free. */}
+        {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
+      <LockPrompt />
       {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
     </>
@@ -540,8 +550,6 @@ function pushedNode(
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
       return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
-    case "import":
-      return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":
       return (
         <SettingsView
@@ -552,5 +560,7 @@ function pushedNode(
       );
     case "soundcheck":
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
+    case "skills":
+      return <StudentProfileView />;
   }
 }

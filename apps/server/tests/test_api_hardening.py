@@ -69,3 +69,25 @@ def test_corrupt_mxl_zip_is_rejected_400():
         resp = client.post("/score/notes", files={"score": ("s.mxl", io.BytesIO(fake_zip))})
     assert resp.status_code == 400
     assert "corrupt" in resp.json()["detail"]
+
+
+def test_analysis_rate_limit_429_after_budget(monkeypatch):
+    # Budget of 1: first request is admitted (fails later as a 400 on garbage
+    # audio — that's fine, it still consumed the slot), second gets a 429.
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    monkeypatch.setattr(main, "_rate_hits", {})
+    with TestClient(main.app) as client:
+        files = {"audio": ("a.wav", io.BytesIO(b"junk")), "reference": ("b.wav", io.BytesIO(b"junk"))}
+        assert client.post("/compare", files=files).status_code == 400
+        resp = client.post("/compare", files=files)
+        assert resp.status_code == 429
+        assert "try again" in resp.json()["detail"].lower()
+
+
+def test_rate_limit_disabled_at_zero(monkeypatch):
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 0)
+    monkeypatch.setattr(main, "_rate_hits", {})
+    with TestClient(main.app) as client:
+        files = {"audio": ("a.wav", io.BytesIO(b"junk")), "reference": ("b.wav", io.BytesIO(b"junk"))}
+        for _ in range(3):
+            assert client.post("/compare", files=files).status_code == 400

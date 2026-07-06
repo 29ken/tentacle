@@ -7,15 +7,19 @@
  */
 import { track } from "../analytics/track.ts";
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 import {
   addRun,
   MAX_RUNS,
+  mergeRuns,
+  mergeSheets,
   pruneSheets,
   putSheet,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
 
+// Base keys — suffixed per signed-in account (see accountScope.ts).
 const KEY = "tentacle.history.v1";
 const SHEETS_KEY = "tentacle.history.sheets.v1";
 
@@ -27,12 +31,19 @@ function canStore(): boolean {
   }
 }
 
+function parseRuns(raw: string | null): PracticeRun[] {
+  try {
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_RUNS) : [];
+  } catch {
+    return [];
+  }
+}
+
 function load(): PracticeRun[] {
   if (!canStore()) return [];
   try {
-    const raw = localStorage.getItem(KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.slice(0, MAX_RUNS) : [];
+    return parseRuns(localStorage.getItem(scopedKey(KEY)));
   } catch {
     return [];
   }
@@ -41,24 +52,31 @@ function load(): PracticeRun[] {
 function save(runs: PracticeRun[]): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(runs));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(runs));
   } catch {
     // Quota: shed the bulky per-note details and retry — losing detail views
     // beats losing the history itself.
     try {
-      localStorage.setItem(KEY, JSON.stringify(runs.map(({ detail: _d, ...r }) => r)));
+      localStorage.setItem(scopedKey(KEY), JSON.stringify(runs.map(({ detail: _d, ...r }) => r)));
     } catch {
       /* storage gone entirely — stay in-memory */
     }
   }
 }
 
+function parseSheets(raw: string | null): SheetMap {
+  try {
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function loadSheets(): SheetMap {
   if (!canStore()) return {};
   try {
-    const raw = localStorage.getItem(SHEETS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    return parseSheets(localStorage.getItem(scopedKey(SHEETS_KEY)));
   } catch {
     return {};
   }
@@ -67,7 +85,7 @@ function loadSheets(): SheetMap {
 function saveSheets(sheets: SheetMap): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(SHEETS_KEY, JSON.stringify(sheets));
+    localStorage.setItem(scopedKey(SHEETS_KEY), JSON.stringify(sheets));
   } catch {
     /* quota — the in-memory copy still serves this session */
   }
@@ -126,3 +144,15 @@ export const useHistory = create<HistoryState>((set) => ({
       return { runs: [], sheets: {} };
     }),
 }));
+
+accountScope.register({
+  reload: () => useHistory.setState({ runs: load(), sheets: loadSheets() }),
+  absorbAnon: (readAnon) => {
+    const runs = parseRuns(readAnon(KEY));
+    const sheets = parseSheets(readAnon(SHEETS_KEY));
+    if (runs.length === 0 && Object.keys(sheets).length === 0) return;
+    const s = useHistory.getState();
+    // hydrate() persists the union under the account's scoped keys.
+    s.hydrate(mergeRuns(s.runs, runs), mergeSheets(s.sheets, sheets));
+  },
+});

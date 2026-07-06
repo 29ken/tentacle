@@ -370,6 +370,16 @@ def score_note(
     # leniency as the grade; label it only when it actually excused real sharpness.
     note_bonus = note.expressive_bonus
     role = note.expressive_role if (expressive and cents > bands[0] and note_bonus > 0) else ""
+    # The sharp allowance ACTUALLY applied (register or leading-tone), 0 in strict
+    # mode or when no sharpness was excused — per the contract. Display-only; the
+    # rollup re-derives the score from cents+this and is idempotent, so the number
+    # is unchanged (verified) — this only stops the field mis-reporting leniency.
+    applied_bonus = (
+        sharp_allowance(note_bonus, target_hz)
+        if expressive and cents > 0
+        and effective_abs_cents(cents, target_hz, True, note_bonus) < abs(cents)
+        else 0.0
+    )
     return NoteResult(
         index=note.index,
         pitch_name=note.pitch_name,
@@ -379,7 +389,7 @@ def score_note(
         grade=grade_cents(cents, target_hz, expressive, note_bonus, bands),
         timing_ms_off=timing_off,
         confidence=confidence,
-        expressive_bonus=note_bonus,
+        expressive_bonus=round(applied_bonus, 1),
         expressive_role=role,
         beat_start=note.beat_start,
         duration_beats=note.duration_beats,

@@ -10,7 +10,9 @@
  * guarded like state/usePracticeSet.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 
+// Base key — suffixed per signed-in account (see accountScope.ts).
 const KEY = "tentacle.dailyprogress.v1";
 
 /** Local calendar day as YYYY-MM-DD (so the roll-over follows the player's clock). */
@@ -33,11 +35,9 @@ function canStore(): boolean {
   }
 }
 
-function load(): Stored {
+function parseStored(raw: string | null): Stored {
   const fresh = { date: today(), done: [] as string[] };
-  if (!canStore()) return fresh;
   try {
-    const raw = localStorage.getItem(KEY);
     if (!raw) return fresh;
     const parsed = JSON.parse(raw);
     // Stale (yesterday's) progress is dropped — a new day is a clean slate.
@@ -48,10 +48,20 @@ function load(): Stored {
   }
 }
 
+function load(): Stored {
+  const fresh = { date: today(), done: [] as string[] };
+  if (!canStore()) return fresh;
+  try {
+    return parseStored(localStorage.getItem(scopedKey(KEY)));
+  } catch {
+    return fresh;
+  }
+}
+
 function persist(s: Stored): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(s));
   } catch {
     /* over quota / disabled — keep the in-memory progress */
   }
@@ -86,4 +96,18 @@ export const useDailyProgress = create<DailyProgressState>((set) => {
       }),
     refresh: () => set((st) => commit(base(st))),
   };
+});
+
+accountScope.register({
+  reload: () => useDailyProgress.setState(load()),
+  absorbAnon: (readAnon) => {
+    const anon = parseStored(readAnon(KEY)); // stale days already dropped
+    if (anon.done.length === 0) return;
+    const st = useDailyProgress.getState();
+    const done =
+      st.date === anon.date ? [...new Set([...st.done, ...anon.done])] : anon.done;
+    const merged = { date: anon.date, done };
+    persist(merged);
+    useDailyProgress.setState(merged);
+  },
 });

@@ -34,18 +34,42 @@ const YIN_EVERY_FRAMES = 16; // ~340 ms at the 47 Hz hop rate
 // output identical on the synthetic battery — see pitch/_equiv_check.
 const YIN_WINDOW = 2048;
 
+/**
+ * YIN window sized to the instrument: YIN can only see periods up to HALF its
+ * window, so the 2048 default bottoms out at 48000/(2048/2) ≈ 47 Hz — fine down
+ * to a cello's open C (65 Hz) but blind to a double bass's low E (~41 Hz). Grow
+ * the window (doubling, capped at the full MPM window) until the instrument's
+ * lowest note fits, with a little headroom for a flat-tuned string.
+ */
+export function yinWindowFor(
+  sampleRate: number,
+  lowHz: number | undefined,
+  windowSize: number,
+): number {
+  let w = YIN_WINDOW;
+  if (lowHz) {
+    while (w < windowSize && sampleRate / (w / 2) > lowHz * 0.94) w *= 2;
+  }
+  return Math.min(w, windowSize);
+}
+
 export class PitchEngine {
   private readonly mpm: PitchDetector<Float32Array>;
   private readonly yin: (input: Float32Array) => number | null;
+  private readonly yinWindow: number;
   private lastHz = 0; // last corrected output (0 = none)
   private framesSinceYin = 0;
 
+  /** `lowHz` — the lowest pitch the engine must still see (the player's bottom
+   *  open string). Omitted, the octave veto keeps its violin-safe 2048 window. */
   constructor(
     windowSize: number,
     private readonly sampleRate: number,
+    lowHz?: number,
   ) {
     this.mpm = PitchDetector.forFloat32Array(windowSize);
     this.yin = YIN({ sampleRate });
+    this.yinWindow = yinWindowFor(sampleRate, lowHz, windowSize);
   }
 
   /** Estimate pitch from one window of samples, or null if none is found. */
@@ -60,11 +84,13 @@ export class PitchEngine {
     const jumped = this.lastHz <= 0 || Math.abs(centsBetween(hz, this.lastHz)) > YIN_JUMP_CENTS;
     if (jumped || ++this.framesSinceYin >= YIN_EVERY_FRAMES) {
       this.framesSinceYin = 0;
-      // Octave veto only needs a coarse pitch — feed YIN the last YIN_WINDOW samples
+      // Octave veto only needs a coarse pitch — feed YIN the last yinWindow samples
       // (cheaper) rather than the full MPM window. Falls back to the full buffer if a
-      // caller ever uses a window <= YIN_WINDOW.
+      // caller ever uses a window <= yinWindow.
       const yinInput =
-        samples.length > YIN_WINDOW ? samples.subarray(samples.length - YIN_WINDOW) : samples;
+        samples.length > this.yinWindow
+          ? samples.subarray(samples.length - this.yinWindow)
+          : samples;
       const yinHz = this.yin(yinInput);
       if (yinHz && Number.isFinite(yinHz) && yinHz > 0) {
         const diff = centsBetween(hz, yinHz);

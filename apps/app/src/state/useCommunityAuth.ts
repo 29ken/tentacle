@@ -11,6 +11,7 @@
 import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
+import { accountScope } from "./accountScope.ts";
 import {
   getToken,
   getTokenSyncWeb,
@@ -126,9 +127,16 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     void setToken(token);
     saveUser(user);
     clearAuthStrikes(); // a fresh token starts with a clean slate
+    // Show this account's on-device practice data (absorbing anything played
+    // signed out) BEFORE effects see the token, so the account-backup sync
+    // merges the right local state (see accountScope.ts / usePracticeSync).
+    accountScope.switchTo(user.username);
     set({ token, user, hydrated: true });
   },
   setUser: (user) => {
+    // A username change moves the account's on-device data with it.
+    const prev = get().user;
+    if (prev && prev.username !== user.username) accountScope.rename(prev.username, user.username);
     saveUser(user);
     set({ user });
   },
@@ -136,6 +144,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     void clearToken();
     saveUser(null);
     clearAuthStrikes();
+    // Also drop the Firebase identity (best-effort, lazy — a no-op when Firebase
+    // isn't configured or was never used this run) so the next sign-in starts clean.
+    void import("./firebaseAuth.ts").then((m) => m.firebaseSignOut());
+    // Back to the anonymous scope: this account's data stays cached on the
+    // device under its suffix, but is no longer shown.
+    accountScope.switchTo(null);
     set({ token: null, user: null });
   },
 }));

@@ -1,12 +1,12 @@
 /**
  * Thin client for the FastAPI backend.
  *
- * The backend handles the heavy, off-device work (OMR + audio comparison) and
+ * The backend handles the heavy, off-device work (audio analysis + library) and
  * serves each piece's note timeline (parsed from MusicXML server-side). The live
  * tuner, pitch detection, metronome, practice drills, and real-time intonation
  * grading all run on-device — a fetched timeline is cached (state/scoreCache.ts)
  * so a piece replays and grades OFFLINE after its first fetch. What DOES go through
- * here: OMR, /analyze (the deep post-take report), audio comparison, the library,
+ * here: /analyze (the deep post-take report), audio comparison, the library,
  * and the one-time note-timeline fetch. See docs/ARCHITECTURE.md → Commercial /
  * Backend Architecture.
  */
@@ -80,26 +80,6 @@ export interface HealthResponse {
   version: string;
 }
 
-export type JobStatus = "queued" | "processing" | "done" | "error";
-
-/** OMR engine selection (mirrors the backend's ENGINE_CHOICES). */
-export type OmrEngineChoice = "ensemble" | "remote" | "vision" | "oemer" | "audiveris";
-
-export interface OmrJob {
-  id: string;
-  status: JobStatus;
-  /** Human-readable current stage, e.g. "Detecting staff lines & symbols". */
-  stage?: string | null;
-  /** Coarse progress 0..1. */
-  progress?: number;
-  /** Present when status === "done": URL/key of the produced MusicXML. */
-  result_musicxml_url?: string | null;
-  /** Measures the pipeline flagged for human review (validator / engine disagreement). */
-  flagged_measures?: number[];
-  /** OMR engine that produced the result (e.g. "oemer"). */
-  engine?: string | null;
-  error?: string | null;
-}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -195,27 +175,6 @@ export const api = {
 
   health(): Promise<HealthResponse> {
     return request<HealthResponse>("/health");
-  },
-
-  /**
-   * Upload a sheet-music image/PDF and enqueue an OMR job. The server stores the
-   * file, runs the pipeline (oemer -> validators), and returns a job to poll.
-   */
-  createOmrJob(file: File, instrument?: string, engine?: OmrEngineChoice): Promise<OmrJob> {
-    const form = new FormData();
-    form.append("file", file);
-    if (instrument) form.append("instrument", instrument);
-    if (engine) form.append("engine", engine);
-    return request<OmrJob>("/jobs", { method: "POST", body: form });
-  },
-
-  getOmrJob(id: string): Promise<OmrJob> {
-    return request<OmrJob>(`/jobs/${id}`);
-  },
-
-  /** Absolute URL to a finished job's MusicXML (for OSMD rendering / download). */
-  resultUrl(job: OmrJob): string | null {
-    return job.result_musicxml_url ? `${apiBaseUrl()}${job.result_musicxml_url}` : null;
   },
 
   /** Built-in library pieces available for score-based scoring. */
@@ -570,6 +529,9 @@ export interface NoteResult {
    *  an octave high, -1 an octave low). Annotate-only — the grade stays octave-
    *  invariant, so this only flags "right note, wrong octave". Absent on older servers. */
   octave_off?: number;
+  /** Printed measure number (music21; a pickup bar is 0). Already sent by the
+   *  server (it drives weakest-measure coaching); absent on older servers. */
+  measure?: number | null;
 }
 
 /** Take-level qualitative analysis: tendencies, tone, and what to practise. */

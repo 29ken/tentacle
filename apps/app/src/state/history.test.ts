@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { NoteResult, ReportAnalysis } from "../api/client.ts";
 import {
   addRun,
+  CONSISTENCY_DAYS,
+  consistency,
   countGrades,
   groupByPiece,
   MAX_DETAILED,
@@ -483,5 +485,26 @@ describe("measureDiff", () => {
   it("needs two graded takes with measure data", () => {
     expect(measureDiff([report([[7, 60]])])).toEqual([]);
     expect(measureDiff([run(), run({ date: "2026-06-13T10:00:00.000Z" })])).toEqual([]);
+  });
+});
+
+describe("consistency", () => {
+  const NOW = new Date(2026, 5, 12, 18); // local evening, TZ-safe with dayOf
+  const at = (day: number, hour = 10) => new Date(2026, 5, day, hour).toISOString();
+
+  it("weights quality: a 90-day and a 50-day average over the whole window", () => {
+    const runs = [
+      run({ date: at(12), overall: 90 }),
+      run({ date: at(12, 14), overall: 60 }), // same day: best-of-day counts
+      run({ date: at(10), overall: 50 }),
+    ];
+    // (90 + 50) / 14 = 10
+    expect(consistency(runs, NOW)).toEqual({ score: 10, activeDays: 2 });
+  });
+
+  it("ignores runs outside the window and returns null with none inside", () => {
+    const old = run({ date: at(12 - CONSISTENCY_DAYS), overall: 95 }); // just outside
+    expect(consistency([old], NOW)).toBeNull();
+    expect(consistency([], NOW)).toBeNull();
   });
 });

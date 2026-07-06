@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { detectAudioRoute } from "../audio/audioRoute.ts";
-import { usePitch } from "../pitch/usePitch.ts";
+import { usePitch, type PitchFrame } from "../pitch/usePitch.ts";
 import { type NoteReading } from "../pitch/notes.ts";
+import { detectOnsets, matchOnsetTimings, type RawFrame } from "./onsets.ts";
 import { centsCredit, centsToTarget, gradeCents, type Grade } from "../scoring/grade.ts";
 import {
   startAccompaniment,
@@ -40,9 +41,11 @@ export interface LiveNoteState {
   cents: number | null;
   /** Peak-to-peak vibrato swing measured for this note, cents (null = not played). */
   extentCents: number | null;
-  /** Onset offset vs the beat, ms (+ = late/dragging, − = early/rushing) — measured
-   *  only when boundary carryover pinned the onset (see finalizeNote); null = no
-   *  pitch evidence either way, which is the common on-time case. */
+  /** Onset offset vs the beat, ms (+ = late/dragging, − = early/rushing).
+   *  Pinned live by boundary carryover when a neighbour's pitch crosses the
+   *  window edge (see finalizeNote); every remaining played note is filled at
+   *  finish from the raw-frame onset track (see onsets.ts), so repeated notes,
+   *  detached bows, and entries after rests measure too. Null = no onset evidence. */
   timingMs?: number | null;
 }
 
@@ -103,6 +106,14 @@ export interface UseLiveScore extends LiveScoreState {
   /** Stop here and grade only what was played so far (the rest of the piece is
    *  left out of the score), landing on the "done" phase like a natural finish. */
   finishHere: () => void;
+  /**
+   * The finished take as a JSON "rhythm bundle" — the timeline, the per-note
+   * results, and the take-long raw frame log (the onset detector's exact
+   * input). Exported from the done screen and replayed offline through
+   * eval/rhythm to tune the detector constants against real playing without
+   * re-recording. Null until a run has finished.
+   */
+  rhythmBundle: () => string | null;
 }
 
 function median(xs: number[]): number {
@@ -173,6 +184,9 @@ function nextPitchedIndex(tl: PlayTimeline, i: number): number {
 
 export function useLiveScore(): UseLiveScore {
   const timelineRef = useRef<PlayTimeline | null>(null);
+  // The finished run's timeline, kept after `finish` nulls timelineRef (which
+  // doubles as the "run is live" flag) — the rhythm-bundle export needs it.
+  const doneTimelineRef = useRef<PlayTimeline | null>(null);
   const beatMsRef = useRef(750);
   const pieceStartPerfRef = useRef(0); // performance.now() of beat 0 (top of piece)
   const indexRef = useRef(-1); // GRADING pointer (response clock — runs behind the ear)
@@ -186,6 +200,10 @@ export function useLiveScore(): UseLiveScore {
   // Rushed frames peeled off the PREVIOUS window's tail (already rebased to the
   // note they belong to) — prepended to that note's evidence when it finalizes.
   const seedRef = useRef<{ index: number; frames: TimedCents[] } | null>(null);
+  // Raw, ungated per-hop frames for the WHOLE take (incl. rests and gaps, where
+  // onReading drops readings) — the finish-time onset pass measures every note's
+  // timing from this. ~47 hops/sec, so even a 10-minute take stays tiny.
+  const frameLogRef = useRef<RawFrame[]>([]);
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
   const expressiveRef = useRef(false); // forgive sharp leading/high notes when set
   const rafRef = useRef<number | null>(null);
@@ -250,7 +268,30 @@ export function useLiveScore(): UseLiveScore {
     setLiveCents(cents);
   }, []);
 
-  const pitch = usePitch({ onReading, record: true });
+  // Every raw hop (even sub-gate scratch/silence) goes to the take-long frame
+  // log on the same grading clock — the onset pass needs the attack's rms rise
+  // and the quiet gaps that onReading never sees. Only once beat 0 is anchored
+  // (accRef set): before that the clock has no meaning.
+  const onFrame = useCallback((f: PitchFrame) => {
+    if (!timelineRef.current || !accRef.current) return;
+    const log = frameLogRef.current;
+    if (log.length >= 50000) return; // safety cap (~18 min)
+    const elapsedMs =
+      performance.now() -
+      pieceStartPerfRef.current -
+      outputDelayMs(accRef.current) -
+      latencyMsRef.current -
+      pipeMsRef.current;
+    log.push({
+      beat: elapsedMs / beatMsRef.current,
+      hz: f.hz,
+      clarity: f.clarity,
+      rms: f.rms,
+      voiced: f.voiced,
+    });
+  }, []);
+
+  const pitch = usePitch({ onReading, onFrame, record: true });
   a4Ref.current = pitch.a4;
   const pipeMsRef = useRef(0);
   pipeMsRef.current = pitch.pipelineDelayMs;
@@ -388,11 +429,30 @@ export function useLiveScore(): UseLiveScore {
           n.isRest || n.grade !== null ? n : { ...n, grade: "missing" as const },
         );
       }
+      // Boundary carryover pins timing only for legato changes between notes
+      // ≥80¢ apart. Fill every other PLAYED note from the raw-frame onset track
+      // (repeated notes, detached bows, entries after rests), so an off-beat
+      // take is measured instead of defaulting to "on time".
+      if (tl) {
+        const timings = matchOnsetTimings(tl, a4Ref.current, detectOnsets(frameLogRef.current));
+        notesRef.current = notesRef.current.map((n, i) => {
+          const played =
+            !n.isRest && n.grade !== null && n.grade !== "missing" && n.grade !== "rest";
+          if (!played || n.timingMs != null || timings[i] == null) return n;
+          return { ...n, timingMs: timings[i] };
+        });
+      }
       const overall = tl
         ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
         : 0;
       const tone = computeTone(notesRef.current, steadyRef.current);
-      const rhythm = summarizeTiming(notesRef.current.map((n) => n.timingMs));
+      const rhythm = summarizeTiming(
+        notesRef.current.map((n) => n.timingMs),
+        tl?.notes.map((n) => n.beatStart),
+      );
+      // Keep the frame log + timeline: the done screen's "Save rhythm data"
+      // export reads them. Both reset on the next start()/stop().
+      doneTimelineRef.current = tl;
       timelineRef.current = null;
       stopPitch();
       accRef.current?.dispose();
@@ -521,6 +581,8 @@ export function useLiveScore(): UseLiveScore {
       targetHzRef.current = 0;
       bufRef.current = [];
       seedRef.current = null;
+      frameLogRef.current = [];
+      doneTimelineRef.current = null;
       steadyRef.current = [];
       recordingLeadMsRef.current = null;
       notesRef.current = timeline.notes.map((n) => ({
@@ -612,6 +674,8 @@ export function useLiveScore(): UseLiveScore {
     timelineRef.current = null;
     targetHzRef.current = 0;
     seedRef.current = null;
+    frameLogRef.current = [];
+    doneTimelineRef.current = null;
     pitch.stop();
     accRef.current?.dispose();
     accRef.current = null;
@@ -626,6 +690,47 @@ export function useLiveScore(): UseLiveScore {
     finish(true);
   }, [finish]);
 
+  // Serialize the finished take for offline detector tuning: the raw frame log
+  // is detectOnsets' exact input, so eval/rhythm can replay this take under any
+  // constants without re-recording. Values are rounded to keep the file small
+  // (~50 bytes/frame → a 2-minute take ≈ 300 KB).
+  const rhythmBundle = useCallback((): string | null => {
+    const tl = doneTimelineRef.current;
+    if (!tl || frameLogRef.current.length === 0) return null;
+    const r = (x: number, p: number) => Math.round(x * p) / p;
+    return JSON.stringify({
+      v: 1,
+      kind: "tentacle-rhythm-bundle",
+      title: tl.title,
+      bpm: tl.bpm,
+      a4: a4Ref.current,
+      latencyMs: latencyMsRef.current,
+      pipelineMs: pipeMsRef.current,
+      beatsPerMeasure: tl.beatsPerMeasure,
+      timeline: tl.notes.map((n) => ({
+        name: n.name,
+        display: n.display,
+        beatStart: n.beatStart,
+        durationBeats: n.durationBeats,
+        isRest: n.isRest,
+        ...(n.targetHz440 != null ? { targetHz440: n.targetHz440 } : {}),
+      })),
+      notes: notesRef.current.map((n) => ({
+        note: n.note,
+        grade: n.grade,
+        cents: n.cents,
+        timingMs: n.timingMs ?? null,
+      })),
+      frames: frameLogRef.current.map((f) => [
+        r(f.beat, 1e4),
+        r(f.hz, 10),
+        r(f.clarity, 1e3),
+        r(f.rms, 1e5),
+        f.voiced ? 1 : 0,
+      ]),
+    });
+  }, []);
+
   return {
     ...state,
     a4: pitch.a4,
@@ -636,5 +741,6 @@ export function useLiveScore(): UseLiveScore {
     start,
     stop,
     finishHere,
+    rhythmBundle,
   };
 }

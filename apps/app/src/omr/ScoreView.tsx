@@ -126,7 +126,7 @@ function loadMusicXml(url: string): Promise<string> {
 
 /**
  * Renders MusicXML with OpenSheetMusicDisplay, with zoom controls and an overlay
- * highlight on flagged measures (used by the OMR review; library passes []).
+ * highlight on flagged measures (callers may pass []).
  * Highlighting is best-effort from OSMD geometry; the page renders on a white
  * canvas regardless of app theme so notation stays legible.
  *

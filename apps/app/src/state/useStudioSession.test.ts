@@ -1,0 +1,124 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
+
+import { recordStudioSession } from "../api/student.ts";
+import { feedStudioPitch } from "./studioListener.ts";
+import { useStudioSession } from "./useStudioSession.ts";
+
+const mockedRecord = vi.mocked(recordStudioSession);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useStudioSession.setState({
+    session: null,
+    onBreak: false,
+    activeTool: "",
+    sessionMs: 0,
+    sessionTools: [],
+    sessionEvents: [],
+  });
+});
+
+describe("useStudioSession — per-session tracking", () => {
+  it("accrues active time into the current session; enter resets it", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(90_000);
+    expect(useStudioSession.getState().sessionMs).toBe(90_000);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().sessionMs).toBe(0);
+  });
+
+  it("collects tools used during the session, once each, in first-use order", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setActiveTool("tuner");
+    useStudioSession.getState().setActiveTool(""); // back to the lobby — not a tool
+    useStudioSession.getState().setActiveTool("metronome");
+    useStudioSession.getState().setActiveTool(""); // and a repeat visit stays deduped
+    useStudioSession.getState().setActiveTool("tuner");
+    expect(useStudioSession.getState().sessionTools).toEqual(["tuner", "metronome"]);
+  });
+
+  it("leave posts the finished session to the student model and resets", () => {
+    useStudioSession.getState().enter();
+    const startedAt = useStudioSession.getState().session!.startedAt;
+    useStudioSession.getState().setActiveTool("tuner");
+    useStudioSession.getState().accrue(150_000);
+    useStudioSession.getState().leave();
+
+    expect(mockedRecord).toHaveBeenCalledWith({
+      startedAt,
+      durationMinutes: 2.5, // 150 000 ms, rounded to one decimal
+      tools: ["tuner"],
+      timeline: [expect.objectContaining({ kind: "tool", detail: "tuner", active_ms: 0 })],
+    });
+    const s = useStudioSession.getState();
+    expect(s.session).toBeNull();
+    expect(s.sessionMs).toBe(0);
+    expect(s.sessionTools).toEqual([]);
+    expect(s.sessionEvents).toEqual([]);
+  });
+
+  it("includes the passive observation when the listener heard real playing", () => {
+    useStudioSession.getState().enter(); // enter arms the listener
+    for (let i = 0; i < 200; i++) feedStudioPitch(440, 440);
+    useStudioSession.getState().accrue(120_000);
+    useStudioSession.getState().leave();
+
+    expect(mockedRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observation: expect.objectContaining({
+          intonation: expect.objectContaining({ n: 200, mean_abs_cents: 0 }),
+        }),
+      }),
+    );
+  });
+
+  it("does not post sub-minute visits", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(30_000);
+    useStudioSession.getState().leave();
+    expect(mockedRecord).not.toHaveBeenCalled();
+    expect(useStudioSession.getState().session).toBeNull();
+  });
+});
+
+describe("useStudioSession — passive session journal", () => {
+  it("records tool changes and break transitions stamped with the active clock", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(60_000);
+    useStudioSession.getState().setActiveTool("metronome");
+    useStudioSession.getState().accrue(120_000);
+    useStudioSession.getState().setBreak(true);
+    useStudioSession.getState().setBreak(true); // ticker repeats are not transitions
+    useStudioSession.getState().setBreak(false);
+
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events.map((e) => e.kind)).toEqual(["tool", "break_start", "break_end"]);
+    expect(events[0]).toMatchObject({ detail: "metronome", active_ms: 60_000 });
+    expect(events[1].active_ms).toBe(180_000); // break began 3 active minutes in
+    expect(events.every((e) => e.at_ms >= 0)).toBe(true);
+  });
+
+  it("journals nothing outside a session and resets on enter", () => {
+    useStudioSession.getState().setBreak(true);
+    useStudioSession.getState().setBreak(false);
+    expect(useStudioSession.getState().sessionEvents).toEqual([]);
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setActiveTool("tuner");
+    expect(useStudioSession.getState().sessionEvents).toHaveLength(1);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().sessionEvents).toEqual([]);
+  });
+
+  it("caps the journal at 500 events, keeping the newest", () => {
+    useStudioSession.getState().enter();
+    for (let i = 0; i < 300; i++) {
+      useStudioSession.getState().setActiveTool("tuner");
+      useStudioSession.getState().setActiveTool("metronome");
+    }
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events).toHaveLength(500);
+    expect(events[499].detail).toBe("metronome"); // newest kept, oldest dropped
+  });
+});

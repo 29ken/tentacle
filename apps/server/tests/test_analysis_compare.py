@@ -18,6 +18,7 @@ from app.scoring import (
     NoteMetrics,
     active_engine,
     analyze_audio,
+    analyze_audio_tracks,
     attach_note_metrics,
     build_analysis,
     build_report,
@@ -66,10 +67,10 @@ def _enriched_report(tmp_path, minuet, cents_bias=0.0, vibrato_hz=0.0):
     wav = str(tmp_path / "take.wav")
     sf.write(wav, audio, SR)
     exp = expected[:24]
-    points = analyze_audio(wav)
+    points, raw_points = analyze_audio_tracks(wav)
     onsets = detect_onsets(wav)
     report = build_report(exp, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav))
-    attach_note_metrics(report, exp, bpm, points, onsets, wav)
+    attach_note_metrics(report, exp, bpm, points, onsets, wav, raw_points=raw_points)
     report.analysis = build_analysis(report)
     return report
 
@@ -219,6 +220,39 @@ def test_vibrato_is_detected(tmp_path, minuet):
     rates = [n.metrics.vibrato_rate_hz for n in report.notes if n.metrics and n.metrics.vibrato_rate_hz]
     assert rates, "expected vibrato to be detected on sustained notes"
     assert any(4.0 <= r <= 7.5 for r in rates)
+
+
+def test_vibrato_extent_measured_from_raw_contour(tmp_path, minuet):
+    """Extent must be read from the pre-smoothing contour: the 150 ms grading
+    median attenuates the 5-7 Hz oscillation, so measuring on the smoothed
+    track under-reports vibrato width (rate largely survives; width doesn't)."""
+    path, expected, bpm = minuet
+    audio = _synth_notes(expected, bpm, vibrato_hz=5.5)
+    wav = str(tmp_path / "vib.wav")
+    sf.write(wav, audio, SR)
+    exp = expected[:24]
+    points, raw_points = analyze_audio_tracks(wav)
+    onsets = detect_onsets(wav)
+
+    with_raw = build_report(exp, bpm, points, onsets, 440.0, False,
+                            chord_analyzer=ChordAnalyzer(wav))
+    attach_note_metrics(with_raw, exp, bpm, points, onsets, wav, raw_points=raw_points)
+    smoothed_only = build_report(exp, bpm, points, onsets, 440.0, False,
+                                 chord_analyzer=ChordAnalyzer(wav))
+    attach_note_metrics(smoothed_only, exp, bpm, points, onsets, wav)
+
+    def extents(report):
+        return [n.metrics.vibrato_extent_cents for n in report.notes
+                if n.metrics and n.metrics.vibrato_extent_cents]
+
+    raw_ext = extents(with_raw)
+    assert raw_ext, "vibrato should be measurable from the raw contour"
+    # The synth modulates ~±7 cents; the raw read should see most of that
+    # (p95-p5 of a sine ~= 2x amplitude) while the smoothed read is attenuated.
+    assert max(raw_ext) >= 10.0
+    sm_ext = extents(smoothed_only)
+    assert max(raw_ext) > (max(sm_ext) if sm_ext else 0.0), (
+        "raw-contour extent should exceed the smoothed-contour read")
 
 
 def test_analysis_always_has_a_recommendation(tmp_path, minuet):

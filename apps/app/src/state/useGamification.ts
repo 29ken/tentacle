@@ -14,6 +14,7 @@
 import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 import {
   dayOf,
   monthOf,
@@ -125,10 +126,8 @@ function canStore(): boolean {
   }
 }
 
-function load(): Persisted {
-  if (!canStore()) return emptyPersisted();
+function parsePersisted(raw: string | null): Persisted {
   try {
-    const raw = localStorage.getItem(KEY);
     if (!raw) return emptyPersisted();
     const p = JSON.parse(raw) as Partial<Persisted>;
     return {
@@ -141,10 +140,19 @@ function load(): Persisted {
   }
 }
 
+function load(): Persisted {
+  if (!canStore()) return emptyPersisted();
+  try {
+    return parsePersisted(localStorage.getItem(scopedKey(KEY)));
+  } catch {
+    return emptyPersisted();
+  }
+}
+
 function save(p: Persisted): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(p));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(p));
   } catch {
     /* quota issues must never break practicing */
   }
@@ -305,6 +313,19 @@ export const useGamification = create<GamifyState>((set, get) => ({
 
   dismissCelebration: () => set((s) => ({ celebrations: s.celebrations.slice(1) })),
 }));
+
+accountScope.register({
+  // Pending toasts belong to the previous scope's play — drop them.
+  reload: () => useGamification.setState({ ...load(), celebrations: [] }),
+  absorbAnon: (readAnon) => {
+    const raw = readAnon(KEY);
+    if (!raw) return;
+    // Same union semantics as the account-backup merge on sign-in (monotonic
+    // maxima — see mergePersisted); hydrate() persists under the scoped key.
+    const merged = mergePersisted(gamifySnapshot(useGamification.getState()), parsePersisted(raw));
+    useGamification.getState().hydrate(merged);
+  },
+});
 
 /**
  * Mount once (in App): keeps the gamification store in step with practice

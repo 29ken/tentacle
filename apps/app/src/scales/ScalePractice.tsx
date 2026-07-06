@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PerformanceReport } from "../api/client.ts";
+import { recordAnalyzedTake } from "../api/student.ts";
 import { useLiveScore } from "../live/useLiveScore.ts";
 import { useWakeLock } from "../live/useWakeLock.ts";
 import { countInBeatsFor, exerciseToTimeline } from "../live/timeline.ts";
@@ -38,6 +39,7 @@ import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { ROUTINE_CLEAR, ROUTINES, routineProgress, stepKey, stepTitle } from "./routines.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { instrumentSpec, useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
@@ -146,7 +148,15 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [pedalMidi, setPedalMidi] = useState<number | null>(null);
   // String, not InstrumentId — the scale picker also offers "any range".
   const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
-  const [startOctave, setStartOctave] = useState(4);
+  // Start in the instrument's own register: the octave of the open string the
+  // default root sits on (violin A→4, viola C→3, cello C→2, bass G→2), so a
+  // cellist's first C major starts on the open C2, not a violin-register C4.
+  const [startOctave, setStartOctave] = useState(() => {
+    const open = defaultInstrument.strings.find((s) =>
+      s.name.startsWith(defaultInstrument.defaultRoot),
+    );
+    return open ? Math.floor(open.midi / 12) - 1 : 4;
+  });
   const [octaves, setOctaves] = useState(1);
   const [direction, setDirection] = useState<ScaleDirection>("up");
   const [bpm, setBpm] = useState(80);
@@ -156,6 +166,12 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [mode, setMode] = useState<Mode>("live");
   const [expressive, setExpressive] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  // Guided routine (7.8): a picked routine renders step chips; progress derives
+  // live from practice history, so clearing a step ticks it everywhere.
+  const runs = useHistory((s) => s.runs);
+  const [routineId, setRoutineId] = useState("");
+  const routine = ROUTINES.find((r) => r.id === routineId) ?? null;
+  const progress = routine ? routineProgress(routine, runs) : null;
 
   const [report, setReport] = useState<PerformanceReport | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -333,6 +349,22 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
       const lead = live.recordingLeadMs ?? undefined;
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
       setFullReport(rep);
+      // Fold the graded take into the server-side student model (best-effort;
+      // signed-out / offline are silent no-ops).
+      void recordAnalyzedTake({
+        report: rep,
+        source: "scales",
+        piece: { key: `scale:${label}`, title: label, kind: "scale" },
+        metadata: {
+          mode: "live",
+          bpm,
+          a4,
+          expressive,
+          key_fifths: fifths,
+          lead_ms: lead ?? null,
+          tempo_bpm: rep.tempo_bpm ?? null,
+        },
+      });
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -351,6 +383,20 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
         const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
         const rep = await api.analyzeWithScore(file, xml, a4, expressive);
         setReport(rep);
+        // Same student-model ingest as the live path, tagged as an upload.
+        void recordAnalyzedTake({
+          report: rep,
+          source: "scales",
+          piece: { key: `scale:${label}`, title: label, kind: "scale" },
+          metadata: {
+            mode: "upload",
+            bpm,
+            a4,
+            expressive,
+            key_fifths: fifths,
+            tempo_bpm: rep.tempo_bpm ?? null,
+          },
+        });
         const date = new Date().toISOString();
         saveSheet(`scale:${label}`, displayXml);
         recordRun({
@@ -394,6 +440,62 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
           <ChevronRightIcon />
         </button>
       </div>
+
+      {/* Guided routines: method-book-style scale sets with a tracked next step.
+          Picking a step only presets the controls below — same engine, same grading. */}
+      <div className="row" style={{ gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <label className="a-ref">
+          Routine
+          <Select
+            value={routineId}
+            onChange={setRoutineId}
+            disabled={active}
+            options={[
+              { value: "", label: "Free practice" },
+              ...ROUTINES.map((r) => ({ value: r.id, label: r.title })),
+            ]}
+          />
+        </label>
+        {routine && progress && (
+          <span className="hint" style={{ margin: 0 }}>
+            {progress.done
+              ? "Complete — every step cleared."
+              : `${progress.cleared.filter(Boolean).length}/${routine.steps.length} cleared · a step clears at ${ROUTINE_CLEAR}+`}
+          </span>
+        )}
+      </div>
+      {routine && progress && (
+        <>
+          <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+            {routine.steps.map((st, i) => (
+              <button
+                key={stepKey(st) + i}
+                type="button"
+                className="tonal"
+                style={{
+                  fontSize: 12,
+                  opacity: progress.cleared[i] ? 0.65 : 1,
+                  outline: i === progress.next ? "2px solid var(--md-primary)" : undefined,
+                }}
+                disabled={active}
+                onClick={() => {
+                  changeFamily(st.family);
+                  setTypeId(st.typeId);
+                  setRootName(st.rootName);
+                  setOctaves(st.octaves);
+                  setStartOctave(st.startOctave);
+                }}
+              >
+                {progress.cleared[i] ? "✓ " : i === progress.next ? "▶ " : ""}
+                {stepTitle(st)}
+              </button>
+            ))}
+          </div>
+          <p className="hint" style={{ margin: "6px 0 0" }}>
+            {routine.blurb}
+          </p>
+        </>
+      )}
 
       {/* The essentials: which exercise, in what key, how fast. Every family — scales,
           arpeggios, double stops, shifting, string crossing — runs the same engine.

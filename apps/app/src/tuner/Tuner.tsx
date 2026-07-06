@@ -3,9 +3,12 @@ import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import { intervalLabel, pureInterval } from "./interval.ts";
+import { droneLeak } from "./leak.ts";
+import { setStudioReferenceTone } from "../state/studioListener.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
+import { useInstrument, type StringInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 
 /** In-tune within ±5 cents (green), close within ±15 (amber), else off (red). */
@@ -16,7 +19,63 @@ function centsClass(cents: number): string {
   return "off-tune";
 }
 
-const OCTAVES = [2, 3, 4, 5, 6];
+// Octave 1 is reachable so a double bass (open strings E1/A1) isn't cut off.
+const OCTAVES = [1, 2, 3, 4, 5, 6];
+
+/** The instrument's tuning A — every section tunes from an A, on its own
+ *  string's octave (violin/viola A4, cello A3, bass A1). Falls back to the top
+ *  string if a future tuning has no A. */
+function tuningMidi(instrument: StringInstrument): number {
+  const a = instrument.strings.find((s) => s.midi % 12 === 9);
+  return (a ?? instrument.strings[instrument.strings.length - 1]).midi;
+}
+
+/**
+ * The player's open strings as one-tap chips — the register jump from a violin
+ * E5 to a double bass E1 is too far to dial in note-by-note. With `onPick` the
+ * chips select that string's pitch; without it they're a passive readout that
+ * highlights the string being played (`activeMidi`).
+ */
+function OpenStrings({
+  onPick,
+  activeMidi,
+}: {
+  onPick?: (midi: number) => void;
+  activeMidi?: number | null;
+}) {
+  const instrument = useInstrument((s) => s.instrument);
+  return (
+    <div
+      role={onPick ? "group" : undefined}
+      aria-label={`${instrument.name} open strings`}
+      style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}
+    >
+      <span className="hint" style={{ margin: 0 }}>
+        {instrument.name}
+      </span>
+      {instrument.strings.map((s) =>
+        onPick ? (
+          <button
+            key={s.midi}
+            type="button"
+            className={["chip", s.midi === activeMidi ? "chip-active" : ""].join(" ")}
+            aria-pressed={s.midi === activeMidi}
+            onClick={() => onPick(s.midi)}
+          >
+            {s.name}
+          </button>
+        ) : (
+          <span
+            key={s.midi}
+            className={["chip", s.midi === activeMidi ? "chip-active" : ""].join(" ")}
+          >
+            {s.name}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
 
 /**
  * Pitch-pipe / tone generator: a sustained reference tone for any note, gated
@@ -79,6 +138,14 @@ function useTone(a4: number) {
     },
     [],
   );
+
+  // While a tone plays, its sound leaks into the mic. Tell the Studio passive
+  // listener to ignore those frames (a dead-in-tune drone would otherwise score
+  // as flawless intonation). No-op unless a studio session is listening.
+  useEffect(() => {
+    setStudioReferenceTone(playing);
+    return () => setStudioReferenceTone(false);
+  }, [playing]);
 
   // Keep `a4` referenced so the hook re-reads it (the caller recomputes hz).
   void a4;
@@ -156,6 +223,9 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
         <span className="tuner-signal-fill" style={{ width: `${Math.round(clarity * 100)}%` }} />
       </div>
 
+      {/* The player's open strings, lighting up the one being tuned. */}
+      <OpenStrings activeMidi={shown?.midi ?? null} />
+
       <div className="row" style={{ marginTop: 16 }}>
         <span className="hint">
           {shown
@@ -189,8 +259,12 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
 function ToneView({ onStarted }: { onStarted?: () => void }) {
   const a4 = useA4((s) => s.a4);
   const setA4 = useA4((s) => s.setA4);
-  const [noteIdx, setNoteIdx] = useState(9); // A
-  const [octave, setOctave] = useState(4);
+  // Default to the player's tuning A — its register follows the instrument
+  // (violin A4, cello A3, double bass A1), not a violin-only A4.
+  const [noteIdx, setNoteIdx] = useState(() => tuningMidi(useInstrument.getState().instrument) % 12);
+  const [octave, setOctave] = useState(
+    () => Math.floor(tuningMidi(useInstrument.getState().instrument) / 12) - 1,
+  );
   const { playing, play, stop } = useTone(a4);
 
   // The tone output is gated by the ring/silent switch (audio/silentGate.ts), so on
@@ -267,6 +341,15 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
         ))}
       </div>
 
+      {/* One tap per open string — no octave dialing to reach a bass E1. */}
+      <OpenStrings
+        activeMidi={midi}
+        onPick={(m) => {
+          setNoteIdx(m % 12);
+          setOctave(Math.floor(m / 12) - 1);
+        }}
+      />
+
       <div className="row" style={{ marginTop: 16 }}>
         <label className="a-ref">
           Octave
@@ -287,8 +370,9 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
       </div>
 
       <p className="hint">
-        Sounds a steady reference pitch (a pitch pipe). Pick a note and octave to match by ear, or
-        sound it alongside your instrument and listen for the beats to slow as you close in.
+        Sounds a steady reference pitch (a pitch pipe). Tap an open string or pick any note and
+        octave to match by ear, or sound it alongside your instrument and listen for the beats to
+        slow as you close in.
       </p>
     </div>
   );
@@ -302,10 +386,21 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
  * the ET needle; here it reads 0.)
  */
 function DroneView({ onStarted }: { onStarted?: () => void }) {
-  const { status, reading, clarity, a4, error, start, stop } = usePitch();
+  // AEC on: the drone is our own speaker output — same rationale as the bow
+  // check's opt-in. (It helps below ~C#5; the leak guard below covers the rest.)
+  const { status, reading, clarity, a4, error, start, stop } = usePitch({
+    echoCancellation: true,
+  });
   const running = status === "running";
-  const [noteIdx, setNoteIdx] = useState(9); // A
-  const [octave, setOctave] = useState(3); // below the melody, like an open-string drone
+  // Below the melody, like an open-string drone: an octave under the player's
+  // tuning A (violin → A3, cello → A2), clamped to their lowest open string so a
+  // double bass lands on its E1 rather than an unplayable A0.
+  const droneDefault = () => {
+    const inst = useInstrument.getState().instrument;
+    return Math.max(tuningMidi(inst) - 12, inst.strings[0].midi);
+  };
+  const [noteIdx, setNoteIdx] = useState(() => droneDefault() % 12);
+  const [octave, setOctave] = useState(() => Math.floor(droneDefault() / 12) - 1);
   const { playing, play, stop: stopTone } = useTone(a4);
 
   const [onSilent, setOnSilent] = useState(false);
@@ -326,11 +421,28 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneHz]);
 
+  // Recent raw readings, for recognizing the drone's own leak (see tuner/leak.ts).
+  const leakBuf = useRef<number[]>([]);
+  useEffect(() => {
+    if (!playing) {
+      leakBuf.current = [];
+      return;
+    }
+    if (reading) {
+      leakBuf.current.push(reading.hz);
+      if (leakBuf.current.length > 24) leakBuf.current.shift();
+    }
+  }, [reading, playing]);
+  useEffect(() => {
+    leakBuf.current = [];
+  }, [droneHz]);
+
   const shownRef = useRef<NoteReading | null>(null);
   shownRef.current = nextDisplayReading(shownRef.current, reading);
   const shown = shownRef.current;
 
-  const iv = shown ? pureInterval(droneHz, shown.hz) : null;
+  const leak = playing && droneLeak(leakBuf.current, droneHz);
+  const iv = shown && !leak ? pureInterval(droneHz, shown.hz) : null;
   const cents = iv ? Math.round(iv.cents) : 0;
   const tuneClass = iv ? centsClass(cents) : "";
   const needlePct = 50 + Math.max(-50, Math.min(50, cents));
@@ -376,9 +488,15 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
             </span>
           </>
         ) : (
-          <span className="tuner-name muted-note">—</span>
+          <span className="tuner-name muted-note">{leak ? "drone only" : "—"}</span>
         )}
       </div>
+      {leak && (
+        <p className="hint" role="status" style={{ margin: "4px 0" }}>
+          The mic is hearing the drone itself — play over it, turn the volume down a notch, or use
+          headphones.
+        </p>
+      )}
 
       <div className="needle">
         <div className="needle-center" />
@@ -408,6 +526,15 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
           </button>
         ))}
       </div>
+
+      {/* Droning against an open string is the classic use — one tap away. */}
+      <OpenStrings
+        activeMidi={midi}
+        onPick={(m) => {
+          setNoteIdx(m % 12);
+          setOctave(Math.floor(m / 12) - 1);
+        }}
+      />
 
       <div className="row" style={{ marginTop: 16 }}>
         <label className="a-ref">

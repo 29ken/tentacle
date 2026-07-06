@@ -137,12 +137,21 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
   const inputMs = useLatency((s) => s.inputMs);
   const setInputMs = useLatency((s) => s.setInputMs);
   const clear = useLatency((s) => s.clear);
+  const routeName = useLatency((s) => s.routeName);
+  const routeCalibrated = useLatency((s) => s.routeCalibrated);
+  const syncRoute = useLatency((s) => s.syncRoute);
   const [status, setStatus] = useState<"idle" | "running" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
   // Calibration plays clicks the mic must hear, so unlike everything else it cannot
   // run muted. On silent it is disabled with a hint to turn silent off — and because
   // this tracks the switch live, the button enables the instant silent is turned off.
   const onSilent = useOnSilent();
+
+  // Apply the active output route's saved calibration on mount — AirPods and the
+  // speaker differ by 100+ ms, so a route switch must not keep the old number.
+  useEffect(() => {
+    void syncRoute();
+  }, [syncRoute]);
 
   const run = useCallback(async () => {
     setStatus("running");
@@ -176,6 +185,11 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
       {onSilent && status !== "running" && (
         <span className="hint" style={{ fontSize: 12 }}>
           🔇 turn off silent mode to calibrate — it has to play clicks the mic can hear
+        </span>
+      )}
+      {!onSilent && status !== "running" && routeName && !routeCalibrated && (
+        <span className="hint" style={{ fontSize: 12 }}>
+          🎧 {routeName}: this output has no calibration of its own yet — recalibrate here
         </span>
       )}
       {inputMs > 0 && status !== "running" && (

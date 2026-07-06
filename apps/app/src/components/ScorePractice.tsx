@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+import { recordAnalyzedTake } from "../api/student.ts";
 import { useActiveScore, type ScoreMode } from "../library/useActiveScore.ts";
 import { PlayAlong } from "../live/PlayAlong.tsx";
 import {
@@ -14,6 +15,7 @@ import { usePendingPiece } from "../state/usePendingPiece.ts";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
+import { Heatmap } from "../scoring/Heatmap.tsx";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -276,6 +278,20 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
             sheetUrl: !usingOwn && libraryScore ? libraryScore.musicxml_url : undefined,
           },
         });
+        // Fold the graded take into the server-side student model (best-effort;
+        // signed-out / offline are silent no-ops).
+        void recordAnalyzedTake({
+          report: r,
+          source: "practice",
+          piece: { key, title: pieceTitle },
+          metadata: {
+            mode: "upload",
+            a4: tuningA,
+            expressive,
+            auto_tempo: true,
+            tempo_bpm: r.tempo_bpm ?? null,
+          },
+        });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -474,6 +490,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
                 </span>
               </div>
               <ReportSummary report={report} />
+              <Heatmap notes={report.notes} />
               {report.analysis && (
                 <PracticePlan analysis={report.analysis} onDrill={startDrill} busy={drillBusy} />
               )}

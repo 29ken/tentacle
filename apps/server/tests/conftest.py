@@ -1,10 +1,8 @@
-import io
 from pathlib import Path
 
 import pytest
-from PIL import Image
 
-TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "omr"
+TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "scores"
 
 
 @pytest.fixture(autouse=True)
@@ -43,21 +41,6 @@ def truth_xml() -> str:
 @pytest.fixture(scope="session")
 def errors_xml() -> str:
     return (TESTDATA / "scale_c_major_errors.musicxml").read_text(encoding="utf-8")
-
-
-@pytest.fixture(scope="session")
-def tiny_png_bytes() -> bytes:
-    """A real (if blank) PNG — the pipeline now preprocesses input for real."""
-    buf = io.BytesIO()
-    Image.new("RGB", (16, 16), "white").save(buf, "PNG")
-    return buf.getvalue()
-
-
-@pytest.fixture
-def tiny_png_path(tmp_path, tiny_png_bytes) -> str:
-    p = tmp_path / "tiny.png"
-    p.write_bytes(tiny_png_bytes)
-    return str(p)
 
 
 @pytest.fixture()

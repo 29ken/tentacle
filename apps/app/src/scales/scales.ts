@@ -145,11 +145,13 @@ export const SCALE_TYPES: ScaleType[] = [
 
 // MIDI ranges per instrument: `low` is the lowest open string, `high` a
 // practical ceiling. Used to keep generated scales on the chosen instrument.
+// Bass tops out at G4 (67), matching state/useInstrument and the server's OMR
+// INSTRUMENT_RANGES — the old 60 ceiling cut off a bassist's two-octave G major.
 export const INSTRUMENTS: Instrument[] = [
   { id: "violin", name: "Violin", low: 55, high: 105 },
   { id: "viola", name: "Viola", low: 48, high: 91 },
   { id: "cello", name: "Cello", low: 36, high: 84 },
-  { id: "bass", name: "Double bass", low: 28, high: 60 },
+  { id: "bass", name: "Double bass", low: 28, high: 67 },
   { id: "any", name: "Any range", low: 24, high: 108 },
 ];
 

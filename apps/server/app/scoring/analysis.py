@@ -79,6 +79,18 @@ GESTURE_SETTLED_ABS = 20.0       # |body| must be this in-tune for a correction 
 GESTURE_MID_TOL = 18.0            # late-attack within this of body ⇒ it has plateaued
 GESTURE_FALL_CENTS = 40.0         # tail must drop this far below a centred body
 GESTURE_TAIL_MONO_FRAC = 0.60     # ≥60% of tail steps downward ⇒ a slide (not a jump)
+# Rhythm-vs-gesture disambiguation. Frames are windowed by the CLOCK, so a LATE
+# player's window head holds the PREVIOUS note still sounding — and the ~150 ms
+# pre-smoothing then smears that late step into a ramp that reads exactly like a
+# scoop (the classic false positive: "I was late and it said I scooped"). The
+# score tells us the neighbour's pitch, so carryover is identifiable and timing
+# (timing_ms_off) owns those notes instead.
+GESTURE_CARRY_TOL = 55.0          # frames this close to the prev note's pitch = carryover
+GESTURE_CARRY_MIN_INTERVAL = 80.0 # nearer neighbours are indistinguishable from a flat onset
+GESTURE_LATE_ARRIVAL_FRAC = 0.30  # after carryover, body reached later than this ⇒ late note
+GESTURE_ARRIVE_TOL = 40.0         # "arrived" = within this of the body centre …
+GESTURE_ARRIVE_RUN = 3            # … for this many consecutive frames
+GESTURE_ENTRY_MAX_CENTS = 250.0   # entry offsets beyond this are boundary artefacts, not scoops
 
 
 class GestureResult(NamedTuple):
@@ -101,6 +113,7 @@ def classify_gesture(
     start_ms: float,
     end_ms: float,
     engine: str | None = None,
+    prev_interval_cents: float | None = None,
 ) -> GestureResult:
     """Classify how the player approached a note's pitch from its FULL (untrimmed)
     window points. Read-only — never affects the grade. Returns ``_NO_GESTURE``
@@ -109,6 +122,14 @@ def classify_gesture(
 
     Pass the untrimmed window points (NOT ``points_in_window`` / ``_points_in_window``,
     which strip the first/last 15% — exactly where the scoop / landing lives).
+
+    ``prev_interval_cents`` is the PREVIOUS pitched note's target expressed in cents
+    vs this note's target (``cents_between(prev_hz, target_hz)``; None when there is
+    no neighbour). It lets a late legato transition — the neighbour ringing into the
+    window head, smeared into a fake portamento by the pre-smoothing — be told apart
+    from a real scoop: carryover at the neighbour's pitch is stripped, and if the
+    contour only settles at the body deep into the window the note was simply LATE
+    (timing_ms_off owns it) and no entry gesture is reported.
     """
     try:
         if target_hz <= 0 or (end_ms - start_ms) < GESTURE_MIN_DURATION_MS:
@@ -140,6 +161,25 @@ def classify_gesture(
         if len(c) < GESTURE_MIN_POINTS:
             return _NO_GESTURE
 
+        # Leading carryover strip: frames still at the PREVIOUS note's own pitch
+        # are the neighbour sounding across the boundary (a dragging player),
+        # not part of this note's gesture — mirror of the live scorer's
+        # splitAtBoundaries. Only a LEADING run is stripped, and only when the
+        # neighbour is far enough away to be distinguishable from a flat onset.
+        carried = False
+        if (
+            prev_interval_cents is not None
+            and abs(prev_interval_cents) >= GESTURE_CARRY_MIN_INTERVAL
+        ):
+            k = 0
+            while k < len(c) and abs(c[k] - prev_interval_cents) <= GESTURE_CARRY_TOL:
+                k += 1
+            if k:
+                carried = True
+                t, c = t[k:], c[k:]
+                if len(c) < GESTURE_MIN_POINTS:
+                    return _NO_GESTURE
+
         u = (t - t[0]) / max(t[-1] - t[0], 1e-6)
         att_m = u <= GESTURE_ATTACK_FRAC
         attack = c[att_m]
@@ -155,6 +195,27 @@ def classify_gesture(
         tail_centre = float(np.median(tail)) if len(tail) else body_centre
         onset_c = round(attack_centre, 1)
         body_c = round(body_centre, 1)
+
+        # Arrival gate (only after carryover was stripped): if what remains
+        # still settles at the body deep into the window, the player was LATE —
+        # the "entry shape" is the smeared boundary step, and reporting it as a
+        # scoop is exactly the false positive we're killing. Timing owns the
+        # note; the gesture reads steady. A genuinely late SCOOP (no plateau at
+        # the neighbour's pitch → nothing stripped) still classifies below.
+        if carried:
+            arrive_i = None
+            for i in range(0, len(c) - GESTURE_ARRIVE_RUN + 1):
+                seg = c[i : i + GESTURE_ARRIVE_RUN]
+                if bool(np.all(np.abs(seg - body_centre) <= GESTURE_ARRIVE_TOL)):
+                    arrive_i = i
+                    break
+            arrive_frac = (
+                (t[arrive_i] - start_ms) / max(end_ms - start_ms, 1e-6)
+                if arrive_i is not None
+                else 1.0
+            )
+            if arrive_frac > GESTURE_LATE_ARRIVAL_FRAC:
+                return GestureResult("steady", None, onset_c, body_c)
 
         # The note must SETTLE for a discrete gesture to mean anything; an unsettled
         # body is general instability/tremolo, which the grade/steadiness already own.
@@ -200,6 +261,10 @@ def classify_gesture(
 
         # (b/c/d) ENTRY gestures, only when the onset is clearly off the body.
         if abs(attack_off) >= GESTURE_SCOOP_CENTS:
+            # Nobody scoops in by a third — an entry offset that size is a
+            # boundary/detector artefact the fold guard was too small to catch.
+            if abs(attack_off) > GESTURE_ENTRY_MAX_CENTS:
+                return GestureResult("steady", None, onset_c, body_c)
             up = attack_off < 0
             if (
                 late_at_body
@@ -291,21 +356,42 @@ def _note_metrics(
     hop_s: float,
     start_ms: float,
     end_ms: float,
+    raw_points: list[PitchPoint] | None = None,
 ) -> NoteMetrics:
     times_s, cents = _cents_series(points, target_hz)
     m = NoteMetrics()
+    m.duration_ms = round(end_ms - start_ms, 1)
     m.loudness_db = _window_loudness_db(db, hop_s, start_ms, end_ms)
     if len(cents) >= 3:
-        # Steadiness: spread of the contour after removing slow drift.
-        if len(cents) >= 4 and times_s[-1] > times_s[0]:
-            coeffs = np.polyfit(times_s, cents, 1)
-            resid = cents - np.polyval(coeffs, times_s)
-            m.steadiness_cents = round(float(np.std(resid)), 1)
-            m.drift_cents = round(float(np.polyval(coeffs, times_s[-1]) - np.polyval(coeffs, times_s[0])), 1)
-        else:
-            m.steadiness_cents = round(float(np.std(cents)), 1)
+        # Steadiness: spread of the contour after removing slow drift. Stays on
+        # the SMOOTHED contour on purpose — it measures residual instability (bow
+        # wobble), not the intentional vibrato oscillation. Guarded like
+        # classify_gesture: drop frames hugging the ±600¢ octave-fold seam so a
+        # single detector octave-flicker can't masquerade as an unsteady note.
+        keep = np.abs(np.abs(cents) - 600.0) >= GESTURE_FOLD_NEAR
+        st, sc = times_s[keep], cents[keep]
+        if len(sc) >= 4 and st[-1] > st[0]:
+            coeffs = np.polyfit(st, sc, 1)
+            resid = sc - np.polyval(coeffs, st)
+            # MAD-clamp the residual so one flicker frame doesn't blow up the std.
+            mad = float(np.median(np.abs(resid - np.median(resid))))
+            if mad > 0:
+                resid = resid[np.abs(resid - np.median(resid)) <= 5.0 * mad]
+            m.steadiness_cents = round(float(np.std(resid)) if len(resid) else 0.0, 1)
+            m.drift_cents = round(float(np.polyval(coeffs, st[-1]) - np.polyval(coeffs, st[0])), 1)
+        elif len(sc) >= 1:
+            m.steadiness_cents = round(float(np.std(sc)), 1)
         if (end_ms - start_ms) >= VIBRATO_MIN_MS:
-            rate, extent = _vibrato(times_s, cents)
+            m.vibrato_eligible = True  # honest denominator for vibrato coverage
+            # Vibrato reads the PRE-smoothing contour when available: the 150 ms
+            # grading median attenuates the 5-7 Hz oscillation (extent especially),
+            # under-reporting real vibrato and missing subtle vibrato entirely.
+            vib_t, vib_c = times_s, cents
+            if raw_points:
+                rt, rc = _cents_series(raw_points, target_hz)
+                if len(rc) >= 6:
+                    vib_t, vib_c = rt, rc
+            rate, extent = _vibrato(vib_t, vib_c)
             m.vibrato_rate_hz = rate
             m.vibrato_extent_cents = extent
     return m
@@ -324,11 +410,15 @@ def attach_note_metrics(
     onsets: list[float] | None,
     audio_path: str,
     engine: str | None = None,
+    raw_points: list[PitchPoint] | None = None,
 ) -> None:
     """Compute + attach a ``NoteMetrics`` to every non-rest, detected note (in place).
 
     ``engine`` is the active detector (for the gesture classifier's engine-correct
     confidence floor); defaults to the auto-selected engine when omitted.
+    ``raw_points`` is the pre-smoothing contour from ``analyze_audio_tracks`` —
+    vibrato is measured from it (the smoothed track crushes the oscillation);
+    everything else (alignment, steadiness, gestures) stays on ``points``.
     """
     windows = align_notes(expected, bpm, onsets or [])
     try:
@@ -338,13 +428,24 @@ def attach_note_metrics(
         db, hop_s = np.array([]), 0.01
 
     by_index = {n.index: n for n in expected}
+    # Previous PITCHED note per index — the gesture classifier uses it to tell a
+    # late legato transition (neighbour carryover in the window head) from a scoop.
+    prev_hz_by_index: dict[int, float | None] = {}
+    last_hz: float | None = None
+    for n in sorted(expected, key=lambda n: n.index):
+        if n.is_rest:
+            continue
+        prev_hz_by_index[n.index] = last_hz
+        last_hz = n.target_hz
     for res, (start_ms, end_ms, _timing) in zip(report.notes, windows):
         note = by_index.get(res.index)
         if note is None or note.is_rest or res.detected_hz is None:
             continue
         win_points = _points_in_window(points, start_ms, end_ms)
+        raw_win = _points_in_window(raw_points, start_ms, end_ms) if raw_points else None
         target = res.target_hz or note.target_hz
-        res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms)
+        res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms,
+                                    raw_points=raw_win)
         # How the player reached the pitch (scoop / land-then-correct). Reads the FULL
         # untrimmed window — the gesture lives in the attack the grader trims. Skip
         # chords: a double stop's detected_hz is only its lowest pitch, so a single-
@@ -352,7 +453,11 @@ def attach_note_metrics(
         if note.is_chord:
             continue
         full_window = [p for p in points if start_ms <= p.timestamp_ms <= end_ms]
-        g = classify_gesture(full_window, target, start_ms, end_ms, engine)
+        prev_hz = prev_hz_by_index.get(res.index)
+        prev_iv = cents_between(prev_hz, target) if prev_hz and target > 0 else None
+        g = classify_gesture(
+            full_window, target, start_ms, end_ms, engine, prev_interval_cents=prev_iv
+        )
         res.metrics.intonation_gesture = g.label
         res.metrics.gesture_magnitude_cents = g.magnitude_cents
         res.metrics.onset_cents = g.onset_cents
@@ -381,7 +486,12 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
     analysis.flat_note_count = sum(1 for c in cents_vals if c < -15)
 
     # --- Steadiness + vibrato + dynamics (from attached metrics) -----------
-    steadiness = [r.metrics.steadiness_cents for r in report.notes if r.metrics and r.metrics.steadiness_cents is not None]
+    # Median over SUSTAINED notes only: short/staccato notes are dominated by
+    # attack-transient residual and would inflate the take's "unsteadiness"
+    # (measured: all-notes 22¢ vs sustained-only 1¢ on a fast passage).
+    steadiness = [r.metrics.steadiness_cents for r in report.notes
+                  if r.metrics and r.metrics.steadiness_cents is not None
+                  and (r.metrics.duration_ms or 0.0) >= SUSTAINED_MS]
     if steadiness:
         analysis.steadiness_cents = round(float(np.median(steadiness)), 1)
 
@@ -398,7 +508,13 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
         analysis.vibrato_coverage = round(with_vib / len(sustained), 2)
 
     louds = [r.metrics.loudness_db for r in report.notes if r.metrics and r.metrics.loudness_db is not None]
-    if len(louds) >= 2:
+    if len(louds) >= 5:
+        # Robust 10th–90th percentile spread once there are enough notes: raw
+        # max−min is a 2-sample extreme, so one bow crunch or ghost-soft note
+        # sets the whole dynamics score. (Mirrors _vibrato's p5..p95.)
+        analysis.dynamic_range_db = round(
+            float(np.percentile(louds, 90) - np.percentile(louds, 10)), 1)
+    elif len(louds) >= 2:
         analysis.dynamic_range_db = round(float(max(louds) - min(louds)), 1)
 
     # --- Weakest notes (worst graded, then largest |cents|) ----------------
@@ -457,10 +573,11 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
 
 
 def _is_sustained(r: NoteResult) -> bool:
-    """Heuristic: a note carrying vibrato-eligible metrics is treated as sustained."""
-    return r.metrics is not None and (
-        r.metrics.vibrato_rate_hz is not None or r.metrics.steadiness_cents is not None
-    )
+    """Vibrato-coverage denominator: only notes long enough that we actually
+    LOOKED for vibrato (>= VIBRATO_MIN_MS). Previously this returned True for any
+    note with steadiness_cents (>= ~30 ms), inflating the denominator so coverage
+    read far below the true fraction of sustained notes carrying vibrato."""
+    return r.metrics is not None and r.metrics.vibrato_eligible
 
 
 def _recommendations(report: PerformanceReport, a: ReportAnalysis) -> list[str]:

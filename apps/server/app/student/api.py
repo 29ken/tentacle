@@ -1,0 +1,326 @@
+"""/student/* — the Student Model HTTP surface.
+
+Auth reuses the community bearer token (``Depends(current_user)`` from
+community.api), so one sign-in covers both. All routes operate on the
+*caller's own* model; teacher/classroom access to a student's model is a
+future, permissioned addition (the note author fields already anticipate it).
+
+`/analyze` stays stateless on purpose: the client calls it, gets a report,
+then POSTs the finished session (report included) here. That keeps grading
+usable signed-out and makes session ingestion an explicit, consented act.
+"""
+
+from __future__ import annotations
+
+from typing import Iterator
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from ..community.api import current_user
+from .. import db_pg
+from . import store
+from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
+from .interfaces import ExerciseSpec, PlanConstraints
+from .model import Goal, LearningProfile, TeacherNote
+from .service import StudentModelService
+from .skills import all_skills
+
+router = APIRouter(prefix="/student", tags=["student"])
+
+
+def get_db() -> Iterator[db_pg.Conn]:
+    conn = store.connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_service(conn: db_pg.Conn = Depends(get_db)) -> StudentModelService:
+    return StudentModelService(conn)
+
+
+# ---------------------------------------------------------------------------
+# Request bodies
+# ---------------------------------------------------------------------------
+
+
+class AnalysisIn(BaseModel):
+    kind: str = "performance_report"
+    payload: dict = Field(default_factory=dict)   # e.g. the full /analyze response JSON
+    summary: dict = Field(default_factory=dict)   # optional; derived from payload if empty
+    engine_version: str = ""
+
+
+class SessionIn(BaseModel):
+    started_at: str | None = None                 # ISO-8601 UTC; default = now
+    ended_at: str | None = None
+    duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
+    source: str = "practice"
+    piece: dict = Field(default_factory=dict)
+    metadata: dict = Field(default_factory=dict)
+    analyses: list[AnalysisIn] = Field(default_factory=list)
+
+
+class LearningProfileIn(BaseModel):
+    instrument: str = "violin"
+    level: str = ""
+    daily_minutes_target: int | None = Field(default=None, ge=1, le=24 * 60)
+    practice_days: list[str] = Field(default_factory=list)
+    interests: list[str] = Field(default_factory=list)
+    notes: str = ""
+    extras: dict = Field(default_factory=dict)
+
+
+class GoalIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    kind: str = "piece"
+    description: str = Field(default="", max_length=2000)
+    target: dict = Field(default_factory=dict)
+    target_date: str | None = None
+
+
+class GoalStatusIn(BaseModel):
+    status: str  # "active" | "done" | "abandoned"
+
+
+class NoteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    tags: list[str] = Field(default_factory=list)
+    pinned: bool = False
+
+
+class RecStatusIn(BaseModel):
+    status: str  # "open" | "done" | "dismissed"
+
+
+class ExerciseSpecIn(BaseModel):
+    target_skills: list[str] = Field(default_factory=list)
+    difficulty: float = Field(default=50.0, ge=0, le=100)
+    key: str = ""
+    constraints: dict = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Reads
+# ---------------------------------------------------------------------------
+
+
+@router.get("/model")
+def get_model(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    model = svc.get_model(user["id"])
+    out = model.to_dict()
+    # The model's stated blind spots: skills it has never measured, and which
+    # senses (modalities) would let it — "I can't see your bowing without a
+    # camera or a teacher's note" beats silently omitting the skill.
+    est = model.technical.skills
+    out["unknowns"] = [
+        {"skill_id": s.id, "name": s.name, "needs": list(s.observable_via)}
+        for s in all_skills()
+        if est.get(s.id) is None or est[s.id].level is None
+    ]
+    # Honest progress of the active n-of-1 experiment: enrolled days per arm and
+    # the evidence bar — never an interim delta (that invites expectation effects;
+    # results appear only as a hypothesis once they clear the bar).
+    days = {"with": 0, "without": 0}
+    for a in store.list_assignments(svc.conn, user["id"]):
+        if a["experiment"] == ACTIVE_EXPERIMENT["id"] and a["arm"] in days:
+            days[a["arm"]] += 1
+    out["experiment"] = {
+        "id": ACTIVE_EXPERIMENT["id"],
+        "label": ACTIVE_EXPERIMENT["label"],
+        "outcome": ACTIVE_EXPERIMENT["outcome"],
+        "days_with": days["with"],
+        "days_without": days["without"],
+        "needed_per_arm": EXPERIMENT_MIN_DAYS_PER_ARM,
+    }
+    return out
+
+
+@router.get("/skills")
+def get_skills(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    """The taxonomy + this student's current estimate for each skill."""
+    estimates = svc.get_model(user["id"]).technical
+    return {
+        "skills": [
+            {"def": {"id": s.id, "name": s.name, "category": s.category,
+                     "description": s.description, "related": list(s.related),
+                     "edges": [{"to": e.to, "relation": e.relation} for e in s.edges],
+                     "observable_via": list(s.observable_via)},
+             "estimate": estimates.get(s.id).presented()}
+            for s in all_skills()
+        ]
+    }
+
+
+@router.get("/skills/{skill_id}/history")
+def get_skill_history(
+    skill_id: str,
+    user=Depends(current_user),
+    conn: db_pg.Conn = Depends(get_db),
+):
+    return {"skill_id": skill_id,
+            "points": store.skill_history(conn, user["id"]).get(skill_id, [])}
+
+
+@router.get("/sessions")
+def get_sessions(
+    limit: int = Query(default=20, ge=1, le=200),
+    before: str | None = None,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    return {"sessions": [s.to_dict() for s in svc.sessions(user["id"], limit=limit, before=before)]}
+
+
+@router.get("/diagnosis")
+def get_diagnosis(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    return svc.diagnose(user["id"]).to_dict()
+
+
+@router.get("/plan")
+def get_plan(
+    minutes: int = Query(default=30, ge=5, le=240),
+    focus: str | None = None,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    return svc.plan(user["id"], PlanConstraints(minutes=minutes, focus_skill=focus)).to_dict()
+
+
+@router.get("/progress")
+def get_progress(
+    window_days: int = Query(default=30, ge=7, le=365),
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    return svc.progress(user["id"], window_days=window_days).to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Writes
+# ---------------------------------------------------------------------------
+
+
+@router.post("/sessions", status_code=201)
+def post_session(
+    body: SessionIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    result = svc.ingest_session(
+        user["id"],
+        started_at=body.started_at,
+        ended_at=body.ended_at,
+        duration_minutes=body.duration_minutes,
+        source=body.source,
+        piece=body.piece,
+        metadata=body.metadata,
+        analyses=[a.model_dump() for a in body.analyses],
+    )
+    return {
+        "session": result.session.to_dict(),
+        "updated_skills": result.updated_skills,
+        "recommendations": [r.to_dict() for r in result.new_recommendations],
+        "diagnosis": result.diagnosis.to_dict() if result.diagnosis else None,
+    }
+
+
+@router.put("/learning-profile")
+def put_learning_profile(
+    body: LearningProfileIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    profile = LearningProfile(**body.model_dump())
+    svc.set_learning_profile(user["id"], profile)
+    return profile.to_dict()
+
+
+@router.post("/goals", status_code=201)
+def post_goal(
+    body: GoalIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    goal = Goal(id="", title=body.title, kind=body.kind, description=body.description,
+                target=body.target, target_date=body.target_date)
+    return svc.add_goal(user["id"], goal).to_dict()
+
+
+@router.get("/goals")
+def get_goals(
+    status: str | None = Query(default=None),
+    user=Depends(current_user),
+    conn: db_pg.Conn = Depends(get_db),
+):
+    return {"goals": [g.to_dict() for g in store.list_goals(conn, user["id"], status=status)]}
+
+
+@router.patch("/goals/{goal_id}")
+def patch_goal(
+    goal_id: str,
+    body: GoalStatusIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    if body.status not in ("active", "done", "abandoned"):
+        raise HTTPException(status_code=422, detail="bad status")
+    goal = svc.update_goal_status(user["id"], goal_id, body.status)
+    if goal is None:
+        raise HTTPException(status_code=404, detail="no such goal")
+    return goal.to_dict()
+
+
+@router.post("/notes", status_code=201)
+def post_note(
+    body: NoteIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    """A note on the caller's own model (self-notes today; teachers post via a
+    future classroom-permission path — author fields already carry identity)."""
+    note = TeacherNote(id="", author_id=user["id"], author_name=user["username"],
+                       text=body.text, created_at="", tags=body.tags, pinned=body.pinned)
+    return svc.add_teacher_note(user["id"], note).to_dict()
+
+
+@router.patch("/recommendations/{rec_id}")
+def patch_recommendation(
+    rec_id: str,
+    body: RecStatusIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    if body.status not in ("open", "done", "dismissed"):
+        raise HTTPException(status_code=422, detail="bad status")
+    rec = svc.set_recommendation_status(user["id"], rec_id, body.status)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="no such recommendation")
+    return rec.to_dict()
+
+
+@router.post("/exercise")
+def post_exercise(
+    body: ExerciseSpecIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    spec = ExerciseSpec(target_skills=body.target_skills, difficulty=body.difficulty,
+                        key=body.key, constraints=body.constraints)
+    return svc.generate_exercise(user["id"], spec).to_dict()
+
+
+@router.post("/rebuild")
+def post_rebuild(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    """Replay the caller's session log through the current engine set."""
+    return {"replayed_sessions": svc.rebuild(user["id"])}
+
+
+@router.delete("/data")
+def delete_data(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    """Erase every trace of the caller's student model (privacy path)."""
+    svc.delete_all_data(user["id"])
+    return {"deleted": True}
