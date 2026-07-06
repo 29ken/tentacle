@@ -4933,6 +4933,10 @@ input[type="password"]:focus {
   align-items:center;
   justify-content:center;
   padding:24px;
+  /* Pad past the notch/home-indicator so the card's bottom (skip link, fine
+     print, final CTA) isn't clipped by overflow:hidden on a device. */
+  padding-top:calc(24px + env(safe-area-inset-top, 0px));
+  padding-bottom:calc(24px + env(safe-area-inset-bottom, 0px));
   overflow:hidden;
   background:var(--md-surface);
   animation:welcome-fade .32s var(--emph-decel, ease-out) both
