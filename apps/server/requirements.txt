@@ -25,8 +25,10 @@ numpy>=1.24                  # array ops for the scoring/compare pipelines
 # Enable with TENTACLE_PITCH_ENGINE=crepe; falls back to fast YIN when absent.
 # crepe>=0.0.15              # + tensorflow
 
-# Lessons: Claude corrects musical terms + summarizes the transcript.
-anthropic>=0.69           # /lessons/process summary stage (self-disables without a key)
+# Lessons: an LLM corrects musical terms + summarizes the transcript. Provider is
+# auto-selected by key (Gemini or Claude); both SDKs are optional at runtime.
+google-genai>=0.3         # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
+anthropic>=0.69           # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
 
 # Dev/test
 pytest>=8
