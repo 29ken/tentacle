@@ -75,6 +75,14 @@ export interface StudentRecommendation {
   status: string;
 }
 
+export interface StudentGoal {
+  id: string;
+  title: string;
+  kind: string; // "piece" | "skill" | "habit" | "event"
+  target: Record<string, unknown>; // e.g. { skill_id: "shifting", level: 75 }
+  status: string;
+}
+
 /** One evidence-based belief about how this student practices or learns —
  *  a statement plus the evidence behind it, never a bare score. */
 export interface StudentHypothesis {
@@ -108,6 +116,8 @@ export interface StudentModelOut {
     best_overall_score: number | null;
   };
   recommendations: StudentRecommendation[];
+  /** Active goals (objectives that reprioritize recommendations). */
+  goals?: StudentGoal[];
   /** Absent on servers that predate the behavior engine. */
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
@@ -132,6 +142,49 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
     return (await res.json()) as StudentModelOut;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Mark a recommendation done or dismissed. Completing one feeds the
+ * feedback loop (the server stamps completed_at and re-evaluates whether that
+ * exercise class precedes gains for this student). Resolves true on success.
+ */
+export async function setRecommendationStatus(
+  id: string,
+  status: "done" | "dismissed" | "open",
+): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(`${apiBaseUrl()}/student/recommendations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Set a focus goal on a skill. The recommender then boosts and cites work that
+ * serves it. Minimal by design — title + target skill; richer goals (pieces,
+ * dates) can come later. Resolves true on success.
+ */
+export async function setSkillFocusGoal(skillId: string, label: string): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(`${apiBaseUrl()}/student/goals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ title: `Focus: ${label}`, kind: "skill", target: { skill_id: skillId } }),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 

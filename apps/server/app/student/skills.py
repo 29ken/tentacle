@@ -117,7 +117,7 @@ def _seed() -> None:
         SkillDef("articulation", "Articulation", "right_hand",
                  "Realising the score's attack markings — staccato, legato, accents.",
                  edges=_pre("bow_control"),
-                 observable_via=("graded_take", "teacher")),
+                 observable_via=("teacher",)),  # no audio extractor yet — don't promise graded takes
         SkillDef("tone", "Tone", "expression",
                  "Steady, resonant sound quality within sustained notes.",
                  edges=(SkillEdge("bow_control", "component_of"),),
@@ -132,7 +132,10 @@ def _seed() -> None:
         SkillDef("sight_reading", "Sight reading", "musicianship",
                  "Playing unfamiliar notation accurately on a first pass.",
                  edges=(SkillEdge("rhythm", "component_of"),
-                        SkillEdge("intonation", "component_of"))),
+                        SkillEdge("intonation", "component_of")),
+                 # No client path flags a genuine first read yet, so nothing
+                 # observes this — state it honestly rather than promising a take.
+                 observable_via=()),
     ]:
         register_skill(s)
 

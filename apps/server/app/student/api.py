@@ -12,13 +12,13 @@ usable signed-out and makes session ingestion an explicit, consented act.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..community.api import current_user
+from .. import db_pg
 from . import store
 from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
 from .interfaces import ExerciseSpec, PlanConstraints
@@ -29,7 +29,7 @@ from .skills import all_skills
 router = APIRouter(prefix="/student", tags=["student"])
 
 
-def get_db() -> Iterator[sqlite3.Connection]:
+def get_db() -> Iterator[db_pg.Conn]:
     conn = store.connect()
     try:
         yield conn
@@ -38,7 +38,7 @@ def get_db() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def get_service(conn: sqlite3.Connection = Depends(get_db)) -> StudentModelService:
+def get_service(conn: db_pg.Conn = Depends(get_db)) -> StudentModelService:
     return StudentModelService(conn)
 
 
@@ -159,7 +159,7 @@ def get_skills(user=Depends(current_user), svc: StudentModelService = Depends(ge
 def get_skill_history(
     skill_id: str,
     user=Depends(current_user),
-    conn: sqlite3.Connection = Depends(get_db),
+    conn: db_pg.Conn = Depends(get_db),
 ):
     return {"skill_id": skill_id,
             "points": store.skill_history(conn, user["id"]).get(skill_id, [])}
@@ -254,7 +254,7 @@ def post_goal(
 def get_goals(
     status: str | None = Query(default=None),
     user=Depends(current_user),
-    conn: sqlite3.Connection = Depends(get_db),
+    conn: db_pg.Conn = Depends(get_db),
 ):
     return {"goals": [g.to_dict() for g in store.list_goals(conn, user["id"], status=status)]}
 

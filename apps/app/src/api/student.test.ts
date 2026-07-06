@@ -9,6 +9,8 @@ import {
   fetchStudentModel,
   recordAnalyzedTake,
   recordStudioSession,
+  setRecommendationStatus,
+  setSkillFocusGoal,
 } from "./student.ts";
 
 const mockedGetToken = vi.mocked(getToken);
@@ -169,6 +171,54 @@ describe("recordStudioSession", () => {
     expect(
       await recordStudioSession({ startedAt: "2026-07-04T10:00:00.000Z", durationMinutes: 30 }),
     ).toBe(false);
+  });
+});
+
+describe("setRecommendationStatus", () => {
+  it("PATCHes the recommendation status with auth", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await setRecommendationStatus("rec_1", "done")).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/recommendations/rec_1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body).status).toBe("done");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+  });
+
+  it("returns false signed out and on error", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    mockedGetToken.mockResolvedValue(null);
+    expect(await setRecommendationStatus("rec_1", "done")).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(await setRecommendationStatus("rec_1", "done")).toBe(false);
+  });
+});
+
+describe("setSkillFocusGoal", () => {
+  it("POSTs a skill goal with the target skill", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await setSkillFocusGoal("shifting", "Shifting")).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/goals");
+    const body = JSON.parse(init.body);
+    expect(body.kind).toBe("skill");
+    expect(body.target.skill_id).toBe("shifting");
+    expect(body.title).toContain("Shifting");
+  });
+
+  it("returns false signed out", async () => {
+    mockedGetToken.mockResolvedValue(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await setSkillFocusGoal("shifting", "Shifting")).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

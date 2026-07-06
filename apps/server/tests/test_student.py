@@ -29,9 +29,24 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", str(tmp_path / "community.db"))
-    monkeypatch.setenv("TENTACLE_STUDENT_DB", str(tmp_path / "student.db"))
+def client(monkeypatch):
+    # The student + community stores run on Postgres; point both at a throwaway
+    # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
+    import os
+
+    dsn = os.environ.get("TENTACLE_TEST_PG")
+    if not dsn:
+        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the student tests")
+    import psycopg
+
+    from app import db_pg
+
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    db_pg.reset_init_cache()
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
@@ -140,6 +155,46 @@ def test_extract_observations_reads_report_fields():
     assert obs["intonation"][2] == "graded_take"
 
 
+def test_double_stops_ignores_abstained_voice():
+    """A chord where the analyzer heard one voice but ABSTAINED on the other
+    (detected_hz None) must be graded on the heard voice, not hard-zeroed."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [analysis({"notes": [
+        {"index": 0, "grade": "missing", "chord_notes": [
+            {"pitch_name": "D4", "detected_hz": 293.0, "grade": "green"},
+            {"pitch_name": "A4", "detected_hz": None, "grade": "missing"},
+        ]},
+    ]})]
+    assert extract_observations(ses)["double_stops"][0] == 100.0  # the one heard voice
+
+    # But a chord with NO assessed voice produces no observation (not a 0).
+    ses.analyses = [analysis({"notes": [
+        {"index": 0, "grade": "missing", "chord_notes": [
+            {"detected_hz": None, "grade": "missing"},
+            {"detected_hz": None, "grade": "missing"},
+        ]},
+    ]})]
+    assert "double_stops" not in extract_observations(ses)
+
+
+def test_tempo_stability_jitter_and_scale_adherence():
+    """tempo_stability = pulse steadiness (jitter) AND, for scales, playing at the
+    student's intended tempo (catching uniform rush the onset-fit would hide)."""
+    notes = [{"index": i, "timing_ms_off": v} for i, v in enumerate([5, -5, 5, -5, 5, -5])]
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="scales")
+
+    ses.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 100.0})]
+    assert extract_observations(ses)["tempo_stability"][0] > 90   # even + on-tempo
+
+    ses.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 120.0})]
+    assert extract_observations(ses)["tempo_stability"][0] < 60    # even but 20% rush
+
+    # A non-scale source has no student-set target, so no adherence penalty.
+    ses2 = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="karaoke")
+    ses2.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 120.0})]
+    assert extract_observations(ses2)["tempo_stability"][0] > 90
+
+
 def test_goal_boosts_and_cites_recommendation(client):
     auth = register(client, "goalist")
     g = client.post("/student/goals", headers=auth, json={
@@ -207,6 +262,11 @@ def test_trend_per_week_velocity():
     assert trend_per_week([("2026-06-01T10:00:00.000Z", 50.0),
                            ("2026-06-02T10:00:00.000Z", 55.0),
                            ("2026-06-03T10:00:00.000Z", 60.0)]) is None
+    # Dense sampling (many points per day) over 10 days still yields a trend —
+    # windowed by time, not truncated to a fixed point count.
+    dense = [(f"2026-06-{1 + i // 5:02d}T{8 + i % 5:02d}:00:00.000Z", 40.0 + i * 0.5)
+             for i in range(50)]  # 5/day over 10 days
+    assert trend_per_week(dense) is not None and trend_per_week(dense) > 0
 
 
 def test_source_counts_and_trend_persist_through_ingest(client):
@@ -261,7 +321,7 @@ def test_passive_studio_observation_folds_intonation_low_weight():
         id="a", kind="studio_observation", created_at=now_iso(),
         payload={"intonation": {"n": 5000, "mean_abs_cents": 12.0}})]
     obs = extract_observations(ses)
-    assert obs["intonation"][0] == pytest.approx(76.0)  # 100 - 2*12
+    assert obs["intonation"][0] == pytest.approx(80.0)  # 100*(1 - 12/60), aligned to graded ramp
     assert obs["intonation"][1] == 2.0                   # low weight, on purpose
 
     # Thin passive evidence (a few seconds of playing) is ignored entirely.
@@ -271,11 +331,11 @@ def test_passive_studio_observation_folds_intonation_low_weight():
     # Folding: a strong graded estimate barely moves under passive evidence.
     model = StudentModel(user_id=1)
     model.technical.skills["intonation"] = SkillEstimate(
-        skill_id="intonation", level=80.0, confidence=0.8, observations=10)
-    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 25.0}}  # -> 50
+        skill_id="intonation", level=85.0, confidence=0.8, observations=10)
+    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 42.0}}  # 100*(1-42/60)=30
     est = BaselineUpdater().update(model, ses).skill_estimates["intonation"]
     assert est.observations == 11
-    assert 78.0 < est.level < 80.0  # nudged toward 50, not yanked
+    assert 82.0 < est.level < 85.0  # nudged toward 30, not yanked
 
 
 def test_updater_ewma_and_stats():
