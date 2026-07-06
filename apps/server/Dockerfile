@@ -1,8 +1,8 @@
 # Tentacle API — production container.
 #
-# TLS is terminated UPSTREAM (AWS ALB / App Runner / a reverse proxy), so this
-# serves plain HTTP and trusts the forwarded scheme via --proxy-headers. See
-# DEPLOY.md for the full AWS + HTTPS walkthrough.
+# TLS is terminated UPSTREAM (Cloudflare Tunnel edge in prod; any reverse proxy
+# locally), so this serves plain HTTP and trusts the forwarded scheme via
+# --proxy-headers. See DEPLOY.md for the full deploy walkthrough.
 FROM python:3.11-slim
 
 # Runtime libs the audio stack needs (soundfile, numba/librosa).

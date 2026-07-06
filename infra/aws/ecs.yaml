@@ -25,6 +25,10 @@ Parameters:
     Type: String
     Default: 'capacitor://localhost,https://localhost'
     Description: Allowed app origins (Capacitor iOS/Android); add your web origin later.
+  FirebaseProjectId:
+    Type: String
+    Default: ''
+    Description: Firebase project id (token audience). Empty = classic auth; set it to turn Firebase on.
 
 Resources:
   Cluster:
@@ -119,6 +123,7 @@ Resources:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
+            - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
