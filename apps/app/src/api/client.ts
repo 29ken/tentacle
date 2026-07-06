@@ -15,11 +15,11 @@ import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 
-const DEFAULT_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
+// The app always talks to the production cloud API — no localhost fallback.
+const DEFAULT_BASE_URL = "https://api.jointentacle.com";
 
-/** Settings can point the app at a different server (essential on a phone, where
- *  localhost is the device itself). Persisted; empty/unset = the build default. */
+/** Settings can still point the app at a different server at runtime (persisted;
+ *  essential on a phone, and the escape hatch for local dev). Empty = the default above. */
 const BASE_URL_KEY = "tentacle.apiBase";
 
 export function apiBaseUrl(): string {
