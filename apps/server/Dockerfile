@@ -5,9 +5,9 @@
 # DEPLOY.md for the full AWS + HTTPS walkthrough.
 FROM python:3.11-slim
 
-# Runtime libs the audio / OMR stack needs (opencv-headless, soundfile, numba).
+# Runtime libs the audio stack needs (soundfile, numba/librosa).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libglib2.0-0 libgomp1 libsndfile1 \
+      libgomp1 libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -19,10 +19,10 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
 
-# Community SQLite DB — mount a persistent volume here in production so accounts
-# survive restarts/redeploys (see DEPLOY.md; move to Postgres for multi-instance).
-ENV TENTACLE_COMMUNITY_DB=/data/community.db
-VOLUME ["/data"]
+# All durable data lives in external Postgres (see DEPLOY.md). Set the connection
+# URLs at deploy time — DATABASE_URL, or the per-section overrides
+# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is
+# baked into the image.
 
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator

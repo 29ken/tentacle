@@ -42,3 +42,30 @@ def truth_xml() -> str:
 def errors_xml() -> str:
     return (TESTDATA / "scale_c_major_errors.musicxml").read_text(encoding="utf-8")
 
+
+@pytest.fixture()
+def pg_db(monkeypatch):
+    """Point the community + analytics data layers at a throwaway Postgres schema.
+
+    The community/analytics stores run on Postgres, so their tests need a live DB.
+    Set ``TENTACLE_TEST_PG`` to a base DSN (a scratch database you don't mind being
+    wiped); each test that uses this fixture gets an empty ``public`` schema. When
+    the env var is unset the DB-backed tests skip, so the rest of the suite still
+    runs without Postgres.
+    """
+    import os
+
+    import psycopg
+
+    from app import db_pg
+
+    dsn = os.environ.get("TENTACLE_TEST_PG")
+    if not dsn:
+        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the community/analytics tests")
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
+    monkeypatch.setenv("TENTACLE_ANALYTICS_DB", dsn)
+    return dsn
