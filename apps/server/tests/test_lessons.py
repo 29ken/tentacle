@@ -109,7 +109,24 @@ def test_process_rejects_empty_audio(client):
     assert r.status_code == 400
 
 
-def test_summarize_without_key_is_unavailable(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+def test_summarize_without_any_key_is_unavailable(monkeypatch):
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "TENTACLE_LESSON_SUMMARIZER"):
+        monkeypatch.delenv(k, raising=False)
     with pytest.raises(summ.SummaryUnavailable):
         summ.correct_and_summarize(Transcript(text="hi"))
+
+
+def test_summarizer_provider_auto_selects_by_key(monkeypatch):
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "TENTACLE_LESSON_SUMMARIZER"):
+        monkeypatch.delenv(k, raising=False)
+    assert summ._resolve_provider() == ""                       # nothing configured
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert summ._resolve_provider() == "claude"
+    monkeypatch.setenv("GEMINI_API_KEY", "y")
+    assert summ._resolve_provider() == "gemini"                 # Gemini wins when both present
+    monkeypatch.setenv("TENTACLE_LESSON_SUMMARIZER", "claude")
+    assert summ._resolve_provider() == "claude"                 # explicit override wins
+    # Model defaults per provider; TENTACLE_LESSON_MODEL overrides.
+    assert summ._model_for("gemini") == "gemini-2.5-flash"
+    monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
+    assert summ._model_for("gemini") == "gemini-2.5-pro"
