@@ -136,6 +136,32 @@ describe("switchTo", () => {
   });
 });
 
+describe("clearAccount", () => {
+  it("erases every scoped bucket for the account, leaving others untouched", () => {
+    const storage = memStorage({ [SCOPE_KEY]: "" });
+    const scope = createScopeManager(storage);
+    for (const base of SCOPED_BASES) {
+      storage.setItem(`${base}::u:ken`, "[kens]");
+      storage.setItem(`${base}::u:grace`, "[graces]");
+    }
+
+    scope.clearAccount("ken");
+
+    for (const base of SCOPED_BASES) {
+      expect(storage.getItem(`${base}::u:ken`)).toBeNull(); // ken's copy gone
+      expect(storage.getItem(`${base}::u:grace`)).toBe("[graces]"); // grace's intact
+    }
+  });
+
+  it("is a no-op for a null/empty username", () => {
+    const storage = memStorage({ [`${HISTORY}::u:ken`]: "[kens]" });
+    const scope = createScopeManager(storage);
+    scope.clearAccount(null);
+    scope.clearAccount("");
+    expect(storage.getItem(`${HISTORY}::u:ken`)).toBe("[kens]");
+  });
+});
+
 describe("rename", () => {
   it("moves the account's bucket to the new username and keeps it active", () => {
     const storage = memStorage({ [SCOPE_KEY]: "ken", ...signedInAs("ken") });
