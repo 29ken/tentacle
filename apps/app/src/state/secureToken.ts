@@ -102,6 +102,39 @@ export async function clearToken(): Promise<void> {
   }
 }
 
+const SECURE_USER_KEY = "tentacle.user";
+
+/** The profile is non-sensitive, but on native it must survive an app kill just
+ *  like the token — WebView localStorage can be evicted on termination, which drops
+ *  `user` and shows the signed-out screen even though the Keychain token is intact.
+ *  So on native we mirror the profile into secure storage; web keeps localStorage. */
+export async function getUserBlob(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await (await secure()).getItem(SECURE_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function setUserBlob(json: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await (await secure()).setItem(SECURE_USER_KEY, json);
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function clearUserBlob(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await (await secure()).removeItem(SECURE_USER_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 /** One-time native migration: lift a token out of the legacy localStorage blob into
  *  the Keychain, then strip it from localStorage — but only AFTER the secure write is
  *  confirmed, so an interrupted migration never strands the user signed-out. */

@@ -18,6 +18,9 @@ import {
   setToken,
   clearToken,
   migrateLegacyToken,
+  getUserBlob,
+  setUserBlob,
+  clearUserBlob,
 } from "./secureToken.ts";
 
 const USER_KEY = "tentacle.community.v1";
@@ -42,13 +45,18 @@ function loadUser(): Profile | null {
 }
 
 function saveUser(user: Profile | null): void {
-  if (!canStore()) return;
-  try {
-    if (user) localStorage.setItem(USER_KEY, JSON.stringify({ user }));
-    else localStorage.removeItem(USER_KEY);
-  } catch {
-    /* quota/serialization issues must never break the app */
+  if (canStore()) {
+    try {
+      if (user) localStorage.setItem(USER_KEY, JSON.stringify({ user }));
+      else localStorage.removeItem(USER_KEY);
+    } catch {
+      /* quota/serialization issues must never break the app */
+    }
   }
+  // Native: mirror into the Keychain so a WebView-localStorage eviction on app kill
+  // can't drop the profile and strand a valid token on the signed-out screen.
+  if (user) void setUserBlob(JSON.stringify(user));
+  else void clearUserBlob();
 }
 
 const STRIKE_KEY = "tentacle.community.authStrikes.v1";
@@ -121,7 +129,21 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     if (get().hydrated) return;
     await migrateLegacyToken();
     const token = await getToken();
-    set({ token, hydrated: true });
+    let user = get().user;
+    if (token && !user) {
+      // The localStorage profile was evicted (iOS can wipe WebView storage on a
+      // full kill); restore it from the durable Keychain copy so the still-valid
+      // token keeps the user signed in instead of dumping them at the login screen.
+      const blob = await getUserBlob();
+      if (blob) {
+        try {
+          user = JSON.parse(blob) as Profile;
+        } catch {
+          /* corrupt blob → stay signed out */
+        }
+      }
+    }
+    set({ token, user, hydrated: true });
   },
   signIn: (token, user) => {
     void setToken(token);
