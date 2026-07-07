@@ -1,0 +1,20 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Wildcard TLS certificate for jointentacle.com (*.jointentacle.com + apex).
+  Must live in us-east-1 — CloudFront only accepts certs from that region.
+  DNS-validated: ACM emits one CNAME the user adds in Cloudflare; the cert
+  then auto-renews forever with no further action.
+
+Resources:
+  WildcardCert:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: '*.jointentacle.com'
+      SubjectAlternativeNames:
+        - jointentacle.com
+      ValidationMethod: DNS
+
+Outputs:
+  CertArn:
+    Description: Certificate ARN — referenced by the CloudFront distribution(s).
+    Value: !Ref WildcardCert

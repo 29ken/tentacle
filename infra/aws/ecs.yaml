@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle API on Fargate Spot. One task = two containers sharing a network:
+  the FastAPI image (from ECR, ARM64) + a cloudflared sidecar that dials OUT to
+  Cloudflare (so the task exposes NO inbound ports to the internet). Secrets
+  (DB URL, tunnel token) are injected from SSM at boot. DB reachability is granted
+  by adding this task's security group to the Aurora security group.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: 'Public subnets (task gets a public IP for outbound — ECR pull + tunnel).'
+  DbSecurityGroupId:
+    Type: String
+    Description: The Aurora security group to open for this task (sg-... from tentacle-db).
+  Cpu:
+    Type: String
+    Default: '512'          # 0.5 vCPU
+  Memory:
+    Type: String
+    Default: '2048'         # 2 GB — headroom for the librosa/numpy audio stack
+  CorsOrigins:
+    Type: String
+    Default: 'capacitor://localhost,https://localhost'
+    Description: Allowed app origins (Capacitor iOS/Android); add your web origin later.
+  FirebaseProjectId:
+    Type: String
+    Default: ''
+    Description: Firebase project id (token audience). Empty = classic auth; set it to turn Firebase on.
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: tentacle
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/tentacle-api
+      RetentionInDays: 14
+
+  # No inbound rules at all — cloudflared connects outbound-only, so nothing on
+  # the internet can reach this task. Outbound is open (ECR pull, tunnel, Aurora).
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: tentacle-api task - outbound only, no inbound
+      VpcId: !Ref VpcId
+
+  # Let (only) this task reach Postgres.
+  DbIngressFromTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
+      Description: tentacle-api Fargate task
+
+  # ECS uses this to pull the image, write logs, and read the two SSM secrets.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-tentacle-secrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/cloudflared-token'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+
+  # The app makes no AWS API calls at runtime, so this stays empty.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: tentacle-api
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      RuntimePlatform:
+        CpuArchitecture: ARM64          # matches the image built on Apple Silicon
+        OperatingSystemFamily: LINUX
+      ContainerDefinitions:
+        - Name: api
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/tentacle-api:latest'
+          Essential: true
+          Environment:
+            - { Name: PORT, Value: '8000' }
+            - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
+            - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
+            - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: api
+        - Name: cloudflared
+          Image: cloudflare/cloudflared:latest
+          Essential: true
+          Command: [tunnel, '--no-autoupdate', run]
+          Secrets:
+            - Name: TUNNEL_TOKEN
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/cloudflared-token'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: cloudflared
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: tentacle-api
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: 1
+      CapacityProviderStrategy:
+        - CapacityProvider: FARGATE_SPOT   # ~70% off; auto-replaced if reclaimed
+          Weight: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!GetAtt TaskSecurityGroup.GroupId]
+          AssignPublicIp: ENABLED          # needed for outbound (no NAT gateway = saves ~$32/mo)
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  LogGroupName:
+    Value: !Ref LogGroup
