@@ -51,11 +51,10 @@ const SEEN_KEY = "tentacle.welcome.v1";
 const FIREBASE = isFirebaseAuthEnabled();
 
 /** New-password minimum, mirroring the server's default gate
- *  (community/password_policy.py — lowered from NIST's 15 to reduce signup friction).
- *  Here it's only a UX nudge: the server is the authority and also runs the
- *  breach/common-password blocklist. Login is NOT gated, so a returning user with a
- *  pre-policy short password can still sign in. */
-const MIN_PASSWORD_LENGTH = 10;
+ *  (community/password_policy.py). Here it's only a UX nudge: the server is the
+ *  authority and also runs the breach/common-password blocklist. Login is NOT
+ *  gated, so a returning user with a pre-policy short password can still sign in. */
+const MIN_PASSWORD_LENGTH = 8;
 
 function canStore(): boolean {
   try {
@@ -162,8 +161,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  // Sign-up is a small wizard (0 → 1 → 2); login stays a single screen and ignores this.
+  const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The pending sign-up awaiting its emailed code (phase "verify"). `devCode` is
@@ -182,6 +184,16 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
   const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  // Sign-up wizard: last step index and per-step "can advance / can submit" gate.
+  const LAST_JOIN_STEP = 2;
+  const passwordOk = password.length >= MIN_PASSWORD_LENGTH;
+  const confirmOk = confirm === password;
+  const stepValid = (s: number): boolean =>
+    s === 0
+      ? !!username.trim() && emailOk
+      : s === 1
+        ? birthYearOk
+        : passwordOk && confirmOk && acceptedTerms;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
   // chain, fully torn down on unmount. Reduced motion shows the first line flat.
@@ -251,8 +263,23 @@ export function Welcome({ onClose }: { onClose: () => void }) {
     acceptedTerms,
   });
 
+  // Switch New-here / Returning: reset the wizard to its first step.
+  const switchMode = (m: "join" | "login") => {
+    setMode(m);
+    setStep(0);
+    setError(null);
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    // Sign-up wizard: intermediate steps just advance (also handles Enter).
+    if (mode === "join" && step < LAST_JOIN_STEP) {
+      if (stepValid(step)) {
+        setStep(step + 1);
+        setError(null);
+      }
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -508,29 +535,38 @@ export function Welcome({ onClose }: { onClose: () => void }) {
         {phase === "account" && (
           <div className="welcome-body">
             <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
-              <span className="welcome-formhead-text">The paperwork. As promised.</span>
-              <span className="welcome-stamp">Form 1 of 1</span>
+              <span className="welcome-formhead-text">
+                {mode === "login" ? "Welcome back." : "The paperwork. As promised."}
+              </span>
+              <span className="welcome-stamp">
+                {mode === "join" ? `Step ${step + 1} of ${LAST_JOIN_STEP + 1}` : "Form 1 of 1"}
+              </span>
             </div>
 
-            <div className="segmented reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
-              <button
-                type="button"
-                className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
-                onClick={() => setMode("join")}
-              >
-                New here
-              </button>
-              <button
-                type="button"
-                className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
-                onClick={() => setMode("login")}
-              >
-                Returning
-              </button>
-            </div>
+            {/* Mode toggle only on the first sign-up step (and on login); once the
+                wizard is underway, Back/Next takes over. */}
+            {(mode === "login" || step === 0) && (
+              <div className="segmented reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
+                <button
+                  type="button"
+                  className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
+                  onClick={() => switchMode("join")}
+                >
+                  New here
+                </button>
+                <button
+                  type="button"
+                  className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
+                  onClick={() => switchMode("login")}
+                >
+                  Returning
+                </button>
+              </div>
+            )}
 
             <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submit}>
-              {(mode === "join" || !FIREBASE) && (
+              {/* Step 0 (join) / login: identity. */}
+              {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
                 <label>
                   Username <span className="hint-inline">(the name you'll mildly regret)</span>
                   <input
@@ -548,7 +584,7 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
-              {(mode === "join" || FIREBASE) && (
+              {((mode === "join" && step === 0) || (mode === "login" && FIREBASE)) && (
                 <label>
                   Email{" "}
                   <span className="hint-inline">
@@ -574,7 +610,9 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
-              {mode === "join" && (
+
+              {/* Step 1 (join): about you. */}
+              {mode === "join" && step === 1 && (
                 <label>
                   Display name <span className="hint-inline">(what humans call you — optional)</span>
                   <input
@@ -585,10 +623,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                     placeholder="Anna K"
                     autoComplete="name"
                     maxLength={40}
+                    autoFocus
                   />
                 </label>
               )}
-              {mode === "join" && (
+              {mode === "join" && step === 1 && (
                 <label>
                   Birth year <span className="hint-inline">(required)</span>
                   <input
@@ -603,34 +642,60 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
-              <label>
-                Password{" "}
-                <span className="hint-inline">
-                  {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
-                </span>
-                <input
-                  // Remount on mode switch so iOS re-reads the autocomplete hint
-                  // (new-password ⇒ Strong Password generator; current-password ⇒ AutoFill).
-                  key={mode}
-                  type="password"
-                  name="password"
-                  id="welcome-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === "join" ? "at least 15 — try a few random words" : ""}
-                  minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
-                  autoComplete={mode === "join" ? "new-password" : "current-password"}
-                  required
-                />
-              </label>
-              {mode === "join" && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
+
+              {/* Step 2 (join) / login: password (twice on sign-up) + terms. */}
+              {((mode === "join" && step === 2) || mode === "login") && (
+                <label>
+                  Password{" "}
+                  <span className="hint-inline">
+                    {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
+                  </span>
+                  <input
+                    // Remount on mode switch so iOS re-reads the autocomplete hint
+                    // (new-password ⇒ Strong Password generator; current-password ⇒ AutoFill).
+                    key={mode}
+                    type="password"
+                    name="password"
+                    id="welcome-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      mode === "join"
+                        ? `at least ${MIN_PASSWORD_LENGTH} — try a few random words`
+                        : ""
+                    }
+                    minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
+                    autoComplete={mode === "join" ? "new-password" : "current-password"}
+                    autoFocus={mode === "join" && step === 2}
+                    required
+                  />
+                </label>
+              )}
+              {mode === "join" && step === 2 && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
                 <p className="hint-inline">
                   {MIN_PASSWORD_LENGTH - password.length} more character
                   {MIN_PASSWORD_LENGTH - password.length === 1 ? "" : "s"} — random words get
                   there fastest.
                 </p>
               )}
-              {mode === "join" && (
+              {mode === "join" && step === 2 && (
+                <label>
+                  Confirm password <span className="hint-inline">(type it again)</span>
+                  <input
+                    type="password"
+                    name="confirm-password"
+                    id="welcome-confirm"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </label>
+              )}
+              {mode === "join" && step === 2 && confirm.length > 0 && confirm !== password && (
+                <p className="hint-inline">Those don't match yet.</p>
+              )}
+              {mode === "join" && step === 2 && (
                 <label
                   className="hint"
                   style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
@@ -664,64 +729,74 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                 className="primary welcome-cta"
                 disabled={
                   busy ||
-                  (mode === "join"
-                    ? !username ||
-                      !emailOk ||
-                      password.length < MIN_PASSWORD_LENGTH ||
-                      !acceptedTerms ||
-                      !birthYearOk
-                    : FIREBASE
-                      ? !emailOk
-                      : !username)
+                  (mode === "join" ? !stepValid(step) : FIREBASE ? !emailOk : !username)
                 }
               >
                 <span>
                   {busy
                     ? "Filing it…"
-                    : mode === "join"
-                      ? "Stamp it & continue →"
-                      : "Let me back in →"}
+                    : mode === "login"
+                      ? "Let me back in →"
+                      : step < LAST_JOIN_STEP
+                        ? "Next →"
+                        : "Stamp it & continue →"}
                 </span>
               </button>
             </form>
 
-            <div
-              className="welcome-or reveal"
-              style={{
-                ["--i" as string]: 10,
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                margin: "14px 0",
-                opacity: 0.7,
-                fontSize: 13,
-              }}
-            >
-              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
-              or
-              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
-            </div>
+            {/* Google + "or" only where it belongs: login, or the first sign-up step. */}
+            {(mode === "login" || step === 0) && (
+              <>
+                <div
+                  className="welcome-or reveal"
+                  style={{
+                    ["--i" as string]: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    margin: "14px 0",
+                    opacity: 0.7,
+                    fontSize: 13,
+                  }}
+                >
+                  <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+                  or
+                  <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+                </div>
 
-            <button
-              type="button"
-              className="tonal welcome-cta reveal"
-              style={{
-                ["--i" as string]: 10,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 10,
-              }}
-              onClick={continueWithGoogle}
-              disabled={busy}
-            >
-              <GoogleGlyph />
-              <span>Continue with Google</span>
-            </button>
+                <button
+                  type="button"
+                  className="tonal welcome-cta reveal"
+                  style={{
+                    ["--i" as string]: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 10,
+                  }}
+                  onClick={continueWithGoogle}
+                  disabled={busy}
+                >
+                  <GoogleGlyph />
+                  <span>Continue with Google</span>
+                </button>
+              </>
+            )}
 
             <div className="welcome-actions welcome-actions-row reveal" style={{ ["--i" as string]: 11 }}>
-              <button className="text-btn" onClick={() => setPhase("hello")}>
-                ← Actually, wait
+              <button
+                className="text-btn"
+                onClick={() => {
+                  setError(null);
+                  // Sign-up: step back through the wizard; first step (or login) bails to hello.
+                  if (mode === "join" && step > 0) setStep(step - 1);
+                  else {
+                    setStep(0);
+                    setPhase("hello");
+                  }
+                }}
+              >
+                {mode === "join" && step > 0 ? "← Back" : "← Actually, wait"}
               </button>
               <button className="text-btn welcome-skip" onClick={finish}>
                 Skip for now
