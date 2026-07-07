@@ -9119,6 +9119,72 @@ html.dark {
   cursor: pointer;
 }
 
+/* ----------------------------------------------------------------------------
+   LARGE SCREENS — iPad & desktop
+   ----------------------------------------------------------------------------
+   The app is phone-first: a single centered reading column with a full-bleed
+   bottom bar. On a tablet or desktop viewport that reads as a stretched phone —
+   a lonely cluster of tabs floating in a bar that spans a metre of glass, and
+   chrome that hugs the far window edges while the content sits centered. The
+   content columns already cap + center themselves (`main`, `.home-feed`); what's
+   left is the chrome. Here we (1) lift the tab bar into a centered floating dock,
+   (2) align the pushed-view app bar with the content column, and (3) cap + center
+   the studio mini-bar so it stops spanning the whole window.
+
+   Kicks in at 700px, which clears iPad portrait (768+) and desktop while leaving
+   every phone — and iPad Split View / Slide Over — on the native full-bleed bar.
+   Placed after the base chrome rules so these win where the widths overlap. */
+@media (min-width: 700px) {
+  /* Tab bar → centered floating dock: sized to its contents and lifted off the
+     bottom edge, rounded into a pill so it reads as an intentional dock rather
+     than a phone bar stretched across the window. */
+  .bottom-nav {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 12px;
+    gap: 4px;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--shape-full);
+    box-shadow: var(--elev-2);
+  }
+
+  /* Items no longer stretch to fill the screen — each gets a fixed, label-wide
+     slot so the dock stays compact. */
+  .bottom-nav-item {
+    flex: 0 0 auto;
+    width: 84px;
+    max-width: none;
+  }
+
+  /* Content clears the floating dock (bar height + its bottom offset), not the
+     full-bleed bar's safe-area strip. */
+  .tab-main {
+    padding-bottom: calc(30px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Pushed views (tools, settings, play): the sticky app bar stays full-bleed
+     glass, but its controls indent to line up with the centered content column
+     instead of hugging the window's left/right edges. Aligned to the default
+     680px column; the wider notation views (.wide, 780) sit a hair past it. */
+  .m3-top-app-bar {
+    padding-left: max(14px, calc((100% - 680px) / 2));
+    padding-right: max(14px, calc((100% - 680px) / 2));
+  }
+
+  /* Studio mini-bar (mini-player above the dock): cap + center over the column
+     so it tracks the content instead of spanning the whole window. */
+  .studio-minibar {
+    width: 100%;
+    max-width: 560px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
 /* Fallback "triple-click to lock" nudge (ui/LockPrompt.tsx) — a top banner shown
    when a locked practice session couldn't lock the device automatically. */
 .lock-prompt {
