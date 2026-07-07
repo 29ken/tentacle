@@ -44,16 +44,20 @@ function auth(): Promise<Auth> {
   }
   cachedAuth ??= (async () => {
     const { initializeApp, getApps } = await import("firebase/app");
-    const { getAuth } = await import("firebase/auth");
-    const app =
-      getApps()[0] ??
-      initializeApp({
-        apiKey: API_KEY,
-        authDomain: AUTH_DOMAIN,
-        projectId: PROJECT_ID,
-        ...(APP_ID ? { appId: APP_ID } : {}),
-      });
-    return getAuth(app);
+    const { initializeAuth, getAuth, browserLocalPersistence } = await import("firebase/auth");
+    const existing = getApps()[0];
+    if (existing) return getAuth(existing);
+    const app = initializeApp({
+      apiKey: API_KEY,
+      authDomain: AUTH_DOMAIN,
+      projectId: PROJECT_ID,
+      ...(APP_ID ? { appId: APP_ID } : {}),
+    });
+    // getAuth() auto-probes IndexedDB for persistence, which HANGS in the iOS
+    // WKWebView (capacitor://) — sign-in never resolves. Pin persistence to
+    // localStorage: reliable in the WebView, still keeps the user signed in
+    // across launches, and skips the probe entirely.
+    return initializeAuth(app, { persistence: browserLocalPersistence });
   })();
   return cachedAuth;
 }
