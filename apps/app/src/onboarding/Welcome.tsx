@@ -579,7 +579,6 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                     autoCapitalize="none"
                     autoCorrect="off"
                     autoComplete="username"
-                    autoFocus
                     required
                   />
                 </label>
@@ -605,7 +604,6 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                     autoCorrect="off"
                     autoComplete="email"
                     inputMode="email"
-                    autoFocus={FIREBASE && mode === "login"}
                     required
                   />
                 </label>
