@@ -19,10 +19,11 @@
  *     the account once (runs practiced signed out on this device belong to
  *     whoever then signs in), then clears it. Another account's bucket is
  *     never read or merged.
- *   • Sign-out switches back to the (now empty) anonymous scope. The account's
- *     data stays cached on the device under its suffix — invisible until that
- *     account signs back in, and never destroyed (the device copy is the
- *     safety net if the hosted backup loses data).
+ *   • Sign-out switches back to the (now empty) anonymous scope AND purges the
+ *     account's on-device buckets (useCommunityAuth.signOut calls clearAccount).
+ *     The server backup (usePracticeSync) is the source of truth and restores
+ *     everything on the next sign-in, so nothing is lost — and no stale bucket
+ *     survives for a recycled username to inherit on a shared device.
  *   • First run after this shipped: a signed-in device ADOPTS the legacy
  *     bare-key data into the signed-in account's scope (that is whose data it
  *     was); a signed-out device keeps it as the anonymous bucket.
@@ -85,6 +86,11 @@ export interface ScopeManager {
   switchTo(username: string | null): void;
   /** Follow a username change — moves the account's bucket to the new name. */
   rename(from: string, to: string): void;
+  /** Erase an account's on-device buckets (called on sign-out). The server
+   *  backup (usePracticeSync) restores real data on the next sign-in, so this
+   *  loses nothing — while ensuring a signed-out account leaves no cached bucket
+   *  a recycled username could inherit on a shared device. No-op for null/empty. */
+  clearAccount(username: string | null): void;
 }
 
 const suffixFor = (username: string): string => `::u:${encodeURIComponent(username)}`;
@@ -177,6 +183,10 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
         owner = to;
         set(SCOPE_KEY, to);
       }
+    },
+    clearAccount: (username) => {
+      if (!username) return;
+      for (const base of SCOPED_BASES) del(base + suffixFor(username));
     },
   };
 }

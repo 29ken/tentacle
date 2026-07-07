@@ -163,15 +163,19 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     set({ user });
   },
   signOut: () => {
+    const username = get().user?.username ?? null;
     void clearToken();
     saveUser(null);
     clearAuthStrikes();
     // Also drop the Firebase identity (best-effort, lazy — a no-op when Firebase
     // isn't configured or was never used this run) so the next sign-in starts clean.
     void import("./firebaseAuth.ts").then((m) => m.firebaseSignOut());
-    // Back to the anonymous scope: this account's data stays cached on the
-    // device under its suffix, but is no longer shown.
+    // Back to the anonymous scope, then erase this account's on-device copy so a
+    // signed-out account leaves nothing a recycled username could inherit on a
+    // shared device. The server backup restores it on the next sign-in (see
+    // usePracticeSync), so no real data is lost.
     accountScope.switchTo(null);
+    accountScope.clearAccount(username);
     set({ token: null, user: null });
   },
 }));
