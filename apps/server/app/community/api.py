@@ -600,6 +600,12 @@ def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
+    # When Firebase is the identity provider, the classic password path is CLOSED —
+    # otherwise an old-build client could create/use accounts that bypass Firebase
+    # (and its email verification). Pre-Firebase accounts migrate by signing in
+    # with the same email through /oauth/firebase.
+    if firebase_oauth.is_configured():
+        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     # Throttle account creation per source IP (stops mass-signup / username squatting).
     ip_key = f"register:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
@@ -672,6 +678,10 @@ def register(
 def login(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
+    # Classic password login is CLOSED when Firebase is the identity provider — this
+    # is what stops an old account (or old-build client) from bypassing Firebase.
+    if firebase_oauth.is_configured():
+        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     username = creds.username.lower().strip()
     ip = _client_ip(request)
     ip_key = f"login:ip:{ip}"
