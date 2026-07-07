@@ -51,6 +51,7 @@ import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundChe
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
+import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
@@ -340,6 +341,9 @@ export function App() {
 
   // First-run welcome (account setup) — shows once, before the guided tour.
   const [welcomeOpen, setWelcomeOpen] = useState(() => !isWelcomeSeen());
+  // Display name to greet after a successful sign-in; the WelcomeBack overlay
+  // shows briefly then clears it. Null = no greeting in flight.
+  const [greetName, setGreetName] = useState<string | null>(null);
   // Guided tour — auto-starts once the boot veil has lifted, on the home tab
   // (its data-tour anchors live there + on the bottom nav); replayable from
   // Settings → Help.
@@ -370,6 +374,15 @@ export function App() {
   // screen — the full join/login surface — rather than the bare Community
   // sign-in panel, so signing in always looks the same as first run.
   const openWelcome = () => setWelcomeOpen(true);
+  // Welcome closed. On a real sign-in — not a brand-new account finishing setup
+  // (context "setup"), and not a skip while signed out — play a brief greeting
+  // before the home screen takes over.
+  const closeWelcome = (context?: "setup") => {
+    setWelcomeOpen(false);
+    if (context === "setup") return;
+    const { token, user } = useCommunityAuth.getState();
+    if (token && user) setGreetName(user.display_name || user.username);
+  };
 
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
@@ -517,7 +530,8 @@ export function App() {
         {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
-      {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
+      {welcomeOpen && <Welcome onClose={closeWelcome} />}
+      {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
     </>
   );

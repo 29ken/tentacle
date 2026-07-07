@@ -153,7 +153,7 @@ function Letters({ text, from = 0 }: { text: string; from?: number }) {
   );
 }
 
-export function Welcome({ onClose }: { onClose: () => void }) {
+export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const reduce = useRef(prefersReducedMotion()).current;
   const [phase, setPhase] = useState<Phase>("hello");
   const [mode, setMode] = useState<"join" | "login">("join");
@@ -251,7 +251,9 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   // then close so the home tour can begin.
   const finishSetup = (updated?: Profile) => {
     if (updated) setUser(updated);
-    onClose();
+    // A brand-new account just walked through the whole welcome+setup flow, so it
+    // skips the "welcome back" greeting (which is for returning sign-ins).
+    onClose("setup");
   };
 
   // The sign-up form's answers, for the Firebase token exchange that creates the
