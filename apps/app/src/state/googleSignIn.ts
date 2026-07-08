@@ -30,10 +30,6 @@
 const GOOGLE_IOS_CLIENT_ID = import.meta.env.VITE_GOOGLE_IOS_CLIENT_ID ?? "";
 const GOOGLE_WEB_CLIENT_ID = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID ?? ""; // server-side audience
 
-// The native plugin we delegate to. Kept as a string so neither tsc nor Vite
-// tries to resolve it at build time (it's only present once installed + synced).
-const PLUGIN = "@capgo/capacitor-social-login";
-
 let initialized = false;
 
 /** True only on a native shell where a client id has been configured — the
@@ -58,17 +54,17 @@ export async function signInWithGoogle(): Promise<string> {
     throw new Error("Google sign-in isn't set up yet — add your Google client IDs (see README).");
   }
 
-  let SocialLogin: {
+  // Reach the native @capgo/capacitor-social-login plugin (registered as
+  // "SocialLogin") through Capacitor's bridge — the same way audioRoute/pickImage
+  // reach their native plugins. Importing the package directly does NOT work: to
+  // keep the web build from needing the native package it used a @vite-ignore
+  // dynamic import, which then isn't bundled and can't resolve at runtime in the
+  // WebView — the cause of the "only available in the Tentacle app" error.
+  const { registerPlugin } = await import("@capacitor/core");
+  const SocialLogin = registerPlugin<{
     initialize: (opts: unknown) => Promise<void>;
     login: (opts: unknown) => Promise<unknown>;
-  };
-  try {
-    // Variable specifier + @vite-ignore: resolved at runtime on the device only.
-    const mod = (await import(/* @vite-ignore */ PLUGIN)) as { SocialLogin: typeof SocialLogin };
-    SocialLogin = mod.SocialLogin;
-  } catch {
-    throw new Error("Google sign-in is only available in the Tentacle app.");
-  }
+  }>("SocialLogin");
 
   if (!initialized) {
     // mode "online" makes the plugin return a Google ID token (offline mode returns
