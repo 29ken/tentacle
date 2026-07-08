@@ -101,9 +101,9 @@ const TURN_MS = 220;
 
 /** Boot sequence: a blank hold, then the mark inks itself in (with the chime),
  *  then the veil lifts off. Durations track the CSS in styles.css "Boot". */
-const BOOT_BLANK_MS = 250; // quiet, empty screen before anything happens
-const BOOT_DRAW_MS = 1500; // logo draw + dot bloom + wordmark fade (all settle)
-const BOOT_REVEAL_MS = 600; // veil fade (matches .boot-hide's 0.6s transition)
+const BOOT_BLANK_MS = 800; // quiet, empty screen before anything happens
+const BOOT_DRAW_MS = 3400; // logo draw + dot bloom + wordmark fade (all settle)
+const BOOT_REVEAL_MS = 1800; // veil fade (matches .boot-hide's 1.8s transition)
 
 /** Re-play the intro (animation + chime) when the app returns after this long
  *  in the background — a fresh "open the app" feel, not on every quick switch. */
