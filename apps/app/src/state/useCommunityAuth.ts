@@ -14,7 +14,7 @@ import type { Profile } from "../api/community.ts";
 import { accountScope } from "./accountScope.ts";
 import {
   getToken,
-  getTokenSyncWeb,
+  getTokenSync,
   setToken,
   clearToken,
   migrateLegacyToken,
@@ -121,8 +121,10 @@ interface CommunityAuthState {
 }
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
-  // Web seeds the token synchronously; native fills it in via hydrate().
-  token: getTokenSyncWeb(),
+  // Seed the token synchronously from localStorage on every platform (native now
+  // mirrors it there too), so a signed-in user isn't flashed the logged-out screen
+  // before hydrate() runs; hydrate() then reconciles with the Keychain.
+  token: getTokenSync(),
   user: loadUser(),
   hydrated: !Capacitor.isNativePlatform(),
   hydrate: async () => {

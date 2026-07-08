@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { getTokenSyncWeb, getToken, setToken, clearToken } from "./secureToken.ts";
+import { getTokenSync, getToken, setToken, clearToken } from "./secureToken.ts";
 
 // In vitest, Capacitor.isNativePlatform() is false → every call uses the web
 // (localStorage) path. We back localStorage with an in-memory map.
@@ -15,12 +15,12 @@ beforeEach(() => {
 
 describe("secureToken (web path)", () => {
   it("returns null when nothing is stored", () => {
-    expect(getTokenSyncWeb()).toBeNull();
+    expect(getTokenSync()).toBeNull();
   });
 
   it("migrates an existing token out of the legacy {token,user} blob", () => {
     mem.set("tentacle.community.v1", JSON.stringify({ token: "abc123", user: { username: "ken" } }));
-    expect(getTokenSyncWeb()).toBe("abc123");
+    expect(getTokenSync()).toBe("abc123");
     // and it's copied forward to the dedicated key
     expect(mem.get("tentacle.token")).toBe("abc123");
   });
@@ -28,7 +28,7 @@ describe("secureToken (web path)", () => {
   it("set / get / clear round-trips", async () => {
     await setToken("tok-xyz");
     expect(await getToken()).toBe("tok-xyz");
-    expect(getTokenSyncWeb()).toBe("tok-xyz");
+    expect(getTokenSync()).toBe("tok-xyz");
     await clearToken();
     expect(await getToken()).toBeNull();
   });
