@@ -9246,3 +9246,64 @@ html.dark {
   font-size: 0.85rem;
   cursor: pointer;
 }
+
+/* --- Post-sign-in greeting (WelcomeBack.tsx): a brief full-screen "welcome back"
+   that fades in over home, holds, then fades out. Reuses wl-rise/welcome-fade. --- */
+.welcomeback-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--md-surface);
+  animation: welcome-fade 0.3s var(--emph-decel, ease-out) both;
+}
+.welcomeback-layer.is-leaving {
+  animation: welcomeback-out 0.42s ease-in forwards;
+}
+.welcomeback-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.welcomeback-logo {
+  display: inline-flex;
+  animation: wl-rise 0.5s var(--spring, cubic-bezier(0.2, 0.9, 0.3, 1.2)) both;
+}
+.welcomeback-eyebrow {
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+  color: var(--md-on-surface-variant);
+  opacity: 0;
+  animation: wl-rise 0.5s var(--emph-decel, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+  animation-delay: 0.16s;
+}
+.welcomeback-name {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+  opacity: 0;
+  animation: wl-rise 0.55s var(--spring, cubic-bezier(0.2, 0.9, 0.3, 1.2)) both;
+  animation-delay: 0.28s;
+}
+@keyframes welcomeback-out {
+  to {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcomeback-layer,
+  .welcomeback-layer.is-leaving,
+  .welcomeback-logo,
+  .welcomeback-eyebrow,
+  .welcomeback-name {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+  }
+}
