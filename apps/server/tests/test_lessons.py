@@ -2,6 +2,8 @@
 (external providers mocked, and the shared community-auth dependency overridden —
 so these run offline with no real network, keys, or database)."""
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -65,10 +67,22 @@ def test_to_summary_coerces_lists():
     assert s.practice_checklist == ["slow scales"]
 
 
-# --- API flow -----------------------------------------------------------------
+# --- API flow (async submit -> poll) ------------------------------------------
 
 
-def test_process_pipeline_returns_transcript_and_summary(client, monkeypatch):
+def _poll(client, job_id, tries=100):
+    """Poll the status endpoint until the job reaches a terminal state."""
+    for _ in range(tries):
+        s = client.get(f"/lessons/process/{job_id}", headers=AUTH)
+        assert s.status_code == 200, s.text
+        body = s.json()
+        if body["status"] in ("done", "error"):
+            return body
+        time.sleep(0.02)
+    raise AssertionError("job never finished")
+
+
+def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     fake_tr = Transcript(
         text="Play sul G, then shift to third position.",
         segments=[TranscriptSegment(0.0, 3.0, "Play sul G, then shift to third position.",
@@ -80,27 +94,42 @@ def test_process_pipeline_returns_transcript_and_summary(client, monkeypatch):
         topics=["sul G", "shifting"], teacher_feedback=["keep the thumb loose"],
         practice_checklist=["slow shifts 1st->3rd on G"], pieces=[], terms=["sul G"],
         engine="lesson-summary:test")
-    monkeypatch.setattr(lessons_api, "transcribe", lambda data, name: fake_tr)
+    monkeypatch.setattr(lessons_api, "transcribe",
+                        lambda data, name, on_progress=None: fake_tr)
     monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda tr: fake_sum)
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")})
     assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["transcript"]["languages"] == ["en"]
-    assert body["summary"]["headline"] == "Shifting on the G string"
-    assert "sul G" in body["summary"]["terms"]
-    assert body["duration_s"] == 3.0
+    job_id = r.json()["job_id"]
+    assert job_id
+
+    done = _poll(client, job_id)
+    assert done["status"] == "done"
+    assert done["progress"] == 100
+    result = done["result"]
+    assert result["transcript"]["languages"] == ["en"]
+    assert result["summary"]["headline"] == "Shifting on the G string"
+    assert "sul G" in result["summary"]["terms"]
+    assert result["duration_s"] == 3.0
 
 
-def test_process_reports_unconfigured_provider_as_503(client, monkeypatch):
-    def boom(data, name):
+def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
+    def boom(data, name, on_progress=None):
         raise TranscriptionUnavailable("set GLADIA_API_KEY")
     monkeypatch.setattr(lessons_api, "transcribe", boom)
+
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
-    assert r.status_code == 503
-    assert "GLADIA_API_KEY" in r.json()["detail"]
+    assert r.status_code == 200
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "error"
+    assert done["error_kind"] == "unconfigured"
+    assert "GLADIA_API_KEY" in done["error"]
+
+
+def test_status_of_unknown_job_is_404(client):
+    assert client.get("/lessons/process/nope", headers=AUTH).status_code == 404
 
 
 def test_process_rejects_empty_audio(client):

@@ -6,8 +6,8 @@
  * Reached as a full-screen tool from the Studio tab. Internal states: the list,
  * a live recording, a processing spinner, and a selected lesson's detail.
  */
-import { useRef, useState } from "react";
-import { processLesson, type LessonError } from "../api/lessons.ts";
+import { useEffect, useRef, useState } from "react";
+import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
 import { lessonFromResult, useLessons } from "../state/lessons.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
@@ -22,8 +22,54 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
   "signed-out": "Sign in to process lessons — the transcript and summary are made on the server.",
   unconfigured: "Lesson transcription isn't set up on this server yet (missing API key).",
   "too-large": "That recording is too long to upload. Try a shorter clip.",
+  "timed-out":
+    "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.",
   failed: "Couldn't process that lesson. Check your connection and try again.",
 };
+
+const STAGE_LABEL: Record<string, string> = {
+  uploading: "Uploading…",
+  transcribing: "Transcribing (any language)…",
+  summarizing: "Writing the summary…",
+  done: "Done",
+};
+
+/**
+ * Processing progress — the percentage and stage are REAL, reported by the
+ * server as the job runs (submit → poll). The elapsed timer is local. The bar
+ * updates each poll (~2s); a gentle CSS transition smooths it between updates.
+ */
+function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const id = window.setInterval(() => setElapsed((Date.now() - started) / 1000), 250);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const pct = progress ? Math.max(0, Math.min(100, Math.round(progress.progress))) : 0;
+  const stage = progress ? (STAGE_LABEL[progress.stage] ?? "Processing…") : "Uploading…";
+
+  return (
+    <div style={{ display: "grid", placeItems: "center", gap: 14, padding: "40px 0", width: "100%" }}>
+      <span className="spinner" aria-hidden="true" />
+      <div style={{ width: "min(340px, 80%)", display: "grid", gap: 6 }}>
+        <span className="meter" aria-hidden="true">
+          <span style={{ width: `${Math.max(3, pct)}%` }} />
+        </span>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8rem" }}>
+          <span className="hint" style={{ margin: 0 }}>{stage}</span>
+          <span className="mono hint" style={{ margin: 0 }}>
+            {pct}% · {fmtClock(Math.floor(elapsed))}
+          </span>
+        </div>
+      </div>
+      <p className="hint" style={{ margin: 0, textAlign: "center", maxWidth: 320 }}>
+        A longer lesson takes longer — you can leave this screen open.
+      </p>
+    </div>
+  );
+}
 
 export function LessonsView() {
   const lessons = useLessons((s) => s.lessons);
@@ -32,6 +78,7 @@ export function LessonsView() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -39,8 +86,9 @@ export function LessonsView() {
 
   async function ingest(audio: Blob, ext: string) {
     setError(null);
+    setProgress(null);
     setProcessing(true);
-    const outcome = await processLesson(audio, `lesson.${ext}`);
+    const outcome = await processLesson(audio, `lesson.${ext}`, setProgress);
     setProcessing(false);
     if (!outcome.ok) {
       setError(outcome.detail ? `${ERROR_MESSAGE[outcome.error]} (${outcome.detail})` : ERROR_MESSAGE[outcome.error]);
@@ -62,14 +110,7 @@ export function LessonsView() {
   }
 
   if (processing) {
-    return (
-      <div style={{ display: "grid", placeItems: "center", gap: 12, padding: "40px 0" }}>
-        <span className="spinner" aria-hidden="true" />
-        <p className="hint" style={{ margin: 0, textAlign: "center" }}>
-          Transcribing and summarizing your lesson… this can take a little while for a long recording.
-        </p>
-      </div>
-    );
+    return <ProcessingProgress progress={progress} />;
   }
 
   if (recorder.status === "recording") {

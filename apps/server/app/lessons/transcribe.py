@@ -8,6 +8,7 @@ crash. Network/format problems raise ``TranscriptionError`` (a 400/502 upstream)
 
 from __future__ import annotations
 
+import math
 import os
 import time
 
@@ -31,15 +32,18 @@ class TranscriptionError(RuntimeError):
     """The provider rejected the audio or failed."""
 
 
-def transcribe(audio: bytes, filename: str) -> Transcript:
-    """Transcribe lesson audio via the configured provider."""
+def transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
+    """Transcribe lesson audio via the configured provider.
+
+    ``on_progress`` (optional) is called with a 0.0–1.0 fraction of estimated
+    transcription completion while polling, so a caller can drive a live bar."""
     provider = os.environ.get("TENTACLE_LESSON_TRANSCRIBER", "gladia").strip().lower()
     if provider == "gladia":
-        return _gladia_transcribe(audio, filename)
+        return _gladia_transcribe(audio, filename, on_progress)
     raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
 
 
-def _gladia_transcribe(audio: bytes, filename: str) -> Transcript:
+def _gladia_transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
     key = os.environ.get("GLADIA_API_KEY", "").strip()
     if not key:
         raise TranscriptionUnavailable(
@@ -73,19 +77,27 @@ def _gladia_transcribe(audio: bytes, filename: str) -> Transcript:
             result_url = req.json().get("result_url") or (
                 f"{GLADIA_BASE}/pre-recorded/{req.json().get('id')}")
 
-            # 3) poll until done (Gladia processes asynchronously).
-            deadline = time.monotonic() + _POLL_TIMEOUT_S
+            # 3) poll until done (Gladia processes asynchronously). Report an
+            #    eased fraction as we wait — Gladia gives no true percentage, so
+            #    this asymptotes toward ~0.95 with elapsed time (never 1.0 until
+            #    the result actually lands).
+            started = time.monotonic()
+            deadline = started + _POLL_TIMEOUT_S
             while True:
                 r = client.get(result_url, headers=headers)
                 r.raise_for_status()
                 body = r.json()
                 status = body.get("status")
                 if status == "done":
+                    if on_progress:
+                        on_progress(1.0)
                     return _parse_gladia(body.get("result") or {})
                 if status == "error":
                     raise TranscriptionError(f"transcription failed: {body.get('error')}")
                 if time.monotonic() > deadline:
                     raise TranscriptionError("transcription timed out")
+                if on_progress:
+                    on_progress(min(0.95, 1.0 - math.exp(-(time.monotonic() - started) / 45.0)))
                 time.sleep(_POLL_INTERVAL_S)
     except httpx.HTTPError as e:  # network / non-2xx
         raise TranscriptionError(f"transcription provider error: {e}") from e

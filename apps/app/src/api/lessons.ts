@@ -41,11 +41,24 @@ export interface LessonResultOut {
   duration_s: number;
 }
 
-export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed";
+export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed" | "timed-out";
+
+/** Give up after this long — a real transcription takes a while, but a genuine
+ *  hang (dropped connection, stuck job) must not spin forever. */
+export const LESSON_TIMEOUT_MS = 8 * 60_000;
 
 export type ProcessOutcome =
   | { ok: true; result: LessonResultOut }
   | { ok: false; error: LessonError; detail?: string };
+
+/** Server-driven progress while a lesson job runs. */
+export interface LessonProgress {
+  stage: string; // "uploading" | "transcribing" | "summarizing" | "done"
+  progress: number; // 0–100
+}
+
+/** How often to poll the job status. */
+const POLL_INTERVAL_MS = 2_000;
 
 async function detailOf(res: Response): Promise<string | undefined> {
   try {
@@ -55,24 +68,74 @@ async function detailOf(res: Response): Promise<string | undefined> {
   }
 }
 
-/** Upload a lesson recording and run the transcribe + summarize pipeline. */
-export async function processLesson(audio: Blob, filename = "lesson.m4a"): Promise<ProcessOutcome> {
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Submit a lesson recording and drive it to completion. Uploads once (a quick
+ * request that returns a job id), then polls the server for real stage +
+ * percentage — reported via `onProgress` — until the transcript + summary are
+ * ready. Short polls replace one multi-minute held-open connection, so a proxy
+ * or a stall can't leave the UI spinning forever. Backward compatible: an older
+ * server that returns the full result synchronously is handled directly.
+ */
+export async function processLesson(
+  audio: Blob,
+  filename = "lesson.m4a",
+  onProgress?: (p: LessonProgress) => void,
+): Promise<ProcessOutcome> {
   const token = await getToken();
   if (!token) return { ok: false, error: "signed-out" };
+  const auth = { Authorization: `Bearer ${token}` };
+
+  // 1) Submit.
+  let submit: Response;
   try {
     const form = new FormData();
     form.append("audio", audio, filename);
-    // No Content-Type header — the browser sets the multipart boundary itself.
-    const res = await fetch(`${apiBaseUrl()}/lessons/process`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    if (res.ok) return { ok: true, result: (await res.json()) as LessonResultOut };
-    if (res.status === 503) return { ok: false, error: "unconfigured", detail: await detailOf(res) };
-    if (res.status === 413) return { ok: false, error: "too-large", detail: await detailOf(res) };
-    return { ok: false, error: "failed", detail: (await detailOf(res)) ?? `HTTP ${res.status}` };
+    submit = await fetch(`${apiBaseUrl()}/lessons/process`, { method: "POST", headers: auth, body: form });
   } catch (e) {
     return { ok: false, error: "failed", detail: String(e) };
   }
+  if (!submit.ok) {
+    if (submit.status === 503) return { ok: false, error: "unconfigured", detail: await detailOf(submit) };
+    if (submit.status === 413) return { ok: false, error: "too-large", detail: await detailOf(submit) };
+    return { ok: false, error: "failed", detail: (await detailOf(submit)) ?? `HTTP ${submit.status}` };
+  }
+
+  const body = (await submit.json()) as Record<string, unknown>;
+  // Old synchronous server: the POST already returned the full result.
+  if (body && "transcript" in body && "summary" in body) {
+    return { ok: true, result: body as unknown as LessonResultOut };
+  }
+  const jobId = body?.job_id as string | undefined;
+  if (!jobId) return { ok: false, error: "failed", detail: "server did not return a job id" };
+  onProgress?.({ stage: String(body.stage ?? "uploading"), progress: Number(body.progress ?? 0) });
+
+  // 2) Poll until done / error / overall timeout.
+  const deadline = Date.now() + LESSON_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS);
+    let status: Response;
+    try {
+      status = await fetch(`${apiBaseUrl()}/lessons/process/${encodeURIComponent(jobId)}`, { headers: auth });
+    } catch {
+      continue; // transient network blip — keep polling until the deadline
+    }
+    if (status.status === 404) return { ok: false, error: "failed", detail: "lesson job expired" };
+    if (!status.ok) continue;
+
+    const s = (await status.json()) as {
+      status: string; stage?: string; progress?: number;
+      result?: LessonResultOut; error?: string; error_kind?: string;
+    };
+    onProgress?.({ stage: String(s.stage ?? "transcribing"), progress: Number(s.progress ?? 0) });
+    if (s.status === "done" && s.result) return { ok: true, result: s.result };
+    if (s.status === "error") {
+      const error: LessonError = s.error_kind === "unconfigured" ? "unconfigured" : "failed";
+      return { ok: false, error, detail: s.error };
+    }
+  }
+  return { ok: false, error: "timed-out" };
 }
