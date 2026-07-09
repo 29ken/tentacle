@@ -7,7 +7,7 @@
  * a live recording, a processing spinner, and a selected lesson's detail.
  */
 import { useEffect, useRef, useState } from "react";
-import { processLesson, type LessonError } from "../api/lessons.ts";
+import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
 import { lessonFromResult, useLessons } from "../state/lessons.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
@@ -27,14 +27,19 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
   failed: "Couldn't process that lesson. Check your connection and try again.",
 };
 
+const STAGE_LABEL: Record<string, string> = {
+  uploading: "Uploading…",
+  transcribing: "Transcribing (any language)…",
+  summarizing: "Writing the summary…",
+  done: "Done",
+};
+
 /**
- * Processing progress. NOTE: the server runs the whole pipeline in one request
- * and reports no intermediate progress, so this bar is an ESTIMATE from elapsed
- * time vs. a rough expected duration (calibrated by the audio length) — it eases
- * toward but never reaches 100% until the real result lands. Honest signal of
- * "it's working and roughly how far", not a true server-reported percentage.
+ * Processing progress — the percentage and stage are REAL, reported by the
+ * server as the job runs (submit → poll). The elapsed timer is local. The bar
+ * updates each poll (~2s); a gentle CSS transition smooths it between updates.
  */
-function ProcessingProgress({ estAudioS }: { estAudioS: number }) {
+function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const started = Date.now();
@@ -42,17 +47,8 @@ function ProcessingProgress({ estAudioS }: { estAudioS: number }) {
     return () => window.clearInterval(id);
   }, []);
 
-  // Rough model: brief upload, transcription ~0.5× audio length, summary ~20s.
-  const uploadS = 8;
-  const transcribeS = Math.max(10, 0.5 * estAudioS);
-  const total = uploadS + transcribeS + 20;
-  const pct = Math.min(92, Math.round((elapsed / total) * 100));
-  const stage =
-    elapsed < uploadS
-      ? "Uploading…"
-      : elapsed < uploadS + transcribeS
-        ? "Transcribing (any language)…"
-        : "Writing the summary…";
+  const pct = progress ? Math.max(0, Math.min(100, Math.round(progress.progress))) : 0;
+  const stage = progress ? (STAGE_LABEL[progress.stage] ?? "Processing…") : "Uploading…";
 
   return (
     <div style={{ display: "grid", placeItems: "center", gap: 14, padding: "40px 0", width: "100%" }}>
@@ -64,7 +60,7 @@ function ProcessingProgress({ estAudioS }: { estAudioS: number }) {
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8rem" }}>
           <span className="hint" style={{ margin: 0 }}>{stage}</span>
           <span className="mono hint" style={{ margin: 0 }}>
-            ~{pct}% · {fmtClock(Math.floor(elapsed))}
+            {pct}% · {fmtClock(Math.floor(elapsed))}
           </span>
         </div>
       </div>
@@ -82,17 +78,17 @@ export function LessonsView() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
-  const [estAudioS, setEstAudioS] = useState(0);
+  const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
 
-  async function ingest(audio: Blob, ext: string, audioS: number) {
+  async function ingest(audio: Blob, ext: string) {
     setError(null);
-    setEstAudioS(audioS);
+    setProgress(null);
     setProcessing(true);
-    const outcome = await processLesson(audio, `lesson.${ext}`);
+    const outcome = await processLesson(audio, `lesson.${ext}`, setProgress);
     setProcessing(false);
     if (!outcome.ok) {
       setError(outcome.detail ? `${ERROR_MESSAGE[outcome.error]} (${outcome.detail})` : ERROR_MESSAGE[outcome.error]);
@@ -104,9 +100,8 @@ export function LessonsView() {
   }
 
   async function stopAndProcess() {
-    const seconds = recorder.elapsedS; // known recording length, for the progress estimate
     const blob = await recorder.stop();
-    if (blob) await ingest(blob, recorder.ext, seconds);
+    if (blob) await ingest(blob, recorder.ext);
     else setError("Nothing was recorded — check microphone access.");
   }
 
@@ -115,7 +110,7 @@ export function LessonsView() {
   }
 
   if (processing) {
-    return <ProcessingProgress estAudioS={estAudioS} />;
+    return <ProcessingProgress progress={progress} />;
   }
 
   if (recorder.status === "recording") {
@@ -152,12 +147,7 @@ export function LessonsView() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (f) {
-                // Rough duration from file size (compressed audio ≈ 16 KB/s) —
-                // only used to calibrate the progress estimate.
-                const estS = Math.max(30, Math.round(f.size / 16_000));
-                void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase(), estS);
-              }
+              if (f) void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase());
             }}
           />
         </div>
