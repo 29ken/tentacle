@@ -5,9 +5,12 @@
 # --proxy-headers. See DEPLOY.md for the full deploy walkthrough.
 FROM python:3.11-slim
 
-# Runtime libs the audio stack needs (soundfile, numba/librosa).
+# Runtime libs the audio stack needs. libsndfile covers WAV/FLAC/OGG; ffmpeg is
+# REQUIRED to decode the AAC/M4A the app records on iOS (and WebM/Opus elsewhere)
+# — without it, /analyze fails with "couldn't read that recording" and no graded
+# take can be scored or fed to the Student Model.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libgomp1 libsndfile1 \
+      libgomp1 libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
