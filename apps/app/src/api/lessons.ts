@@ -41,7 +41,11 @@ export interface LessonResultOut {
   duration_s: number;
 }
 
-export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed";
+export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed" | "timed-out";
+
+/** Give up after this long — a real transcription takes a while, but a genuine
+ *  hang (dropped connection, stuck job) must not spin forever. */
+export const LESSON_TIMEOUT_MS = 8 * 60_000;
 
 export type ProcessOutcome =
   | { ok: true; result: LessonResultOut }
@@ -59,6 +63,8 @@ async function detailOf(res: Response): Promise<string | undefined> {
 export async function processLesson(audio: Blob, filename = "lesson.m4a"): Promise<ProcessOutcome> {
   const token = await getToken();
   if (!token) return { ok: false, error: "signed-out" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LESSON_TIMEOUT_MS);
   try {
     const form = new FormData();
     form.append("audio", audio, filename);
@@ -67,12 +73,17 @@ export async function processLesson(audio: Blob, filename = "lesson.m4a"): Promi
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: form,
+      signal: controller.signal,
     });
     if (res.ok) return { ok: true, result: (await res.json()) as LessonResultOut };
     if (res.status === 503) return { ok: false, error: "unconfigured", detail: await detailOf(res) };
     if (res.status === 413) return { ok: false, error: "too-large", detail: await detailOf(res) };
     return { ok: false, error: "failed", detail: (await detailOf(res)) ?? `HTTP ${res.status}` };
   } catch (e) {
+    // AbortError = our timeout fired; anything else = network/offline.
+    if (e instanceof DOMException && e.name === "AbortError") return { ok: false, error: "timed-out" };
     return { ok: false, error: "failed", detail: String(e) };
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -67,4 +67,15 @@ describe("processLesson", () => {
     expect(out.ok).toBe(false);
     if (!out.ok) expect(out.error).toBe("failed");
   });
+
+  it("maps an aborted (timed-out) request to the 'timed-out' error", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new DOMException("aborted", "AbortError")),
+    );
+    const out = await processLesson(new Blob(["x"]));
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error).toBe("timed-out");
+  });
 });
