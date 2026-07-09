@@ -38,6 +38,11 @@ _MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
 # still works. Override with TENTACLE_LIBRARY_MAX_NOTES.
 MAX_NOTES = int(os.environ.get("TENTACLE_LIBRARY_MAX_NOTES", "10000"))
 
+# When set (prod), the pdmx corpus MusicXML is served from S3+CloudFront instead of
+# this server (see app/library/upload_cdn.py + infra/aws/storage.yaml). Keys mirror
+# the staged layout: {CDN}/pdmx/{ext_id}.musicxml. Empty (local dev) = serve it here.
+SCORES_CDN = os.environ.get("TENTACLE_SCORES_CDN", "").rstrip("/")
+
 
 class LibraryScore(BaseModel):
     uid: str
@@ -74,11 +79,13 @@ class LibrarySearchResponse(BaseModel):
 def _to_score(row: dict) -> LibraryScore:
     source, ext = row["source"], str(row["ext_id"])
     kind = row.get("kind", "musicxml")
-    musicxml_url = (
-        ""
-        if kind == "external"
-        else f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
-    )
+    if kind == "external":
+        musicxml_url = ""
+    elif SCORES_CDN and source == "pdmx":
+        # Static, CloudFront-cached — the phone fetches this directly, no server work.
+        musicxml_url = f"{SCORES_CDN}/pdmx/{quote(ext, safe='')}.musicxml"
+    else:
+        musicxml_url = f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
     return LibraryScore(
         uid=row["uid"],
         source=source,
