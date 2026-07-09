@@ -324,9 +324,12 @@ export const api = {
     return res.movements;
   },
 
-  /** Absolute URL to a library score's MusicXML (for OSMD / download). */
+  /** Absolute URL to a library score's MusicXML (for OSMD / download). The server
+   *  emits an absolute CDN URL in prod (S3+CloudFront) and a server-relative path in
+   *  local dev — use it as-is when it's already absolute. */
   libraryMusicXmlUrl(score: LibraryScore): string {
-    return `${apiBaseUrl()}${score.musicxml_url}`;
+    const url = score.musicxml_url;
+    return /^https?:\/\//.test(url) ? url : `${apiBaseUrl()}${url}`;
   },
 
   /** Absolute URL to a built-in piece's MusicXML (for OSMD notation). */
