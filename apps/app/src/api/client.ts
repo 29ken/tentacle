@@ -326,8 +326,9 @@ export const api = {
 
   /** Absolute URL to a library score's MusicXML (for OSMD / download). The server
    *  emits an absolute CDN URL in prod (S3+CloudFront) and a server-relative path in
-   *  local dev — use it as-is when it's already absolute. */
-  libraryMusicXmlUrl(score: LibraryScore): string {
+   *  local dev — use it as-is when it's already absolute. Structural param so both
+   *  LibraryScore and RepertoireItem callers share this one URL rule (no drift). */
+  libraryMusicXmlUrl(score: { musicxml_url: string }): string {
     const url = score.musicxml_url;
     return /^https?:\/\//.test(url) ? url : `${apiBaseUrl()}${url}`;
   },

@@ -14,7 +14,7 @@
  * (offline, server down, a single bad piece) without surfacing anything.
  */
 import { useEffect, useRef } from "react";
-import { api, apiBaseUrl, timelineKey } from "../api/client.ts";
+import { api, timelineKey } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { hasPersistedTimeline } from "./scoreCache.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -56,8 +56,10 @@ async function warmItem(item: RepertoireItem): Promise<void> {
     /* server down / offline / unplayable — leave it to lazy-load later */
   }
   // MusicXML (can be large) — persist under the same absolute URL ScoreView uses.
+  // libraryMusicXmlUrl handles the CDN case: musicxml_url is now an absolute
+  // https:// URL in prod, so DON'T re-prefix apiBaseUrl (that broke the cache key).
   try {
-    const url = `${apiBaseUrl()}${item.musicxml_url}`;
+    const url = api.libraryMusicXmlUrl(item);
     if ((await readPersistedXml(url)) == null) {
       const res = await fetch(url);
       if (res.ok) await writePersistedXml(url, await res.text());

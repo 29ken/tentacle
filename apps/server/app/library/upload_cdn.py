@@ -13,7 +13,18 @@ content-type/encoding, so the flags below apply to the whole tree):
     aws s3 sync <stage>/ s3://jointentacle-scores/pdmx/ \
         --content-encoding gzip \
         --content-type application/vnd.recordare.musicxml+xml \
+        --cache-control 'public, max-age=31536000, immutable' \
         --profile tentacle
+
+A score's MusicXML is content-addressed (keyed by the mxl hash) and never changes, so
+``immutable`` is correct: the browser caches it forever and never revalidates, and
+CloudFront keeps it warm. To add the header to already-uploaded objects, re-copy their
+metadata in place (no re-download):
+
+    aws s3 cp s3://jointentacle-scores/pdmx/ s3://jointentacle-scores/pdmx/ --recursive \
+        --metadata-directive REPLACE --content-encoding gzip \
+        --content-type application/vnd.recordare.musicxml+xml \
+        --cache-control 'public, max-age=31536000, immutable' --profile tentacle
 
 Both halves resume: staging skips files already written; ``s3 sync`` skips objects
 already uploaded. Smoke-test with ``--limit 2`` first.
@@ -101,6 +112,7 @@ def stage(stage_dir: Path, max_notes: int, limit: int | None, workers: int) -> N
         f"  aws s3 sync {stage_dir}/ s3://jointentacle-scores/pdmx/ \\\n"
         "      --content-encoding gzip \\\n"
         "      --content-type application/vnd.recordare.musicxml+xml \\\n"
+        "      --cache-control 'public, max-age=31536000, immutable' \\\n"
         "      --profile tentacle"
     )
 
