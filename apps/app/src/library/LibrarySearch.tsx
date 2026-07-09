@@ -12,8 +12,12 @@ import { LibraryDetail } from "./LibraryDetail.tsx";
 import { Select } from "../ui/Select.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
+import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 
 const PER_PAGE = 20;
+// How many of the visible results to pre-warm into the durable MusicXML cache so a
+// tap opens instantly. Bounded so a search never pulls an unbounded amount of data.
+const PREFETCH_TOP = 8;
 
 /**
  * The Library tab remounts on every visit (the bottom-nav shell keys `<main>` by
@@ -156,6 +160,36 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       q, source, sort, instrument, genre, solo, format, sources, results, total, page,
     });
   }, [q, source, sort, instrument, genre, solo, format, sources, results, total, page]);
+
+  // Warm the durable MusicXML cache for the first results, so opening one is a cache
+  // hit (ScoreView.loadMusicXml reads xmlStore under this exact URL) — the network
+  // fetch, the slow part of a fresh score, is already done. Best-effort + bounded:
+  // top few only, one at a time (never crowds a foreground open), skips already-cached
+  // and Data-Saver, and cancels when the results change.
+  useEffect(() => {
+    if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const targets = results
+      .filter((s) => s.kind !== "external" && Boolean(s.musicxml_url))
+      .slice(0, PREFETCH_TOP);
+    if (targets.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      for (const score of targets) {
+        if (cancelled) return;
+        const url = api.libraryMusicXmlUrl(score);
+        try {
+          if ((await readPersistedXml(url)) != null) continue; // already warm
+          const res = await fetch(url);
+          if (res.ok) await writePersistedXml(url, await res.text());
+        } catch {
+          /* best-effort — a bad piece / offline just lazy-loads on open */
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [results]);
 
   // Build the filter payload, allowing per-control overrides (state updates are async).
   const filtersOf = (i = instrument, g = genre, s = solo, f = format): LibraryFilters => ({
