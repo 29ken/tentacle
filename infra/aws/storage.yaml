@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  Tentacle rendered-score storage: a private S3 bucket holding the pre-rendered
-  SVGs, served fast + secure through CloudFront (Origin Access Control). This is
-  the single source of truth for the storage layer — edit here, not in the console.
+  Tentacle score storage: a private S3 bucket holding the corpus MusicXML (the app
+  renders it client-side via OSMD — the server does not render), served fast + secure
+  through CloudFront (Origin Access Control). Single source of truth for the storage
+  layer — edit here, not in the console.
 
 Parameters:
   BucketName:
@@ -22,8 +23,11 @@ Resources:
   # The vault: private, encrypted, nothing public.
   ScoresBucket:
     Type: AWS::S3::Bucket
-    # ponytail: default (Delete) while iterating; switch to Retain before the real
-    # SVG bulk-upload so tearing down the stack can't nuke the library.
+    # The 222k-score MusicXML corpus lives here — deleting/replacing the stack must
+    # NOT nuke it (re-uploading is a multi-hour job). Empty the bucket by hand if you
+    # ever truly mean to delete it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Ref BucketName
       PublicAccessBlockConfiguration:

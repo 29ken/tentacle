@@ -5,9 +5,12 @@
 # --proxy-headers. See DEPLOY.md for the full deploy walkthrough.
 FROM python:3.11-slim
 
-# Runtime libs the audio stack needs (soundfile, numba/librosa).
+# Runtime libs the audio stack needs. libsndfile covers WAV/FLAC/OGG; ffmpeg is
+# REQUIRED to decode the AAC/M4A the app records on iOS (and WebM/Opus elsewhere)
+# — without it, /analyze fails with "couldn't read that recording" and no graded
+# take can be scored or fed to the Student Model.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libgomp1 libsndfile1 \
+      libgomp1 libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -18,6 +21,13 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
+
+# Curated library catalog. deploy.sh copies _library/library_curated.db (built by
+# `python -m app.library.curate`) to ./seed_catalog.db before the build; TENTACLE_LIBRARY_DB
+# points the app at it. Baked in so /library search works without the 4.2 GB corpus on
+# the server (the full 66 MB catalog is git/docker-ignored; un-ignored via !seed_catalog.db).
+COPY seed_catalog.db /app/seed_catalog.db
+ENV TENTACLE_LIBRARY_DB=/app/seed_catalog.db
 
 # All durable data lives in external Postgres (see DEPLOY.md). Set the connection
 # URLs at deploy time — DATABASE_URL, or the per-section overrides
