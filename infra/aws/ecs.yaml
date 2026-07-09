@@ -84,6 +84,8 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/cloudflared-token'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gladia-api-key'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gemini-api-key'
               - Effect: Allow
                 Action: kms:Decrypt
                 Resource: '*'
@@ -127,6 +129,10 @@ Resources:
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+            - Name: GLADIA_API_KEY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gladia-api-key'
+            - Name: GEMINI_API_KEY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gemini-api-key'
           LogConfiguration:
             LogDriver: awslogs
             Options:
