@@ -33,6 +33,17 @@ if ! aws sts get-caller-identity >/dev/null 2>&1; then
   aws sso login --profile "$AWS_PROFILE"
 fi
 
+# --- bake the curated library catalog into the build context ---
+# app.library.curate builds _library/library_curated.db (kept local, like the corpus);
+# copy it into the context (dereferences the _library symlink, which points outside it)
+# so the image can COPY it. It powers /library search on the server — without it, empty.
+if [ ! -f _library/library_curated.db ]; then
+  echo "FATAL: _library/library_curated.db missing — build it first with:"
+  echo "       ./.venv/bin/python -m app.library.curate"
+  exit 1
+fi
+cp -f _library/library_curated.db seed_catalog.db
+
 echo "==> building image (linux/arm64, matches the Fargate task)…"
 docker build --platform linux/arm64 -t tentacle-api .
 
