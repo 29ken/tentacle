@@ -29,6 +29,14 @@ Parameters:
     Type: String
     Default: ''
     Description: Firebase project id (token audience). Empty = classic auth; set it to turn Firebase on.
+  ScoresCdn:
+    Type: String
+    Default: 'https://d2bdevvyzkelj9.cloudfront.net'
+    Description: >
+      Base URL of the CloudFront CDN holding the corpus MusicXML (tentacle-storage).
+      The API emits {ScoresCdn}/pdmx/{ext_id}.musicxml so the app fetches scores from
+      the CDN, not this server. Swap to https://cdn.jointentacle.com once its DNS is live.
+      Empty = serve MusicXML from this server (needs the corpus on disk — local dev only).
 
 Resources:
   Cluster:
@@ -126,6 +134,7 @@ Resources:
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
             - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
+            - { Name: TENTACLE_SCORES_CDN, Value: !Ref ScoresCdn }
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
