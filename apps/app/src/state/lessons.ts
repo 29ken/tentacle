@@ -10,6 +10,7 @@
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { deleteLessonAudio, pruneLessonAudio } from "./lessonAudio.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
 
 const KEY = "tentacle.lessons.v1";
@@ -23,6 +24,9 @@ export interface Lesson {
   languages: string[];
   segments: LessonSegment[];
   summary: LessonSummaryOut;
+  /** Indices of practice_checklist items ticked off as done. Optional so older
+   *  persisted lessons load unchanged. */
+  homeworkDone?: number[];
 }
 
 interface Persisted {
@@ -91,6 +95,7 @@ interface LessonsState {
   add: (lesson: Lesson) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string) => void;
+  toggleHomework: (id: string, index: number) => void;
   get: (id: string) => Lesson | undefined;
 }
 
@@ -101,6 +106,8 @@ export const useLessons = create<LessonsState>((set, get) => ({
     set((s) => {
       const lessons = [lesson, ...s.lessons].slice(0, MAX_LESSONS);
       save(lessons);
+      // Drop audio for any lesson that just fell off the end of the capped list.
+      void pruneLessonAudio(lessons.map((l) => l.id));
       return { lessons };
     }),
 
@@ -108,12 +115,26 @@ export const useLessons = create<LessonsState>((set, get) => ({
     set((s) => {
       const lessons = s.lessons.filter((l) => l.id !== id);
       save(lessons);
+      void deleteLessonAudio(id); // the recording goes with the lesson
       return { lessons };
     }),
 
   rename: (id, title) =>
     set((s) => {
       const lessons = s.lessons.map((l) => (l.id === id ? { ...l, title: title.trim() || l.title } : l));
+      save(lessons);
+      return { lessons };
+    }),
+
+  toggleHomework: (id, index) =>
+    set((s) => {
+      const lessons = s.lessons.map((l) => {
+        if (l.id !== id) return l;
+        const done = new Set(l.homeworkDone ?? []);
+        if (done.has(index)) done.delete(index);
+        else done.add(index);
+        return { ...l, homeworkDone: [...done].sort((a, b) => a - b) };
+      });
       save(lessons);
       return { lessons };
     }),
