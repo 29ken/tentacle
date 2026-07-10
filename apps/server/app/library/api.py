@@ -38,11 +38,6 @@ _MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
 # still works. Override with TENTACLE_LIBRARY_MAX_NOTES.
 MAX_NOTES = int(os.environ.get("TENTACLE_LIBRARY_MAX_NOTES", "10000"))
 
-# When set (prod), the pdmx corpus MusicXML is served from S3+CloudFront instead of
-# this server (see app/library/upload_cdn.py + infra/aws/storage.yaml). Keys mirror
-# the staged layout: {CDN}/pdmx/{ext_id}.musicxml. Empty (local dev) = serve it here.
-SCORES_CDN = os.environ.get("TENTACLE_SCORES_CDN", "").rstrip("/")
-
 
 class LibraryScore(BaseModel):
     uid: str
@@ -79,11 +74,14 @@ class LibrarySearchResponse(BaseModel):
 def _to_score(row: dict) -> LibraryScore:
     source, ext = row["source"], str(row["ext_id"])
     kind = row.get("kind", "musicxml")
+    # Serve MusicXML through the API, NOT a direct CDN URL. iOS's WKWebView (origin
+    # capacitor://localhost) rejects the CloudFront CDN's wildcard `Access-Control-
+    # Allow-Origin: *` and the fetch fails with "Load failed"; the API's CORS echoes
+    # the specific origin, so it works (same as every other request the app makes).
+    # The corpus still isn't on the server — the pdmx provider fetches each file from
+    # the CDN on demand and caches it (see providers/pdmx.py + TENTACLE_SCORES_CDN).
     if kind == "external":
         musicxml_url = ""
-    elif SCORES_CDN and source == "pdmx":
-        # Static, CloudFront-cached — the phone fetches this directly, no server work.
-        musicxml_url = f"{SCORES_CDN}/pdmx/{quote(ext, safe='')}.musicxml"
     else:
         musicxml_url = f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
     return LibraryScore(
