@@ -37,6 +37,7 @@ import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useSharedImport } from "./state/useSharedImport.ts";
 import { usePendingShare } from "./state/usePendingShare.ts";
+import { OfflineBar } from "./ui/OfflineBar.tsx";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
@@ -527,6 +528,7 @@ export function App() {
     <>
       {veil}
       <div className="app-shell">
+        <OfflineBar />
         <main
           key={tab}
           className={["tab-main", `tab-${tab}`, tab === "home" ? "home-tab" : "", wideTab ? "wide" : ""].join(" ")}
