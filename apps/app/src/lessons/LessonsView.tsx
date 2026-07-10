@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
 import { lessonFromResult, useLessons } from "../state/lessons.ts";
+import { saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 
@@ -96,6 +97,9 @@ export function LessonsView() {
     }
     const lesson = lessonFromResult(outcome.result, "", new Date().toISOString());
     add(lesson);
+    // Keep the recording so the detail view can replay it and tap-to-jump the
+    // transcript. Best-effort: playback is a bonus, never blocks saving.
+    void saveLessonAudio(lesson.id, audio);
     setSelectedId(lesson.id);
   }
 
@@ -134,15 +138,18 @@ export function LessonsView() {
         </div>
         <p className="hint" style={{ margin: "0 0 10px" }}>
           Record your lesson and Tentacle transcribes it (any language) and writes a summary —
-          key topics, teacher feedback, and what to practise.
+          key topics, teacher feedback, and homework. Play the recording back and tap any line
+          to jump to that moment. Recording captures your teacher's voice, so get their OK first.
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="primary" onClick={() => void recorder.start()}>Record a lesson</button>
-          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio</button>
+          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio/video</button>
           <input
             ref={fileRef}
             type="file"
-            accept="audio/*"
+            // Allow a video from Photos too — the server strips it to audio (only the
+            // audio track is transcribed).
+            accept="audio/*,video/*"
             style={{ display: "none" }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -186,7 +193,10 @@ export function LessonsView() {
               <span style={{ fontWeight: 600 }}>{l.title}</span>
               <span className="hint">
                 {new Date(l.createdAt).toLocaleDateString()}
-                {l.languages.length ? ` · ${l.languages.join(", ")}` : ""}
+                {l.durationS ? ` · ${fmtClock(Math.round(l.durationS))}` : ""}
+                {l.summary.practice_checklist.length > 0
+                  ? ` · ✓ ${(l.homeworkDone ?? []).length}/${l.summary.practice_checklist.length}`
+                  : ""}
               </span>
               {l.summary.headline && (
                 <span className="hint" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
