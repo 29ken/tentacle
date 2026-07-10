@@ -61,6 +61,11 @@ export function FullscreenScore({
   const [chrome, setChrome] = useState(true);
   // Seed from the saved default so the size the player last picked opens by default.
   const [scaleIdx, setScaleIdx] = useState(() => useSheetPrefs.getState().sizeIdx);
+  // Page-turn axis, fixed for this reader session (changing it in Settings applies on
+  // next open). Horizontal = swipe ←→; vertical = OSMD's native ↕ stacking.
+  // ⚠️ Horizontal lays OSMD's vertical pages sideways + remaps the cursor — needs
+  //    on-device tuning (scroll-snap on absolute pages, cursor left/top remap).
+  const [horizontal] = useState(() => useSheetPrefs.getState().direction === "horizontal");
 
   // Page format + zoom for a note-size preset: a page takes the *visible* area's
   // aspect ratio (the host, already inset by the safe-area padding below), and
@@ -82,12 +87,25 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!host) return;
     const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
-    wraps.forEach((w) => {
-      Object.assign(w.style, {
-        scrollSnapAlign: "start",
-        scrollSnapStop: "always",
-        margin: "0 auto",
-      });
+    wraps.forEach((w, i) => {
+      if (horizontal) {
+        // Lay OSMD's vertically-stacked pages side by side so a ←→ swipe turns pages.
+        Object.assign(w.style, {
+          position: "absolute",
+          top: "0",
+          left: `${i * 100}%`,
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          scrollSnapAlign: "start",
+          scrollSnapStop: "always",
+          margin: "0",
+        });
+      } else {
+        Object.assign(w.style, { scrollSnapAlign: "start", scrollSnapStop: "always", margin: "0 auto" });
+      }
     });
     setPages(wraps.length);
   };
@@ -104,7 +122,10 @@ export function FullscreenScore({
       osmd.zoom = zoom;
       osmd.render();
       fitPages();
-      if (hostRef.current) hostRef.current.scrollTop = 0;
+      if (hostRef.current) {
+        hostRef.current.scrollTop = 0;
+        hostRef.current.scrollLeft = 0;
+      }
       setPage(1);
     } catch {
       /* a render during teardown is harmless */
@@ -184,18 +205,32 @@ export function FullscreenScore({
     placeCursorAtBeat(osmd, beat, false);
     const el = (osmd as unknown as { cursor?: { cursorElement?: HTMLElement } }).cursor
       ?.cursorElement;
-    if (el && host && host.clientHeight) {
-      const top = parseFloat(el.style.top) || 0;
-      const ph = host.clientHeight;
-      const target = Math.floor(top / ph) * ph;
+    if (!el || !host || !host.clientHeight) return;
+    const ph = host.clientHeight;
+    const top = parseFloat(el.style.top) || 0;
+    const pageIdx = Math.floor(top / ph);
+    if (horizontal) {
+      // OSMD placed the cursor in its vertical page-stack coordinate; move it onto the
+      // sideways page it belongs to, then flip to that page. ⚠️ verify left/top on device.
+      const pw = host.clientWidth || 1;
+      const left = parseFloat(el.style.left) || 0;
+      el.style.left = `${pageIdx * pw + left}px`;
+      el.style.top = `${top - pageIdx * ph}px`;
+      const target = pageIdx * pw;
+      if (Math.abs(host.scrollLeft - target) > 4) host.scrollTo({ left: target, behavior: "smooth" });
+    } else {
+      const target = pageIdx * ph;
       if (Math.abs(host.scrollTop - target) > 4) host.scrollTo({ top: target, behavior: "smooth" });
     }
   };
 
   const onScroll = () => {
     const host = hostRef.current;
-    if (!host || !host.clientHeight) return;
-    const p = Math.round(host.scrollTop / host.clientHeight) + 1;
+    if (!host) return;
+    const span = horizontal ? host.clientWidth : host.clientHeight;
+    const pos = horizontal ? host.scrollLeft : host.scrollTop;
+    if (!span) return;
+    const p = Math.round(pos / span) + 1;
     setPage((cur) => (cur === p ? cur : p));
   };
 
@@ -205,7 +240,7 @@ export function FullscreenScore({
   return createPortal(
     // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle} onScroll={onScroll} />
+      <div ref={hostRef} style={horizontal ? pagesStyleH : pagesStyle} onScroll={onScroll} />
 
       {loading && (
         <div style={centerStyle} className="omr-status">
@@ -302,6 +337,19 @@ const pagesStyle: CSSProperties = {
   overflowX: "hidden",
   overflowY: "auto",
   scrollSnapType: "y mandatory",
+  WebkitOverflowScrolling: "touch",
+};
+
+// Horizontal (←→ swipe) variant: pages are laid side by side (see fitPages) and the
+// container scrolls/snaps on the x-axis. ⚠️ scroll-snap over absolutely-positioned
+// pages needs on-device verification.
+const pagesStyleH: CSSProperties = {
+  position: "relative",
+  width: "100%",
+  height: "100%",
+  overflowX: "auto",
+  overflowY: "hidden",
+  scrollSnapType: "x mandatory",
   WebkitOverflowScrolling: "touch",
 };
 
