@@ -116,15 +116,18 @@ def _ffmpeg_decode(path: str):
         capture_output=True, text=True,
     )
     sr_str = probe.stdout.strip()
-    if not sr_str.isdigit():
-        raise RuntimeError("ffprobe could not read sample rate")
-    sr = int(sr_str)
+    # iOS's MediaRecorder emits a fragmented MP4 whose sample rate ffprobe often can't
+    # read from the container header — but ffmpeg still decodes the audio fine. So
+    # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
+    # (this is what made the phone's "get full report" always fail).
+    sr = int(sr_str) if sr_str.isdigit() else 48000
     proc = subprocess.run(
-        ["ffmpeg", "-v", "quiet", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"ffmpeg decode failed (rc={proc.returncode})")
+        err = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise RuntimeError(f"ffmpeg decode failed (rc={proc.returncode}): {err}")
     y = np.frombuffer(proc.stdout, dtype=np.float32).copy()  # copy: frombuffer is read-only
     if y.size == 0:
         raise RuntimeError("ffmpeg produced no samples")

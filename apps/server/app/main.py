@@ -495,11 +495,17 @@ def analyze(
         try:
             points, raw_points = analyze_audio_tracks(graded_path, engine=pitch_engine)
             onsets = detect_onsets(graded_path)
-        except Exception:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400,
-                detail="couldn't read that recording — is it a valid audio file?",
-            )
+        except Exception as e:  # noqa: BLE001
+            # Log the real cause (this used to be swallowed, so failures were invisible
+            # in the server logs) and surface a specific, actionable reason to the app —
+            # an empty/too-quiet/clipping take when we can tell, else the actual error.
+            logging.getLogger("tentacle").exception("analyze: could not process recording")
+            try:
+                problems = audio_quality(graded_path)
+            except Exception:  # noqa: BLE001
+                problems = []
+            hint = problems[0] if problems else f"{type(e).__name__}: {e}"
+            raise HTTPException(status_code=400, detail=f"couldn't read that recording — {hint}")
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust
         # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
