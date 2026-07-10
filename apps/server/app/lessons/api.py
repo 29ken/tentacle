@@ -33,6 +33,9 @@ from .transcribe import TranscriptionError, TranscriptionUnavailable, transcribe
 router = APIRouter(prefix="/lessons", tags=["lessons"])
 
 MAX_LESSON_MB = int(os.environ.get("TENTACLE_MAX_LESSON_MB", "80"))
+# Cap concurrent pipelines: each holds its upload (up to MAX_LESSON_MB) in memory,
+# so an unbounded burst could OOM the 2 GB task. Extra submits get a retriable 429.
+MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
 
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
@@ -50,14 +53,20 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
     src.close()
     dst.close()
     try:
+        # 16 kHz mono is all speech ASR uses (Gladia resamples anyway), so a smaller
+        # encode = smaller/faster provider upload for zero quality loss. -threads 1
+        # keeps CPU predictable on the shared half-vCPU task.
         r = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", src.name,
-             "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "96k", dst.name],
+            ["ffmpeg", "-v", "error", "-y", "-threads", "1", "-i", src.name,
+             "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k", dst.name],
             capture_output=True,
+            timeout=180,  # a wedged/odd-codec input must never hang the pipeline forever
         )
         if r.returncode != 0 or os.path.getsize(dst.name) == 0:
             return data, filename  # strip failed — let the provider try the raw upload
         return Path(dst.name).read_bytes(), Path(filename).with_suffix(".m4a").name
+    except subprocess.TimeoutExpired:
+        return data, filename  # give up on the strip; provider can try the raw file
     finally:
         for p in (src.name, dst.name):
             try:
@@ -96,6 +105,8 @@ def _run_pipeline(job_id: str, data: bytes, filename: str) -> None:
 
 @router.post("/process")
 def submit_lesson(audio: UploadFile = File(...), user=Depends(current_user)):
+    if jobs.running_count() >= MAX_CONCURRENT:
+        raise HTTPException(429, "too many lessons processing right now — please retry shortly")
     data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
     if len(data) > MAX_LESSON_MB * 1024 * 1024:
         raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")
