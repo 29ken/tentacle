@@ -22,8 +22,10 @@ from .glossary import GLOSSARY_HINT
 from .model import LessonSummary, Transcript
 
 _MAX_TOKENS = 4096
-# Per-provider default model; TENTACLE_LESSON_MODEL overrides either.
-_DEFAULT_MODEL = {"gemini": "gemini-2.5-flash", "claude": "claude-sonnet-5"}
+# Per-provider default model; TENTACLE_LESSON_MODEL overrides either. Use the Gemini
+# "-latest" alias so a retired pinned version (e.g. gemini-2.5-flash) can't break
+# summaries — it always resolves to the current flash model.
+_DEFAULT_MODEL = {"gemini": "gemini-flash-latest", "claude": "claude-sonnet-5"}
 
 _SYSTEM = (
     "You process transcripts of one-on-one music lessons (violin/strings). "
