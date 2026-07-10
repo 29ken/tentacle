@@ -35,6 +35,8 @@ import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
+import { useSharedImport } from "./state/useSharedImport.ts";
+import { usePendingShare } from "./state/usePendingShare.ts";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
@@ -253,6 +255,16 @@ export function App() {
     setPushAnim(reduceMotion ? "" : "enter");
     window.scrollTo(0, 0);
   };
+
+  // A file shared into the app (Voice Memos / Files / Photos → "Copy to Tentacle" on
+  // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
+  // it up and processes it (LessonsView consumes + clears the pending file).
+  useSharedImport();
+  const sharedFile = usePendingShare((s) => s.file);
+  useEffect(() => {
+    if (sharedFile) push("lessons");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- push is stable per render
+  }, [sharedFile]);
 
   const pop = () => {
     if (busy.current || pushed === null) return;

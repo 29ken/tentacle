@@ -12,6 +12,7 @@ import { lessonFromResult, useLessons } from "../state/lessons.ts";
 import { saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
+import { usePendingShare } from "../state/usePendingShare.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -108,6 +109,17 @@ export function LessonsView() {
     if (blob) await ingest(blob, recorder.ext);
     else setError("Nothing was recorded — check microphone access.");
   }
+
+  // A file shared into the app (Voice Memos / Files / Photos — see useSharedImport)
+  // arrives here as a pending share; import it as a lesson, then clear it.
+  const sharedFile = usePendingShare((s) => s.file);
+  const clearShare = usePendingShare((s) => s.set);
+  useEffect(() => {
+    if (!sharedFile) return;
+    clearShare(null);
+    void ingest(sharedFile, (sharedFile.name.split(".").pop() || "m4a").toLowerCase());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ingest/clearShare stable
+  }, [sharedFile]);
 
   if (selected) {
     return <LessonDetail lesson={selected} onBack={() => setSelectedId(null)} />;
