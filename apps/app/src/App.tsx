@@ -37,6 +37,8 @@ import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useSharedImport } from "./state/useSharedImport.ts";
 import { usePendingShare } from "./state/usePendingShare.ts";
+import { OfflineBar } from "./ui/OfflineBar.tsx";
+import { SheetPrefsPrompt } from "./onboarding/SheetPrefsPrompt.tsx";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
@@ -154,6 +156,23 @@ export function App() {
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
+  // One-time sheet-music setup (size + page direction) — shown once per device (new
+  // account, or the same account on a new device: screen sizes differ so it's per-device).
+  const [showSheetPrompt, setShowSheetPrompt] = useState(() => {
+    try {
+      return !localStorage.getItem("tentacle.sheetPrefsSeen");
+    } catch {
+      return false;
+    }
+  });
+  const dismissSheetPrompt = () => {
+    try {
+      localStorage.setItem("tentacle.sheetPrefsSeen", "1");
+    } catch {
+      /* ignore */
+    }
+    setShowSheetPrompt(false);
+  };
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
   const [pushed, setPushed] = useState<Push | null>(null);
@@ -527,6 +546,8 @@ export function App() {
     <>
       {veil}
       <div className="app-shell">
+        <OfflineBar />
+        {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
           key={tab}
           className={["tab-main", `tab-${tab}`, tab === "home" ? "home-tab" : "", wideTab ? "wide" : ""].join(" ")}
