@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
 import { ListenButton } from "../live/ListenButton.tsx";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import type { AnalyzeTarget } from "../api/client.ts";
 
 /**
@@ -28,7 +29,6 @@ const SCALES = [
   { label: "AA", units: 140 },
   { label: "AAA", units: 95 }, // biggest, most readable notes
 ];
-const DEFAULT_SCALE = 1;
 // OSMD's cursor positions itself at 10px·zoom per unit, so the page→pixel mapping
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
@@ -59,7 +59,8 @@ export function FullscreenScore({
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
   const [chrome, setChrome] = useState(true);
-  const [scaleIdx, setScaleIdx] = useState(DEFAULT_SCALE);
+  // Seed from the saved default so the size the player last picked opens by default.
+  const [scaleIdx, setScaleIdx] = useState(() => useSheetPrefs.getState().sizeIdx);
 
   // Page format + zoom for a note-size preset: a page takes the *visible* area's
   // aspect ratio (the host, already inset by the safe-area padding below), and
@@ -96,6 +97,7 @@ export function FullscreenScore({
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current) return;
     setScaleIdx(idx);
+    useSheetPrefs.getState().setSizeIdx(idx); // remember it as the default
     try {
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
@@ -116,7 +118,7 @@ export function FullscreenScore({
     setLoading(true);
     setError(null);
     loadedRef.current = false;
-    const init = layoutFor(SCALES[DEFAULT_SCALE].units);
+    const init = layoutFor(SCALES[useSheetPrefs.getState().sizeIdx].units);
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
