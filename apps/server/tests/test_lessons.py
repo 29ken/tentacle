@@ -146,7 +146,8 @@ def test_summarize_without_any_key_is_unavailable(monkeypatch):
 
 
 def test_summarizer_provider_auto_selects_by_key(monkeypatch):
-    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "TENTACLE_LESSON_SUMMARIZER"):
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY",
+              "TENTACLE_LESSON_SUMMARIZER", "TENTACLE_LESSON_MODEL"):
         monkeypatch.delenv(k, raising=False)
     assert summ._resolve_provider() == ""                       # nothing configured
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
@@ -156,6 +157,6 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     monkeypatch.setenv("TENTACLE_LESSON_SUMMARIZER", "claude")
     assert summ._resolve_provider() == "claude"                 # explicit override wins
     # Model defaults per provider; TENTACLE_LESSON_MODEL overrides.
-    assert summ._model_for("gemini") == "gemini-2.5-flash"
+    assert summ._model_for("gemini") == "gemini-flash-latest"
     monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
     assert summ._model_for("gemini") == "gemini-2.5-pro"
