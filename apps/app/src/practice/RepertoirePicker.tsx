@@ -10,7 +10,7 @@
  * External (PDF-only) library entries aren't playable, so they're shown disabled.
  */
 import { useEffect, useRef, useState } from "react";
-import { apiBaseUrl } from "../api/client.ts";
+import { api } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 
@@ -53,7 +53,8 @@ export function RepertoirePicker({ onPick, onClose }: RepertoirePickerProps) {
     setLoadingId(item.id);
     setError(null);
     try {
-      const res = await fetch(`${apiBaseUrl()}${item.musicxml_url}`);
+      // musicxml_url is absolute (CDN) in prod — use the shared guard, don't re-prefix.
+      const res = await fetch(api.libraryMusicXmlUrl(item));
       if (!res.ok) throw new Error(`Couldn't load "${item.title}" (${res.status}).`);
       const xml = await res.text();
       onPick({ xml, title: item.title });
