@@ -149,6 +149,7 @@ def test_extract_observations_reads_report_fields():
     assert obs["intonation"][0] == 55.0
     assert obs["rhythm"][0] == 60.0
     assert obs["double_stops"][0] == 20.0                    # single red chord note
+    assert obs["note_accuracy"][0] == pytest.approx(100.0)   # all 9 notes on the right pitch class
     assert obs["note_steadiness"][0] == pytest.approx(68.0)  # 100 - 4*8 (pitch wobble, not tone)
     # Tone-quality and dynamics are NOT graded from audio (blind spots) — the
     # steadiness signal is the honest strand; no dynamics observation is emitted.
@@ -156,6 +157,24 @@ def test_extract_observations_reads_report_fields():
     assert "dynamics" not in obs
     # Every observation carries its modality (provenance).
     assert obs["intonation"][2] == "graded_take"
+
+
+def test_note_accuracy_counts_missed_and_wrong_notes():
+    """Note accuracy = right pitch class per note: missed ("missing") and wrong
+    (>a semitone off) both count against; a red-but-in-pitch note is still the
+    right note (bad intonation, not a wrong note); rests are ignored."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [analysis({"notes": [
+        {"target_hz": 440.0, "cents_off": 4.0, "grade": "green"},      # right note
+        {"target_hz": 440.0, "cents_off": -30.0, "grade": "red"},      # right note, out of tune
+        {"target_hz": 440.0, "cents_off": None, "grade": "missing"},   # missed -> wrong
+        {"target_hz": 440.0, "cents_off": 180.0, "grade": "red"},      # >semitone -> wrong note
+        {"target_hz": 0.0, "cents_off": None, "grade": "missing"},     # rest -> ignored
+    ]})]
+    obs = extract_observations(ses)
+    # 2 of 4 non-rest notes are the correct pitch class -> 50%.
+    assert obs["note_accuracy"][0] == pytest.approx(50.0)
+    assert obs["note_accuracy"][2] == "graded_take"
 
 
 def test_double_stops_ignores_abstained_voice():

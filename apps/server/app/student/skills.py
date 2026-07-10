@@ -92,6 +92,13 @@ def _pre(*ids: str) -> tuple[SkillEdge, ...]:
 
 def _seed() -> None:
     for s in [
+        SkillDef("note_accuracy", "Note accuracy", "left_hand",
+                 "Playing the written notes — right pitches, nothing missed or wrong. "
+                 "The coarse layer beneath intonation (which grades how in-tune the "
+                 "right notes are).",
+                 edges=(SkillEdge("intonation", "prerequisite_of"),
+                        SkillEdge("sight_reading", "component_of")),
+                 observable_via=("graded_take", "audio")),
         SkillDef("intonation", "Intonation", "left_hand",
                  "Playing in tune — pitch accuracy against the score's targets.",
                  observable_via=("graded_take", "audio")),

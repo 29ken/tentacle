@@ -59,6 +59,10 @@ from .skills import RELATION_WEIGHT, get_skill
 _V = "@0.1"
 _RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
 _GRADE_POINTS = {"green": 100.0, "yellow": 60.0, "red": 20.0, "missing": 0.0}
+# A played note within this many cents of its target is the RIGHT note (nearest to
+# that pitch class); beyond it, the pitch is closer to a neighbour = a wrong note.
+# Separates note accuracy (right note) from intonation (how in-tune the right note).
+_WRONG_NOTE_CENTS = 100.0
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -165,6 +169,22 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         pitch = report.get("pitch_score")
         if isinstance(pitch, (int, float)):
             add("intonation", float(pitch), n_notes, "graded_take")
+
+        # Note accuracy: did they play the RIGHT notes — distinct from intonation
+        # (how in-tune the right notes were). Per expected (non-rest) note, correct =
+        # played (grade != "missing") AND within a semitone of target (right pitch
+        # class); missed and wrong-pitch notes both count against. Octave slips are
+        # NOT penalised (grading is octave-invariant, so a detector octave-jump can't
+        # tank this). Full weight — it's a direct per-note count, like intonation.
+        graded = [n for n in notes if float(n.get("target_hz") or 0.0) > 0.0]
+        if graded:
+            correct = sum(
+                1 for n in graded
+                if n.get("grade") != "missing"
+                and isinstance(n.get("cents_off"), (int, float))
+                and abs(float(n["cents_off"])) < _WRONG_NOTE_CENTS
+            )
+            add("note_accuracy", 100.0 * correct / len(graded), float(len(graded)), "graded_take")
 
         rhythm = report.get("rhythm_score")
         if isinstance(rhythm, (int, float)):
