@@ -14,6 +14,7 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
+import { useLobbyPlayingMonitor } from "./useLobbyPlayingMonitor.ts";
 
 export interface StudioViewProps {
   onOpenTuner: () => void;
@@ -71,6 +72,11 @@ export function StudioView(props: StudioViewProps) {
   useEffect(() => {
     setActiveTool("");
   }, [setActiveTool]);
+
+  // Keep the practice clock running when the user plays in the lobby without
+  // opening a tool: a lightweight loudness listener feeds the "is playing" signal
+  // (see useLobbyPlayingMonitor). Only active while this lobby is mounted.
+  useLobbyPlayingMonitor();
 
   if (!session) return null;
 
