@@ -67,12 +67,20 @@ export function getTokenSync(): string | null {
 export async function getToken(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) return getTokenSync();
   try {
-    const fromKeychain = await (await secure()).getItem(TOKEN_KEY);
+    // Bound the native Keychain read: in some iOS/WKWebView states the secure-storage
+    // call can hang and never resolve, which freezes any caller that awaits this —
+    // e.g. a lesson upload stuck forever at "0% uploading" (community requests don't
+    // hit this; they use the cached store token). The token is mirrored in
+    // localStorage, so timing out and falling back is safe.
+    const fromKeychain = await Promise.race([
+      (async () => (await secure()).getItem(TOKEN_KEY))(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
     if (fromKeychain) return fromKeychain;
   } catch {
     /* fall through to the localStorage mirror */
   }
-  return getTokenSync(); // Keychain empty or unavailable — use the durable fallback
+  return getTokenSync(); // Keychain empty / slow / unavailable — use the durable fallback
 }
 
 export async function setToken(token: string): Promise<void> {
