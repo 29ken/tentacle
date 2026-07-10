@@ -4,6 +4,8 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
 import { ListenButton } from "../live/ListenButton.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import type { AnalyzeTarget } from "../api/client.ts";
 
 /**
@@ -54,6 +56,10 @@ export function FullscreenScore({
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
+  // Last page the Listen auto-flip scrolled to, so we animate a page turn only when
+  // the beat actually crosses onto a new page — not once per note on the same page
+  // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
+  const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
@@ -151,12 +157,20 @@ export function FullscreenScore({
 
     (async () => {
       try {
-        // ponytail: plain fetch (HTTP-cached; the inline ScoreView already loaded
-        // this URL before fullscreen can be opened) rather than wiring into
-        // ScoreView's in-memory cache — keeps this self-contained to the section.
-        const r = await fetch(musicXmlUrl);
-        if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
-        const xml = await r.text();
+        // Read through the durable tiers the inline ScoreView already warmed —
+        // persisted view cache, then the non-evicting downloads bucket — before the
+        // network, so fullscreen reuses the cached file and opens offline for
+        // downloaded pieces (a plain fetch did neither).
+        const xml =
+          (await readPersistedXml(musicXmlUrl)) ??
+          (await useDownloads.getState().pinnedXml(musicXmlUrl)) ??
+          (await (async () => {
+            const r = await fetch(musicXmlUrl);
+            if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
+            const t = await r.text();
+            void writePersistedXml(musicXmlUrl, t);
+            return t;
+          })());
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;
@@ -200,6 +214,7 @@ export function FullscreenScore({
     if (!osmd || !loadedRef.current) return;
     if (beat == null) {
       hideCursor(osmd);
+      lastFollowPageRef.current = -1; // reset so a restart re-scrolls to the cursor page
       return;
     }
     placeCursorAtBeat(osmd, beat, false);
@@ -209,6 +224,9 @@ export function FullscreenScore({
     const ph = host.clientHeight;
     const top = parseFloat(el.style.top) || 0;
     const pageIdx = Math.floor(top / ph);
+    // The cursor bar moves within the page every note; only the page-turn scroll is
+    // gated on actually crossing to a new page.
+    const turned = pageIdx !== lastFollowPageRef.current;
     if (horizontal) {
       // OSMD placed the cursor in its vertical page-stack coordinate; move it onto the
       // sideways page it belongs to, then flip to that page. ⚠️ verify left/top on device.
@@ -216,12 +234,11 @@ export function FullscreenScore({
       const left = parseFloat(el.style.left) || 0;
       el.style.left = `${pageIdx * pw + left}px`;
       el.style.top = `${top - pageIdx * ph}px`;
-      const target = pageIdx * pw;
-      if (Math.abs(host.scrollLeft - target) > 4) host.scrollTo({ left: target, behavior: "smooth" });
-    } else {
-      const target = pageIdx * ph;
-      if (Math.abs(host.scrollTop - target) > 4) host.scrollTo({ top: target, behavior: "smooth" });
+      if (turned) host.scrollTo({ left: pageIdx * pw, behavior: "smooth" });
+    } else if (turned) {
+      host.scrollTo({ top: pageIdx * ph, behavior: "smooth" });
     }
+    lastFollowPageRef.current = pageIdx;
   };
 
   const onScroll = () => {

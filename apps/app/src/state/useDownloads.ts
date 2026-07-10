@@ -2,10 +2,13 @@ import { create } from "zustand";
 import { api, type LibraryScore } from "../api/client.ts";
 
 /**
- * Downloaded-for-offline pieces. "Download" pins a piece's MusicXML (and note timeline)
- * into a dedicated Cache-Storage bucket that — unlike the LRU view caches (omr/xmlStore,
- * state/scoreCache) — is never evicted, plus a persisted metadata list so the Library
- * can list them while offline. Read the pinned MusicXML with `offlineXml`.
+ * Downloaded-for-offline pieces. "Download" pins a piece's MusicXML into a dedicated
+ * Cache-Storage bucket that — unlike the LRU view caches (omr/xmlStore, cap 60) — is
+ * never evicted, plus a persisted metadata list so the Library can list them offline.
+ * The XML is keyed by its real request URL so the notation readers (ScoreView's
+ * loadMusicXml, FullscreenScore) find it via `pinnedXml(url)` after the LRU cache has
+ * evicted it. Downloading also calls api.getTimeline, which persists the note timeline
+ * into its own cache (state/scoreCache) for offline play-along.
  */
 const CACHE = "tentacle-downloads-v1";
 const LIST_KEY = "tentacle.downloads";
@@ -41,9 +44,6 @@ async function bucket(): Promise<Cache | null> {
     return null;
   }
 }
-function key(source: string, ext: string, kind: "xml" | "notes"): string {
-  return `https://downloads.tentacle/${encodeURIComponent(source)}/${encodeURIComponent(ext)}/${kind}`;
-}
 
 interface DownloadsState {
   list: DownloadedPiece[];
@@ -51,8 +51,8 @@ interface DownloadsState {
   isDownloaded: (uid: string) => boolean;
   download: (score: LibraryScore) => Promise<boolean>;
   remove: (uid: string) => Promise<void>;
-  /** Pinned MusicXML for an offline read, or null if not downloaded / unavailable. */
-  offlineXml: (source: string, ext: string) => Promise<string | null>;
+  /** Pinned MusicXML for an offline read (keyed by request URL), or null if not pinned. */
+  pinnedXml: (url: string) => Promise<string | null>;
 }
 
 export const useDownloads = create<DownloadsState>((set, get) => ({
@@ -61,26 +61,28 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   isDownloaded: (uid) => get().list.some((d) => d.uid === uid),
 
   download: async (score) => {
+    if (get().busy === score.uid) return false; // already in flight — no double-fetch
     if (get().isDownloaded(score.uid)) return true;
     set({ busy: score.uid });
     try {
       const store = await bucket();
-      const res = await fetch(api.libraryMusicXmlUrl(score));
+      if (!store) {
+        set({ busy: null });
+        return false; // no Cache Storage → can't pin anything; don't claim success
+      }
+      const url = api.libraryMusicXmlUrl(score);
+      const res = await fetch(url);
       if (!res.ok) throw new Error(String(res.status));
       const xml = await res.text();
-      if (store) {
-        await store.put(
-          key(score.source, score.ext_id, "xml"),
-          new Response(xml, { headers: { "Content-Type": "application/xml" } }),
-        );
-        // The note timeline (for offline play-along/grading) — best-effort.
-        try {
-          const notes = await api.getTimeline({ source: score.source, id: score.ext_id });
-          await store.put(key(score.source, score.ext_id, "notes"), new Response(JSON.stringify(notes)));
-        } catch {
-          /* timeline optional — viewing still works offline */
-        }
+      // Key by the real URL so loadMusicXml/FullscreenScore find it after LRU eviction.
+      await store.put(url, new Response(xml, { headers: { "Content-Type": "application/xml" } }));
+      // Warms the note timeline into its own persistent cache (offline play-along).
+      try {
+        await api.getTimeline({ source: score.source, id: score.ext_id });
+      } catch {
+        /* timeline optional — viewing still works offline */
       }
+      void navigator.storage?.persist?.(); // ask WebKit not to evict under pressure
       const meta: DownloadedPiece = {
         source: score.source,
         ext_id: score.ext_id,
@@ -104,20 +106,17 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     const d = get().list.find((x) => x.uid === uid);
     if (d) {
       const store = await bucket();
-      if (store) {
-        await store.delete(key(d.source, d.ext_id, "xml"));
-        await store.delete(key(d.source, d.ext_id, "notes"));
-      }
+      if (store) await store.delete(api.libraryMusicXmlUrl(d));
     }
     const list = get().list.filter((x) => x.uid !== uid);
     saveList(list);
     set({ list });
   },
 
-  offlineXml: async (source, ext) => {
+  pinnedXml: async (url) => {
     const store = await bucket();
     if (!store) return null;
-    const r = await store.match(key(source, ext, "xml"));
+    const r = await store.match(url);
     return r ? r.text() : null;
   },
 }));
