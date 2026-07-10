@@ -9,15 +9,23 @@ safe across FastAPI's threadpool.
 
 from __future__ import annotations
 
+import gzip
 import os
+import tempfile
+import urllib.request
 from contextlib import closing
 from pathlib import Path
 
 from .. import catalog
+from .._net import _ssl_context
 from ..mxl import read_musicxml
 from .base import register
 
 _FALLBACK_ROOT = Path(__file__).resolve().parents[3] / "_library" / "pdmx"
+# In prod the corpus lives on S3+CloudFront, not on disk (see upload_cdn.py). When a
+# score's file is missing locally we fetch it from the CDN and cache it here, so the
+# path-based parsers (notes/tempo/parts) keep working without the 4.2 GB corpus.
+_CDN_CACHE = Path(tempfile.gettempdir()) / "tentacle-mxl-cache"
 
 
 class PdmxProvider:
@@ -45,7 +53,35 @@ class PdmxProvider:
         if not row or not row.get("rel_path"):
             return None
         path = self._root_path() / row["rel_path"]
-        return path if path.exists() else None
+        if path.exists():
+            return path
+        return self._cdn_cache_path(row)  # corpus not on disk → pull from the CDN
+
+    def _cdn_cache_path(self, row: dict) -> Path | None:
+        """Fetch the score's MusicXML from the CDN and cache it locally, returning the
+        cached path (or None if no CDN is configured / the fetch fails)."""
+        cdn = os.environ.get("TENTACLE_SCORES_CDN", "").rstrip("/")
+        ext = str(row.get("ext_id") or "")
+        if not cdn or not ext:
+            return None
+        cached = _CDN_CACHE / f"{ext}.musicxml"
+        if cached.exists():
+            return cached
+        try:
+            req = urllib.request.Request(
+                f"{cdn}/pdmx/{ext}.musicxml", headers={"Accept-Encoding": "gzip"}
+            )
+            with urllib.request.urlopen(req, timeout=15, context=_ssl_context()) as r:  # noqa: S310
+                data = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    data = gzip.decompress(data)  # objects are stored gzipped
+        except Exception:  # noqa: BLE001 — offline / 404 / bad object: treat as missing
+            return None
+        _CDN_CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(cached)  # atomic
+        return cached
 
     def musicxml(self, uid: str) -> str:
         path = self.musicxml_path(uid)
