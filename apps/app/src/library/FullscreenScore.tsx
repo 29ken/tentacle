@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
+import {
+  hideCursor,
+  placeCursorAtBeat,
+  renderProgressively,
+  type ProgressiveRender,
+} from "../ui/osmdView.ts";
 import { ListenButton } from "../live/ListenButton.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -56,6 +61,10 @@ export function FullscreenScore({
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
+  // In-flight progressive render, so leaving mid-render can abort it — otherwise the
+  // background whole-score pass keeps seizing the thread after unmount and the app
+  // freezes while the user is trying to navigate away.
+  const progRef = useRef<ProgressiveRender | null>(null);
   // Last page the Listen auto-flip scrolled to, so we animate a page turn only when
   // the beat actually crosses onto a new page — not once per note on the same page
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
@@ -176,8 +185,15 @@ export function FullscreenScore({
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = init.zoom;
-        const prog = renderProgressively(osmd, fitPages);
+        // Draw the first pages fast, drop the spinner, then finish the rest of the
+        // score's pages in the background — all abortable via progRef on unmount.
+        const prog = renderProgressively(osmd, { onChunk: fitPages, viewportEl: host });
+        progRef.current = prog;
         await prog.done;
+        if (cancelled) return;
+        setLoading(false); // first pages are up — the reader is usable now
+        fitPages();
+        await prog.complete; // lay out the remaining pages (so the page count is right)
         if (cancelled) return;
         fitPages();
       } catch (e) {
@@ -189,6 +205,8 @@ export function FullscreenScore({
 
     return () => {
       cancelled = true;
+      progRef.current?.cancel(); // stop the background render so leaving is instant
+      progRef.current = null;
     };
   }, [musicXmlUrl]);
 
