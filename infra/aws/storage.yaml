@@ -71,6 +71,10 @@ Resources:
           AllowedMethods: [GET, HEAD]
           CachedMethods: [GET, HEAD]
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # AWS managed: CachingOptimized
+          # CORS: the app fetches these from capacitor://localhost (a different origin),
+          # so responses need Access-Control-Allow-Origin or WebKit blocks them ("Load
+          # failed"). SimpleCORS adds ACAO: * — fine for public, static MusicXML.
+          ResponseHeadersPolicyId: 60669652-455b-4ae9-85a4-c4c02393f86c  # AWS managed: SimpleCORS
         Origins:
           - Id: s3-scores
             DomainName: !GetAtt ScoresBucket.RegionalDomainName
