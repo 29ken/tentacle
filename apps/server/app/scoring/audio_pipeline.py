@@ -373,6 +373,37 @@ def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
     return analyze_audio_tracks(wav_path, engine)[0]
 
 
+def warmup() -> None:
+    """Pre-compile the numba/librosa JIT paths (pitch + onset detection) at startup.
+
+    librosa's detectors JIT-compile on their FIRST call in a process — ~2s on a fast
+    machine, but MINUTES on the 0.5 vCPU Fargate task, which made the very first
+    ``/analyze`` after a deploy look like a hang. Running a tiny synthetic take through
+    the real detectors here compiles exactly those functions ahead of any request, so
+    real reports are warm (sub-second). Best-effort and silent — if it fails, the first
+    request just pays the JIT as before. Call it in a background thread at startup.
+    """
+    try:
+        import os
+        import tempfile
+
+        import soundfile as sf
+
+        sr = 22050
+        t = np.arange(sr, dtype=np.float32) / sr
+        y = (0.1 * np.sin(2 * np.pi * 220.0 * t)).astype(np.float32)  # 1 s tone
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            sf.write(path, y, sr)
+            analyze_audio_tracks(path)
+            detect_onsets(path)
+        finally:
+            os.unlink(path)
+    except Exception:  # noqa: BLE001 — warmup is best-effort
+        pass
+
+
 # --- recording quality (bad-take detection) ---------------------------------
 CLIP_PEAK = 0.99        # samples reaching this = clipping / distortion
 QUIET_PEAK = 0.03       # peak below this (~ -30 dBFS) = far too quiet to trust

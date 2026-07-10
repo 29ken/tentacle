@@ -165,6 +165,16 @@ def _setup_logging() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _setup_logging()
+    # Compile the heavy audio-analysis JIT paths in the background so the first
+    # /analyze isn't a multi-minute cold start on the small task (librosa JITs on
+    # first use). Non-blocking so /health and normal routes stay responsive; a take
+    # analysed in the first ~minute after a restart still pays it, everything after
+    # is warm.
+    import threading
+
+    from .scoring.audio_pipeline import warmup
+
+    threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
 
 
