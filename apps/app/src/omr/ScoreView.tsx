@@ -561,6 +561,8 @@ export function ScoreView({
         backend: "svg",
         drawingParameters: "compact",
         drawTitle: false,
+        // A clearly-visible playback line (default cursor is a faint highlight).
+        cursorsOptions: [{ type: 0, color: "#2563eb", alpha: 0.35, follow: false }],
       });
     osmdRef.current = osmd;
 

@@ -161,6 +161,9 @@ export function FullscreenScore({
       drawingParameters: "compact",
       drawTitle: false,
       pageFormat: init.pageFormat,
+      // A bold, clearly-visible playback line for Listen (the default cursor is a
+      // faint highlight). follow:false — we page-snap to it ourselves in followBeat.
+      cursorsOptions: [{ type: 0, color: "#2563eb", alpha: 0.35, follow: false }],
     });
     osmdRef.current = osmd;
 
