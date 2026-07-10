@@ -4,6 +4,8 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
 import { ListenButton } from "../live/ListenButton.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import type { AnalyzeTarget } from "../api/client.ts";
 
 /**
@@ -151,12 +153,20 @@ export function FullscreenScore({
 
     (async () => {
       try {
-        // ponytail: plain fetch (HTTP-cached; the inline ScoreView already loaded
-        // this URL before fullscreen can be opened) rather than wiring into
-        // ScoreView's in-memory cache — keeps this self-contained to the section.
-        const r = await fetch(musicXmlUrl);
-        if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
-        const xml = await r.text();
+        // Read through the durable tiers the inline ScoreView already warmed —
+        // persisted view cache, then the non-evicting downloads bucket — before the
+        // network, so fullscreen reuses the cached file and opens offline for
+        // downloaded pieces (a plain fetch did neither).
+        const xml =
+          (await readPersistedXml(musicXmlUrl)) ??
+          (await useDownloads.getState().pinnedXml(musicXmlUrl)) ??
+          (await (async () => {
+            const r = await fetch(musicXmlUrl);
+            if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
+            const t = await r.text();
+            void writePersistedXml(musicXmlUrl, t);
+            return t;
+          })());
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;

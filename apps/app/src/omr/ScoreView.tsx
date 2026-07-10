@@ -12,6 +12,7 @@ import {
 } from "../ui/osmdView.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 
 interface Overlay {
   left: number;
@@ -109,6 +110,11 @@ function loadMusicXml(url: string): Promise<string> {
   pending = (async () => {
     const persisted = await readPersistedXml(url);
     if (persisted != null) return persisted;
+    // Downloaded-for-offline pieces live in a non-evicting bucket keyed by URL —
+    // consult it before the network so a saved piece opens offline (and never
+    // silently loses its "downloaded" guarantee to LRU eviction of the view cache).
+    const pinned = await useDownloads.getState().pinnedXml(url);
+    if (pinned != null) return pinned;
     const r = await fetch(url);
     if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
     const text = await r.text();
