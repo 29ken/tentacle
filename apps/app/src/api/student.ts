@@ -52,6 +52,10 @@ export interface StudentSkillEstimate {
   level_low?: number | null;
   level_high?: number | null;
   confidence_now?: number;
+  // Evidence: the raw per-take values (newest last) that were averaged into the
+  // level, and the updater that produced it. Present on current servers.
+  recent_observations?: number[];
+  engine?: string;
   // Additive engine extras — e.g. { source_counts: { graded_take: 14, passive_studio: 20 } }.
   extras?: { source_counts?: Record<string, number> } & Record<string, unknown>;
 }
