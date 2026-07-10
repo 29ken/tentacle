@@ -16,7 +16,11 @@ per-process store caveat.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import tempfile
 import threading
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
@@ -30,12 +34,45 @@ router = APIRouter(prefix="/lessons", tags=["lessons"])
 
 MAX_LESSON_MB = int(os.environ.get("TENTACLE_MAX_LESSON_MB", "80"))
 
+# Video containers the user might import from Photos; we strip these to audio.
+_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
+
+
+def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
+    """If the upload is a video, strip it to compact mono AAC so ONLY the audio is
+    transcribed (and the provider upload stays small). Non-video — or if ffmpeg is
+    missing / the strip fails — passes through unchanged so the provider can try it."""
+    if Path(filename).suffix.lower() not in _VIDEO_EXTS or shutil.which("ffmpeg") is None:
+        return data, filename
+    src = tempfile.NamedTemporaryFile(suffix=Path(filename).suffix, delete=False)
+    dst = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
+    src.write(data)
+    src.close()
+    dst.close()
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", src.name,
+             "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "96k", dst.name],
+            capture_output=True,
+        )
+        if r.returncode != 0 or os.path.getsize(dst.name) == 0:
+            return data, filename  # strip failed — let the provider try the raw upload
+        return Path(dst.name).read_bytes(), Path(filename).with_suffix(".m4a").name
+    finally:
+        for p in (src.name, dst.name):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
 
 def _run_pipeline(job_id: str, data: bytes, filename: str) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
     jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
     try:
+        data, filename = _extract_audio(data, filename)  # video import → audio-only
+
         def on_tr(frac: float) -> None:
             jobs.update(job_id, stage="transcribing", progress=15 + int(frac * 60))
 

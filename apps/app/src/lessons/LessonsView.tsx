@@ -143,11 +143,13 @@ export function LessonsView() {
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="primary" onClick={() => void recorder.start()}>Record a lesson</button>
-          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio</button>
+          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio/video</button>
           <input
             ref={fileRef}
             type="file"
-            accept="audio/*"
+            // Allow a video from Photos too — the server strips it to audio (only the
+            // audio track is transcribed).
+            accept="audio/*,video/*"
             style={{ display: "none" }}
             onChange={(e) => {
               const f = e.target.files?.[0];
