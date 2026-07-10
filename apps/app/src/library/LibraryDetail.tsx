@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { api, type LibraryScore, type ScorePart } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
@@ -265,6 +266,7 @@ export function LibraryDetail({
               <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
                 Download
               </a>
+              <DownloadButton score={score} />
             </div>
           </div>
 
@@ -473,5 +475,25 @@ function SaveToRepertoire({
       )}
       {error && <span className="form-error">{error}</span>}
     </div>
+  );
+}
+
+/** Pin a piece for offline use (MusicXML + timeline) via useDownloads, with state. */
+function DownloadButton({ score }: { score: LibraryScore }) {
+  const downloaded = useDownloads((s) => s.list.some((d) => d.uid === score.uid));
+  const busy = useDownloads((s) => s.busy === score.uid);
+  const download = useDownloads((s) => s.download);
+  const remove = useDownloads((s) => s.remove);
+  const [failed, setFailed] = useState(false);
+  if (score.kind === "external") return null; // PDF-only links have no in-app music to pin
+  const onClick = async () => {
+    if (downloaded) return void remove(score.uid);
+    setFailed(false);
+    if (!(await download(score))) setFailed(true);
+  };
+  return (
+    <button className="text-btn" onClick={onClick} disabled={busy}>
+      {busy ? "Saving…" : downloaded ? "Saved offline ✓" : failed ? "Retry" : "Save offline"}
+    </button>
   );
 }
