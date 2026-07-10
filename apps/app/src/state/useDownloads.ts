@@ -1,17 +1,23 @@
 import { create } from "zustand";
+import { Capacitor } from "@capacitor/core";
+import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { api, type LibraryScore } from "../api/client.ts";
 
 /**
- * Downloaded-for-offline pieces. "Download" pins a piece's MusicXML into a dedicated
- * Cache-Storage bucket that — unlike the LRU view caches (omr/xmlStore, cap 60) — is
- * never evicted, plus a persisted metadata list so the Library can list them offline.
- * The XML is keyed by its real request URL so the notation readers (ScoreView's
- * loadMusicXml, FullscreenScore) find it via `pinnedXml(url)` after the LRU cache has
- * evicted it. Downloading also calls api.getTimeline, which persists the note timeline
- * into its own cache (state/scoreCache) for offline play-along.
+ * Downloaded-for-offline pieces. "Download" pins a piece's MusicXML so it renders with
+ * no connection, plus a persisted metadata list so the Library can list them offline.
+ *
+ * Storage tier: on a device we write to the real filesystem (@capacitor/filesystem,
+ * Directory.Data) — WKWebView's Cache Storage is unreliable/evictable, which is why
+ * "Save offline" could silently fail on iOS. On the web we fall back to a dedicated
+ * Cache-Storage bucket. Either way it's keyed by the MusicXML request URL so the
+ * notation readers (ScoreView's loadMusicXml, FullscreenScore) find it via
+ * `pinnedXml(url)`. Downloading also warms api.getTimeline for offline play-along.
  */
 const CACHE = "tentacle-downloads-v1";
 const LIST_KEY = "tentacle.downloads";
+const FS_FOLDER = "tentacle-downloads";
+const native = Capacitor.isNativePlatform();
 
 export interface DownloadedPiece {
   source: string;
@@ -37,12 +43,80 @@ function saveList(list: DownloadedPiece[]): void {
     /* storage full / unavailable — the pinned files still cover offline reads */
   }
 }
+
 async function bucket(): Promise<Cache | null> {
   try {
     return typeof caches === "undefined" ? null : await caches.open(CACHE);
   } catch {
     return null;
   }
+}
+
+/** Deterministic filesystem path for a URL (djb2), so writer and reader agree without
+ *  a lookup table and the name is always filesystem-safe. */
+function fileFor(url: string): string {
+  let h = 5381;
+  for (let i = 0; i < url.length; i++) h = (Math.imul(h, 33) + url.charCodeAt(i)) >>> 0;
+  return `${FS_FOLDER}/${h.toString(36)}.musicxml`;
+}
+
+/** Pin the MusicXML durably. Returns false if nothing could be stored (so the caller
+ *  never reports a false "saved"). */
+async function pinXml(url: string, xml: string): Promise<boolean> {
+  if (native) {
+    try {
+      await Filesystem.writeFile({
+        path: fileFor(url),
+        data: xml,
+        directory: Directory.Data,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const store = await bucket();
+  if (!store) return false;
+  try {
+    await store.put(url, new Response(xml, { headers: { "Content-Type": "application/xml" } }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readPinnedXml(url: string): Promise<string | null> {
+  if (native) {
+    try {
+      const r = await Filesystem.readFile({
+        path: fileFor(url),
+        directory: Directory.Data,
+        encoding: Encoding.UTF8,
+      });
+      return typeof r.data === "string" ? r.data : null;
+    } catch {
+      return null; // not downloaded / unreadable
+    }
+  }
+  const store = await bucket();
+  if (!store) return null;
+  const r = await store.match(url);
+  return r ? r.text() : null;
+}
+
+async function deletePinned(url: string): Promise<void> {
+  if (native) {
+    try {
+      await Filesystem.deleteFile({ path: fileFor(url), directory: Directory.Data });
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+  const store = await bucket();
+  if (store) await store.delete(url);
 }
 
 interface DownloadsState {
@@ -65,24 +139,21 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     if (get().isDownloaded(score.uid)) return true;
     set({ busy: score.uid });
     try {
-      const store = await bucket();
-      if (!store) {
-        set({ busy: null });
-        return false; // no Cache Storage → can't pin anything; don't claim success
-      }
       const url = api.libraryMusicXmlUrl(score);
       const res = await fetch(url);
       if (!res.ok) throw new Error(String(res.status));
       const xml = await res.text();
-      // Key by the real URL so loadMusicXml/FullscreenScore find it after LRU eviction.
-      await store.put(url, new Response(xml, { headers: { "Content-Type": "application/xml" } }));
-      // Warms the note timeline into its own persistent cache (offline play-along).
+      if (!(await pinXml(url, xml))) {
+        set({ busy: null });
+        return false; // couldn't store it — don't claim a false "saved offline"
+      }
+      // Warms the note timeline into its own cache (offline play-along) — best-effort.
       try {
         await api.getTimeline({ source: score.source, id: score.ext_id });
       } catch {
         /* timeline optional — viewing still works offline */
       }
-      void navigator.storage?.persist?.(); // ask WebKit not to evict under pressure
+      if (!native) void navigator.storage?.persist?.(); // ask WebKit not to evict
       const meta: DownloadedPiece = {
         source: score.source,
         ext_id: score.ext_id,
@@ -104,19 +175,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
 
   remove: async (uid) => {
     const d = get().list.find((x) => x.uid === uid);
-    if (d) {
-      const store = await bucket();
-      if (store) await store.delete(api.libraryMusicXmlUrl(d));
-    }
+    if (d) await deletePinned(api.libraryMusicXmlUrl(d));
     const list = get().list.filter((x) => x.uid !== uid);
     saveList(list);
     set({ list });
   },
 
-  pinnedXml: async (url) => {
-    const store = await bucket();
-    if (!store) return null;
-    const r = await store.match(url);
-    return r ? r.text() : null;
-  },
+  pinnedXml: (url) => readPinnedXml(url),
 }));
