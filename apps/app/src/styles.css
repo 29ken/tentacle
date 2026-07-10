@@ -9188,74 +9188,34 @@ html.dark {
    ----------------------------------------------------------------------------
    The chrome pass above stops the app reading as a stretched phone, but the
    *content* still sat in a ≤680px reading column, leaving big empty margins on
-   a 13" iPad / desktop. Filling that space well is content-type specific: the
-   browsing screens (Home feed, Library catalog) should spread into columns,
-   while forms (Settings), the social feed (Community), and the reading /
-   instrument views (sheet music, Tuner, Metronome) keep a capped, readable
-   width — stretching those hurts more than the empty margin does. So we widen
-   selectively, not globally.
+   a 13" iPad / desktop. The fix is deliberately NOT multi-column: keep every
+   screen's existing single-column, stacked layout exactly as it is on the phone
+   — the Home feed's sections stay top-to-bottom, the Library stays one card per
+   row — and simply let the outer container grow sideways to use the screen.
 
-   Two tiers: 700px gives tablets a modest lift + the Library grid; 1024px (13"
-   iPad portrait and up) opens the Home feed into a true multi-column layout. */
+   Kicks in at 700px (clears iPad portrait; phones + iPad Split View keep the
+   phone width). Placed after the base + @880 caps so these win where the widths
+   overlap. */
 @media (min-width: 700px) {
-  /* Library catalog → a card grid that reflows to as many columns as fit,
-     instead of one tall single-file list wasting the width. auto-fill so it
-     scales from ~2 columns on a small tablet to 4+ on a desktop on its own. */
-  .library-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    align-items: start;
-    gap: 10px;
+  /* Widen every content column to fill the screen — same layout, just wider.
+     Capped so a lone column doesn't sprawl on a huge monitor; the existing side
+     padding is the gutter, so max-width only ever grows the column past the
+     phone width, never shrinks it. `.tab-main.home-tab` keeps its own
+     `max-width: none`, so `.home-feed` is what actually caps the Home tab. */
+  main {
+    max-width: 1400px;
   }
-
-  /* Everything that stays a single column still breathes a little wider so the
-     app doesn't look pinched — but capped for readability. Home owns its own
-     width (below), and the wide notation/play view keeps its own cap too. */
-  main:not(.home-tab):not(.wide) {
-    max-width: min(100% - 40px, 760px);
-  }
-}
-
-@media (min-width: 1024px) {
-  /* The browse tab (Library search) and the notation/play view get real room. */
   main.wide {
-    max-width: min(100% - 56px, 1120px);
+    max-width: 1400px;
+  }
+  .home-feed {
+    max-width: 1400px;
   }
 
-  /* HOME — the landing feed spreads into a balanced two-column masonry. The top
-     bar, the dark hero, and the stats span the full width across the top; the
-     lower "peek" sections (daily set, plan, skills, community, resume) flow into
-     two columns below. `.home-feed` is flex today, so switch it to a block
-     multi-column context — which drops flex `gap`, so items regain spacing via
-     margins. `break-inside: avoid` keeps a section from splitting mid-card. */
-  .home-feed {
-    max-width: min(100% - 56px, 1160px);
-    display: block;
-    columns: 2;
-    column-gap: 24px;
-  }
-  .home-feed > .hb-top,
-  .home-feed > .hb-hero,
-  .home-feed > .hb-stats {
-    column-span: all;
-    margin-bottom: 20px;
-  }
-  .home-feed > .feed-section {
-    break-inside: avoid;
-    margin-bottom: 20px;
-  }
-  /* The resume/community rails bleed outside their box with negative margins so
-     card shadows can spill; inside a narrow column that bleed would collide with
-     the column gap, so neutralize the horizontal bleed here (vertical stays). */
-  .home-feed .feed-rail {
-    margin-left: 0;
-    margin-right: 0;
-    padding-left: 0;
-    padding-right: 0;
-  }
-  /* The stats span the full hero width now — let the two widgets grow with it. */
+  /* Home stat widgets stretch with the feed instead of sitting narrow-centered
+     under a now-wide hero. */
   .home-bento .home-widgets {
-    max-width: 760px;
+    max-width: none;
   }
 }
 
