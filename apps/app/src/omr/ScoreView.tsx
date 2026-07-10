@@ -125,6 +125,24 @@ function loadMusicXml(url: string): Promise<string> {
 }
 
 /**
+ * Cache the RENDERED sheet (OSMD's SVG markup) by URL, so reopening a score paints
+ * instantly instead of re-parsing + re-laying-out on the phone (the ~1-2s "rerender").
+ * Visual only: OSMD still spins up behind the snapshot to restore interactivity
+ * (tap-a-note, cursor), then we drop it. A stale zoom/width is corrected by the live
+ * render a beat later. LRU-bounded — rendered SVGs are large.
+ */
+const renderCache = new Map<string, string>();
+const RENDER_CACHE_MAX = 8;
+function cacheRender(key: string, svg: string): void {
+  renderCache.delete(key);
+  renderCache.set(key, svg);
+  if (renderCache.size > RENDER_CACHE_MAX) {
+    const oldest = renderCache.keys().next().value;
+    if (oldest !== undefined) renderCache.delete(oldest);
+  }
+}
+
+/**
  * Renders MusicXML with OpenSheetMusicDisplay, with zoom controls and an overlay
  * highlight on flagged measures (callers may pass []).
  * Highlighting is best-effort from OSMD geometry; the page renders on a white
@@ -145,6 +163,7 @@ export function ScoreView({
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
   const hostRef = useRef<HTMLDivElement>(null);
+  const snapshotRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
@@ -516,6 +535,16 @@ export function ScoreView({
     setOverlays([]);
     loadedRef.current = false;
 
+    // Instant reopen: if we've rendered this exact score before, paint the cached SVG
+    // now (a non-interactive overlay) so there's no blank redraw wait. OSMD still loads
+    // below to restore interactivity, then we drop the snapshot (see prog.done).
+    const snapKey = musicXmlUrl ?? null;
+    if (snapKey && snapshotRef.current) {
+      const snap = renderCache.get(snapKey);
+      snapshotRef.current.innerHTML = snap ?? "";
+      if (snap) setLoading(false); // the user already sees the sheet — skip the spinner
+    }
+
     const osmd =
       osmdRef.current ??
       new OpenSheetMusicDisplay(host, {
@@ -555,9 +584,13 @@ export function ScoreView({
         if (cancelled) return;
         setLoading(false);
         decorate();
+        // Live render is up — drop the instant snapshot so taps reach the real sheet.
+        if (snapshotRef.current) snapshotRef.current.innerHTML = "";
         await prog.complete; // background finish — everything below the fold lays out
         if (cancelled) return;
         progressiveRef.current = null;
+        // Cache the finished SVG so the next open of this score paints instantly.
+        if (snapKey) cacheRender(snapKey, host.innerHTML);
         decorate(); // re-decorate now the full score's geometry is settled
       } catch (err) {
         if (!cancelled) {
@@ -624,6 +657,14 @@ export function ScoreView({
         )}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
         <div className="score-host" ref={hostRef} />
+        {/* Instant-reopen snapshot of the last render (see renderCache). pointer-events
+            none so taps pass through to the real sheet; ponytail: top-anchored, doesn't
+            scroll during the ~1s rehydrate, but the live render replaces it first. */}
+        <div
+          ref={snapshotRef}
+          aria-hidden
+          style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden" }}
+        />
         {overlays.map((o) => (
           <div
             key={o.measure}
