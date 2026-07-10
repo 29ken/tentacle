@@ -212,10 +212,10 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         analysis = report.get("analysis") or {}
         steadiness = analysis.get("steadiness_cents")
         if isinstance(steadiness, (int, float)):
-            # 0c wobble -> 100; 25c -> 0. A PITCH-stability proxy, not true timbre —
-            # so low weight (like vibrato/dynamics) until a spectral tone feature
-            # exists; it must not move the estimate as hard as calibrated pitch.
-            add("tone", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
+            # 0c wobble -> 100; 25c -> 0. This is PITCH steadiness within a note —
+            # an honest, measurable signal — NOT tone quality (timbre/resonance),
+            # which needs a spectral feature we don't have; low weight regardless.
+            add("note_steadiness", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
 
         coverage = analysis.get("vibrato_coverage")
         if isinstance(coverage, (int, float)):
@@ -223,10 +223,10 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             # real model of rate/extent quality exists. Low weight on purpose.
             add("vibrato", 100.0 * float(coverage), n_notes / 4.0, "graded_take")
 
-        rng = analysis.get("dynamic_range_db")
-        if isinstance(rng, (int, float)):
-            # 0dB spread -> 20 (flat playing), >=20dB -> ~90.
-            add("dynamics", 20.0 + 3.5 * float(rng), n_notes / 4.0, "graded_take")
+        # NOTE: dynamics and tone-quality are NOT graded from audio. Dynamics needs
+        # the score's dynamic markings as a reference (and a calibrated mic — phone
+        # AGC flattens loudness); tone needs a spectral timbre model. Both are
+        # declared teacher-observable (blind spots) in skills.py rather than faked.
 
         # A take explicitly flagged as a first read also observes sight reading.
         if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
@@ -399,7 +399,7 @@ class CatalogExercise:
 
 
 EXERCISE_CATALOG: list[CatalogExercise] = [
-    CatalogExercise("ex_scale_long_tones", "Slow scale with long tones", ("intonation", "tone"), 30,
+    CatalogExercise("ex_scale_long_tones", "Slow scale with long tones", ("intonation", "note_steadiness"), 30,
                     "One octave, 4 beats per note against the drone. Adjust until beats disappear."),
     CatalogExercise("ex_octave_frame", "Octave hand-frame drill", ("double_stops", "intonation"), 55,
                     "Silent-place both fingers, check lower note, then upper, then together."),
@@ -571,7 +571,7 @@ class BaselinePracticePlanner(PracticePlanner):
         segments.append(PlanSegment(
             activity="warmup", title="Slow scale with drone", minutes=warmup,
             why="Ears on before fingers fast — tune the hand frame for everything after.",
-            ref="ex_scale_long_tones", target_skills=["intonation", "tone"],
+            ref="ex_scale_long_tones", target_skills=["intonation", "note_steadiness"],
         ))
 
         exercise_budget = round(total * 0.55) if exercises else 0

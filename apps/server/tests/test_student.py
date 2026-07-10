@@ -148,9 +148,12 @@ def test_extract_observations_reads_report_fields():
     obs = extract_observations(ses)
     assert obs["intonation"][0] == 55.0
     assert obs["rhythm"][0] == 60.0
-    assert obs["double_stops"][0] == 20.0          # single red chord note
-    assert obs["tone"][0] == pytest.approx(68.0)   # 100 - 4*8
-    assert "dynamics" in obs
+    assert obs["double_stops"][0] == 20.0                    # single red chord note
+    assert obs["note_steadiness"][0] == pytest.approx(68.0)  # 100 - 4*8 (pitch wobble, not tone)
+    # Tone-quality and dynamics are NOT graded from audio (blind spots) — the
+    # steadiness signal is the honest strand; no dynamics observation is emitted.
+    assert "tone" not in obs
+    assert "dynamics" not in obs
     # Every observation carries its modality (provenance).
     assert obs["intonation"][2] == "graded_take"
 
