@@ -254,7 +254,11 @@ export function LibraryDetail({
             </button>
           </div>
 
-          {(score.n_notes ?? 0) > PREVIEW_MAX_NOTES ? (
+          {/* The preview is UNMOUNTED while the reader is open: both OSMD instances create
+              a div id="osmdCanvasPage1", and OSMD re-parents its cursor by a DOCUMENT-WIDE
+              getElementById — so the reader's playback line would jump into the preview
+              (and vanish) the first time it moved back to page 1. Also saves a second OSMD. */}
+          {fullscreen ? null : (score.n_notes ?? 0) > PREVIEW_MAX_NOTES ? (
             // A large score's MusicXML is slow to even PARSE (osmd.load is synchronous),
             // which froze the whole detail view — including the back button. Skip the
             // inline preview entirely and send big pieces straight to full screen.

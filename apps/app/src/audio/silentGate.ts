@@ -34,6 +34,13 @@ const POLL_MS = 1500;
 function applyAll(): void {
   const target = muted ? 0 : 1;
   for (const g of liveGains) {
+    // A GainNode strongly references its AudioContext, and this Set is strong — so a
+    // closed context was pinned in memory forever (play-along makes a fresh one per run)
+    // and got re-walked every poll. Drop dead ones as we go.
+    if (g.context.state === "closed") {
+      liveGains.delete(g);
+      continue;
+    }
     try {
       // Short ramp so toggling doesn't click; ctx may be closed — guard.
       const now = g.context.currentTime;

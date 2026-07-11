@@ -16,17 +16,58 @@ import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
  * read the exact same geometry. OSMD's GetNearestNote works in "units" (10 px ×
  * the current zoom).
  */
+/**
+ * Nearest note on ONE page, by page-local graphical position. OSMD's own GetNearestNote
+ * scans every MusicPage — and each page's coordinates restart at its own origin — so on a
+ * multi-page layout (only the full-screen reader sets a real pageFormat) a tap on page 3
+ * matches page 1's note at the same spot. Returns null if the shape isn't what we expect,
+ * so the caller can fall back.
+ */
+function nearestNoteOnPage(page: any, pos: PointF2D): any | null {
+  let best: any = null;
+  let bestD = Infinity;
+  for (const system of page?.MusicSystems ?? []) {
+    for (const staffLine of system?.StaffLines ?? []) {
+      for (const measure of staffLine?.Measures ?? []) {
+        for (const entry of measure?.staffEntries ?? []) {
+          for (const gve of entry?.graphicalVoiceEntries ?? []) {
+            for (const note of gve?.notes ?? []) {
+              const p = note?.PositionAndShape?.AbsolutePosition;
+              if (!p) continue;
+              const d = Math.hypot(p.x - pos.x, p.y - pos.y);
+              if (d < bestD) {
+                bestD = d;
+                best = note;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
 export function beatAtPoint(
   osmd: OpenSheetMusicDisplay,
   host: HTMLElement,
   clientX: number,
   clientY: number,
+  /** Restrict the search to this page (0-based). Required for a correct multi-page hit. */
+  pageIdx?: number,
 ): number | null {
   try {
     const rect = host.getBoundingClientRect();
     const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
     const pos = new PointF2D((clientX - rect.left) / unit, (clientY - rect.top) / unit);
     const gs = (osmd as any).GraphicSheet ?? (osmd as any).graphic;
+    const pages = gs?.MusicPages;
+    if (pageIdx != null && Array.isArray(pages) && pages.length > 1 && pages[pageIdx]) {
+      const note = nearestNoteOnPage(pages[pageIdx], pos);
+      const pts = note?.sourceNote?.getAbsoluteTimestamp?.();
+      // Deliberately no fall-back to the all-page scan here: that IS the wrong-page bug.
+      return pts ? pts.RealValue * 4 : null;
+    }
     let gNote: any = null;
     if (gs?.GetNearestNote) gNote = gs.GetNearestNote(pos, new PointF2D(15, 15));
     else if (gs?.GetNearestVoiceEntry) gNote = gs.GetNearestVoiceEntry(pos)?.notes?.[0];

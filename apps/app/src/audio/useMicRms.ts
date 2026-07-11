@@ -24,8 +24,13 @@ export function useMicRms(): UseMicRms {
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const nodeRef = useRef<AudioWorkletNode | null>(null);
+  const startingRef = useRef(false);
+  // See usePitch: stop()/unmount during start()'s awaits would otherwise leave a live
+  // mic + AudioContext assigned to a dead component that nothing can release.
+  const runRef = useRef(0);
 
   const stop = useCallback(() => {
+    runRef.current++; // invalidate any start() still on an await
     nodeRef.current?.disconnect();
     nodeRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -37,6 +42,11 @@ export function useMicRms(): UseMicRms {
   }, []);
 
   const start = useCallback(async () => {
+    // Re-entrancy guard: two taps on Sound Check's mic button would otherwise open two
+    // streams + two AudioContexts, and stop() only ever released the second.
+    if (startingRef.current || streamRef.current) return;
+    startingRef.current = true;
+    const run = ++runRef.current;
     setError(null);
     setStatus("requesting");
     try {
@@ -47,14 +57,24 @@ export function useMicRms(): UseMicRms {
           autoGainControl: false,
         },
       });
+      if (run !== runRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const ctx = new AudioContext();
+      if (run !== runRef.current) {
+        void ctx.close();
+        return;
+      }
       ctxRef.current = ctx;
       // iOS WebViews may start the context suspended until a user gesture.
       if (ctx.state === "suspended") await ctx.resume();
+      if (run !== runRef.current) return;
 
       await ctx.audioWorklet.addModule("/worklets/rms-processor.js");
+      if (run !== runRef.current) return;
 
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, "rms-processor");
@@ -70,6 +90,8 @@ export function useMicRms(): UseMicRms {
       setError(err instanceof Error ? err.message : String(err));
       setStatus("error");
       stop();
+    } finally {
+      startingRef.current = false;
     }
   }, [stop]);
 

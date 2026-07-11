@@ -619,7 +619,8 @@ export function useLiveScore(): UseLiveScore {
       const ctx = new AudioContext();
       void ctx.resume();
 
-      await pitch.start();
+      try {
+        await pitch.start();
 
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
@@ -628,44 +629,54 @@ export function useLiveScore(): UseLiveScore {
       // gate. The melody guide must never play through the speaker during grading —
       // the mic would hear the in-tune guide and grade every note green. (iOS only;
       // detectAudioRoute resolves null elsewhere, leaving the chosen options as-is.)
-      let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
-      if (options.melody) {
-        const route = await detectAudioRoute();
-        if (route && !route.external) options = { ...options, melody: false };
-      }
+        let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
+        if (options.melody) {
+          const route = await detectAudioRoute();
+          if (route && !route.external) options = { ...options, melody: false };
+        }
 
       // The accompaniment owns the master clock: it schedules the count-in +
       // metronome (and any melody guide) on one AudioContext and hands back
       // the performance.now() time of beat 0, which the scorer anchors to.
-      const acc = await startAccompaniment(timeline, {
-        bpm: timeline.bpm,
-        a4: pitch.a4,
-        countInBeats,
-        options,
-        ctx,
-      });
-      // Stopped while we awaited (mic prompt, context resume)? Don't start a
-      // zombie metronome for a run that no longer exists — and release the mic
-      // pitch.start() opened above, which would otherwise stay live (recording
-      // indicator + battery drain) until a later run replaces it.
-      if (timelineRef.current !== timeline) {
-        acc.dispose();
-        stopPitch();
-        return;
-      }
-      accRef.current = acc;
-      pieceStartPerfRef.current = acc.beatZeroPerf;
-      // How far into the recording the piece's beat 0 lands: the count-in (one bar)
-      // plus the recorder's start lead. Sent to the server so the deep report skips
-      // it — without this it grades the score grid against the count-in (see
-      // useLiveScore docs / liveReport). null when the take wasn't recorded.
-      const recStart = pitch.getRecordStartPerf();
-      recordingLeadMsRef.current =
-        recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
+        const acc = await startAccompaniment(timeline, {
+          bpm: timeline.bpm,
+          a4: pitch.a4,
+          countInBeats,
+          options,
+          ctx,
+        });
+        // Stopped while we awaited (mic prompt, context resume)? Don't start a
+        // zombie metronome for a run that no longer exists — and release the mic
+        // pitch.start() opened above, which would otherwise stay live (recording
+        // indicator + battery drain) until a later run replaces it.
+        if (timelineRef.current !== timeline) {
+          acc.dispose();
+          stopPitch();
+          void ctx.close();
+          return;
+        }
+        accRef.current = acc;
+        pieceStartPerfRef.current = acc.beatZeroPerf;
+        // How far into the recording the piece's beat 0 lands: the count-in (one bar)
+        // plus the recorder's start lead. Sent to the server so the deep report skips
+        // it — without this it grades the score grid against the count-in (see
+        // useLiveScore docs / liveReport). null when the take wasn't recorded.
+        const recStart = pitch.getRecordStartPerf();
+        recordingLeadMsRef.current =
+          recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
 
-      rafRef.current = requestAnimationFrame(tick);
+        rafRef.current = requestAnimationFrame(tick);
+      } catch {
+        // Any of the awaits above can reject (mic denied, route probe, context resume).
+        // Callers do `void live.start(...)`, so without this the phase stayed on "countin"
+        // forever with the mic ALREADY OPEN and no rAF running — a frozen count-in that
+        // only Reset escaped. Release everything and go back to idle.
+        void ctx.close();
+        stopPitch();
+        sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
+      }
     },
-    [pitch, tick],
+    [pitch, tick, stopPitch, sync],
   );
 
   const stop = useCallback(() => {

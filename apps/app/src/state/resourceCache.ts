@@ -21,13 +21,25 @@ const store = new Map<string, Entry<unknown>>();
 /** Reopening a tab within this window reuses the cache without a network call. */
 export const DEFAULT_TTL = 60_000; // 1 minute
 
+/**
+ * LRU bound. Keys include one entry per people-search prefix typed and per profile
+ * visited, and each cached Profile carries its avatar as a base64 data URL — so an
+ * unbounded map grew the heap monotonically for the whole session.
+ */
+const MAX_ENTRIES = 50;
+
 export function readCache<T>(key: string): Entry<T> | undefined {
   return store.get(key) as Entry<T> | undefined;
 }
 
 /** Write fresh data (resets the staleness clock). */
 export function writeCache<T>(key: string, data: T): void {
+  store.delete(key); // re-insert so Map order tracks recency
   store.set(key, { data, ts: Date.now() });
+  if (store.size > MAX_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+  }
 }
 
 /**
