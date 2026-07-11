@@ -448,7 +448,11 @@ export function renderProgressively(
     complete,
     cancel: () => {
       cancelled = true;
-      drawAll(); // synchronous, so a render right after this is full, not a window
+      // Mirror the `finally`: a PREVIEW must stay clipped to its first screen. Restoring
+      // draw-everything here meant the next render on that instance (a zoom tap, a pinch,
+      // a rotation) laid out the WHOLE score — the exact freeze previewOnly exists to
+      // avoid, for a result that's clipped out of view anyway.
+      if (!previewOnly) drawAll();
       resolveDone();
       resolveComplete();
     },

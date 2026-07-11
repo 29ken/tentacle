@@ -29,6 +29,11 @@ CONFIDENCE_FLOOR = 0.5   # ignore measurements we are not at least this sure of
 # Anything quieter than this many dB below the loudest moment counts as silence
 # and gets trimmed off the front and back of the recording.
 SILENCE_TOP_DB = 30
+
+# Hard ceiling on how much audio we decode from ONE take. The upload cap is in bytes, but
+# bytes ≠ duration: 30 MB of AAC is ~31 minutes, which decodes to a ~360 MB float32 array
+# on a 2 GB box. 10 minutes is far longer than any real practice take.
+MAX_DECODE_SECONDS = int(os.environ.get("TENTACLE_MAX_DECODE_SECONDS", "600"))
 # How far from the local register a frame must be before we treat it as an
 # octave error. ~1.9x leaves real melodic leaps (even a major 7th, ~1.89x)
 # untouched but folds a true octave jump (2.0x) back into place.
@@ -121,8 +126,13 @@ def _ffmpeg_decode(path: str):
     # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
     # (this is what made the phone's "get full report" always fail).
     sr = int(sr_str) if sr_str.isdigit() else 48000
+    # Bound the DECODED duration, not just the upload's byte size. The route caps bytes
+    # (MAX_AUDIO_MB), but 30 MB of AAC is ~31 minutes, which lands here as one mono
+    # float32 array of ~360 MB — and several can be resident at once (lru_cache) on a
+    # 2 GB task. `-t` makes a long take cost a bounded amount of RAM instead of an OOM.
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-v", "error", "-i", path, "-t", str(MAX_DECODE_SECONDS),
+         "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
@@ -150,23 +160,32 @@ def _read_audio(path: str):
 
     import soundfile as sf
 
+    def _capped(y, sr: int):
+        # Every tier must honour the duration cap, not just ffmpeg — soundfile/librosa
+        # would otherwise still materialise a 30-minute take as one huge float32 array.
+        limit = int(sr) * MAX_DECODE_SECONDS
+        return np.asarray(y[:limit], dtype=np.float32), int(sr)
+
     try:
         y, sr = sf.read(path, dtype="float32", always_2d=False)
         if getattr(y, "ndim", 1) > 1:
             y = y.mean(axis=1)
-        return np.asarray(y, dtype=np.float32), int(sr)
+        return _capped(y, sr)
     except Exception:
         pass
     try:
-        return _ffmpeg_decode(path)
+        y, sr = _ffmpeg_decode(path)
+        return _capped(y, sr)
     except Exception:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            y, sr = librosa.load(path, sr=None, mono=True)
-        return np.asarray(y, dtype=np.float32), int(sr)
+            y, sr = librosa.load(path, sr=None, mono=True, duration=MAX_DECODE_SECONDS)
+        return _capped(y, sr)
 
 
-@functools.lru_cache(maxsize=4)
+# At most 2 decoded takes resident — one per analysis slot. (Was 4: each can be hundreds
+# of MB of float32, and the box only has 2 GB.)
+@functools.lru_cache(maxsize=2)
 def _load_trimmed_cached(wav_path: str, _mtime: float):
     y, sr = _read_audio(wav_path)
     y, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)

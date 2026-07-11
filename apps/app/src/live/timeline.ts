@@ -161,7 +161,12 @@ export function effectiveTempoMap(tl: PlayTimeline): TempoChange[] {
  */
 export function resolveTempoMap(tl: PlayTimeline, override?: TempoChange[] | null): TempoChange[] {
   const base = effectiveTempoMap(tl);
-  const ov = normalizeTempoMap(override);
+  // Do NOT normalize the override: normalizeTempoMap drops consecutive repeats of the
+  // same bpm, but we look entries up BY BEAT below — so a dropped entry silently fell
+  // back to the SCORE's tempo. Dragging section 2 to match section 1's bpm therefore did
+  // nothing (the slider read 120 while the section still played at 90). Keep every
+  // section the user set; just discard non-positive bpms.
+  const ov = (override ?? []).filter(([, bpm]) => bpm > 0);
   if (ov.length === 0) return base;
   return base.map(([beat, bpm]): TempoChange => {
     const match = ov.find(([b]) => Math.abs(b - beat) < 1e-6);

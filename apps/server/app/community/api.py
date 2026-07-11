@@ -17,6 +17,7 @@ import re
 import sqlite3  # kept only for the nominal Row/Connection type hints below
 import threading
 import time
+from contextlib import closing
 from typing import Iterator
 from urllib.parse import quote
 
@@ -1066,8 +1067,34 @@ def delete_account(
     the users row cascades to sessions, posts, likes, comments, follows, repertoire,
     studio presence/comments and classroom membership (ON DELETE CASCADE, which
     Postgres always enforces). Required for account-based App Store apps
-    (Guideline 5.1.1(v)) and for GDPR/CCPA erasure."""
-    conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    (Guideline 5.1.1(v)) and for GDPR/CCPA erasure.
+
+    The student model and analytics live in SEPARATE databases with no FK back to
+    users, so the cascade cannot reach them — they must be erased explicitly here.
+    Without this, every practice session (each embedding a full /analyze report),
+    skill history, teacher note and analytics event survived deletion, still keyed by
+    the deleted user's id. Best-effort per store: a failure to reach one of them must
+    not block deleting the account itself.
+    """
+    uid = user["id"]
+
+    try:
+        from ..student import store as student_store
+
+        with closing(student_store.connect()) as sconn:
+            student_store.delete_user_data(sconn, uid)
+    except Exception:  # noqa: BLE001 — never block account deletion on a side store
+        log.exception("student-model erase failed for user %s", uid)
+
+    try:
+        from ..analytics import db as analytics_db
+
+        with closing(analytics_db.connect()) as aconn:
+            aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
+    except Exception:  # noqa: BLE001
+        log.exception("analytics erase failed for user %s", uid)
+
+    conn.execute("DELETE FROM users WHERE id = ?", (uid,))
     return {"deleted": True}
 
 

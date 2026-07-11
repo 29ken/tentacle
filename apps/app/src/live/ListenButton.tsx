@@ -81,6 +81,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   // playMelody starts audio on a dead component that nothing can ever stop (it keeps
   // sounding after you leave the tab). Guarding on this after the await prevents it.
   const aliveRef = useRef(true);
+  const genRef = useRef(0); // newest play() wins (see play())
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -123,6 +124,11 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   }, [pieceKey, timeline]);
 
   const play = async (fromBeat = 0) => {
+    // Generation guard: playFrom() (the score cursor / transport scrubber) isn't gated by
+    // `loading`, so two quick seeks can both await a timeline fetch. Whichever resolves
+    // LAST used to win — discarding the user's most recent seek. Only the newest play()
+    // may start audio.
+    const gen = ++genRef.current;
     setError(null);
     // Resume the shared context NOW, synchronously inside the user's tap: mobile
     // browsers only let a context make sound when it was resumed during a gesture,
@@ -159,7 +165,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     // already run (handleRef still null), so starting now would leak unstoppable
     // audio. Bail. Past this point everything is synchronous, so the handle we set
     // below is always visible to a later unmount cleanup.
-    if (!aliveRef.current) return;
+    if (!aliveRef.current || gen !== genRef.current) return;
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
     setPlaying(true);
