@@ -35,6 +35,7 @@ import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { runLabel, runToAttachment, scoreBand } from "./share.ts";
 import { timeAgo } from "./timeago.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 
 /**
  * Community: follow other players and share practice results into a feed —
@@ -270,6 +271,7 @@ function FeedView({
     },
   );
 
+  const online = useConnectivity((s) => s.online);
   const posts = data?.posts ?? null;
   const discover = data?.discover ?? [];
 
@@ -282,11 +284,20 @@ function FeedView({
 
   return (
     <PullToRefresh onRefresh={refresh}>
-      <Composer token={token} onPosted={refresh} />
-      {error && (
+      {online && <Composer token={token} onPosted={refresh} />}
+      {!online ? (
         <div className="panel">
-          <p className="form-error">{error}</p>
+          <p className="hint" style={{ margin: 0 }}>
+            ⚠ You&apos;re offline — the community feed needs a connection. Reconnect to see and
+            share posts.
+          </p>
         </div>
+      ) : (
+        error && (
+          <div className="panel">
+            <p className="form-error">{error}</p>
+          </div>
+        )
       )}
       {loading && (
         <div className="panel">
