@@ -16,13 +16,14 @@ per-process store caveat.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from ..community.api import current_user
 from . import jobs
@@ -39,6 +40,23 @@ MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
 
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
+
+# The client's declared lesson languages ("en,ko"): ISO-639 codes, at most 3
+# (a multilingual teacher's lesson realistically mixes two or three languages;
+# more would defeat the point of constraining detection).
+MAX_LESSON_LANGS = 3
+_LANG_RE = re.compile(r"^[a-z]{2,3}$")
+
+
+def _parse_languages(raw: str | None) -> list[str]:
+    """Comma-separated ISO-639 codes from the client. Junk tokens are dropped
+    rather than rejected — a malformed hint must never block a lesson."""
+    out: list[str] = []
+    for tok in (raw or "").lower().split(","):
+        tok = tok.strip()
+        if _LANG_RE.match(tok) and tok not in out:
+            out.append(tok)
+    return out[:MAX_LESSON_LANGS]
 
 
 def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
@@ -75,7 +93,7 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
                 pass
 
 
-def _run_pipeline(job_id: str, data: bytes, filename: str) -> None:
+def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str]) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
     jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
@@ -85,7 +103,7 @@ def _run_pipeline(job_id: str, data: bytes, filename: str) -> None:
         def on_tr(frac: float) -> None:
             jobs.update(job_id, stage="transcribing", progress=15 + int(frac * 60))
 
-        transcript = transcribe(data, filename, on_progress=on_tr)
+        transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
         jobs.update(job_id, stage="summarizing", progress=80)
         summary = correct_and_summarize(transcript)
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
@@ -104,7 +122,11 @@ def _run_pipeline(job_id: str, data: bytes, filename: str) -> None:
 
 
 @router.post("/process")
-def submit_lesson(audio: UploadFile = File(...), user=Depends(current_user)):
+def submit_lesson(
+    audio: UploadFile = File(...),
+    languages: str | None = Form(None),
+    user=Depends(current_user),
+):
     if jobs.running_count() >= MAX_CONCURRENT:
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
     data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
@@ -116,7 +138,7 @@ def submit_lesson(audio: UploadFile = File(...), user=Depends(current_user)):
     job = jobs.create(user_id=user["id"])
     threading.Thread(
         target=_run_pipeline,
-        args=(job.id, data, audio.filename or "lesson.m4a"),
+        args=(job.id, data, audio.filename or "lesson.m4a", _parse_languages(languages)),
         daemon=True,
     ).start()
     return {"job_id": job.id, "status": job.status, "stage": job.stage, "progress": job.progress}

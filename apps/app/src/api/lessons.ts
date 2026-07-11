@@ -91,6 +91,7 @@ export async function processLesson(
   audio: Blob,
   filename = "lesson.m4a",
   onProgress?: (p: LessonProgress) => void,
+  languages?: string[],
 ): Promise<ProcessOutcome> {
   // Before the token check — the size verdict is the actionable one, and it
   // must not depend on a Keychain read.
@@ -107,6 +108,9 @@ export async function processLesson(
   try {
     const form = new FormData();
     form.append("audio", audio, filename);
+    // The teacher's declared lesson language(s) — the server constrains the
+    // transcriber to them (lessons/api.py). An older server ignores the field.
+    if (languages && languages.length > 0) form.append("languages", languages.join(","));
     submit = await fetch(`${apiBaseUrl()}/lessons/process`, { method: "POST", headers: auth, body: form });
   } catch (e) {
     return { ok: false, error: "failed", detail: String(e) };

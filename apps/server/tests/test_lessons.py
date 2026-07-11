@@ -12,8 +12,9 @@ from app.community.api import current_user
 from app.lessons import api as lessons_api
 from app.lessons import summarize as summ
 from app.lessons.model import LessonSummary, Transcript, TranscriptSegment
+from app.lessons.api import _parse_languages
 from app.lessons.summarize import _extract_json, _to_summary
-from app.lessons.transcribe import TranscriptionUnavailable, _parse_gladia
+from app.lessons.transcribe import TranscriptionUnavailable, _language_config, _parse_gladia
 
 AUTH = {"Authorization": "Bearer test"}
 
@@ -48,6 +49,21 @@ def test_parse_gladia_extracts_segments_and_languages():
     assert len(tr.segments) == 2
     assert tr.segments[0].text == "Play sul G." and tr.segments[0].start_s == 0.0
     assert tr.segments[1].language == "ja"
+
+
+def test_language_config_shapes():
+    # Auto: detect freely, per utterance. One: forced. Several: constrained set.
+    assert _language_config(None) == {"languages": [], "code_switching": True}
+    assert _language_config(["en"]) == {"languages": ["en"], "code_switching": False}
+    assert _language_config(["en", "ko"]) == {"languages": ["en", "ko"], "code_switching": True}
+    assert _language_config(["en", "ko", "ja"])["code_switching"] is True
+
+
+def test_parse_languages_drops_junk_dedupes_and_caps():
+    assert _parse_languages(None) == []
+    assert _parse_languages("en, KO ,en") == ["en", "ko"]          # trimmed, lowered, deduped
+    assert _parse_languages("english,<script>,zh") == ["zh"]       # junk dropped, never rejected
+    assert _parse_languages("en,ko,ja,fr,de") == ["en", "ko", "ja"]  # capped at 3
 
 
 def test_extract_json_tolerates_fenced_or_noisy_output():
@@ -94,12 +110,18 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
         topics=["sul G", "shifting"], teacher_feedback=["keep the thumb loose"],
         practice_checklist=["slow shifts 1st->3rd on G"], pieces=[], terms=["sul G"],
         engine="lesson-summary:test")
-    monkeypatch.setattr(lessons_api, "transcribe",
-                        lambda data, name, on_progress=None: fake_tr)
+    seen_languages: list = []
+
+    def fake_transcribe(data, name, on_progress=None, languages=None):
+        seen_languages.append(languages)
+        return fake_tr
+
+    monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
     monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda tr: fake_sum)
 
     r = client.post("/lessons/process", headers=AUTH,
-                    files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")})
+                    files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")},
+                    data={"languages": "en, ko"})
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert job_id
@@ -112,10 +134,32 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["summary"]["headline"] == "Shifting on the G string"
     assert "sul G" in result["summary"]["terms"]
     assert result["duration_s"] == 3.0
+    # The declared lesson languages reached the transcriber, parsed + ordered.
+    assert seen_languages == [["en", "ko"]]
+
+
+def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
+    seen: list = []
+
+    def fake_transcribe(data, name, on_progress=None, languages=None):
+        seen.append(languages)
+        return Transcript(text="hi", segments=[], languages=["en"], provider="gladia@v2")
+
+    monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
+    monkeypatch.setattr(
+        lessons_api, "correct_and_summarize",
+        lambda tr: LessonSummary(corrected_transcript="hi", headline="h"))
+
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    assert r.status_code == 200
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "done"
+    assert seen == [None]  # no declared languages → provider auto-detects
 
 
 def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
-    def boom(data, name, on_progress=None):
+    def boom(data, name, on_progress=None, languages=None):
         raise TranscriptionUnavailable("set GLADIA_API_KEY")
     monkeypatch.setattr(lessons_api, "transcribe", boom)
 
