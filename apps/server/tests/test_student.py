@@ -161,20 +161,66 @@ def test_extract_observations_reads_report_fields():
 
 def test_note_accuracy_counts_missed_and_wrong_notes():
     """Note accuracy = right pitch class per note: missed ("missing") and wrong
-    (>a semitone off) both count against; a red-but-in-pitch note is still the
-    right note (bad intonation, not a wrong note); rests are ignored."""
+    (>=80c off — a one-semitone wrong note folds to exactly 100c) count against;
+    a red-but-in-pitch note is still the right note (bad intonation, not a wrong
+    note); rests are ignored."""
     ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
     ses.analyses = [analysis({"notes": [
         {"target_hz": 440.0, "cents_off": 4.0, "grade": "green"},      # right note
         {"target_hz": 440.0, "cents_off": -30.0, "grade": "red"},      # right note, out of tune
         {"target_hz": 440.0, "cents_off": None, "grade": "missing"},   # missed -> wrong
-        {"target_hz": 440.0, "cents_off": 180.0, "grade": "red"},      # >semitone -> wrong note
+        {"target_hz": 440.0, "cents_off": 100.0, "grade": "red"},      # semitone wrong note (exact fold)
         {"target_hz": 0.0, "cents_off": None, "grade": "missing"},     # rest -> ignored
     ]})]
     obs = extract_observations(ses)
     # 2 of 4 non-rest notes are the correct pitch class -> 50%.
     assert obs["note_accuracy"][0] == pytest.approx(50.0)
     assert obs["note_accuracy"][2] == "graded_take"
+
+
+def test_note_accuracy_octave_window_and_chord_rows():
+    """Two blind spots closed: (a) a note ~11.5 semitones off folds to ~-50c with
+    octave_off flagged — wrong note, not a clean octave slip; a CLEAN octave slip
+    (small residual) stays correct. (b) Chord parent rows are excluded (their
+    grade folds analyzer abstentions to 'missing' — assessed under double_stops)."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [analysis({"notes": [
+        {"target_hz": 440.0, "cents_off": 3.0, "grade": "green", "octave_off": 1},    # clean octave slip -> correct
+        {"target_hz": 440.0, "cents_off": -50.0, "grade": "red", "octave_off": -1},   # 11.5 st wrong note -> wrong
+        {"target_hz": 293.66, "cents_off": None, "grade": "missing",                  # chord parent (abstained voice)
+         "chord_notes": [{"pitch_name": "D4", "detected_hz": 293.0, "grade": "green"},
+                         {"pitch_name": "A4", "detected_hz": None, "grade": "missing"}]},
+        {"target_hz": 440.0, "cents_off": 1.0, "grade": "green"},                     # right note
+    ]})]
+    obs = extract_observations(ses)
+    # chord row excluded -> 3 rows; slip + right note correct, folded wrong note not -> 2/3.
+    assert obs["note_accuracy"][0] == pytest.approx(100.0 * 2 / 3)
+    assert obs["note_accuracy"][1] == pytest.approx(3.0)  # weight = single-note rows only
+
+
+def test_low_coverage_take_still_feeds_note_accuracy_at_reduced_weight():
+    """The <60%-coverage warning used to censor the whole take — exactly the takes
+    full of missed notes. Now: note_accuracy still emitted (half weight), every
+    other skill stays suppressed; audio-quality warnings still censor everything."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    notes = ([{"target_hz": 440.0, "cents_off": 2.0, "grade": "green"}] * 4
+             + [{"target_hz": 440.0, "cents_off": None, "grade": "missing"}] * 4)
+    ses.analyses = [analysis({
+        "pitch_score": 50.0, "rhythm_score": 50.0, "notes": notes,
+        "warnings": ["Only 4 of 8 notes were detected — wrong piece, wrong tuning "
+                     "reference, or a recording problem?"],
+    })]
+    obs = extract_observations(ses)
+    assert obs["note_accuracy"][0] == pytest.approx(50.0)
+    assert obs["note_accuracy"][1] == pytest.approx(4.0)  # 8 rows / 2 -> half weight
+    assert "intonation" not in obs and "rhythm" not in obs
+
+    # An audio-quality warning (clipping) still censors the entire take.
+    ses2 = PracticeSession(id="s2", user_id=1, started_at=now_iso())
+    ses2.analyses = [analysis({
+        "pitch_score": 50.0, "notes": notes, "warnings": ["Recording is clipping."],
+    })]
+    assert extract_observations(ses2) == {}
 
 
 def test_double_stops_ignores_abstained_voice():
