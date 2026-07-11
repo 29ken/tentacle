@@ -67,6 +67,18 @@ All on a comfortable sustained D5 (or A4), ~4 s per note, two notes per take:
   cleanly, long slow notes. (Validates the raised pitch-tracking ceiling; the
   `calibration/cal_highreg.musicxml` sheet in this folder shows the line.)
 
+### H. Optional extras (validate edge behavior the audit found)
+- `val_ds_octave` — a slow octave double stop (open D4 + D5 fingered on the A
+  string), 4 s, twice. A *mathematically perfect* octave is unresolvable
+  (harmonic masking → the analyzer honestly abstains) but resolves from ~4¢ of
+  detune — real playing is never perfect, so this should measure, not abstain.
+- `val_notes_octaveslip` — Twinkle first phrase, but play one note (pick the
+  6th) an octave HIGHER on purpose, in tune. Validates that a clean octave slip
+  is flagged ("right note, wrong octave") but NOT counted as a wrong note.
+- `val_rhythm_uneven` — D major scale, metronome OFF, deliberately lumpy timing
+  (some notes rushed, some dragged, no steady pulse). Tempo-stability should
+  read far below the steady take.
+
 ## What each take validates
 
 | Take(s) | Detector / strand | Ground truth |
