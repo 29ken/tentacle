@@ -15,7 +15,11 @@ import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/le
 import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.lessons.v1";
+const LANGS_KEY = "tentacle.lessons.langs.v1";
 const MAX_LESSONS = 300; // bound the stored blob; plenty of history
+/** A multilingual teacher's lesson realistically mixes 2–3 languages; the
+ *  server enforces the same cap (MAX_LESSON_LANGS in lessons/api.py). */
+export const MAX_LESSON_LANGS = 3;
 
 export interface Lesson {
   id: string;
@@ -64,6 +68,27 @@ function save(lessons: Lesson[]): void {
   }
 }
 
+function loadLangs(): string[] {
+  if (!canStore()) return [];
+  try {
+    const p = JSON.parse(localStorage.getItem(scopedKey(LANGS_KEY)) ?? "[]") as unknown;
+    return Array.isArray(p)
+      ? p.filter((x): x is string => typeof x === "string").slice(0, MAX_LESSON_LANGS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLangs(langs: string[]): void {
+  if (!canStore()) return;
+  try {
+    localStorage.setItem(scopedKey(LANGS_KEY), JSON.stringify(langs));
+  } catch {
+    /* over quota / disabled — keep in memory */
+  }
+}
+
 function newId(): string {
   return `lesson_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -85,15 +110,20 @@ export function lessonFromResult(result: LessonResultOut, title: string, now: st
 
 interface LessonsState {
   lessons: Lesson[]; // newest first
+  /** The teacher's lesson language(s), ISO-639 codes, [] = auto-detect. Sent
+   *  with each upload so transcription is constrained to them (up to 3). */
+  langs: string[];
   add: (lesson: Lesson) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string) => void;
   toggleHomework: (id: string, index: number) => void;
+  setLangs: (langs: string[]) => void;
   get: (id: string) => Lesson | undefined;
 }
 
 export const useLessons = create<LessonsState>((set, get) => ({
   lessons: load(),
+  langs: loadLangs(),
 
   add: (lesson) =>
     set((s) => {
@@ -136,12 +166,35 @@ export const useLessons = create<LessonsState>((set, get) => ({
       return { lessons };
     }),
 
+  setLangs: (langs) => {
+    const clean = langs.slice(0, MAX_LESSON_LANGS);
+    saveLangs(clean);
+    set({ langs: clean });
+  },
+
   get: (id) => get().lessons.find((l) => l.id === id),
 }));
 
 accountScope.register({
-  reload: () => useLessons.setState({ lessons: load() }),
-  // Lessons are only created while signed in, so there's nothing anonymous to
-  // absorb on sign-in — just reload into the account's scope.
-  absorbAnon: () => useLessons.setState({ lessons: load() }),
+  reload: () => useLessons.setState({ lessons: load(), langs: loadLangs() }),
+  // Lessons are only created while signed in, so the LIST has nothing anonymous
+  // to absorb — but the language picker works signed out, so a selection made
+  // before signing in carries over (unless the account already declared one).
+  absorbAnon: (readAnon) => {
+    let langs = loadLangs();
+    if (langs.length === 0) {
+      try {
+        const anon = JSON.parse(readAnon(LANGS_KEY) ?? "[]") as unknown;
+        if (Array.isArray(anon)) {
+          langs = anon
+            .filter((x): x is string => typeof x === "string")
+            .slice(0, MAX_LESSON_LANGS);
+          if (langs.length > 0) saveLangs(langs);
+        }
+      } catch {
+        /* unreadable anon value — keep the account's (empty) selection */
+      }
+    }
+    useLessons.setState({ lessons: load(), langs });
+  },
 });

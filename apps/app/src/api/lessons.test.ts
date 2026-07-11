@@ -106,6 +106,20 @@ describe("processLesson", () => {
     if (!out.ok) expect(out.error).toBe("failed");
   });
 
+  it("sends declared lesson languages as a form field, omitting it when empty", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => RESULT });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await processLesson(new Blob(["x"]), "lesson.m4a", undefined, ["en", "ko"]);
+    const withLangs = fetchMock.mock.calls[0][1].body as FormData;
+    expect(withLangs.get("languages")).toBe("en,ko");
+
+    await processLesson(new Blob(["x"]), "lesson.m4a", undefined, []);
+    const withoutLangs = fetchMock.mock.calls[1][1].body as FormData;
+    expect(withoutLangs.get("languages")).toBeNull();
+  });
+
   describe("pre-flight size cap", () => {
     const MB = 1024 * 1024;
     // Only .size is read before the pre-flight verdict, so a stub stands in
