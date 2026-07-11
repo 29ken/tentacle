@@ -42,6 +42,7 @@ import { SheetPrefsPrompt } from "./onboarding/SheetPrefsPrompt.tsx";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
+import { useConnectivityWatchdog } from "./state/useConnectivityWatchdog.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
@@ -148,6 +149,9 @@ export function App() {
   // Warm the offline caches (note timelines + MusicXML) for the player's saved
   // repertoire while online, so those pieces can be live-graded with no connection.
   usePrefetchRepertoire();
+  // Recover from a stale "offline": actively re-probe the server so the app flips back
+  // online on its own instead of staying stuck when it wrongly thinks it's offline.
+  useConnectivityWatchdog();
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
