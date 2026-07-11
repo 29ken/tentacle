@@ -40,6 +40,22 @@ const SCALES = [
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
 
+/**
+ * Rendered fullscreen SVG by piece+size+direction, so reopening a recently-viewed
+ * score (or a size you've already used) paints instantly instead of re-laying-out.
+ * ~20 pieces × 3 sizes; LRU-evicted (each entry is a large SVG string).
+ */
+const fsRenderCache = new Map<string, string>();
+const FS_RENDER_CACHE_MAX = 60;
+function cacheFsRender(key: string, svg: string): void {
+  fsRenderCache.delete(key);
+  fsRenderCache.set(key, svg);
+  if (fsRenderCache.size > FS_RENDER_CACHE_MAX) {
+    const oldest = fsRenderCache.keys().next().value;
+    if (oldest !== undefined) fsRenderCache.delete(oldest);
+  }
+}
+
 export function FullscreenScore({
   musicXmlUrl,
   listen,
@@ -59,6 +75,7 @@ export function FullscreenScore({
   onClose: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const snapshotRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
@@ -115,7 +132,9 @@ export function FullscreenScore({
           width: "100%",
           height: "100%",
           display: "flex",
-          alignItems: "center",
+          // Top-align (not center): if OSMD draws a page marginally taller than the
+          // viewport, centering clips the TOP of the staff — top-align keeps it visible.
+          alignItems: "flex-start",
           justifyContent: "center",
           scrollSnapAlign: "start",
           scrollSnapStop: "always",
@@ -141,6 +160,8 @@ export function FullscreenScore({
       osmd.render();
       fitPages();
       if (hostRef.current) {
+        // Cache this size too, so reopening the piece at it is instant.
+        cacheFsRender(`${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}`, hostRef.current.innerHTML);
         hostRef.current.scrollTop = 0;
         hostRef.current.scrollLeft = 0;
       }
@@ -191,8 +212,17 @@ export function FullscreenScore({
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = init.zoom;
-        // Render the whole score behind an opaque cover + progress bar (the user OK'd
-        // the wait), so they never see the janky partial layout. Abortable via progRef.
+        // Instant reopen: if this exact piece+size+direction was rendered before, paint
+        // the cached SVG at once (no cover) while OSMD re-lays-out behind it for Listen.
+        const cacheKey = `${musicXmlUrl}|${useSheetPrefs.getState().sizeIdx}|${horizontal ? "h" : "v"}`;
+        const cached = fsRenderCache.get(cacheKey);
+        if (cached && snapshotRef.current) {
+          snapshotRef.current.innerHTML = cached;
+          snapshotRef.current.style.display = "block";
+          setLoading(false); // drop the cover — the sheet is on screen immediately
+        }
+        // Otherwise render the whole score behind the opaque cover + progress bar (the
+        // user OK'd the wait), so they never see the janky partial layout. Via progRef.
         const prog = renderProgressively(osmd, {
           onChunk: fitPages,
           viewportEl: host,
@@ -204,6 +234,11 @@ export function FullscreenScore({
         await prog.complete; // hold the cover until every page is laid out
         if (cancelled) return;
         fitPages(); // now all pages exist → correct page count
+        cacheFsRender(cacheKey, host.innerHTML); // remember this render for instant reopen
+        if (snapshotRef.current) {
+          snapshotRef.current.innerHTML = ""; // live host takes over
+          snapshotRef.current.style.display = "none";
+        }
         setLoading(false); // lift the cover — the finished sheet appears
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -285,6 +320,9 @@ export function FullscreenScore({
     // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
       <div ref={hostRef} style={horizontal ? pagesStyleH : pagesStyle} onScroll={onScroll} />
+      {/* Instant-reopen placeholder: the cached SVG for this piece/size, shown over the
+          host while OSMD re-lays-out behind it, then cleared. pointer-events none. */}
+      <div ref={snapshotRef} aria-hidden style={snapshotStyle} />
 
       {loading && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
@@ -417,6 +455,19 @@ const centerStyle: CSSProperties = {
   left: "50%",
   transform: "translate(-50%, -50%)",
   zIndex: 1001,
+};
+
+// Cached-render placeholder: covers the host (white) so the re-render behind it isn't
+// seen; below the chrome, and click-through so taps still toggle chrome.
+const snapshotStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  overflow: "hidden",
+  pointerEvents: "none",
+  background: "#fff",
+  // No z-index: DOM order (host → snapshot → chrome) stacks it over the host but under
+  // the chrome buttons, so ✕ / controls stay visible during the behind-render.
+  display: "none", // shown only while a cached SVG is painted into it
 };
 
 // Opaque render cover: sits above the notation AND the chrome (so ✕ can't be tapped
