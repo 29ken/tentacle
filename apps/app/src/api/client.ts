@@ -14,6 +14,7 @@
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 
 // The app always talks to the production cloud API — no localhost fallback.
 const DEFAULT_BASE_URL = "https://api.jointentacle.com";
@@ -81,15 +82,25 @@ export interface HealthResponse {
 }
 
 
+// Consecutive fetch rejections. A single one is often a transient blip (a DNS
+// hiccup, one aborted request, a slow POST timing out), not a real disconnect —
+// so we only flip the whole app "offline" after two in a row, avoiding a flapping
+// OfflineBar. Any success resets it.
+let consecutiveFailures = 0;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, init);
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true); // the server answered — we're online
   } catch (e) {
     // Deliberate aborts (stale searches) must pass through untranslated.
     if (e instanceof DOMException && e.name === "AbortError") throw e;
-    // fetch rejects with an opaque TypeError when the server is unreachable —
-    // every section surfaces this message, so make it say what to actually do.
+    // fetch rejects with an opaque TypeError when the server is unreachable — flag
+    // offline (the OfflineBar shows) so every section can degrade gracefully, but
+    // only once a second request also fails, so one blip doesn't flash the banner.
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );

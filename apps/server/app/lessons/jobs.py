@@ -78,6 +78,13 @@ def get(job_id: str) -> Job | None:
         return _JOBS.get(job_id)
 
 
+def running_count() -> int:
+    """How many pipelines are actively processing — used to cap concurrent work so a
+    burst of large imports can't OOM the small task (each holds its file in memory)."""
+    with _LOCK:
+        return sum(1 for j in _JOBS.values() if j.status == RUNNING)
+
+
 def update(job_id: str, **fields) -> None:
     with _LOCK:
         job = _JOBS.get(job_id)

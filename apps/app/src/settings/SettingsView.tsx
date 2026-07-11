@@ -19,6 +19,7 @@ import {
   type NotificationPrefs,
 } from "../state/useNotificationPrefs.ts";
 import { Select } from "../ui/Select.tsx";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
 
@@ -98,6 +99,54 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/** Default sheet-music size — the note size the full-screen reader opens at (also
+ *  updated whenever you change it in the reader). Device-local. */
+function SheetSizeRow() {
+  const sizeIdx = useSheetPrefs((s) => s.sizeIdx);
+  const setSizeIdx = useSheetPrefs((s) => s.setSizeIdx);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Sheet music size</span>
+        <span className="settings-row-sub">Note size the full-screen reader opens at.</span>
+      </div>
+      <Select
+        value={String(sizeIdx)}
+        onChange={(v) => setSizeIdx(Number(v))}
+        options={[
+          { value: "0", label: "Small" },
+          { value: "1", label: "Medium" },
+          { value: "2", label: "Large" },
+        ]}
+        title="Default sheet-music size"
+      />
+    </div>
+  );
+}
+
+/** Page-turn direction in the full-screen reader — swipe ←→ or ↕ (applies next open). */
+function PageDirectionRow() {
+  const direction = useSheetPrefs((s) => s.direction);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Page turn</span>
+        <span className="settings-row-sub">How you flip pages in the full-screen reader.</span>
+      </div>
+      <Select
+        value={direction}
+        onChange={(v) => setDirection(v as "horizontal" | "vertical")}
+        options={[
+          { value: "horizontal", label: "Swipe ← →" },
+          { value: "vertical", label: "Swipe ↑ ↓" },
+        ]}
+        title="Page-turn direction"
       />
     </div>
   );
@@ -729,6 +778,8 @@ export function SettingsView({
         </div>
         <InstrumentRow />
         <LevelRow />
+        <SheetSizeRow />
+        <PageDirectionRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">
