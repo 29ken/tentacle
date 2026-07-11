@@ -59,10 +59,33 @@ from .skills import RELATION_WEIGHT, get_skill
 _V = "@0.1"
 _RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
 _GRADE_POINTS = {"green": 100.0, "yellow": 60.0, "red": 20.0, "missing": 0.0}
-# A played note within this many cents of its target is the RIGHT note (nearest to
-# that pitch class); beyond it, the pitch is closer to a neighbour = a wrong note.
+# A played note within this many cents of its target is the RIGHT note; beyond it,
+# a wrong note. 80 (not 100): a one-semitone wrong note folds to EXACTLY ±100.0c,
+# so a boundary at 100 makes catching the most common wrong note depend on sub-cent
+# detector precision — 80 leaves clear margin on both sides (real intonation errors
+# on a right note stay well under 60c, where pitch credit already hits zero).
 # Separates note accuracy (right note) from intonation (how in-tune the right note).
-_WRONG_NOTE_CENTS = 100.0
+_WRONG_NOTE_CENTS = 80.0
+# Octave-invariant grading folds raw errors near an octave to small residuals, so a
+# note ~11.5 semitones off reads as octave_off=±1 with a ~50c residual and would
+# sneak past the threshold above. A CLEAN octave slip (small residual) stays
+# correct by design; a flagged octave that is ALSO badly off within the octave is
+# a wrong note.
+_OCTAVE_WRONG_CENTS = 35.0
+
+
+def _note_correct(n: dict) -> bool:
+    """Right pitch class for one expected note (see the two constants above)."""
+    if n.get("grade") == "missing":
+        return False
+    cents = n.get("cents_off")
+    if not isinstance(cents, (int, float)):
+        return False
+    if abs(float(cents)) >= _WRONG_NOTE_CENTS:
+        return False
+    if int(n.get("octave_off") or 0) != 0 and abs(float(cents)) > _OCTAVE_WRONG_CENTS:
+        return False
+    return True
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -158,33 +181,47 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         if rec.kind != "performance_report":
             continue
         report = rec.payload or {}
-        if report.get("warnings"):
-            # The engine flagged this take as unreliable (clipping, too quiet,
-            # wrong piece…). Its numbers must not move any skill estimate —
-            # a garbage take folded into an EWMA poisons weeks of history.
-            continue
         notes = [n for n in (report.get("notes") or []) if isinstance(n, dict)]
         n_notes = float(len(notes)) or 1.0
+        # Note accuracy grades single-note rows only: chord parents fold analyzer
+        # abstentions to "missing" and mirror the worst voice, so on double-stop
+        # pieces they'd import the abstention bias — chords are assessed (per heard
+        # voice) under double_stops instead.
+        acc_rows = [n for n in notes
+                    if float(n.get("target_hz") or 0.0) > 0.0 and not n.get("chord_notes")]
+
+        warnings = report.get("warnings") or []
+        low_coverage_only = bool(warnings) and all("notes were detected" in str(w) for w in warnings)
+        if warnings and not low_coverage_only:
+            # Audio-quality problems (clipping, too quiet, empty…): the take's
+            # numbers must not move any skill estimate — a garbage take folded
+            # into an EWMA poisons weeks of history.
+            continue
+        if low_coverage_only:
+            # Low coverage (<60% of notes detected) censors exactly the takes where
+            # notes were missed — which is note accuracy's signal. Keep note accuracy
+            # at reduced weight (could also be the wrong piece — hence the discount);
+            # every other skill's numbers on such a take stay untrusted.
+            if len(acc_rows) >= 4:
+                correct = sum(1 for n in acc_rows if _note_correct(n))
+                add("note_accuracy", 100.0 * correct / len(acc_rows),
+                    len(acc_rows) / 2.0, "graded_take")
+            continue
 
         pitch = report.get("pitch_score")
         if isinstance(pitch, (int, float)):
             add("intonation", float(pitch), n_notes, "graded_take")
 
         # Note accuracy: did they play the RIGHT notes — distinct from intonation
-        # (how in-tune the right notes were). Per expected (non-rest) note, correct =
-        # played (grade != "missing") AND within a semitone of target (right pitch
-        # class); missed and wrong-pitch notes both count against. Octave slips are
-        # NOT penalised (grading is octave-invariant, so a detector octave-jump can't
-        # tank this). Full weight — it's a direct per-note count, like intonation.
-        graded = [n for n in notes if float(n.get("target_hz") or 0.0) > 0.0]
-        if graded:
-            correct = sum(
-                1 for n in graded
-                if n.get("grade") != "missing"
-                and isinstance(n.get("cents_off"), (int, float))
-                and abs(float(n["cents_off"])) < _WRONG_NOTE_CENTS
-            )
-            add("note_accuracy", 100.0 * correct / len(graded), float(len(graded)), "graded_take")
+        # (how in-tune the right notes were). Correct = played + right pitch class
+        # (see _note_correct); missed and wrong-pitch notes count against. Clean
+        # octave slips are NOT penalised (grading is octave-invariant), but a
+        # flagged octave that is also badly off within the octave counts wrong.
+        # Full weight — a direct per-note count, like intonation.
+        if acc_rows:
+            correct = sum(1 for n in acc_rows if _note_correct(n))
+            add("note_accuracy", 100.0 * correct / len(acc_rows),
+                float(len(acc_rows)), "graded_take")
 
         rhythm = report.get("rhythm_score")
         if isinstance(rhythm, (int, float)):
