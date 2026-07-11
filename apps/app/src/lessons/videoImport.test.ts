@@ -27,19 +27,19 @@ describe("videoImportAvailable", () => {
   it("is false off iOS", async () => {
     mockCore({ platform: "web" });
     const { videoImportAvailable } = await import("./videoImport.ts");
-    expect(await videoImportAvailable()).toBe(false);
+    expect(videoImportAvailable()).toBe(false);
   });
 
   it("is false on iOS when the native build lacks the plugin", async () => {
     mockCore({ platform: "ios", available: false });
     const { videoImportAvailable } = await import("./videoImport.ts");
-    expect(await videoImportAvailable()).toBe(false);
+    expect(videoImportAvailable()).toBe(false);
   });
 
   it("is true on iOS with the plugin registered", async () => {
     mockCore({ platform: "ios", available: true, plugin: {} });
     const { videoImportAvailable } = await import("./videoImport.ts");
-    expect(await videoImportAvailable()).toBe(true);
+    expect(videoImportAvailable()).toBe(true);
   });
 });
 
