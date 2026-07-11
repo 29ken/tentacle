@@ -123,6 +123,7 @@ export function FullscreenScore({
   const [playing, setPlaying] = useState(false);
   const [beat, setBeat] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null); // non-null while dragging
+  const scrubbingRef = useRef(false); // finger is down on the scrubber
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
   // freezes while the user is trying to navigate away.
@@ -406,6 +407,20 @@ export function FullscreenScore({
     return () => window.clearTimeout(id);
   }, [osmdReady]);
 
+  // Safety net: if a drag ends off the thumb, the input's own pointerup may never fire —
+  // `scrub` would stay pinned and the bar would look frozen. Commit on any global release.
+  useEffect(() => {
+    if (!scrubbingRef.current) return;
+    const done = () => commitScrub();
+    window.addEventListener("pointerup", done);
+    window.addEventListener("pointercancel", done);
+    return () => {
+      window.removeEventListener("pointerup", done);
+      window.removeEventListener("pointercancel", done);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrub]);
+
   // Fetch the note timeline up front so the transport can show a real duration before
   // you press play (cached by the API client / offline downloads, so usually instant).
   const pieceKey =
@@ -462,6 +477,8 @@ export function FullscreenScore({
   };
 
   const commitScrub = () => {
+    if (!scrubbingRef.current && scrub == null) return;
+    scrubbingRef.current = false;
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the
     // old beat while startFrom() (which may need a render first) gets going.
@@ -525,7 +542,9 @@ export function FullscreenScore({
       lastFollowPageRef.current = -1; // reset so a restart re-scrolls to the cursor page
       return;
     }
-    setBeat(b);
+    // While the user is dragging the scrubber, don't let playback write the position —
+    // it would fight the finger and snap the thumb back to the sounding note.
+    if (!scrubbingRef.current) setBeat(b);
     const cursor = (osmd as unknown as {
       cursor?: { cursorElement?: HTMLElement; currentPageNumber?: number };
     }).cursor;
@@ -660,14 +679,19 @@ export function FullscreenScore({
       <div style={hidden(barStyle)} onClick={(e) => e.stopPropagation()}>
         {/* Headless playback engine — the transport below drives it through listenRef. */}
         <div style={{ display: "none" }}>
+          {/* Deliberately NOT passed a `timeline` prop: ListenButton's effect depends on
+              it and its cleanup STOPS playback, so handing it a timeline that arrives
+              mid-song would cut the audio. It fetches (and caches) its own from `target`;
+              `onTimeline` just tells us what it got, so the transport knows the duration
+              even if our own fetch below never landed. */}
           <ListenButton
             ref={listenRef}
-            timeline={timeline}
             target={listen.target}
             title={listen.title}
             tempoMap={listen.tempoMap}
             onBeat={followBeat}
             onPlayingChange={setPlaying}
+            onTimeline={setTimeline}
           />
         </div>
 
@@ -691,8 +715,19 @@ export function FullscreenScore({
             max={Math.max(totalBeats, 0.01)}
             step={0.01}
             value={shownBeat}
-            disabled={!timeline}
+            // Enabled as soon as we know how long the piece is — from EITHER our own
+            // fetch or ListenButton's (onTimeline). It used to hang off our fetch alone,
+            // so the bar sat disabled (undraggable) while Listen happily played.
+            disabled={totalBeats <= 0}
             aria-label="Seek"
+            // Flag the drag so playback stops yanking the thumb (see followBeat). We do
+            // NOT setPointerCapture or force touch-action here: a native range already
+            // captures the pointer itself, and overriding that risks breaking iOS's own
+            // slider handling — which is the behaviour we're trying to restore.
+            onPointerDown={(e) => {
+              scrubbingRef.current = true;
+              e.stopPropagation();
+            }}
             onChange={(e) => setScrub(Number(e.currentTarget.value))}
             onPointerUp={commitScrub}
             onPointerCancel={commitScrub}
