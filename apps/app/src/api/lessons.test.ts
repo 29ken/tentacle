@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
-import { processLesson } from "./lessons.ts";
+import { MAX_UPLOAD_MB, processLesson } from "./lessons.ts";
 
 const mockedGetToken = vi.mocked(getToken);
 
@@ -104,5 +104,31 @@ describe("processLesson", () => {
     const out = await processLesson(new Blob(["x"]));
     expect(out.ok).toBe(false);
     if (!out.ok) expect(out.error).toBe("failed");
+  });
+
+  describe("pre-flight size cap", () => {
+    const MB = 1024 * 1024;
+    // Only .size is read before the pre-flight verdict, so a stub stands in
+    // for a real (hundreds-of-MB) file.
+    const blobOfSize = (size: number) => ({ size }) as unknown as Blob;
+
+    it("refuses an oversized file before any keychain or network work", async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const out = await processLesson(blobOfSize(320 * MB), "lesson.mp4");
+      expect(out).toEqual({
+        ok: false,
+        error: "too-large",
+        detail: `this file is 320 MB; the limit is ${MAX_UPLOAD_MB} MB`,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockedGetToken).not.toHaveBeenCalled();
+    });
+
+    it("lets a file at the cap through to the auth check", async () => {
+      mockedGetToken.mockResolvedValue(null);
+      const out = await processLesson(blobOfSize(MAX_UPLOAD_MB * MB), "lesson.m4a");
+      expect(out).toEqual({ ok: false, error: "signed-out" });
+    });
   });
 });

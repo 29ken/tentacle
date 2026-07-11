@@ -23,7 +23,8 @@ function fmtClock(s: number): string {
 const ERROR_MESSAGE: Record<LessonError, string> = {
   "signed-out": "Sign in to process lessons — the transcript and summary are made on the server.",
   unconfigured: "Lesson transcription isn't set up on this server yet (missing API key).",
-  "too-large": "That recording is too long to upload. Try a shorter clip.",
+  "too-large":
+    "That file is too big to upload — video files usually are, because the video track counts too. Import the audio by itself (a voice memo works), or record the lesson in the app.",
   "timed-out":
     "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.",
   failed: "Couldn't process that lesson. Check your connection and try again.",
