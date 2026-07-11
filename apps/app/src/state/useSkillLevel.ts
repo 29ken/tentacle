@@ -10,17 +10,10 @@
  */
 import { create } from "zustand";
 import { bandsForLevel, type Bands, type SkillLevel } from "../scoring/grade.ts";
+import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.skillLevel";
 const LEVELS = new Set<SkillLevel>(["beginner", "intermediate", "advanced"]);
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 /** The persisted level (or null when unset) — also readable outside React. */
 export function loadSkillLevel(): SkillLevel | null {

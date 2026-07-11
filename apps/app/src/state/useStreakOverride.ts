@@ -5,16 +5,9 @@
  * real streak. Guarded localStorage, same pattern as the other small stores.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.streakoverride";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function load(): number | null {
   if (!canStore()) return null;

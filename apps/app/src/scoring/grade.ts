@@ -17,6 +17,42 @@ export const YELLOW_CENTS = 35;
 /** Cents error at which a note earns 0 pitch credit (server: ZERO_CREDIT_CENTS). */
 export const ZERO_CREDIT_CENTS = 60;
 
+/** Onset error at/below which a note is perfectly in time (server: TIMING_GOOD_MS). */
+export const TIMING_GOOD_MS = 50;
+/** Onset error at/above which a note earns 0 rhythm credit (server: TIMING_BAD_MS). */
+export const TIMING_BAD_MS = 250;
+
+/**
+ * 0-100 rhythm credit for one note's onset error (ms). Mirrors the server's
+ * `timing_credit()` (scoring.py) exactly — see `overallScore` for why that matters.
+ */
+export function timingCredit(msOff: number): number {
+  const t = Math.abs(msOff);
+  if (t <= TIMING_GOOD_MS) return 100;
+  if (t >= TIMING_BAD_MS) return 0;
+  return 100 * (1 - (t - TIMING_GOOD_MS) / (TIMING_BAD_MS - TIMING_GOOD_MS));
+}
+
+/** One decimal place — the server rounds at each step, so we must too (see overallScore). */
+export const round1 = (x: number): number => Math.round(x * 10) / 10;
+
+/**
+ * The take's overall score, 0-100. THE one formula — the server computes the same number
+ * in `build_report` (scoring.py) and BOTH write to the same `overall` field, which drives
+ * personal bests, tempo-ladder clears, quest XP and badges.
+ *
+ * The live scorer used to return the pitch part ALONE — no rhythm term at all — so a take
+ * with clean intonation and sloppy rhythm scored up to 20 points higher live than on the
+ * deep report, on the same scale.
+ *
+ * `pitchPart` = pitch_score × completeness, and `rhythm` = mean timing credit (null when
+ * no onset was measurable). Both must ALREADY be rounded to 1dp, because the server rounds
+ * them before combining — rounding only at the end would drift by up to 0.1.
+ */
+export function overallScore(pitchPart: number, rhythm: number | null): number {
+  return round1(rhythm == null ? pitchPart : 0.8 * pitchPart + 0.2 * rhythm);
+}
+
 /**
  * Skill level → intonation strictness. Chosen at onboarding, overridable in
  * Settings (see state/useSkillLevel). Tighter bands challenge advanced players

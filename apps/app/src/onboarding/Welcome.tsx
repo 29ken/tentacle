@@ -38,6 +38,7 @@ import {
 } from "../state/firebaseAuth.ts";
 import { ProfileSetup } from "./ProfileSetup.tsx";
 import { Logo } from "../ui/Logo.tsx";
+import { canStore } from "../state/canStore.ts";
 
 /* --- Seen flag (guarded localStorage, mirrors the tour's seen flag) --- */
 
@@ -55,14 +56,6 @@ const FIREBASE = isFirebaseAuthEnabled();
  *  authority and also runs the breach/common-password blocklist. Login is NOT
  *  gated, so a returning user with a pre-policy short password can still sign in. */
 const MIN_PASSWORD_LENGTH = 8;
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 export function isWelcomeSeen(): boolean {
   if (!canStore()) return true; // can't persist → don't trap them here every launch
