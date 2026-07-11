@@ -203,17 +203,6 @@ export function LibraryDetail({
     }
     setFullscreen(true);
   };
-  const meta = [
-    score.composer,
-    score.instrument,
-    score.is_solo ? "Solo" : null,
-    score.genre,
-    score.n_notes ? `${score.n_notes} notes` : null,
-    score.source,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
   return (
     <div className="panel">
       <div className="row">
@@ -224,7 +213,21 @@ export function LibraryDetail({
       </div>
 
       <h2 className="library-title">{score.title}</h2>
-      {meta && <p className="hint">{meta}</p>}
+      {score.composer && <p className="album-composer">{score.composer}</p>}
+      <div className="library-card-tags library-detail-tags">
+        {isExternal ? (
+          <span className="tag-chip">PDF</span>
+        ) : (
+          <span className="tag-chip tag-play">Playable</span>
+        )}
+        {score.is_solo && <span className="tag-chip tag-solo">Solo</span>}
+        {score.instrument && <span className="tag-chip">{score.instrument}</span>}
+        {score.genre && <span className="tag-chip">{score.genre}</span>}
+        {score.n_notes ? (
+          <span className="tag-chip">{score.n_notes.toLocaleString()} notes</span>
+        ) : null}
+        <span className="tag-chip">{score.source}</span>
+      </div>
 
       <SaveToRepertoire
         score={score}
