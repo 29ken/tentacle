@@ -7,7 +7,9 @@ import AudioToolbox
 import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 class TentacleViewController: CAPBridgeViewController {
@@ -21,6 +23,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AudioRoutePlugin())
         bridge?.registerPluginInstance(AudioSessionPlugin())
         bridge?.registerPluginInstance(PracticeLockPlugin())
+        bridge?.registerPluginInstance(AudioExtractPlugin())
     }
 
     /**
@@ -357,5 +360,166 @@ public class PracticeLockPlugin: CAPPlugin, CAPBridgedPlugin, AEAssessmentSessio
     public func assessmentSession(_ session: AEAssessmentSession, wasInterruptedWithError error: Error) {
         self.session = nil
         notifyListeners("lockChanged", data: ["locked": UIAccessibility.isGuidedAccessEnabled])
+    }
+}
+
+/**
+ * Picks a lesson video from Photos and extracts JUST its audio track to a small
+ * .m4a, so the web layer never touches the multi-GB video (the lesson upload is
+ * capped at 80 MB server-side and Cloudflare hard-resets bodies over 100 MB —
+ * see src/api/lessons.ts). PHPicker runs out-of-process, so no photo-library
+ * permission or Info.plist string is needed; `.current` representation hands
+ * over the original file without a transcode. Progress streams to JS as
+ * "loading" (copying out of Photos) then "extracting" (AVAssetExportSession),
+ * both 0–100. Lives in this already-compiled file, so it needs no Xcode/pbxproj
+ * change.
+ */
+@objc(AudioExtractPlugin)
+public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate {
+    public let identifier = "AudioExtractPlugin"
+    public let jsName = "AudioExtract"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "pickAndExtract", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var pendingCall: CAPPluginCall?
+    private var progressTimer: Timer?
+
+    @objc func pickAndExtract(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard self.pendingCall == nil else {
+                call.reject("a video import is already in progress")
+                return
+            }
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("no view controller to present the picker from")
+                return
+            }
+            var config = PHPickerConfiguration()
+            config.filter = .videos
+            config.selectionLimit = 1
+            // Hand over the file as-is (no HEVC→H.264 transcode — we only want
+            // the audio track, which AVAssetExportSession reads from any codec).
+            config.preferredAssetRepresentationMode = .current
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = self
+            call.keepAlive = true
+            self.pendingCall = call
+            presenter.present(picker, animated: true)
+        }
+    }
+
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let call = pendingCall else { return }
+        guard let provider = results.first?.itemProvider else {
+            finish(call) { $0.resolve(["cancelled": true]) }
+            return
+        }
+        // Photos hands us a temp URL that dies when this closure returns, so the
+        // file must be copied out synchronously inside it. For a long lesson the
+        // copy itself takes a while — surface its real progress.
+        let load = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
+            self.stopProgress()
+            guard let url else {
+                self.finish(call) {
+                    $0.reject("couldn't read that video: \(error?.localizedDescription ?? "unknown error")")
+                }
+                return
+            }
+            let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lesson-video-\(UUID().uuidString).\(ext)")
+            do {
+                try FileManager.default.copyItem(at: url, to: copy)
+            } catch {
+                self.finish(call) { $0.reject("couldn't copy the video: \(error.localizedDescription)") }
+                return
+            }
+            self.extractAudio(from: copy, call: call)
+        }
+        startProgress { ("loading", Int(load.fractionCompleted * 100)) }
+    }
+
+    private func extractAudio(from videoURL: URL, call: CAPPluginCall) {
+        let asset = AVURLAsset(url: videoURL)
+        Task {
+            let tracks = (try? await asset.load(.tracks)) ?? []
+            guard tracks.contains(where: { $0.mediaType == .audio }) else {
+                try? FileManager.default.removeItem(at: videoURL)
+                self.finish(call) { $0.reject("that video has no audio track") }
+                return
+            }
+            let durationS = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+            guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+                try? FileManager.default.removeItem(at: videoURL)
+                self.finish(call) { $0.reject("audio extraction isn't available for this video") }
+                return
+            }
+            let out = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lesson-audio-\(UUID().uuidString).m4a")
+            export.outputURL = out
+            export.outputFileType = .m4a
+            self.startProgress { ("extracting", Int(export.progress * 100)) }
+            export.exportAsynchronously {
+                self.stopProgress()
+                try? FileManager.default.removeItem(at: videoURL)
+                switch export.status {
+                case .completed:
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: out.path)
+                    let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                    self.finish(call) {
+                        $0.resolve(["path": out.path, "size": size, "durationS": durationS])
+                    }
+                case .cancelled:
+                    self.finish(call) { $0.resolve(["cancelled": true]) }
+                default:
+                    self.finish(call) {
+                        $0.reject("audio extraction failed: \(export.error?.localizedDescription ?? "unknown error")")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Delete the extracted .m4a once the web layer is done with it. */
+    @objc func cleanup(_ call: CAPPluginCall) {
+        if let path = call.getString("path") {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        call.resolve()
+    }
+
+    /// Emit "progress" events (~4/s) from whatever phase is running. One timer
+    /// at a time; reading via a closure keeps it generic across phases.
+    private func startProgress(_ read: @escaping () -> (String, Int)) {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let (stage, pct) = read()
+                self.notifyListeners("progress", data: ["stage": stage, "progress": pct])
+            }
+        }
+    }
+
+    private func stopProgress() {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = nil
+        }
+    }
+
+    /// Resolve/reject exactly once, on the main thread, releasing the pending
+    /// slot. Also kills the progress timer so no terminal path can leak one.
+    private func finish(_ call: CAPPluginCall, _ complete: @escaping (CAPPluginCall) -> Void) {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = nil
+            guard self.pendingCall === call else { return }
+            self.pendingCall = nil
+            complete(call)
+        }
     }
 }
