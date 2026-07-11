@@ -105,7 +105,7 @@ const RENDER_MAX_RETRIES = 10;
  * parses and serves it once.
  */
 const xmlCache = new Map<string, Promise<string>>();
-const XML_CACHE_MAX = 12;
+const XML_CACHE_MAX = 20;
 function loadMusicXml(url: string): Promise<string> {
   let pending = xmlCache.get(url);
   if (pending) {
@@ -145,7 +145,7 @@ function loadMusicXml(url: string): Promise<string> {
  * render a beat later. LRU-bounded — rendered SVGs are large.
  */
 const renderCache = new Map<string, string>();
-const RENDER_CACHE_MAX = 8;
+const RENDER_CACHE_MAX = 20;
 function cacheRender(key: string, svg: string): void {
   renderCache.delete(key);
   renderCache.set(key, svg);

@@ -7,7 +7,7 @@ import {
   renderProgressively,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
-import { ListenButton } from "../live/ListenButton.tsx";
+import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
@@ -40,6 +40,22 @@ const SCALES = [
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
 
+/**
+ * Rendered fullscreen SVG by piece+size+direction, so reopening a recently-viewed
+ * score (or a size you've already used) paints instantly instead of re-laying-out.
+ * ~20 pieces × 3 sizes; LRU-evicted (each entry is a large SVG string).
+ */
+const fsRenderCache = new Map<string, string>();
+const FS_RENDER_CACHE_MAX = 60;
+function cacheFsRender(key: string, svg: string): void {
+  fsRenderCache.delete(key);
+  fsRenderCache.set(key, svg);
+  if (fsRenderCache.size > FS_RENDER_CACHE_MAX) {
+    const oldest = fsRenderCache.keys().next().value;
+    if (oldest !== undefined) fsRenderCache.delete(oldest);
+  }
+}
+
 export function FullscreenScore({
   musicXmlUrl,
   listen,
@@ -61,6 +77,13 @@ export function FullscreenScore({
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
+  // The MusicXML, kept so a cache-painted view can lazily load OSMD only if Listen is
+  // used. `osmdReady` = OSMD is laid out for the current view (required for the cursor).
+  const xmlRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const listenRef = useRef<ListenHandle>(null);
+  const pendingListenRef = useRef(false);
+  const [osmdReady, setOsmdReady] = useState(false);
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
   // freezes while the user is trying to navigate away.
@@ -115,7 +138,9 @@ export function FullscreenScore({
           width: "100%",
           height: "100%",
           display: "flex",
-          alignItems: "center",
+          // Top-align (not center): if OSMD draws a page marginally taller than the
+          // viewport, centering clips the TOP of the staff — top-align keeps it visible.
+          alignItems: "flex-start",
           justifyContent: "center",
           scrollSnapAlign: "start",
           scrollSnapStop: "always",
@@ -128,46 +153,114 @@ export function FullscreenScore({
     setPages(wraps.length);
   };
 
-  // Re-paginate at a new note size (the score is already loaded — no re-fetch).
-  const applyScale = (idx: number) => {
-    const osmd = osmdRef.current;
-    if (!osmd || !loadedRef.current) return;
+  const cacheKeyFor = (idx: number) => `${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}`;
+
+  // Paint a previously-cached render straight into the host — instant, no OSMD work
+  // (so no load/render freeze). OSMD stays un-laid-out; Listen renders it on demand.
+  const paintCached = (idx: number, cachedSvg: string) => {
+    const host = hostRef.current;
+    if (!host) return;
     setScaleIdx(idx);
-    useSheetPrefs.getState().setSizeIdx(idx); // remember it as the default
+    useSheetPrefs.getState().setSizeIdx(idx);
+    host.innerHTML = cachedSvg;
+    fitPages();
+    host.scrollTop = 0;
+    host.scrollLeft = 0;
+    setPage(1);
+    setOsmdReady(false);
+    setLoading(false);
+  };
+
+  // Load OSMD (once) + render at note-size `idx` behind the cover + progress bar, then
+  // cache the result. This is the ONLY path that pays the parse/layout cost.
+  const renderAt = async (idx: number): Promise<void> => {
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
+    if (!osmd || !host || xmlRef.current == null) return;
+    setScaleIdx(idx);
+    useSheetPrefs.getState().setSizeIdx(idx);
+    setRenderPct(0);
+    setLoading(true);
     try {
+      if (!loadedRef.current) {
+        await osmd.load(xmlRef.current); // the big synchronous parse — behind the cover
+        if (!mountedRef.current) return;
+        loadedRef.current = true;
+      }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
       osmd.zoom = zoom;
-      osmd.render();
+      const prog = renderProgressively(osmd, {
+        onChunk: fitPages,
+        viewportEl: host,
+        onProgress: (f) => {
+          if (mountedRef.current) setRenderPct(f);
+        },
+      });
+      progRef.current = prog;
+      await prog.complete;
+      if (!mountedRef.current) return;
       fitPages();
-      if (hostRef.current) {
-        hostRef.current.scrollTop = 0;
-        hostRef.current.scrollLeft = 0;
-      }
+      cacheFsRender(cacheKeyFor(idx), host.innerHTML);
+      host.scrollTop = 0;
+      host.scrollLeft = 0;
       setPage(1);
-    } catch {
-      /* a render during teardown is harmless */
+      setOsmdReady(true);
+      setLoading(false);
+    } catch (e) {
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+        setLoading(false);
+      }
     }
   };
 
+  // Re-paginate at a new note size: instant from cache, otherwise a real render.
+  const applyScale = (idx: number) => {
+    const cached = fsRenderCache.get(cacheKeyFor(idx));
+    if (cached) paintCached(idx, cached);
+    else void renderAt(idx);
+  };
+
+  // Ensure OSMD is laid out (needed for the Listen cursor) — renders on demand if the
+  // view is currently showing a cached image.
+  const ensureRendered = async (): Promise<void> => {
+    if (osmdReady) return;
+    await renderAt(scaleIdx);
+  };
+
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
     const host = hostRef.current;
     if (!host) return;
     setLoading(true);
     setError(null);
+    setOsmdReady(false);
     loadedRef.current = false;
-    const init = layoutFor(SCALES[useSheetPrefs.getState().sizeIdx].units);
+    const initIdx = useSheetPrefs.getState().sizeIdx;
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
       drawTitle: false,
-      pageFormat: init.pageFormat,
+      pageFormat: layoutFor(SCALES[initIdx].units).pageFormat,
       // A bold, clearly-visible playback line for Listen (the default cursor is a
       // faint highlight). follow:false — we page-snap to it ourselves in followBeat.
       cursorsOptions: [{ type: 0, color: "#2563eb", alpha: 0.35, follow: false }],
     });
+    // "compact" drawing zeroes the page margins, so the top staff line sits flush to the
+    // page edge and anything above it (high notes, ledger lines) gets clipped. Give a
+    // little top+bottom breathing room back. (OSMD units; ~10px·zoom each.)
+    try {
+      const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
+      if (rules) {
+        rules.PageTopMargin = 2.5;
+        rules.PageBottomMargin = 2.5;
+      }
+    } catch {
+      /* older OSMD without these rules — harmless */
+    }
     osmdRef.current = osmd;
 
     (async () => {
@@ -187,37 +280,37 @@ export function FullscreenScore({
             return t;
           })());
         if (cancelled) return;
-        await osmd.load(xml);
-        if (cancelled) return;
-        loadedRef.current = true;
-        osmd.zoom = init.zoom;
-        // Render the whole score behind an opaque cover + progress bar (the user OK'd
-        // the wait), so they never see the janky partial layout. Abortable via progRef.
-        const prog = renderProgressively(osmd, {
-          onChunk: fitPages,
-          viewportEl: host,
-          onProgress: (f) => {
-            if (!cancelled) setRenderPct(f);
-          },
-        });
-        progRef.current = prog;
-        await prog.complete; // hold the cover until every page is laid out
-        if (cancelled) return;
-        fitPages(); // now all pages exist → correct page count
-        setLoading(false); // lift the cover — the finished sheet appears
+        xmlRef.current = xml;
+        // Instant reopen: if we rendered this exact piece+size+direction before, paint
+        // the cached SVG straight in — no parse, no render, no freeze. Otherwise pay the
+        // parse + layout once, behind the cover + progress bar.
+        const cached = fsRenderCache.get(cacheKeyFor(initIdx));
+        if (cached) paintCached(initIdx, cached);
+        else await renderAt(initIdx);
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : String(e));
+          setLoading(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      mountedRef.current = false;
       progRef.current?.cancel(); // stop the background render so leaving is instant
       progRef.current = null;
     };
   }, [musicXmlUrl]);
+
+  // If the user pressed Listen while a cached image was showing, start playback once
+  // the on-demand render has finished laying OSMD out.
+  useEffect(() => {
+    if (!osmdReady || !pendingListenRef.current) return;
+    pendingListenRef.current = false;
+    const id = window.setTimeout(() => listenRef.current?.playFrom(0), 0);
+    return () => window.clearTimeout(id);
+  }, [osmdReady]);
 
   // Esc to exit; lock background scroll while the overlay is up.
   useEffect(() => {
@@ -292,11 +385,19 @@ export function FullscreenScore({
         // hatch (aborts the render on unmount).
         <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
           <span className="spinner" />
-          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
-          <div style={barTrackStyle}>
-            <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
+          {/* Parsing (osmd.load) reports no progress, so show "Preparing…" until the
+              layout pass starts driving the bar — honest rather than a stuck 0%. */}
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>
+            {renderPct > 0 ? "Rendering…" : "Preparing…"}
           </div>
-          <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
+          {renderPct > 0 && (
+            <>
+              <div style={barTrackStyle}>
+                <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
+              </div>
+              <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
+            </>
+          )}
           <div style={{ fontSize: "0.8rem", opacity: 0.6, maxWidth: 260, textAlign: "center" }}>
             Please stay on this screen while a large score renders.
           </div>
@@ -344,13 +445,29 @@ export function FullscreenScore({
         <button className="primary" onClick={onPlayAlong}>
           ▶ Play along
         </button>
-        <ListenButton
-          target={listen.target}
-          title={listen.title}
-          tempoMap={listen.tempoMap}
-          label="Listen"
-          onBeat={followBeat}
-        />
+        {osmdReady ? (
+          <ListenButton
+            ref={listenRef}
+            target={listen.target}
+            title={listen.title}
+            tempoMap={listen.tempoMap}
+            label="Listen"
+            onBeat={followBeat}
+          />
+        ) : (
+          // Showing a cached image — OSMD isn't laid out yet. Render it on demand (cover
+          // + progress), then auto-start playback (see the pendingListen effect).
+          <button
+            className="tonal"
+            disabled={loading}
+            onClick={() => {
+              pendingListenRef.current = true;
+              void ensureRendered();
+            }}
+          >
+            Listen
+          </button>
+        )}
         <a
           className="text-btn"
           style={{ color: "#fff" }}

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { getMicStream } from "../audio/mic.ts";
 import { markPlaying } from "../audio/playingSignal.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
 
 /**
  * Loudness (linear RMS from rms-processor, ~0..1) at/above which we treat the mic
@@ -34,7 +35,13 @@ const SUSTAIN_POSTS = 8;
  * window reject typical room noise, and the 60s grace window absorbs brief dips.
  */
 export function useLobbyPlayingMonitor(): void {
+  // Once the practice clock goes on break (60s of no sound), the user is demonstrably
+  // idle — so RELEASE the mic (and its iOS orange indicator) instead of holding it open
+  // and RMS-checking every ~32ms forever. A tool's own mic, or resumed sound that a tool
+  // reports, ends the break and this reopens.
+  const onBreak = useStudioSession((s) => s.onBreak);
   useEffect(() => {
+    if (onBreak) return; // idle — don't hold the mic; the effect cleanup released it
     let ctx: AudioContext | null = null;
     let stream: MediaStream | null = null;
     let node: AudioWorkletNode | null = null;
@@ -112,5 +119,5 @@ export function useLobbyPlayingMonitor(): void {
       document.removeEventListener?.("visibilitychange", onVisibility);
       teardown();
     };
-  }, []);
+  }, [onBreak]);
 }
