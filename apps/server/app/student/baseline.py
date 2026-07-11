@@ -239,8 +239,9 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
 
         coverage = analysis.get("vibrato_coverage")
         if isinstance(coverage, (int, float)):
-            # Coverage of sustained notes stands in for vibrato skill until a
-            # real model of rate/extent quality exists. Low weight on purpose.
+            # Vibrato USAGE only: what fraction of sustained notes carried vibrato.
+            # NOT technique quality (rate/width/evenness) — that needs a controlled
+            # long-tone lab where the context is fixed. Low weight on purpose.
             add("vibrato", 100.0 * float(coverage), n_notes / 4.0, "graded_take")
 
         # NOTE: dynamics and tone-quality are NOT graded from audio. Dynamics needs
