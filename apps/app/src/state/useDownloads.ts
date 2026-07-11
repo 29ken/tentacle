@@ -106,6 +106,28 @@ async function readPinnedXml(url: string): Promise<string | null> {
   return r ? r.text() : null;
 }
 
+/** Fetch text while reporting 0..1 progress from Content-Length. Falls back to a plain
+ *  read when the length is missing. (Clamped: a gzipped response reports its COMPRESSED
+ *  length, so decoded bytes can exceed it — the bar just saturates near the end.) */
+async function readWithProgress(res: Response, onProgress: (f: number) => void): Promise<string> {
+  const total = Number(res.headers.get("Content-Length")) || 0;
+  const reader = total ? res.body?.getReader?.() : undefined;
+  if (!reader) return res.text();
+  const chunks: BlobPart[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.length;
+      onProgress(Math.min(0.99, received / total));
+    }
+  }
+  onProgress(1);
+  return new Blob(chunks).text();
+}
+
 async function deletePinned(url: string): Promise<void> {
   if (native) {
     try {
@@ -122,6 +144,7 @@ async function deletePinned(url: string): Promise<void> {
 interface DownloadsState {
   list: DownloadedPiece[];
   busy: string | null; // uid currently downloading
+  progress: number; // 0..1 for the busy download (drives the button's % bar)
   isDownloaded: (uid: string) => boolean;
   download: (score: LibraryScore) => Promise<boolean>;
   remove: (uid: string) => Promise<void>;
@@ -132,19 +155,20 @@ interface DownloadsState {
 export const useDownloads = create<DownloadsState>((set, get) => ({
   list: loadList(),
   busy: null,
+  progress: 0,
   isDownloaded: (uid) => get().list.some((d) => d.uid === uid),
 
   download: async (score) => {
     if (get().busy === score.uid) return false; // already in flight — no double-fetch
     if (get().isDownloaded(score.uid)) return true;
-    set({ busy: score.uid });
+    set({ busy: score.uid, progress: 0 });
     try {
       const url = api.libraryMusicXmlUrl(score);
       const res = await fetch(url);
       if (!res.ok) throw new Error(String(res.status));
-      const xml = await res.text();
+      const xml = await readWithProgress(res, (f) => set({ progress: f }));
       if (!(await pinXml(url, xml))) {
-        set({ busy: null });
+        set({ busy: null, progress: 0 });
         return false; // couldn't store it — don't claim a false "saved offline"
       }
       // Warms the note timeline into its own cache (offline play-along) — best-effort.
@@ -165,10 +189,10 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       };
       const list = [meta, ...get().list.filter((d) => d.uid !== score.uid)];
       saveList(list);
-      set({ list, busy: null });
+      set({ list, busy: null, progress: 0 });
       return true;
     } catch {
-      set({ busy: null });
+      set({ busy: null, progress: 0 });
       return false;
     }
   },
