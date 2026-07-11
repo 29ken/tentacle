@@ -13,6 +13,7 @@ import { saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
+import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -31,6 +32,8 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
 };
 
 const STAGE_LABEL: Record<string, string> = {
+  loading: "Reading the video…",
+  extracting: "Extracting the audio…",
   uploading: "Uploading…",
   transcribing: "Transcribing (any language)…",
   summarizing: "Writing the summary…",
@@ -83,7 +86,12 @@ export function LessonsView() {
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nativeVideo, setNativeVideo] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void videoImportAvailable().then(setNativeVideo);
+  }, []);
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
 
@@ -109,6 +117,30 @@ export function LessonsView() {
     const blob = await recorder.stop();
     if (blob) await ingest(blob, recorder.ext);
     else setError("Nothing was recorded — check microphone access.");
+  }
+
+  // Native iOS path: pick a video from Photos and extract just its audio track
+  // on-device (a multi-GB video becomes a small .m4a), then feed the normal
+  // upload. The first progress event doubles as "a video was actually picked",
+  // so the spinner never covers the picker itself.
+  async function importVideo() {
+    setError(null);
+    try {
+      const audio = await pickVideoAudio((p) => {
+        setProcessing(true);
+        setProgress(p);
+      });
+      if (audio === "cancelled" || !audio) {
+        setProcessing(false);
+        return;
+      }
+      await ingest(audio, "m4a");
+    } catch (e) {
+      setProcessing(false);
+      setError(
+        `Couldn't get the audio out of that video. (${e instanceof Error ? e.message : String(e)})`,
+      );
+    }
   }
 
   // A file shared into the app (Voice Memos / Files / Photos — see useSharedImport)
@@ -156,13 +188,20 @@ export function LessonsView() {
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="primary" onClick={() => void recorder.start()}>Record a lesson</button>
-          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio/video</button>
+          {nativeVideo && (
+            <button className="chip" onClick={() => void importVideo()}>Import video</button>
+          )}
+          <button className="chip" onClick={() => fileRef.current?.click()}>
+            {nativeVideo ? "Import audio" : "Import audio/video"}
+          </button>
           <input
             ref={fileRef}
             type="file"
-            // Allow a video from Photos too — the server strips it to audio (only the
-            // audio track is transcribed).
-            accept="audio/*,video/*"
+            // With the native extractor, videos go through the "Import video"
+            // button (the audio track is pulled out on-device — a raw lesson
+            // video is far over the upload cap). Elsewhere, still accept video
+            // and let the size pre-flight give an honest verdict.
+            accept={nativeVideo ? "audio/*" : "audio/*,video/*"}
             style={{ display: "none" }}
             onChange={(e) => {
               const f = e.target.files?.[0];
