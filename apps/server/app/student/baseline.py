@@ -237,12 +237,11 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             # which needs a spectral feature we don't have; low weight regardless.
             add("note_steadiness", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
 
-        coverage = analysis.get("vibrato_coverage")
-        if isinstance(coverage, (int, float)):
-            # Vibrato USAGE only: what fraction of sustained notes carried vibrato.
-            # NOT technique quality (rate/width/evenness) — that needs a controlled
-            # long-tone lab where the context is fixed. Low weight on purpose.
-            add("vibrato", 100.0 * float(coverage), n_notes / 4.0, "graded_take")
+        # NOTE: vibrato is NOT scored from takes. Coverage (fraction of sustained
+        # notes with vibrato) is directionless — the score doesn't mark where
+        # vibrato belongs, styles legitimately differ, and more isn't better. The
+        # report still SHOWS rate/extent/coverage descriptively; the skill will be
+        # measured by a controlled long-tone lab (rate/width/evenness vs norms).
 
         # NOTE: dynamics and tone-quality are NOT graded from audio. Dynamics needs
         # the score's dynamic markings as a reference (and a calibrated mic — phone
