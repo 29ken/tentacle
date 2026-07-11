@@ -381,7 +381,10 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
       setUploadRecording(URL.createObjectURL(file));
       try {
         const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
-        const rep = await api.analyzeWithScore(file, xml, a4, expressive);
+        // auto_tempo like the live path: without it the server grades on the marked
+        // grid and tempo_bpm just echoes it, so the student model's tempo-adherence
+        // check (score_bpm vs tempo_bpm) can never fire for uploaded takes.
+        const rep = await api.analyzeWithScore(file, xml, a4, expressive, true);
         setReport(rep);
         // Same student-model ingest as the live path, tagged as an upload.
         void recordAnalyzedTake({
