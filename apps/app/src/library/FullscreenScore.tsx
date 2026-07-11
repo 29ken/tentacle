@@ -12,6 +12,7 @@ import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
+import { readRender, writeRender } from "../omr/renderStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { api, type AnalyzeTarget } from "../api/client.ts";
 
@@ -196,7 +197,25 @@ export function FullscreenScore({
     setPages(wraps.length);
   };
 
-  const cacheKeyFor = (idx: number) => `${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}`;
+  // A render is only valid for the exact viewport it was laid out for (pageFormat + zoom
+  // are derived from the host's pixel size), so the VIEWPORT is part of the key —
+  // otherwise a rotation would paint a mis-sized sheet from cache.
+  const cacheKeyFor = (idx: number) => {
+    const host = hostRef.current;
+    const vw = host?.clientWidth || 0;
+    const vh = host?.clientHeight || 0;
+    return `${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}|${vw}x${vh}`;
+  };
+
+  /** Memory first, then disk (survives the app being killed). */
+  const loadCachedRender = async (idx: number): Promise<string | null> => {
+    const key = cacheKeyFor(idx);
+    const inMemory = fsRenderCache.get(key);
+    if (inMemory) return inMemory;
+    const onDisk = await readRender(key);
+    if (onDisk) cacheFsRender(key, onDisk); // promote back into memory
+    return onDisk;
+  };
 
   /**
    * Show a previously-cached render — instant, no OSMD work (so no parse/render freeze).
@@ -257,7 +276,11 @@ export function FullscreenScore({
       await prog.complete;
       if (!mountedRef.current || seq !== renderSeqRef.current) return; // a newer render won
       fitPages();
-      cacheFsRender(cacheKeyFor(idx), host.innerHTML);
+      const key = cacheKeyFor(idx);
+      cacheFsRender(key, host.innerHTML);
+      // Persist it too, so this render survives the app being killed (fire-and-forget —
+      // gzip + write must never hold up showing the sheet).
+      void writeRender(key, host.innerHTML);
       // The live OSMD render takes over from the cached image.
       if (snapshotRef.current) snapshotRef.current.innerHTML = "";
       host.scrollTop = 0;
@@ -276,14 +299,17 @@ export function FullscreenScore({
     }
   };
 
-  // Re-paginate at a new note size: instant from cache, otherwise a real render.
+  // Re-paginate at a new note size: instant from cache (memory or disk), else a real render.
   const applyScale = (idx: number) => {
     // Re-laying-out (or swapping to a cached image) destroys the playback line, so stop
     // playback rather than leaving audio running with no cursor.
     listenRef.current?.stop();
-    const cached = fsRenderCache.get(cacheKeyFor(idx));
-    if (cached) paintCached(idx, cached);
-    else void renderAt(idx);
+    void (async () => {
+      const cached = await loadCachedRender(idx);
+      if (!mountedRef.current) return;
+      if (cached) paintCached(idx, cached);
+      else void renderAt(idx);
+    })();
   };
 
   // Ensure OSMD is laid out (needed for the Listen cursor) — renders on demand if the
@@ -345,10 +371,12 @@ export function FullscreenScore({
           })());
         if (cancelled) return;
         xmlRef.current = xml;
-        // Instant reopen: if we rendered this exact piece+size+direction before, paint
-        // the cached SVG straight in — no parse, no render, no freeze. Otherwise pay the
-        // parse + layout once, behind the cover + progress bar.
-        const cached = fsRenderCache.get(cacheKeyFor(initIdx));
+        // Instant reopen: if we rendered this exact piece+size+direction+viewport before,
+        // paint that SVG straight in — no parse, no render, no freeze. Checks memory first,
+        // then disk, so it still lands after iOS has killed and relaunched the app.
+        // Otherwise pay the parse + layout once, behind the cover + progress bar.
+        const cached = await loadCachedRender(initIdx);
+        if (cancelled) return;
         if (cached) paintCached(initIdx, cached);
         else await renderAt(initIdx);
       } catch (e) {
