@@ -57,6 +57,17 @@ export function dropCache(key: string): void {
 }
 
 /**
+ * Wipe every cached resource. MUST be called on sign-out: several keys carry no account
+ * identity ("community:classrooms", "community:studios:live", "community:leaderboard:*"),
+ * and useCachedResource paints from cache BEFORE it revalidates — so signing in as
+ * someone else on the same device briefly showed them the previous user's classroom list,
+ * join codes included.
+ */
+export function clearCache(): void {
+  store.clear();
+}
+
+/**
  * Whether a cached entry is still fresh enough to show without refetching.
  * Reopening a tab within `ttl` of the last fetch reuses the cache; past it (e.g.
  * the tab went untouched for over a minute) the next open revalidates.

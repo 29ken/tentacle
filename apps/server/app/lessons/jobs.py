@@ -29,6 +29,9 @@ _MAX_JOBS = 200            # hard cap so a leak can't grow unbounded
 @dataclass
 class Job:
     id: str
+    # Who submitted it. The status route MUST check this: without it any signed-in user
+    # could poll any job_id and read someone else's lesson transcript.
+    user_id: int | None = None
     status: str = QUEUED
     stage: str = "queued"          # queued|uploading|transcribing|summarizing|done
     progress: int = 0              # 0–100, server-driven
@@ -65,10 +68,10 @@ def _prune_locked() -> None:
             _JOBS.pop(k, None)
 
 
-def create() -> Job:
+def create(user_id: int | None = None) -> Job:
     with _LOCK:
         _prune_locked()
-        job = Job(id=uuid.uuid4().hex)
+        job = Job(id=uuid.uuid4().hex, user_id=user_id)
         _JOBS[job.id] = job
         return job
 
