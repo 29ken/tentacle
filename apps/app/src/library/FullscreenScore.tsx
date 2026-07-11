@@ -12,7 +12,6 @@ import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
-import { readRender, writeRender } from "../omr/renderStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { api, type AnalyzeTarget } from "../api/client.ts";
 
@@ -44,12 +43,48 @@ const SCALES = [
 const UNIT_PX = 10;
 
 /**
- * Rendered fullscreen SVG by piece+size+direction, so reopening a recently-viewed
- * score (or a size you've already used) paints instantly instead of re-laying-out.
- * ~20 pieces × 3 sizes; LRU-evicted (each entry is a large SVG string).
+ * Reopened scores keep their LIVE ENGINE, not a picture of it.
+ *
+ * We used to cache the rendered SVG markup and paint it back on reopen. That was wrong
+ * twice over: a detached SVG re-parented into a differently-measured container lays out
+ * wrong (visibly misaligned), and — more fundamentally — a picture carries none of OSMD's
+ * in-memory layout, so the playback cursor, page turns and seeking couldn't work without
+ * re-parsing and re-rendering the whole score. Pressing Listen re-rendered.
+ *
+ * Instead we keep the loaded OpenSheetMusicDisplay ALIVE together with its own container
+ * DOM node, detached on close and re-attached on reopen. Reopening is then instant AND
+ * fully interactive — it IS the render, not a snapshot of one.
+ *
+ * Cost: each entry pins a parsed score plus its rendered SVG, so this is deliberately a
+ * handful of pieces, not twenty. (It also can't survive the app being killed — OSMD's
+ * model isn't serialisable — so a cold start pays one honest render.)
  */
-const fsRenderCache = new Map<string, string>();
-const FS_RENDER_CACHE_MAX = 60;
+interface LiveScore {
+  osmd: OpenSheetMusicDisplay;
+  /** OSMD's own container; we move this node in and out of the reader's host. */
+  container: HTMLDivElement;
+  /** The layout this is currently rendered at — a mismatch means re-render (no re-parse). */
+  sizeIdx: number;
+  horizontal: boolean;
+  vw: number;
+  vh: number;
+}
+const liveScores = new Map<string, LiveScore>();
+// Deliberately small: a big score's parsed model + rendered SVG is heavy, and this is a
+// phone. Two covers the case that matters (close a piece and reopen it, or flip between
+// two) without holding a pile of scores in memory.
+const MAX_LIVE_SCORES = 2;
+
+function keepLive(url: string, entry: LiveScore): void {
+  liveScores.delete(url);
+  liveScores.set(url, entry); // re-insert so Map order tracks recency
+  while (liveScores.size > MAX_LIVE_SCORES) {
+    const oldest = liveScores.keys().next().value;
+    if (oldest === undefined) break;
+    liveScores.delete(oldest); // dropping the ref lets OSMD + its SVG be collected
+  }
+}
+
 /** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
 function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
   const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
@@ -71,15 +106,6 @@ function fmtTime(s: number): string {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
 
-function cacheFsRender(key: string, svg: string): void {
-  fsRenderCache.delete(key);
-  fsRenderCache.set(key, svg);
-  if (fsRenderCache.size > FS_RENDER_CACHE_MAX) {
-    const oldest = fsRenderCache.keys().next().value;
-    if (oldest !== undefined) fsRenderCache.delete(oldest);
-  }
-}
-
 export function FullscreenScore({
   musicXmlUrl,
   listen,
@@ -99,8 +125,9 @@ export function FullscreenScore({
   onClose: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  // Cached-render overlay. Kept strictly OUTSIDE OSMD's container (see paintCached).
-  const snapshotRef = useRef<HTMLDivElement>(null);
+  // OSMD's own container div. We own this node (not React) so it can be moved in and out
+  // of the host across opens, carrying the live engine's rendered DOM with it.
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const renderSeqRef = useRef(0); // only the newest renderAt may write the cache / go ready
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
@@ -198,47 +225,32 @@ export function FullscreenScore({
     setPages(wraps.length);
   };
 
-  // A render is only valid for the exact viewport it was laid out for (pageFormat + zoom
-  // are derived from the host's pixel size), so the VIEWPORT is part of the key —
-  // otherwise a rotation would paint a mis-sized sheet from cache.
-  const cacheKeyFor = (idx: number) => {
+  /** Is the kept-alive engine already laid out for exactly this screen + size + axis? */
+  const liveMatches = (live: LiveScore, idx: number) => {
     const host = hostRef.current;
-    const vw = host?.clientWidth || 0;
-    const vh = host?.clientHeight || 0;
-    return `${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}|${vw}x${vh}`;
+    return (
+      !!host &&
+      live.sizeIdx === idx &&
+      live.horizontal === horizontal &&
+      live.vw === host.clientWidth &&
+      live.vh === host.clientHeight
+    );
   };
 
-  /** Memory first, then disk (survives the app being killed). */
-  const loadCachedRender = async (idx: number): Promise<string | null> => {
-    const key = cacheKeyFor(idx);
-    const inMemory = fsRenderCache.get(key);
-    if (inMemory) return inMemory;
-    const onDisk = await readRender(key);
-    if (onDisk) cacheFsRender(key, onDisk); // promote back into memory
-    return onDisk;
-  };
-
-  /**
-   * Show a previously-cached render — instant, no OSMD work (so no parse/render freeze).
-   *
-   * It goes into a SEPARATE overlay div, never into OSMD's own container: OSMD only
-   * clears the container if a drawer already exists, so on its FIRST render it *appends*
-   * — painting the cache into the host meant a later render stacked a second copy of the
-   * score under it (and cached that doubled markup). The overlay also keeps the live
-   * cursor (which lives inside OSMD's page div) from being wiped.
-   */
-  const paintCached = (idx: number, cachedSvg: string) => {
-    const snap = snapshotRef.current;
-    if (!snap) return;
-    setScaleIdx(idx);
-    useSheetPrefs.getState().setSizeIdx(idx);
-    snap.innerHTML = cachedSvg;
-    snap.scrollTop = 0;
-    snap.scrollLeft = 0;
-    setPages(snap.querySelectorAll('[id^="osmdCanvasPage"]').length);
-    setPage(1);
-    setOsmdReady(false); // OSMD isn't laid out — Listen renders it on demand
-    setLoading(false);
+  /** Remember the LIVE engine under the layout it is currently rendered at. */
+  const stashLive = (idx: number) => {
+    const osmd = osmdRef.current;
+    const container = containerRef.current;
+    const host = hostRef.current;
+    if (!osmd || !container || !host) return;
+    keepLive(musicXmlUrl, {
+      osmd,
+      container,
+      sizeIdx: idx,
+      horizontal,
+      vw: host.clientWidth,
+      vh: host.clientHeight,
+    });
   };
 
   // Load OSMD (once) + render at note-size `idx` behind the cover + progress bar, then
@@ -277,13 +289,7 @@ export function FullscreenScore({
       await prog.complete;
       if (!mountedRef.current || seq !== renderSeqRef.current) return; // a newer render won
       fitPages();
-      const key = cacheKeyFor(idx);
-      cacheFsRender(key, host.innerHTML);
-      // Persist it too, so this render survives the app being killed (fire-and-forget —
-      // gzip + write must never hold up showing the sheet).
-      void writeRender(key, host.innerHTML);
-      // The live OSMD render takes over from the cached image.
-      if (snapshotRef.current) snapshotRef.current.innerHTML = "";
+      stashLive(idx); // keep the ENGINE alive so reopening is instant AND still interactive
       host.scrollTop = 0;
       host.scrollLeft = 0;
       setPage(1);
@@ -300,21 +306,15 @@ export function FullscreenScore({
     }
   };
 
-  // Re-paginate at a new note size: instant from cache (memory or disk), else a real render.
+  // A new note size always re-lays-out — but never re-PARSES (the engine is already
+  // loaded). Playback stops because the cursor's page geometry moves under it.
   const applyScale = (idx: number) => {
-    // Re-laying-out (or swapping to a cached image) destroys the playback line, so stop
-    // playback rather than leaving audio running with no cursor.
     listenRef.current?.stop();
-    void (async () => {
-      const cached = await loadCachedRender(idx);
-      if (!mountedRef.current) return;
-      if (cached) paintCached(idx, cached);
-      else void renderAt(idx);
-    })();
+    void renderAt(idx);
   };
 
-  // Ensure OSMD is laid out (needed for the Listen cursor) — renders on demand if the
-  // view is currently showing a cached image.
+  // A reopened score brings its laid-out engine back, so this is normally a no-op. Kept
+  // because the transport calls it before starting playback.
   const ensureRendered = async (): Promise<void> => {
     if (osmdReady) return;
     await renderAt(scaleIdx);
@@ -325,12 +325,48 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!host) return; // no cleanup registered on this path — set mountedRef AFTER it
     mountedRef.current = true;
-    setLoading(true);
     setError(null);
+    const initIdx = useSheetPrefs.getState().sizeIdx;
+
+    // --- Reopen: bring the LIVE engine back ------------------------------------------
+    const live = liveScores.get(musicXmlUrl);
+    if (live) {
+      osmdRef.current = live.osmd;
+      containerRef.current = live.container;
+      loadedRef.current = true; // already parsed — never pay that again for this piece
+      host.replaceChildren(live.container);
+      if (liveMatches(live, initIdx)) {
+        // Same screen, same note size, same axis: this IS the render we left behind, with
+        // its layout, cursor and geometry intact. Nothing to do — it's immediately usable.
+        keepLive(musicXmlUrl, live); // touch it: most-recently-used
+        setScaleIdx(initIdx);
+        fitPages();
+        setOsmdReady(true);
+        setLoading(false);
+      } else {
+        // Rotated, or a different note size: re-lay-out only. No re-parse.
+        setOsmdReady(false);
+        void renderAt(initIdx);
+      }
+      return () => {
+        cancelled = true;
+        mountedRef.current = false;
+        progRef.current?.cancel();
+        progRef.current = null;
+        live.container.remove(); // detach, but KEEP the engine for the next open
+      };
+    }
+
+    // --- First open of this piece: build the engine on its own container --------------
+    setLoading(true);
     setOsmdReady(false);
     loadedRef.current = false;
-    const initIdx = useSheetPrefs.getState().sizeIdx;
-    const osmd = new OpenSheetMusicDisplay(host, {
+    const container = document.createElement("div");
+    container.style.width = "100%";
+    host.replaceChildren(container);
+    containerRef.current = container;
+
+    const osmd = new OpenSheetMusicDisplay(container, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
@@ -341,13 +377,13 @@ export function FullscreenScore({
       cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
     });
     // "compact" drawing zeroes the page margins, so the top staff line sits flush to the
-    // page edge and anything above it (high notes, ledger lines) gets clipped. Give a
-    // little top+bottom breathing room back. (OSMD units; ~10px·zoom each.)
+    // page edge and anything above it (high notes, ledger lines, the measure number) gets
+    // clipped. Give real breathing room back. (OSMD units; ~10px·zoom each.)
     try {
       const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
       if (rules) {
-        rules.PageTopMargin = 2.5;
-        rules.PageBottomMargin = 2.5;
+        rules.PageTopMargin = 5;
+        rules.PageBottomMargin = 5;
       }
     } catch {
       /* older OSMD without these rules — harmless */
@@ -372,14 +408,7 @@ export function FullscreenScore({
           })());
         if (cancelled) return;
         xmlRef.current = xml;
-        // Instant reopen: if we rendered this exact piece+size+direction+viewport before,
-        // paint that SVG straight in — no parse, no render, no freeze. Checks memory first,
-        // then disk, so it still lands after iOS has killed and relaunched the app.
-        // Otherwise pay the parse + layout once, behind the cover + progress bar.
-        const cached = await loadCachedRender(initIdx);
-        if (cancelled) return;
-        if (cached) paintCached(initIdx, cached);
-        else await renderAt(initIdx);
+        await renderAt(initIdx); // parse + layout, once, behind the cover + progress bar
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : String(e));
@@ -393,6 +422,9 @@ export function FullscreenScore({
       mountedRef.current = false;
       progRef.current?.cancel(); // stop the background render so leaving is instant
       progRef.current = null;
+      // Detach the container but DON'T destroy the engine — `liveScores` holds it (stashed
+      // once the render lands), so the next open re-attaches this exact laid-out score.
+      container.remove();
     };
   }, [musicXmlUrl]);
 
@@ -598,21 +630,6 @@ export function FullscreenScore({
         onPointerUp={onPointerUp}
         onPointerCancel={() => (seekDragRef.current = false)}
       />
-      {/* Cached-render overlay: shown instead of the live sheet until OSMD is laid out.
-          Sits OVER the host (which stays measurable underneath so layoutFor works) and
-          scrolls on its own, so reading a cached score costs no OSMD work at all. */}
-      <div
-        ref={snapshotRef}
-        style={{
-          ...(horizontal ? pagesStyleH : pagesStyle),
-          position: "absolute",
-          inset: 0,
-          background: "#fff",
-          display: osmdReady ? "none" : "block",
-        }}
-        onScroll={onScroll}
-      />
-
       {loading && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
         // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
