@@ -7,15 +7,70 @@ import AudioToolbox
 import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
+import WebKit
 
 class TentacleViewController: CAPBridgeViewController {
+    // KVO tokens for the overscroll guards below; live as long as the controller.
+    private var contentOffsetObservation: NSKeyValueObservation?
+    private var themeColorObservation: NSKeyValueObservation?
+
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(WidgetBridgePlugin())
         bridge?.registerPluginInstance(SilentModePlugin())
         bridge?.registerPluginInstance(AudioRoutePlugin())
         bridge?.registerPluginInstance(AudioSessionPlugin())
         bridge?.registerPluginInstance(PracticeLockPlugin())
+        bridge?.registerPluginInstance(AudioExtractPlugin())
+    }
+
+    /**
+     * Kill the white blank screen when the scroll indicator is dragged past the
+     * page edges. Capacitor already sets scrollView.bounces = false, but iOS's
+     * grab-the-scroll-indicator gesture (iOS 13+) rubber-bands past the document
+     * anyway, exposing the native backing view (systemBackground — white) above
+     * and below the page. Two guards:
+     *
+     *  1. Clamp contentOffset into the document's legal range, so the indicator
+     *     drag pins at the edge instead of pulling the page off-screen.
+     *  2. Paint the webview's under-page/backing colors with the page's
+     *     <meta name="theme-color"> (state/useTheme keeps it in sync with the
+     *     active theme), so anything that still peeks past an edge matches the
+     *     app background instead of flashing white.
+     */
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        guard let webView else { return }
+
+        contentOffsetObservation = webView.scrollView.observe(\.contentOffset) { scrollView, _ in
+            let inset = scrollView.adjustedContentInset
+            let minY = -inset.top
+            let maxY = max(minY, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
+            let clampedY = min(max(scrollView.contentOffset.y, minY), maxY)
+            // Re-setting an in-range offset re-fires this observer once with an
+            // equal value, so the guard also terminates the recursion.
+            if clampedY != scrollView.contentOffset.y {
+                scrollView.contentOffset.y = clampedY
+            }
+        }
+
+        if #available(iOS 15.0, *) {
+            applyUnderPageColor()
+            themeColorObservation = webView.observe(\.themeColor) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.applyUnderPageColor() }
+            }
+        }
+    }
+
+    @available(iOS 15.0, *)
+    private func applyUnderPageColor() {
+        guard let webView else { return }
+        let bg = webView.themeColor ?? UIColor.systemBackground
+        webView.backgroundColor = bg
+        webView.scrollView.backgroundColor = bg
+        webView.underPageBackgroundColor = bg
     }
 
     // Lock the app to portrait. The Info.plist orientation keys are the app-wide
@@ -305,5 +360,251 @@ public class PracticeLockPlugin: CAPPlugin, CAPBridgedPlugin, AEAssessmentSessio
     public func assessmentSession(_ session: AEAssessmentSession, wasInterruptedWithError error: Error) {
         self.session = nil
         notifyListeners("lockChanged", data: ["locked": UIAccessibility.isGuidedAccessEnabled])
+    }
+}
+
+/**
+ * Picks a lesson video from Photos and extracts JUST its audio track to a small
+ * .m4a, so the web layer never touches the multi-GB video (the lesson upload is
+ * capped at 80 MB server-side and Cloudflare hard-resets bodies over 100 MB —
+ * see src/api/lessons.ts). PHPicker runs out-of-process, so no photo-library
+ * permission or Info.plist string is needed; `.current` representation hands
+ * over the original file without a transcode. The audio is re-encoded to MONO
+ * 64 kbps AAC (~28 MB/hour, so even a ~3-hour lesson fits the cap) rather than
+ * the AppleM4A preset, whose ~stereo-128kbps output blew the 80 MB limit past
+ * ~75 minutes. `extract` runs the same pipeline on a file already on disk (a
+ * video shared into the app). Progress streams to JS as "loading" (copying out
+ * of Photos) then "extracting", both 0–100. Lives in this already-compiled
+ * file, so it needs no Xcode/pbxproj change.
+ */
+@objc(AudioExtractPlugin)
+public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewControllerDelegate {
+    public let identifier = "AudioExtractPlugin"
+    public let jsName = "AudioExtract"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "pickAndExtract", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "extract", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cleanup", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var pendingCall: CAPPluginCall?
+    private var progressTimer: Timer?
+    /// Seconds of audio written so far — read by the progress timer on main,
+    /// pushed from the extraction queue via main.async so there's no data race.
+    private var extractedSeconds: Double = 0
+
+    @objc func pickAndExtract(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard self.pendingCall == nil else {
+                call.reject("a video import is already in progress")
+                return
+            }
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("no view controller to present the picker from")
+                return
+            }
+            var config = PHPickerConfiguration()
+            config.filter = .videos
+            config.selectionLimit = 1
+            // Hand over the file as-is (no HEVC→H.264 transcode — we only want
+            // the audio track, which AVAssetExportSession reads from any codec).
+            config.preferredAssetRepresentationMode = .current
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = self
+            call.keepAlive = true
+            self.pendingCall = call
+            presenter.present(picker, animated: true)
+        }
+    }
+
+    /// Same extraction pipeline for a video file already on disk — a video the
+    /// user shared into the app ("Copy to Tentacle" → Documents/Inbox). The
+    /// input file is consumed (deleted) once extraction ends either way.
+    @objc func extract(_ call: CAPPluginCall) {
+        guard let raw = call.getString("path"), !raw.isEmpty else {
+            call.reject("path is required")
+            return
+        }
+        let url = raw.hasPrefix("file://")
+            ? (URL(string: raw) ?? URL(fileURLWithPath: raw))
+            : URL(fileURLWithPath: raw)
+        DispatchQueue.main.async {
+            guard self.pendingCall == nil else {
+                call.reject("a video import is already in progress")
+                return
+            }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                call.reject("no file at that path")
+                return
+            }
+            call.keepAlive = true
+            self.pendingCall = call
+            self.extractAudio(from: url, call: call)
+        }
+    }
+
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let call = pendingCall else { return }
+        guard let provider = results.first?.itemProvider else {
+            finish(call) { $0.resolve(["cancelled": true]) }
+            return
+        }
+        // Photos hands us a temp URL that dies when this closure returns, so the
+        // file must be copied out synchronously inside it. For a long lesson the
+        // copy itself takes a while — surface its real progress.
+        let load = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, error in
+            self.stopProgress()
+            guard let url else {
+                self.finish(call) {
+                    $0.reject("couldn't read that video: \(error?.localizedDescription ?? "unknown error")")
+                }
+                return
+            }
+            let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lesson-video-\(UUID().uuidString).\(ext)")
+            do {
+                try FileManager.default.copyItem(at: url, to: copy)
+            } catch {
+                self.finish(call) { $0.reject("couldn't copy the video: \(error.localizedDescription)") }
+                return
+            }
+            self.extractAudio(from: copy, call: call)
+        }
+        startProgress { ("loading", Int(load.fractionCompleted * 100)) }
+    }
+
+    /// Decode the audio track to mono PCM and re-encode it as 64 kbps AAC.
+    /// Reader/writer instead of AVAssetExportSession because the AppleM4A
+    /// preset offers no bitrate control — its ~stereo-128kbps output exceeded
+    /// the 80 MB upload cap for lessons longer than ~75 minutes.
+    private func extractAudio(from videoURL: URL, call: CAPPluginCall) {
+        let asset = AVURLAsset(url: videoURL)
+        let fail: (String) -> Void = { message in
+            try? FileManager.default.removeItem(at: videoURL)
+            self.finish(call) { $0.reject(message) }
+        }
+        Task {
+            let tracks = (try? await asset.load(.tracks)) ?? []
+            guard let audioTrack = tracks.first(where: { $0.mediaType == .audio }) else {
+                fail("that video has no audio track")
+                return
+            }
+            let durationS = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+            let out = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lesson-audio-\(UUID().uuidString).m4a")
+            let reader: AVAssetReader
+            let writer: AVAssetWriter
+            do {
+                reader = try AVAssetReader(asset: asset)
+                writer = try AVAssetWriter(outputURL: out, fileType: .m4a)
+            } catch {
+                fail("audio extraction failed: \(error.localizedDescription)")
+                return
+            }
+            // Downmix + resample at the reader so the encoder sees exactly the
+            // format it's configured for.
+            let readerOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ])
+            readerOutput.alwaysCopiesSampleData = false
+            let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 64_000,
+            ])
+            writerInput.expectsMediaDataInRealTime = false
+            guard reader.canAdd(readerOutput), writer.canAdd(writerInput) else {
+                fail("audio extraction isn't available for this video")
+                return
+            }
+            reader.add(readerOutput)
+            writer.add(writerInput)
+            guard writer.startWriting(), reader.startReading() else {
+                fail("audio extraction failed: \((writer.error ?? reader.error)?.localizedDescription ?? "unknown error")")
+                return
+            }
+            writer.startSession(atSourceTime: .zero)
+            DispatchQueue.main.async { self.extractedSeconds = 0 }
+            self.startProgress {
+                let pct = durationS > 0 ? Int(min(99, self.extractedSeconds / durationS * 100)) : 0
+                return ("extracting", pct)
+            }
+            let queue = DispatchQueue(label: "tentacle.audio-extract")
+            writerInput.requestMediaDataWhenReady(on: queue) {
+                while writerInput.isReadyForMoreMediaData {
+                    guard let sample = readerOutput.copyNextSampleBuffer() else {
+                        writerInput.markAsFinished()
+                        writer.finishWriting {
+                            try? FileManager.default.removeItem(at: videoURL)
+                            guard writer.status == .completed, reader.status == .completed else {
+                                let why = (writer.error ?? reader.error)?.localizedDescription ?? "unknown error"
+                                self.finish(call) { $0.reject("audio extraction failed: \(why)") }
+                                return
+                            }
+                            let attrs = try? FileManager.default.attributesOfItem(atPath: out.path)
+                            let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                            self.finish(call) {
+                                $0.resolve(["path": out.path, "size": size, "durationS": durationS])
+                            }
+                        }
+                        return
+                    }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                    let seconds = CMTimeGetSeconds(pts)
+                    if seconds.isFinite {
+                        DispatchQueue.main.async { self.extractedSeconds = seconds }
+                    }
+                    writerInput.append(sample)
+                }
+            }
+        }
+    }
+
+    /** Delete the extracted .m4a once the web layer is done with it. */
+    @objc func cleanup(_ call: CAPPluginCall) {
+        if let path = call.getString("path") {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        call.resolve()
+    }
+
+    /// Emit "progress" events (~4/s) from whatever phase is running. One timer
+    /// at a time; reading via a closure keeps it generic across phases.
+    private func startProgress(_ read: @escaping () -> (String, Int)) {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let (stage, pct) = read()
+                self.notifyListeners("progress", data: ["stage": stage, "progress": pct])
+            }
+        }
+    }
+
+    private func stopProgress() {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = nil
+        }
+    }
+
+    /// Resolve/reject exactly once, on the main thread, releasing the pending
+    /// slot. Also kills the progress timer so no terminal path can leak one.
+    private func finish(_ call: CAPPluginCall, _ complete: @escaping (CAPPluginCall) -> Void) {
+        DispatchQueue.main.async {
+            self.progressTimer?.invalidate()
+            self.progressTimer = nil
+            guard self.pendingCall === call else { return }
+            self.pendingCall = nil
+            complete(call)
+        }
     }
 }

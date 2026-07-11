@@ -641,3 +641,25 @@ if __name__ == "__main__":
                 f"  [{n.index:2}] {n.pitch_name:4} {n.target_hz:8.2f} Hz  "
                 f"beat {n.beat_start:5.2f}  dur {n.duration_beats}"
             )
+
+
+def clear_parsed_score_cache() -> None:
+    """Free the parsed-score memos (a music21 Score is tens of MB of Python objects).
+
+    Same reasoning as audio_pipeline.clear_decoded_audio_cache: the caches exist so one
+    request's stages share a single parse, and they pay off for LIBRARY/built-in scores,
+    which are requested again. An UPLOADED score lands at a unique tempfile path that will
+    never be asked for again — but the parse stayed pinned in `_parsed` (maxsize=24) long
+    after the temp file was deleted. Call this after serving an uploaded score.
+    """
+    for fn in (
+        _parsed,
+        _list_parts_cached,
+        _parse_score_cached,
+        _tempo_cached,
+        _tempo_map_cached,
+        _title_cached,
+        _meter_cached,
+        _repeat_segments_cached,
+    ):
+        fn.cache_clear()

@@ -49,6 +49,7 @@ from .scoring import (
     build_analysis,
     build_report,
     clear_decoded_audio_cache,
+    clear_parsed_score_cache,
     detect_onsets,
     leading_silence_ms,
     fit_tempo_from_onsets,
@@ -342,6 +343,9 @@ def score_notes_from_upload(score: UploadFile = File(...), part: int | None = No
     except Exception as e:  # noqa: BLE001 - surface parse failures to the client
         raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
     finally:
+        # This route ONLY ever serves uploads (unique temp path), so the parse memo can
+        # never be reused — drop it rather than pinning tens of MB per request.
+        clear_parsed_score_cache()
         if os.path.exists(tmp):
             os.remove(tmp)
 
@@ -568,6 +572,11 @@ def analyze(
     finally:
         _ANALYSIS_SLOTS.release()
         clear_decoded_audio_cache()
+        # An UPLOADED score parsed to a unique temp path can never be asked for again, but
+        # the music21 Score (tens of MB) stayed pinned in the parse memo. Library/built-in
+        # scores are requested again, so only drop the memo when we actually parsed an upload.
+        if temp_score_path is not None:
+            clear_parsed_score_cache()
         cleanup = [audio_path, temp_score_path]
         if graded_path and graded_path != audio_path:
             cleanup.append(graded_path)  # the count-in-trimmed copy

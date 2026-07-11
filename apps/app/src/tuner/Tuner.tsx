@@ -386,10 +386,23 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
  * the ET needle; here it reads 0.)
  */
 function DroneView({ onStarted }: { onStarted?: () => void }) {
+  // Recent RAW detector readings, for recognizing the drone's own leak (see
+  // tuner/leak.ts). Fed from onFrame, BEFORE the median/One-Euro smoothing:
+  // the guard's tell is the few-cents wobble of a human sustain, and the
+  // smoothing behind `reading` irons exactly that wobble flat — smoothed
+  // readings of a player near the drone pitch look machine-steady and would
+  // false-flag as "drone only" no matter the drone volume.
+  const leakBuf = useRef<number[]>([]);
+  const playingRef = useRef(false);
   // AEC on: the drone is our own speaker output — same rationale as the bow
   // check's opt-in. (It helps below ~C#5; the leak guard below covers the rest.)
   const { status, reading, clarity, a4, error, start, stop } = usePitch({
     echoCancellation: true,
+    onFrame: (f) => {
+      if (!playingRef.current || !f.voiced) return;
+      leakBuf.current.push(f.hz);
+      if (leakBuf.current.length > 24) leakBuf.current.shift();
+    },
   });
   const running = status === "running";
   // Below the melody, like an open-string drone: an octave under the player's
@@ -402,6 +415,7 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
   const [noteIdx, setNoteIdx] = useState(() => droneDefault() % 12);
   const [octave, setOctave] = useState(() => Math.floor(droneDefault() / 12) - 1);
   const { playing, play, stop: stopTone } = useTone(a4);
+  playingRef.current = playing;
 
   const [onSilent, setOnSilent] = useState(false);
   useEffect(() => subscribeSilent(setOnSilent), []);
@@ -421,18 +435,10 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneHz]);
 
-  // Recent raw readings, for recognizing the drone's own leak (see tuner/leak.ts).
-  const leakBuf = useRef<number[]>([]);
+  // Drop stale leak evidence when the drone stops or retunes.
   useEffect(() => {
-    if (!playing) {
-      leakBuf.current = [];
-      return;
-    }
-    if (reading) {
-      leakBuf.current.push(reading.hz);
-      if (leakBuf.current.length > 24) leakBuf.current.shift();
-    }
-  }, [reading, playing]);
+    if (!playing) leakBuf.current = [];
+  }, [playing]);
   useEffect(() => {
     leakBuf.current = [];
   }, [droneHz]);

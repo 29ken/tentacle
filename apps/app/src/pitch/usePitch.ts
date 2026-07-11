@@ -144,6 +144,12 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   echoCancelRef.current = options.echoCancellation;
   // Guards start() against re-entry during its async warm-up (see start).
   const startingRef = useRef(false);
+  // Generation counter. start() awaits (mic permission, worklet load); if stop()/unmount
+  // lands during those awaits it clears the refs while they're still null, and the awaits
+  // then assign a live mic + AudioContext onto a dead component that nothing can ever
+  // stop (iOS leaves the orange mic indicator lit for the rest of the session). Every
+  // stop() bumps this, so a stale start() can detect it lost the race and release.
+  const runRef = useRef(0);
 
   // Optional take recording (MediaRecorder) for hear-yourself-back playback.
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -167,6 +173,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   }, []);
 
   const stop = useCallback(() => {
+    runRef.current++; // invalidate any start() still sitting on an await
     // Finalise any take recording BEFORE releasing the mic; onstop builds the Blob.
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try {
@@ -199,12 +206,19 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     // flight or the mic is already open.
     if (startingRef.current || streamRef.current) return;
     startingRef.current = true;
+    const run = ++runRef.current; // this start()'s generation (see runRef)
     setError(null);
     setStatus("requesting");
     try {
       const stream = await getMicStream({
         audio: { echoCancellation: !!echoCancelRef.current, noiseSuppression: false, autoGainControl: false },
       });
+      // Stopped/unmounted while the permission prompt was up: stop() already ran against
+      // null refs, so assigning now would orphan this mic forever. Release it and bail.
+      if (run !== runRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       // Start recording the take if requested (and supported).
@@ -234,10 +248,17 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       }
 
       const ctx = new AudioContext();
+      if (run !== runRef.current) {
+        // stop() already released the stream; this ctx isn't in a ref yet, so close it here.
+        void ctx.close();
+        return;
+      }
       ctxRef.current = ctx;
       if (ctx.state === "suspended") await ctx.resume();
+      if (run !== runRef.current) return; // stop() owns ctxRef/streamRef now
 
       await ctx.audioWorklet.addModule("/worklets/pitch-processor.js");
+      if (run !== runRef.current) return;
       // Tell the engine the player's lowest open string so the YIN octave veto
       // sizes its window to reach it — a double bass low E (~41 Hz) sits below
       // what the violin-safe default window can see. Read at mic start; changing

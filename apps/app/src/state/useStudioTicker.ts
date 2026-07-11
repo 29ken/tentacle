@@ -38,11 +38,10 @@ export function useStudioTicker(): void {
       const now = performance.now();
       const dt = now - last;
       last = now;
-      // Never count time while the app is in the background.
-      if (typeof document !== "undefined" && document.hidden) {
-        store.flush();
-        return;
-      }
+      // Never count time while the app is in the background. Don't flush here: flush()
+      // forces a localStorage write past the 10s throttle, and the visibilitychange
+      // listener below already flushes once on hide — so this just wrote every tick.
+      if (typeof document !== "undefined" && document.hidden) return;
       if (msSincePlaying(now) > BREAK_AFTER_MS) {
         store.setBreak(true);
         return;

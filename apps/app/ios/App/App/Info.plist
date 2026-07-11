@@ -83,5 +83,22 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Receive audio/video shared from other apps (Voice Memos, Files, Photos): the app
+	     appears as "Copy to Tentacle" in the share sheet; the file lands in Documents/Inbox
+	     and fires appUrlOpen, which the JS routes into a lesson. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio or video</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+				<string>public.movie</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

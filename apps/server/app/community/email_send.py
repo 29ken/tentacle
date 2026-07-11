@@ -18,6 +18,9 @@ Env (all optional; unset host ⇒ "not configured", codes are logged not deliver
 
 from __future__ import annotations
 
+# Seconds to wait on the mail server before giving up (never block a worker forever).
+_SMTP_TIMEOUT_S = 10
+
 import logging
 import os
 import smtplib
@@ -88,7 +91,14 @@ def send_verification_email(to_email: str, code: str) -> bool:
 
     context = ssl.create_default_context()
     smtp: smtplib.SMTP
-    smtp = smtplib.SMTP_SSL(host, port, context=context) if use_ssl else smtplib.SMTP(host, port)
+    # Always bound the socket: smtplib's default timeout is None (block forever), and this
+    # is called synchronously from register / resend-verification — so a hung mail server
+    # permanently consumed a threadpool worker.
+    smtp = (
+        smtplib.SMTP_SSL(host, port, context=context, timeout=_SMTP_TIMEOUT_S)
+        if use_ssl
+        else smtplib.SMTP(host, port, timeout=_SMTP_TIMEOUT_S)
+    )
     try:
         if use_starttls and not use_ssl:
             smtp.starttls(context=context)

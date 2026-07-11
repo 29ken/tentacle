@@ -3,7 +3,7 @@
  * the pitch pipeline (that streams frames for grading; this just captures the
  * whole take to send off for transcription).
  */
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
 
 export type RecorderStatus = "idle" | "recording" | "error";
@@ -97,6 +97,28 @@ export function useLessonRecorder(): LessonRecorder {
     setStatus("idle");
     return blob.size > 0 ? blob : null;
   }, []);
+
+  // Nothing else releases the mic. If the view unmounts mid-recording (Back, or the
+  // left-edge swipe-back), the MediaRecorder + MediaStream stay live — the iOS mic
+  // indicator stays lit, the audio session is held against the tuner/scales tools, and
+  // the 1s interval ticks forever. Every other audio hook here has this teardown.
+  useEffect(
+    () => () => {
+      if (tickRef.current != null) window.clearInterval(tickRef.current);
+      const rec = recorderRef.current;
+      if (rec && rec.state !== "inactive") {
+        try {
+          rec.stop();
+        } catch {
+          /* already torn down */
+        }
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
+    },
+    [],
+  );
 
   return { status, elapsedS, error, ext: extRef.current, start, stop };
 }

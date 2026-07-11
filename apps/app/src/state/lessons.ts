@@ -10,7 +10,7 @@
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
-import { deleteLessonAudio, pruneLessonAudio } from "./lessonAudio.ts";
+import { deleteLessonAudio } from "./lessonAudio.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
 
 const KEY = "tentacle.lessons.v1";
@@ -106,8 +106,12 @@ export const useLessons = create<LessonsState>((set, get) => ({
     set((s) => {
       const lessons = [lesson, ...s.lessons].slice(0, MAX_LESSONS);
       save(lessons);
-      // Drop audio for any lesson that just fell off the end of the capped list.
-      void pruneLessonAudio(lessons.map((l) => l.id));
+      // NOTE: we deliberately do NOT prune the audio store here. The lesson LIST is
+      // account-scoped but the IndexedDB audio store is keyed by bare lesson id, so
+      // pruning to "ids in the current account's list" deleted every OTHER account's
+      // recordings — sign in as B, record once, and all of A's audio was gone while A's
+      // transcripts survived (silently un-playable forever). remove() already deletes a
+      // lesson's own audio, and orphans are bounded by MAX_LESSONS.
       return { lessons };
     }),
 

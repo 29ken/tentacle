@@ -98,18 +98,31 @@ export function LessonsView() {
     setError(null);
     setProgress(null);
     setProcessing(true);
-    const outcome = await processLesson(audio, `lesson.${ext}`, setProgress);
-    setProcessing(false);
-    if (!outcome.ok) {
-      setError(outcome.detail ? `${ERROR_MESSAGE[outcome.error]} (${outcome.detail})` : ERROR_MESSAGE[outcome.error]);
-      return;
+    try {
+      // processLesson returns a tagged outcome for EXPECTED failures, but it can still
+      // reject (the Keychain read, or a non-JSON body from a proxy error page). Without
+      // this, setProcessing(false) never ran and the user was stuck on the spinner
+      // forever with no error and no retry.
+      const outcome = await processLesson(audio, `lesson.${ext}`, setProgress);
+      if (!outcome.ok) {
+        setError(
+          outcome.detail
+            ? `${ERROR_MESSAGE[outcome.error]} (${outcome.detail})`
+            : ERROR_MESSAGE[outcome.error],
+        );
+        return;
+      }
+      const lesson = lessonFromResult(outcome.result, "", new Date().toISOString());
+      add(lesson);
+      // Keep the recording so the detail view can replay it and tap-to-jump the
+      // transcript. Best-effort: playback is a bonus, never blocks saving.
+      void saveLessonAudio(lesson.id, audio);
+      setSelectedId(lesson.id);
+    } catch (e) {
+      setError(`${ERROR_MESSAGE.failed} (${e instanceof Error ? e.message : String(e)})`);
+    } finally {
+      setProcessing(false);
     }
-    const lesson = lessonFromResult(outcome.result, "", new Date().toISOString());
-    add(lesson);
-    // Keep the recording so the detail view can replay it and tap-to-jump the
-    // transcript. Best-effort: playback is a bonus, never blocks saving.
-    void saveLessonAudio(lesson.id, audio);
-    setSelectedId(lesson.id);
   }
 
   async function stopAndProcess() {

@@ -75,25 +75,28 @@ async function warmItem(item: RepertoireItem): Promise<void> {
  * repertoire actually changes). Mount once at the app root.
  */
 export function usePrefetchRepertoire(): void {
-  const user = useCommunityAuth((s) => s.user);
+  // Subscribe to the USERNAME, not the whole user object: any profile write (e.g. the
+  // per-minute practice-total sync) hands back a new Profile, which re-ran this effect
+  // and re-fetched the repertoire — once a minute, all session long.
+  const username = useCommunityAuth((s) => s.user?.username ?? null);
   // Signature of the last repertoire we warmed, so a tab switch / re-render doesn't
   // re-walk it; changes only when the username or the set of saved pieces changes.
   const doneSigRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!user || !maybeOnline()) return;
+    if (!username || !maybeOnline()) return;
     let cancelled = false;
 
     void (async () => {
       let items: RepertoireItem[];
       try {
-        items = (await community.repertoire(user.username)).repertoire;
+        items = (await community.repertoire(username)).repertoire;
       } catch {
         return; // offline / server down — nothing to warm
       }
       if (cancelled) return;
       const playable = playableRepertoire(items).slice(0, MAX_PREFETCH);
-      const sig = `${user.username}:${playable.map((p) => p.id).join(",")}`;
+      const sig = `${username}:${playable.map((p) => p.id).join(",")}`;
       if (doneSigRef.current === sig) return; // already warmed this exact set
       // One piece at a time: a background warm must not crowd out foreground fetches.
       for (const item of playable) {
@@ -106,5 +109,5 @@ export function usePrefetchRepertoire(): void {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [username]);
 }

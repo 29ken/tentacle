@@ -12,6 +12,7 @@ import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
 import { accountScope } from "./accountScope.ts";
+import { clearCache } from "./resourceCache.ts";
 import {
   getToken,
   getTokenSync,
@@ -178,6 +179,11 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // usePracticeSync), so no real data is lost.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
+    // The in-memory resource cache is NOT account-scoped ("community:classrooms",
+    // "community:leaderboard:friends", …), and useCachedResource paints from it before
+    // revalidating — so without this the next account briefly saw this one's classrooms
+    // (join codes included) and friends leaderboard.
+    clearCache();
     set({ token: null, user: null });
   },
 }));

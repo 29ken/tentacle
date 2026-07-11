@@ -254,7 +254,13 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const timerRef = useRef<number | null>(null);
   const rafRef = useRef(0);
   const nextTickRef = useRef(0); // audio-clock time of the next (sub)tick
-  const tickRef = useRef(0); // running tick index (counts subdivisions)
+  // Beat and sub-tick counted SEPARATELY. A single fused tick index (`t % subdivision`,
+  // `floor(t / subdivision)`) is re-interpreted under whatever `subdivision` is live when
+  // the tick fires — so changing Subdivide mid-run reinterpreted the running counter and
+  // the accented "1" permanently landed off the beat. Counting them apart means a
+  // subdivision change just truncates the current beat; the downbeat stays the downbeat.
+  const beatRef = useRef(0); // beats since start
+  const subRef = useRef(0); // sub-tick within the current beat
   // {beat, time} for main beats only, so the lit dot lights on the beat.
   const queueRef = useRef<{ beat: number; time: number }[]>([]);
   // Pendulum visual, driven straight off the audio clock (not React state) so it
@@ -347,9 +353,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     const ahead = settingsRef.current.sound === "count" ? COUNT_SCHEDULE_AHEAD : SCHEDULE_AHEAD;
     while (nextTickRef.current < ctx.currentTime + ahead) {
       const { bpm, beatsPerBar, subdivision, sound, accents } = settingsRef.current;
-      const t = tickRef.current;
-      const subIndex = t % subdivision;
-      const beatIndex = Math.floor(t / subdivision) % beatsPerBar;
+      const subIndex = subRef.current;
+      const beatIndex = beatRef.current % beatsPerBar;
       const when = nextTickRef.current;
       if (subIndex === 0) {
         const level = accents[beatIndex] ?? 1;
@@ -371,7 +376,13 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
         playTick(ctx, when, sound, "sub");
       }
       nextTickRef.current += 60 / bpm / subdivision;
-      tickRef.current = t + 1;
+      // Advance the sub-tick; roll over to the next beat when it fills. If `subdivision`
+      // just shrank below the current sub index, this rolls over immediately — the beat
+      // is simply cut short, and beat 1 stays on beat 1.
+      if (++subRef.current >= subdivision) {
+        subRef.current = 0;
+        beatRef.current++;
+      }
     }
     timerRef.current = window.setTimeout(scheduler, LOOKAHEAD_MS);
   };
@@ -429,7 +440,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     if (startGenRef.current !== gen) return;
 
-    tickRef.current = 0;
+    beatRef.current = 0;
+    subRef.current = 0;
     queueRef.current = [];
     // Lead-in before the first beat. The pendulum winds up to its start side over a
     // half-beat (so the first move matches the swing speed); count voice needs at

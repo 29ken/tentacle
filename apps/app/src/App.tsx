@@ -26,7 +26,7 @@ import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
-import { BottomNav, ROOT_TAB_ORDER, type RootTab } from "./ui/BottomNav.tsx";
+import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
@@ -37,14 +37,15 @@ import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useSharedImport } from "./state/useSharedImport.ts";
 import { usePendingShare } from "./state/usePendingShare.ts";
+import { OfflineBar } from "./ui/OfflineBar.tsx";
+import { SheetPrefsPrompt } from "./onboarding/SheetPrefsPrompt.tsx";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
+import { useConnectivityWatchdog } from "./state/useConnectivityWatchdog.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
-import { useSwipeTabs } from "./ui/useSwipeTabs.ts";
-import { selectionChanged } from "./ui/haptics.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
@@ -146,6 +147,9 @@ export function App() {
   // Warm the offline caches (note timelines + MusicXML) for the player's saved
   // repertoire while online, so those pieces can be live-graded with no connection.
   usePrefetchRepertoire();
+  // Recover from a stale "offline": actively re-probe the server so the app flips back
+  // online on its own instead of staying stuck when it wrongly thinks it's offline.
+  useConnectivityWatchdog();
   // A studio session is live (so the "in the studio" mini-bar can follow the
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
@@ -154,6 +158,23 @@ export function App() {
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
+  // One-time sheet-music setup (size + page direction) — shown once per device (new
+  // account, or the same account on a new device: screen sizes differ so it's per-device).
+  const [showSheetPrompt, setShowSheetPrompt] = useState(() => {
+    try {
+      return !localStorage.getItem("tentacle.sheetPrefsSeen");
+    } catch {
+      return false;
+    }
+  });
+  const dismissSheetPrompt = () => {
+    try {
+      localStorage.setItem("tentacle.sheetPrefsSeen", "1");
+    } catch {
+      /* ignore */
+    }
+    setShowSheetPrompt(false);
+  };
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
   const [pushed, setPushed] = useState<Push | null>(null);
@@ -225,17 +246,6 @@ export function App() {
     if (t === "community") setCommunityTab("feed");
     setTab(t);
     window.scrollTo(0, 0);
-  };
-
-  // Horizontal swipe between root tabs, in bottom-bar order — the iOS paging
-  // convention: swipe LEFT advances (Home → Community → …, the next tab slides
-  // in from the right), swipe RIGHT steps back toward Home. Clamped at the ends
-  // (no wraparound); a light tick confirms.
-  const swipeToTab = (dir: "left" | "right") => {
-    const next = ROOT_TAB_ORDER.indexOf(tab) + (dir === "left" ? 1 : -1);
-    if (next < 0 || next >= ROOT_TAB_ORDER.length) return;
-    selectionChanged();
-    selectTab(ROOT_TAB_ORDER[next]);
   };
 
   // Account header → your public Community profile (the followers/badges view).
@@ -400,13 +410,6 @@ export function App() {
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
 
-  // On a bare root tab (no pushed view, overlay, or boot veil), a horizontal
-  // swipe pages between tabs. Disabled elsewhere so it never fights the back
-  // gesture or a swipe inside Welcome/the tour.
-  useSwipeTabs(
-    pushed === null && bootPhase === "done" && !welcomeOpen && !tourOpen ? swipeToTab : null,
-  );
-
   // The boot veil sits above everything. It opens blank (no mark, no sound) for
   // a beat, then the mark/wordmark mount and ink in; rendering them only from
   // the "draw" phase means their CSS animations fire fresh when they appear.
@@ -527,6 +530,8 @@ export function App() {
     <>
       {veil}
       <div className="app-shell">
+        <OfflineBar />
+        {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
           key={tab}
           className={["tab-main", `tab-${tab}`, tab === "home" ? "home-tab" : "", wideTab ? "wide" : ""].join(" ")}

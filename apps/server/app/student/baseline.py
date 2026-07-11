@@ -59,6 +59,33 @@ from .skills import RELATION_WEIGHT, get_skill
 _V = "@0.1"
 _RECENT_MAX = 10          # ring-buffer size on SkillEstimate.recent_observations
 _GRADE_POINTS = {"green": 100.0, "yellow": 60.0, "red": 20.0, "missing": 0.0}
+# A played note within this many cents of its target is the RIGHT note; beyond it,
+# a wrong note. 80 (not 100): a one-semitone wrong note folds to EXACTLY ±100.0c,
+# so a boundary at 100 makes catching the most common wrong note depend on sub-cent
+# detector precision — 80 leaves clear margin on both sides (real intonation errors
+# on a right note stay well under 60c, where pitch credit already hits zero).
+# Separates note accuracy (right note) from intonation (how in-tune the right note).
+_WRONG_NOTE_CENTS = 80.0
+# Octave-invariant grading folds raw errors near an octave to small residuals, so a
+# note ~11.5 semitones off reads as octave_off=±1 with a ~50c residual and would
+# sneak past the threshold above. A CLEAN octave slip (small residual) stays
+# correct by design; a flagged octave that is ALSO badly off within the octave is
+# a wrong note.
+_OCTAVE_WRONG_CENTS = 35.0
+
+
+def _note_correct(n: dict) -> bool:
+    """Right pitch class for one expected note (see the two constants above)."""
+    if n.get("grade") == "missing":
+        return False
+    cents = n.get("cents_off")
+    if not isinstance(cents, (int, float)):
+        return False
+    if abs(float(cents)) >= _WRONG_NOTE_CENTS:
+        return False
+    if int(n.get("octave_off") or 0) != 0 and abs(float(cents)) > _OCTAVE_WRONG_CENTS:
+        return False
+    return True
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -154,17 +181,47 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         if rec.kind != "performance_report":
             continue
         report = rec.payload or {}
-        if report.get("warnings"):
-            # The engine flagged this take as unreliable (clipping, too quiet,
-            # wrong piece…). Its numbers must not move any skill estimate —
-            # a garbage take folded into an EWMA poisons weeks of history.
-            continue
         notes = [n for n in (report.get("notes") or []) if isinstance(n, dict)]
         n_notes = float(len(notes)) or 1.0
+        # Note accuracy grades single-note rows only: chord parents fold analyzer
+        # abstentions to "missing" and mirror the worst voice, so on double-stop
+        # pieces they'd import the abstention bias — chords are assessed (per heard
+        # voice) under double_stops instead.
+        acc_rows = [n for n in notes
+                    if float(n.get("target_hz") or 0.0) > 0.0 and not n.get("chord_notes")]
+
+        warnings = report.get("warnings") or []
+        low_coverage_only = bool(warnings) and all("notes were detected" in str(w) for w in warnings)
+        if warnings and not low_coverage_only:
+            # Audio-quality problems (clipping, too quiet, empty…): the take's
+            # numbers must not move any skill estimate — a garbage take folded
+            # into an EWMA poisons weeks of history.
+            continue
+        if low_coverage_only:
+            # Low coverage (<60% of notes detected) censors exactly the takes where
+            # notes were missed — which is note accuracy's signal. Keep note accuracy
+            # at reduced weight (could also be the wrong piece — hence the discount);
+            # every other skill's numbers on such a take stay untrusted.
+            if len(acc_rows) >= 4:
+                correct = sum(1 for n in acc_rows if _note_correct(n))
+                add("note_accuracy", 100.0 * correct / len(acc_rows),
+                    len(acc_rows) / 2.0, "graded_take")
+            continue
 
         pitch = report.get("pitch_score")
         if isinstance(pitch, (int, float)):
             add("intonation", float(pitch), n_notes, "graded_take")
+
+        # Note accuracy: did they play the RIGHT notes — distinct from intonation
+        # (how in-tune the right notes were). Correct = played + right pitch class
+        # (see _note_correct); missed and wrong-pitch notes count against. Clean
+        # octave slips are NOT penalised (grading is octave-invariant), but a
+        # flagged octave that is also badly off within the octave counts wrong.
+        # Full weight — a direct per-note count, like intonation.
+        if acc_rows:
+            correct = sum(1 for n in acc_rows if _note_correct(n))
+            add("note_accuracy", 100.0 * correct / len(acc_rows),
+                float(len(acc_rows)), "graded_take")
 
         rhythm = report.get("rhythm_score")
         if isinstance(rhythm, (int, float)):
@@ -212,21 +269,21 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         analysis = report.get("analysis") or {}
         steadiness = analysis.get("steadiness_cents")
         if isinstance(steadiness, (int, float)):
-            # 0c wobble -> 100; 25c -> 0. A PITCH-stability proxy, not true timbre —
-            # so low weight (like vibrato/dynamics) until a spectral tone feature
-            # exists; it must not move the estimate as hard as calibrated pitch.
-            add("tone", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
+            # 0c wobble -> 100; 25c -> 0. This is PITCH steadiness within a note —
+            # an honest, measurable signal — NOT tone quality (timbre/resonance),
+            # which needs a spectral feature we don't have; low weight regardless.
+            add("note_steadiness", 100.0 - 4.0 * float(steadiness), n_notes / 4.0, "graded_take")
 
-        coverage = analysis.get("vibrato_coverage")
-        if isinstance(coverage, (int, float)):
-            # Coverage of sustained notes stands in for vibrato skill until a
-            # real model of rate/extent quality exists. Low weight on purpose.
-            add("vibrato", 100.0 * float(coverage), n_notes / 4.0, "graded_take")
+        # NOTE: vibrato is NOT scored from takes. Coverage (fraction of sustained
+        # notes with vibrato) is directionless — the score doesn't mark where
+        # vibrato belongs, styles legitimately differ, and more isn't better. The
+        # report still SHOWS rate/extent/coverage descriptively; the skill will be
+        # measured by a controlled long-tone lab (rate/width/evenness vs norms).
 
-        rng = analysis.get("dynamic_range_db")
-        if isinstance(rng, (int, float)):
-            # 0dB spread -> 20 (flat playing), >=20dB -> ~90.
-            add("dynamics", 20.0 + 3.5 * float(rng), n_notes / 4.0, "graded_take")
+        # NOTE: dynamics and tone-quality are NOT graded from audio. Dynamics needs
+        # the score's dynamic markings as a reference (and a calibrated mic — phone
+        # AGC flattens loudness); tone needs a spectral timbre model. Both are
+        # declared teacher-observable (blind spots) in skills.py rather than faked.
 
         # A take explicitly flagged as a first read also observes sight reading.
         if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
@@ -399,7 +456,7 @@ class CatalogExercise:
 
 
 EXERCISE_CATALOG: list[CatalogExercise] = [
-    CatalogExercise("ex_scale_long_tones", "Slow scale with long tones", ("intonation", "tone"), 30,
+    CatalogExercise("ex_scale_long_tones", "Slow scale with long tones", ("intonation", "note_steadiness"), 30,
                     "One octave, 4 beats per note against the drone. Adjust until beats disappear."),
     CatalogExercise("ex_octave_frame", "Octave hand-frame drill", ("double_stops", "intonation"), 55,
                     "Silent-place both fingers, check lower note, then upper, then together."),
@@ -571,7 +628,7 @@ class BaselinePracticePlanner(PracticePlanner):
         segments.append(PlanSegment(
             activity="warmup", title="Slow scale with drone", minutes=warmup,
             why="Ears on before fingers fast — tune the hand frame for everything after.",
-            ref="ex_scale_long_tones", target_skills=["intonation", "tone"],
+            ref="ex_scale_long_tones", target_skills=["intonation", "note_steadiness"],
         ))
 
         exercise_budget = round(total * 0.55) if exercises else 0

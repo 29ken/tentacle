@@ -286,6 +286,13 @@ export interface ProgressiveOptions {
   /** Runs after every render pass — for decoration the caller keeps roughly in sync
    * as the score grows; the final, geometry-exact decoration belongs after `complete`. */
   onChunk?: () => void;
+  /** Rough render progress 0..1 (measures drawn / total), for a loading bar on a big
+   * score. Not linear in time (later windows cost more), but monotonic and honest. */
+  onProgress?: (fraction: number) => void;
+  /** Stop after the viewport-fill pass — skip the whole-score background finish. For a
+   * PREVIEW that only ever shows the first screen(s), so a huge piece never pays the
+   * one big O(score) frame. `complete` resolves together with `done`. */
+  previewOnly?: boolean;
   /** The scroll container (`.score-wrap`). Its visible height sizes the up-front
    * fill pass: we draw `FILL_SCREENS` of it, then finish the rest in the background.
    * Omitted (tests/SSR) → fall back to the window height, or 800px if headless. */
@@ -328,7 +335,7 @@ export function renderProgressively(
   // the second argument; keep accepting it so existing callers don't break.
   const opts: ProgressiveOptions =
     typeof options === "function" ? { onChunk: options } : options;
-  const { onChunk, viewportEl } = opts;
+  const { onChunk, onProgress, previewOnly, viewportEl } = opts;
   let cancelled = false;
   const drawAll = () => {
     try {
@@ -370,6 +377,7 @@ export function renderProgressively(
   const run = async (): Promise<void> => {
     if (total <= PROGRESSIVE_MIN_MEASURES) {
       osmd.render(); // one fast pass; no windowing, both phases land at once
+      onProgress?.(1);
       resolveDone();
       resolveComplete();
       return;
@@ -378,18 +386,26 @@ export function renderProgressively(
     // serviced before we start seizing frames.
     await nextFrame();
     try {
-      // Phase 1 — fill the viewport (gates the spinner via `done`).
+      // Phase 1 — fill the viewport (gates the spinner via `done`). A preview fills
+      // ONE screen and stops; the reader fills FILL_SCREENS and finishes below.
+      const targetPx = previewOnly
+        ? viewportEl?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 800
+        : fillTargetPx();
+      // Bound preview so a piece that can't be measured (0-height container) still can't
+      // walk the window all the way up to a thousand-measure whole-score render.
+      const maxSteps = previewOnly ? 5 : MAX_FILL_STEPS; // 5 doublings ⇒ ≤128 measures
       let upTo = PROGRESSIVE_FIRST_WINDOW;
-      for (let step = 0; upTo < total && step < MAX_FILL_STEPS; step++, upTo *= 2) {
+      for (let step = 0; upTo < total && step < maxSteps; step++, upTo *= 2) {
         if (cancelled) return;
         osmd.setOptions({ drawUpToMeasureNumber: upTo });
         osmd.render();
         onChunk?.();
-        if (drawnHeightPx() >= fillTargetPx()) break; // enough on screen — hand off
+        onProgress?.(Math.min(0.95, upTo / total));
+        if (drawnHeightPx() >= targetPx) break; // enough on screen — hand off
         await nextFrame();
       }
       resolveDone(); // viewport is up; the caller can drop the spinner now
-      if (cancelled) return;
+      if (previewOnly || cancelled) return; // preview stops at the first screen
 
       // Phase 2 — finish the whole score in the background, in one pass (no wasted
       // intermediate doublings; the viewport is already shown). Yield first so the
@@ -399,10 +415,13 @@ export function renderProgressively(
       drawAll();
       osmd.render();
       onChunk?.();
+      onProgress?.(1);
     } finally {
       // Never leave a partial window set for the next render (zoom/resize/reload),
       // and unblock anyone awaiting either phase even if we bailed early/cancelled.
-      drawAll();
+      // A preview deliberately stays clipped to its first screen, so it doesn't pay
+      // a whole-score render on the next zoom.
+      if (!previewOnly) drawAll();
       resolveDone();
       resolveComplete();
     }
@@ -429,7 +448,11 @@ export function renderProgressively(
     complete,
     cancel: () => {
       cancelled = true;
-      drawAll(); // synchronous, so a render right after this is full, not a window
+      // Mirror the `finally`: a PREVIEW must stay clipped to its first screen. Restoring
+      // draw-everything here meant the next render on that instance (a zoom tap, a pinch,
+      // a rotation) laid out the WHOLE score — the exact freeze previewOnly exists to
+      // avoid, for a result that's clipped out of view anyway.
+      if (!previewOnly) drawAll();
       resolveDone();
       resolveComplete();
     },

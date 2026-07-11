@@ -25,6 +25,7 @@ from ..scoring.score_pipeline import (
     solo_part_index,
 )
 from . import catalog
+from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .sources import SOURCES
 from .titles import normalize_title
@@ -261,7 +262,10 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
         except OSError:
             pass
     try:
-        xml = provider.musicxml(uid)
+        # Reuse the path already resolved for the ETag (which also warmed the CDN
+        # cache) instead of re-resolving via provider.musicxml(); fall back for
+        # providers without a musicxml_path.
+        xml = read_musicxml(path) if path is not None else provider.musicxml(uid)
     except FileNotFoundError:
         raise HTTPException(404, "MusicXML not found for this score")
     return Response(content=xml, media_type=_MUSICXML_MEDIA, headers=headers)
