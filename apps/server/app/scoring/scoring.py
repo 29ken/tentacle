@@ -10,6 +10,7 @@ Adapted from https://github.com/29ken/main-tentacles (engine/scoring.py).
 
 from __future__ import annotations
 
+import bisect
 import math
 from typing import TYPE_CHECKING
 
@@ -279,9 +280,37 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
 
 
 def points_in_window(start_ms: float, end_ms: float, points: list[PitchPoint]) -> list[PitchPoint]:
-    """Pitch points inside [start, end], trimming attack/bow-change edges."""
+    """Pitch points inside [start, end], trimming attack/bow-change edges.
+
+    Binary-searched, not scanned: this is called once per note while building a report, and
+    a full linear pass over the point list each time is O(notes x points) — a 400-note score
+    against a 3-minute take (~18k points at a 10 ms hop) is ~7M Python-level comparisons on
+    half a vCPU. The points are already timestamp-ordered, so bisect gives the same slice.
+    """
     pad = (end_ms - start_ms) * EDGE_TRIM
-    return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
+    lo, hi = start_ms + pad, end_ms - pad
+    if hi < lo or not points:
+        return []
+    ts = _timestamps(points)
+    i = bisect.bisect_left(ts, lo)
+    j = bisect.bisect_right(ts, hi)
+    return points[i:j]
+
+
+# Timestamp column of the last points list we were asked about. Single entry, and it holds
+# the list itself so the `is` check below is exact (an id()-keyed cache could collide after
+# a GC). One take is analysed per slot, so this is the only one we ever want.
+_TS_CACHE: tuple[list[PitchPoint], list[float]] | None = None
+
+
+def _timestamps(points: list[PitchPoint]) -> list[float]:
+    """The timestamp column for `points`, built once per report rather than once per note."""
+    global _TS_CACHE
+    if _TS_CACHE is not None and _TS_CACHE[0] is points:
+        return _TS_CACHE[1]
+    ts = [p.timestamp_ms for p in points]
+    _TS_CACHE = (points, ts)
+    return ts
 
 
 _PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]

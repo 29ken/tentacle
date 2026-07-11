@@ -89,6 +89,8 @@ def init_db(conn: db_pg.Conn) -> None:
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             created_at TEXT NOT NULL
         );
+        -- logout-all / change-password delete BY user_id, which the PK can't serve.
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
         -- A pending sign-up email-verification code (one row per user; a resend
         -- overwrites it). The code is stored only as a SHA-256 digest — the real
         -- brakes are the short expiry and the per-code attempt cap in the API.
@@ -106,6 +108,9 @@ def init_db(conn: db_pg.Conn) -> None:
             created_at  TEXT NOT NULL,
             PRIMARY KEY (follower_id, followee_id)
         );
+        -- The PK only covers (follower_id, ...), so every "who follows X" lookup — the
+        -- follower COUNT on every profile view, and the followers list — was a seq scan.
+        CREATE INDEX IF NOT EXISTS idx_follows_followee ON follows(followee_id);
         CREATE TABLE IF NOT EXISTS posts (
             id          SERIAL PRIMARY KEY,
             user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -141,6 +146,8 @@ def init_db(conn: db_pg.Conn) -> None:
             created_at TEXT NOT NULL,
             PRIMARY KEY (blocker_id, blocked_id)
         );
+        -- "who blocked me" runs on EVERY feed/posts read and the PK can't serve it.
+        CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked ON user_blocks(blocked_id);
         CREATE TABLE IF NOT EXISTS reports (
             id          SERIAL PRIMARY KEY,
             reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

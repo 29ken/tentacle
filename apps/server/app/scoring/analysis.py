@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+import librosa
 import numpy as np
 
 from .audio_pipeline import load_trimmed
@@ -323,15 +324,15 @@ def _vibrato(times_s: np.ndarray, cents: np.ndarray) -> tuple[float | None, floa
 
 
 def _loudness_envelope(y: np.ndarray, sr: int, hop_ms: float = 10.0):
-    """Per-frame RMS (dBFS) and the hop in seconds, for windowed loudness reads."""
+    """Per-frame RMS (dBFS) and the hop in seconds, for windowed loudness reads.
+
+    Vectorised: this used to be a Python list-comp calling np.mean(np.square(slice)) once
+    per 10 ms hop — ~18k iterations (each allocating a slice) for a 3-minute take, on half
+    a vCPU. librosa is already a dependency and computes the same framed RMS in C.
+    """
     hop = max(1, int(sr * hop_ms / 1000.0))
     frame = hop * 2
-    rms = np.array(
-        [
-            math.sqrt(float(np.mean(np.square(y[i : i + frame]))) + 1e-12)
-            for i in range(0, max(1, len(y) - frame), hop)
-        ]
-    )
+    rms = librosa.feature.rms(y=y, frame_length=frame, hop_length=hop, center=False)[0]
     db = 20.0 * np.log10(rms + 1e-9)
     return db, hop / sr
 
