@@ -4,6 +4,7 @@ so these run offline with no real network, keys, or database)."""
 
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -11,6 +12,7 @@ from app import main
 from app.community.api import current_user
 from app.lessons import api as lessons_api
 from app.lessons import summarize as summ
+from app.lessons import transcribe as transcribe_mod
 from app.lessons.model import LessonSummary, Transcript, TranscriptSegment
 from app.lessons.api import _parse_languages
 from app.lessons.summarize import _extract_json, _to_summary
@@ -34,21 +36,28 @@ def client():
 # --- unit: transcript parsing + LLM output handling --------------------------
 
 
-def test_parse_gladia_extracts_segments_and_languages():
-    result = {"transcription": {
-        "full_transcript": "Play sul G. もっとゆっくり.",
-        "languages": ["en", "ja"],
-        "utterances": [
-            {"start": 0.0, "end": 2.5, "text": "Play sul G.", "language": "en", "speaker": "teacher"},
-            {"start": 2.5, "end": 4.0, "text": "もっとゆっくり.", "language": "ja", "speaker": "teacher"},
-        ],
-    }}
+def test_parse_gladia_extracts_segments_languages_and_duration():
+    result = {
+        "metadata": {"audio_duration": 245.8},
+        "transcription": {
+            "full_transcript": "Play sul G. もっとゆっくり.",
+            "languages": ["en", "ja"],
+            "utterances": [
+                {"start": 0.0, "end": 2.5, "text": "Play sul G.", "language": "en", "speaker": "teacher"},
+                {"start": 2.5, "end": 4.0, "text": "もっとゆっくり.", "language": "ja", "speaker": "teacher"},
+            ],
+        },
+    }
     tr = _parse_gladia(result)
     assert tr.provider == "gladia@v2"
     assert tr.languages == ["en", "ja"]           # code-switching preserved
     assert len(tr.segments) == 2
     assert tr.segments[0].text == "Play sul G." and tr.segments[0].start_s == 0.0
     assert tr.segments[1].language == "ja"
+    # True audio length survives — the last utterance's end (4.0) understates a
+    # lesson that ends with playing.
+    assert tr.duration_s == 245.8
+    assert _parse_gladia({"transcription": {}}).duration_s == 0.0
 
 
 def test_language_config_shapes():
@@ -136,6 +145,72 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["duration_s"] == 3.0
     # The declared lesson languages reached the transcriber, parsed + ordered.
     assert seen_languages == [["en", "ko"]]
+
+
+def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
+    tr = Transcript(text="hi",
+                    segments=[TranscriptSegment(0.0, 3.0, "hi", "en", "0")],
+                    languages=["en"], provider="gladia@v2",
+                    duration_s=600.0)  # ten minutes of audio, speech ends at 3s
+    monkeypatch.setattr(lessons_api, "transcribe",
+                        lambda data, name, on_progress=None, languages=None: tr)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize",
+                        lambda t: LessonSummary(corrected_transcript="hi", headline="h"))
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "done"
+    assert done["result"]["duration_s"] == 600.0  # not 3.0
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200, body=None):
+        self.status_code = status_code
+        self._body = body or {}
+
+    @property
+    def is_client_error(self):
+        return 400 <= self.status_code < 500
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("boom", request=None, response=None)
+
+
+def test_gladia_falls_back_to_auto_when_language_hint_is_rejected(monkeypatch):
+    """A well-formed but unsupported code (e.g. ISO-639-2 'eng') must degrade to
+    unconstrained auto-detect, never fail the lesson after the upload."""
+    init_bodies = []
+
+    class FakeClient:
+        def __init__(self, *a, **k): ...
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def post(self, url, headers=None, files=None, json=None):
+            if url.endswith("/upload"):
+                return _FakeResponse(200, {"audio_url": "https://x/audio"})
+            init_bodies.append(json)
+            # Reject the constrained request, accept the unconstrained retry.
+            if json["language_config"]["languages"]:
+                return _FakeResponse(422, {"message": "unsupported language"})
+            return _FakeResponse(200, {"result_url": "https://x/result"})
+        def get(self, url, headers=None):
+            return _FakeResponse(200, {"status": "done", "result": {
+                "metadata": {"audio_duration": 5.0},
+                "transcription": {"full_transcript": "hi", "languages": ["en"], "utterances": []},
+            }})
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", FakeClient)
+    tr = transcribe_mod.transcribe(b"x", "l.m4a", languages=["eng"])
+    assert tr.text == "hi" and tr.duration_s == 5.0
+    assert [b["language_config"]["languages"] for b in init_bodies] == [["eng"], []]
+    assert init_bodies[1]["language_config"]["code_switching"] is True  # auto retry
 
 
 def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):

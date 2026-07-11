@@ -184,7 +184,24 @@ export const useLessons = create<LessonsState>((set, get) => ({
 
 accountScope.register({
   reload: () => useLessons.setState({ lessons: load(), langs: loadLangs() }),
-  // Lessons are only created while signed in, so there's nothing anonymous to
-  // absorb on sign-in — just reload into the account's scope.
-  absorbAnon: () => useLessons.setState({ lessons: load(), langs: loadLangs() }),
+  // Lessons are only created while signed in, so the LIST has nothing anonymous
+  // to absorb — but the language picker works signed out, so a selection made
+  // before signing in carries over (unless the account already declared one).
+  absorbAnon: (readAnon) => {
+    let langs = loadLangs();
+    if (langs.length === 0) {
+      try {
+        const anon = JSON.parse(readAnon(LANGS_KEY) ?? "[]") as unknown;
+        if (Array.isArray(anon)) {
+          langs = anon
+            .filter((x): x is string => typeof x === "string")
+            .slice(0, MAX_LESSON_LANGS);
+          if (langs.length > 0) saveLangs(langs);
+        }
+      } catch {
+        /* unreadable anon value — keep the account's (empty) selection */
+      }
+    }
+    useLessons.setState({ lessons: load(), langs });
+  },
 });

@@ -20,12 +20,21 @@ export function LessonPlayer({
   audioRef,
   onTime,
   onPlayingChange,
+  onManualSeek,
+  onDuration,
   fallbackDuration,
 }: {
   url: string;
   audioRef: React.MutableRefObject<HTMLAudioElement | null>;
   onTime: (t: number) => void;
   onPlayingChange: (playing: boolean) => void;
+  /** The user moved the playhead themselves (scrub / ±10s) — lets the parent
+   *  drop any "stop at the end of this passage" clip so a plain seek never
+   *  pauses playback. */
+  onManualSeek?: () => void;
+  /** Real audio duration once known — the stored lesson duration ends at the
+   *  last utterance, so only the audio itself knows about a playing tail. */
+  onDuration?: (d: number) => void;
   fallbackDuration: number;
 }) {
   const [playing, setPlaying] = useState(false);
@@ -38,7 +47,10 @@ export function LessonPlayer({
     const a = audioRef.current;
     if (!a) return;
     const onLoaded = () => {
-      if (isFinite(a.duration) && a.duration > 0) setDuration(a.duration);
+      if (isFinite(a.duration) && a.duration > 0) {
+        setDuration(a.duration);
+        onDuration?.(a.duration);
+      }
     };
     const onTimeUpdate = () => {
       if (scrubbing.current) return;
@@ -67,7 +79,7 @@ export function LessonPlayer({
       a.removeEventListener("pause", onPause);
       a.removeEventListener("ended", onPause);
     };
-  }, [audioRef, onTime, onPlayingChange, url]);
+  }, [audioRef, onTime, onPlayingChange, onDuration, url]);
 
   function toggle() {
     const a = audioRef.current;
@@ -79,6 +91,7 @@ export function LessonPlayer({
     const a = audioRef.current;
     if (!a) return;
     const max = duration || a.duration || 0;
+    onManualSeek?.();
     a.currentTime = Math.max(0, Math.min(max, a.currentTime + delta));
     setCurrent(a.currentTime);
     onTime(a.currentTime);
@@ -146,6 +159,7 @@ export function LessonPlayer({
             onPointerDown={() => (scrubbing.current = true)}
             onChange={(e) => {
               const t = Number(e.target.value);
+              onManualSeek?.();
               setCurrent(t);
               const a = audioRef.current;
               if (a) a.currentTime = t;

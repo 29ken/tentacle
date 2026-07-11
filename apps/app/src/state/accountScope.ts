@@ -53,6 +53,7 @@ export const SCOPED_BASES = [
   // lessons registers a ScopedStore and uses scopedKey, but was missing here — so
   // clearAccount() never purged it on sign-out and first-run adoption skipped it.
   "tentacle.lessons.v1",
+  "tentacle.lessons.langs.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

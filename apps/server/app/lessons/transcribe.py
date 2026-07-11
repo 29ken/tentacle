@@ -83,15 +83,23 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
             #    are no longer in the API and were being silently ignored (mixed
             #    lessons got pinned to the first detected language). The string
             #    glossary rides along as custom vocabulary to rescue terms.
-            req = client.post(
-                f"{GLADIA_BASE}/pre-recorded", headers=headers,
-                json={
-                    "audio_url": audio_url,
-                    "language_config": _language_config(languages),
-                    "diarization": True,
-                    "custom_vocabulary": STRING_TERMS,
-                },
-            )
+            def init(langs) -> httpx.Response:
+                return client.post(
+                    f"{GLADIA_BASE}/pre-recorded", headers=headers,
+                    json={
+                        "audio_url": audio_url,
+                        "language_config": _language_config(langs),
+                        "diarization": True,
+                        "custom_vocabulary": STRING_TERMS,
+                    },
+                )
+
+            req = init(languages)
+            if languages and req.is_client_error:
+                # A declared language Gladia doesn't support (e.g. a well-formed
+                # ISO-639-2 code) must not fail the lesson after the audio is
+                # already uploaded — degrade to unconstrained auto-detect.
+                req = init(None)
             req.raise_for_status()
             result_url = req.json().get("result_url") or (
                 f"{GLADIA_BASE}/pre-recorded/{req.json().get('id')}")
@@ -124,6 +132,11 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
 
 def _parse_gladia(result: dict) -> Transcript:
     tr = result.get("transcription") or {}
+    meta = result.get("metadata") or {}
+    try:
+        duration_s = max(0.0, float(meta.get("audio_duration") or 0.0))
+    except (TypeError, ValueError):
+        duration_s = 0.0
     segments: list[TranscriptSegment] = []
     langs: set[str] = set()
     for u in tr.get("utterances") or []:
@@ -143,4 +156,5 @@ def _parse_gladia(result: dict) -> Transcript:
     if not full:
         full = " ".join(s.text for s in segments).strip()
     detected = [str(x) for x in (tr.get("languages") or [])] or sorted(langs)
-    return Transcript(text=full, segments=segments, languages=detected, provider="gladia@v2")
+    return Transcript(text=full, segments=segments, languages=detected,
+                      provider="gladia@v2", duration_s=duration_s)

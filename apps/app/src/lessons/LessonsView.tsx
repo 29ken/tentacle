@@ -50,7 +50,7 @@ const STAGE_LABEL: Record<string, string> = {
   loading: "Reading the video…",
   extracting: "Extracting the audio…",
   uploading: "Uploading…",
-  transcribing: "Transcribing (any language)…",
+  transcribing: "Transcribing…",
   summarizing: "Writing the summary…",
   done: "Done",
 };
@@ -219,9 +219,10 @@ export function LessonsView() {
           <h2>Lessons</h2>
         </div>
         <p className="hint" style={{ margin: "0 0 10px" }}>
-          Record your lesson and Tentacle transcribes it (any language) and writes a summary —
-          key topics, teacher feedback, and homework. Play the recording back and tap any line
-          to jump to that moment. Recording captures your teacher's voice, so get their OK first.
+          Record your lesson and Tentacle transcribes it — in the language(s) you pick below —
+          and writes a summary: key topics, teacher feedback, and homework. Play the recording
+          back and tap any line to jump to that moment. Recording captures your teacher's voice,
+          so get their OK first.
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="primary" onClick={() => void recorder.start()}>Record a lesson</button>

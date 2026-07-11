@@ -28,6 +28,10 @@ class Transcript:
     segments: list[TranscriptSegment] = field(default_factory=list)
     languages: list[str] = field(default_factory=list)   # all languages detected
     provider: str = ""                          # "gladia@v2", …
+    # True audio length when the provider reports it; 0.0 = unknown. The last
+    # utterance's end UNDERSTATES a lesson that ends with playing, so this is
+    # what lets the client show (and replay) the trailing passage.
+    duration_s: float = 0.0
 
     def to_dict(self) -> dict:
         return {"text": self.text,

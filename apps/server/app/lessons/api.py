@@ -50,13 +50,17 @@ _LANG_RE = re.compile(r"^[a-z]{2,3}$")
 
 def _parse_languages(raw: str | None) -> list[str]:
     """Comma-separated ISO-639 codes from the client. Junk tokens are dropped
-    rather than rejected — a malformed hint must never block a lesson."""
+    rather than rejected — a malformed hint must never block a lesson. Stops at
+    the cap so a maliciously huge field costs one linear pass, not a quadratic
+    dedup scan (the field is user-controlled up to the multipart part limit)."""
     out: list[str] = []
     for tok in (raw or "").lower().split(","):
         tok = tok.strip()
         if _LANG_RE.match(tok) and tok not in out:
             out.append(tok)
-    return out[:MAX_LESSON_LANGS]
+            if len(out) >= MAX_LESSON_LANGS:
+                break
+    return out
 
 
 def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
@@ -116,7 +120,9 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
         jobs.update(job_id, status=jobs.ERROR, error=f"unexpected error: {e}", error_kind="failed")
         return
 
-    duration = transcript.segments[-1].end_s if transcript.segments else 0.0
+    # Prefer the provider's true audio length — the last utterance's end
+    # understates a lesson that ends with playing (no speech after it).
+    duration = transcript.duration_s or (transcript.segments[-1].end_s if transcript.segments else 0.0)
     result = LessonResult(transcript=transcript, summary=summary, duration_s=duration).to_dict()
     jobs.update(job_id, status=jobs.DONE, stage="done", progress=100, result=result)
 

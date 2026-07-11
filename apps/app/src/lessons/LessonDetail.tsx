@@ -6,7 +6,7 @@
  * highlighted — "tap a note, hear that moment". Homework items tick off and
  * carry a tempo / measures badge parsed from the teacher's instruction.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLessons, type Lesson } from "../state/lessons.ts";
 import { useLessonAudioUrl } from "./useLessonAudio.ts";
 import { LessonPlayer } from "./LessonPlayer.tsx";
@@ -14,8 +14,10 @@ import { parseHomework } from "./homework.ts";
 import { buildRows } from "./transcriptRows.ts";
 
 function fmtDuration(s: number): string {
-  const m = Math.floor(s / 60);
-  const sec = Math.round(s % 60);
+  // Round FIRST so 119.7s is "2m 0s", never the impossible "1m 60s".
+  const total = Math.max(0, Math.round(s));
+  const m = Math.floor(total / 60);
+  const sec = total % 60;
   return m > 0 ? `${m}m ${sec}s` : `${sec}s`;
 }
 
@@ -158,12 +160,23 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
   // JUST that passage instead of running to the end of the lesson.
   const clipEndRef = useRef<number | null>(null);
   const audioUrl = useLessonAudioUrl(lesson.id);
+  // The stored duration ends at the last utterance; the audio itself is the
+  // only witness to a playing tail after it (very common — the student plays
+  // out the lesson), so the real duration unlocks the trailing 🎻 row.
+  const [audioDuration, setAudioDuration] = useState(0);
   const s = lesson.summary;
   const segments = lesson.segments;
 
   // Speech rows labelled Person A/B/C + instrument-playing rows synthesized
   // from the gaps between utterances (see transcriptRows).
-  const rows = useMemo(() => buildRows(segments, lesson.durationS), [segments, lesson.durationS]);
+  const rows = useMemo(
+    () => buildRows(segments, Math.max(lesson.durationS, audioDuration)),
+    [segments, lesson.durationS, audioDuration],
+  );
+  const anyLabels = useMemo(
+    () => rows.some((r) => r.kind === "speech" && r.speakerLabel !== ""),
+    [rows],
+  );
 
   const activeIndex = useMemo(
     () => (audioUrl && playing ? activeRow(rows, currentTime) : -1),
@@ -177,14 +190,22 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
     segRefs.current[activeIndex]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [activeIndex, tab, playing]);
 
-  function onTime(t: number) {
+  // Stable identities: LessonPlayer re-attaches its <audio> listeners whenever
+  // these change, so they must not be recreated per render.
+  const onTime = useCallback((t: number) => {
     setCurrentTime(t);
     const end = clipEndRef.current;
     if (end !== null && t >= end) {
       clipEndRef.current = null;
       audioRef.current?.pause();
     }
-  }
+  }, []);
+
+  // A deliberate scrub/skip cancels any "stop at the end of this passage" clip
+  // — a plain seek must never mysteriously pause playback later.
+  const onManualSeek = useCallback(() => {
+    clipEndRef.current = null;
+  }, []);
 
   function seekTo(t: number, stopAt: number | null = null) {
     const a = audioRef.current;
@@ -242,6 +263,8 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
           audioRef={audioRef}
           onTime={onTime}
           onPlayingChange={setPlaying}
+          onManualSeek={onManualSeek}
+          onDuration={setAudioDuration}
           fallbackDuration={lesson.durationS}
         />
       )}
@@ -317,6 +340,7 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                       ref={(el) => (segRefs.current[i] = el)}
                       onClick={() => audioUrl && seekTo(row.start_s, row.end_s)}
                       disabled={!audioUrl}
+                      aria-label={`Replay the playing at ${fmtStamp(row.start_s)}, ${fmtDuration(row.end_s - row.start_s)}`}
                       style={rowStyle}
                     >
                       <span
@@ -340,6 +364,10 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                     </button>
                   );
                 }
+                // With ANY diarization, every speech row uses the header
+                // layout (label — or just the stamp — above indented text) so
+                // partially-labelled transcripts don't mix two designs.
+                const header = row.speakerLabel !== "" || anyLabels;
                 return (
                   <button
                     key={i}
@@ -348,19 +376,25 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                     disabled={!audioUrl}
                     style={rowStyle}
                   >
-                    {row.speakerLabel && (
+                    {header && (
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: "50%",
-                            background: `hsl(${speakerHue(row.speakerIndex)} 55% 50%)`,
-                            flex: "0 0 auto",
-                          }}
-                        />
-                        <span style={{ fontWeight: 600, fontSize: "0.8rem" }}>{row.speakerLabel}</span>
+                        {row.speakerLabel !== "" && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                width: 10,
+                                height: 10,
+                                borderRadius: "50%",
+                                background: `hsl(${speakerHue(row.speakerIndex)} 55% 50%)`,
+                                flex: "0 0 auto",
+                              }}
+                            />
+                            <span style={{ fontWeight: 600, fontSize: "0.8rem" }}>
+                              {row.speakerLabel}
+                            </span>
+                          </>
+                        )}
                         <span className="mono hint" style={{ margin: 0, fontSize: "0.72rem" }}>
                           {fmtStamp(row.start_s)}
                         </span>
@@ -369,13 +403,13 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                     <span
                       style={{
                         display: "grid",
-                        gridTemplateColumns: row.speakerLabel ? "1fr" : "auto 1fr",
+                        gridTemplateColumns: header ? "1fr" : "auto 1fr",
                         gap: 8,
                         fontSize: "0.85rem",
-                        paddingLeft: row.speakerLabel ? 16 : 0,
+                        paddingLeft: header ? 16 : 0,
                       }}
                     >
-                      {!row.speakerLabel && (
+                      {!header && (
                         <span
                           className="mono hint"
                           style={{ margin: 0, fontSize: "0.72rem", paddingTop: 2, opacity: 0.7 }}
