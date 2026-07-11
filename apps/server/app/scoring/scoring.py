@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import threading
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -309,20 +310,42 @@ def points_in_window(start_ms: float, end_ms: float, points: list[PitchPoint]) -
     return points[i:j]
 
 
-# Timestamp column of the last points list we were asked about. Single entry, and it holds
-# the list itself so the `is` check below is exact (an id()-keyed cache could collide after
-# a GC). One take is analysed per slot, so this is the only one we ever want.
-_TS_CACHE: tuple[list[PitchPoint], list[float]] | None = None
+# Timestamp columns of the point lists we've been asked about, per THREAD.
+#
+# This was a single global slot, on the assumption that only one take is analysed at a
+# time. That was wrong twice: several /analyze requests run concurrently (each in its own
+# threadpool thread), and even within ONE report the metrics pass alternates between the
+# smoothed and the raw point lists per note. Either alternation made a one-slot cache miss
+# 100% of the time, quietly rebuilding an ~18k-element list on every call and undoing the
+# whole point of the bisect below. Thread-local + a few slots fixes both.
+_TS_CACHE_SLOTS = 4
+_ts_local = threading.local()
 
 
 def _timestamps(points: list[PitchPoint]) -> list[float]:
-    """The timestamp column for `points`, built once per report rather than once per note."""
-    global _TS_CACHE
-    if _TS_CACHE is not None and _TS_CACHE[0] is points:
-        return _TS_CACHE[1]
+    """The timestamp column for `points`, built once per list rather than once per note.
+    Keyed on list IDENTITY (`is`), so it can never return another list's timestamps."""
+    cache: list[tuple[list[PitchPoint], list[float]]] | None = getattr(_ts_local, "cache", None)
+    if cache is None:
+        cache = []
+        _ts_local.cache = cache
+    for pts, ts in cache:
+        if pts is points:
+            return ts
     ts = [p.timestamp_ms for p in points]
-    _TS_CACHE = (points, ts)
+    cache.append((points, ts))
+    if len(cache) > _TS_CACHE_SLOTS:
+        cache.pop(0)
     return ts
+
+
+def points_between(start_ms: float, end_ms: float, points: list[PitchPoint]) -> list[PitchPoint]:
+    """Points inside [start, end] with NO edge trim — the full note window. Same bisect as
+    points_in_window; exists so callers don't hand-roll another O(notes x points) scan."""
+    if end_ms < start_ms or not points:
+        return []
+    ts = _timestamps(points)
+    return points[bisect.bisect_left(ts, start_ms) : bisect.bisect_right(ts, end_ms)]
 
 
 _PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]

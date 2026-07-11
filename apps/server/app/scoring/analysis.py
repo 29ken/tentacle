@@ -34,7 +34,13 @@ from .contract import (
     ReportAnalysis,
 )
 from .pitch_detectors import active_engine, active_floor
-from .scoring import EDGE_TRIM, align_notes, cents_between
+from .scoring import (
+    EDGE_TRIM,
+    align_notes,
+    cents_between,
+    points_between,
+    points_in_window,
+)
 
 # A note must last at least this long for vibrato to be meaningful (shorter notes
 # don't give the oscillation room to develop).
@@ -437,9 +443,11 @@ def _note_metrics(
     return m
 
 
-def _points_in_window(points: list[PitchPoint], start_ms: float, end_ms: float) -> list[PitchPoint]:
-    pad = (end_ms - start_ms) * EDGE_TRIM
-    return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
+# NOTE: the linear-scan `_points_in_window` that used to live here is gone. It was a second
+# copy of scoring.points_in_window — which had already been rewritten to bisect precisely
+# because a per-note linear pass is O(notes x points) (~7M comparisons for a 400-note score
+# against a 3-minute take). This file called it THREE times per note, so it carried 3x the
+# cost the other copy had declared unaffordable. Use the shared, bisected versions.
 
 
 def attach_note_metrics(
@@ -481,8 +489,9 @@ def attach_note_metrics(
         note = by_index.get(res.index)
         if note is None or note.is_rest or res.detected_hz is None:
             continue
-        win_points = _points_in_window(points, start_ms, end_ms)
-        raw_win = _points_in_window(raw_points, start_ms, end_ms) if raw_points else None
+        # NB argument order: (start, end, points) — the deleted local helper took points first.
+        win_points = points_in_window(start_ms, end_ms, points)
+        raw_win = points_in_window(start_ms, end_ms, raw_points) if raw_points else None
         target = res.target_hz or note.target_hz
         res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms,
                                     raw_points=raw_win)
@@ -492,7 +501,7 @@ def attach_note_metrics(
         # pitch contour can't be classified meaningfully.
         if note.is_chord:
             continue
-        full_window = [p for p in points if start_ms <= p.timestamp_ms <= end_ms]
+        full_window = points_between(start_ms, end_ms, points)  # untrimmed, but bisected
         prev_hz = prev_hz_by_index.get(res.index)
         prev_iv = cents_between(prev_hz, target) if prev_hz and target > 0 else None
         g = classify_gesture(

@@ -113,7 +113,7 @@ def submit_lesson(audio: UploadFile = File(...), user=Depends(current_user)):
     if not data:
         raise HTTPException(400, "empty audio upload")
 
-    job = jobs.create()
+    job = jobs.create(user_id=user["id"])
     threading.Thread(
         target=_run_pipeline,
         args=(job.id, data, audio.filename or "lesson.m4a"),
@@ -125,6 +125,8 @@ def submit_lesson(audio: UploadFile = File(...), user=Depends(current_user)):
 @router.get("/process/{job_id}")
 def lesson_status(job_id: str, user=Depends(current_user)):
     job = jobs.get(job_id)
-    if job is None:
+    # Not yours = not found. Being signed in was the ONLY check here, so anyone could poll
+    # any job id and read another user's lesson transcript.
+    if job is None or (job.user_id is not None and job.user_id != user["id"]):
         raise HTTPException(404, "unknown or expired lesson job")
     return job.public()

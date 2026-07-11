@@ -7,6 +7,7 @@ import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.t
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
+import { useSwipeBack } from "../ui/useSwipeBack.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
 const ScoreView = lazy(() =>
@@ -84,6 +85,11 @@ export function LibraryDetail({
   const listenRef = useRef<ListenHandle>(null);
   // Per-part timeline cache so flipping parts (or reopening the panel) doesn't refetch.
   const partCacheRef = useRef<Map<number, PlayTimeline>>(new Map());
+
+  // Left-edge swipe-right goes back to the library list, like every other pushed view —
+  // this screen only had the "← Library" button. Disabled while the full-screen reader is
+  // up: that surface uses horizontal swipes to turn pages, and it has its own ✕.
+  useSwipeBack(fullscreen ? null : onBack);
 
   useEffect(() => tempo.reset(score.tempo_bpm), [score.uid, score.tempo_bpm, tempo.reset]); // eslint-disable-line react-hooks/exhaustive-deps
 

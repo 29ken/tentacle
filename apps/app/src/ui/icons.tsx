@@ -41,6 +41,14 @@ export function PlayIcon(_: IconProps) {
   );
 }
 
+export function PauseIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M9 6v12M15 6v12" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function MetronomeIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

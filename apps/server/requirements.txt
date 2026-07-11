@@ -3,7 +3,7 @@ fastapi>=0.115,<0.116
 uvicorn[standard]>=0.32,<0.35
 pydantic>=2.9,<3
 python-multipart>=0.0.9      # multipart/form-data uploads (recordings + scores)
-psycopg[binary]>=3.2,<4      # Postgres driver for the community + analytics data layers
+psycopg[binary,pool]>=3.2,<4    # Postgres driver + connection pool (see app/db_pg.py)
 
 # MusicXML + library
 music21>=9,<11               # MusicXML parse/normalize (scoring + library timelines)

@@ -409,26 +409,80 @@ def _mini_user(row: sqlite3.Row | dict) -> dict:
     }
 
 
-def _profile(conn: sqlite3.Connection, user: sqlite3.Row, viewer_row: sqlite3.Row | None) -> dict:
+# followers/following used to return EVERY row with no limit, and _profile cost 4-5 queries
+# each — a user with 5k followers meant ~25k queries in one request. Paginated now.
+FOLLOW_LIST_PER_PAGE = 50
+FOLLOW_LIST_MAX_PER_PAGE = 100
+
+# Stats a profile needs, as scalar subqueries so a LIST of users costs one query instead
+# of four-or-five PER user. Any SELECT of `users u` can append these; _profile picks them
+# up off the row and only falls back to querying when they aren't there (single-user paths).
+_USER_STATS_COLS = (
+    ", (SELECT COUNT(*) FROM follows ff WHERE ff.followee_id = u.id) AS follower_count"
+    ", (SELECT COUNT(*) FROM follows fg WHERE fg.follower_id = u.id) AS following_count"
+    ", (SELECT COUNT(*) FROM posts pp WHERE pp.user_id = u.id) AS post_count"
+    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id)"
+    "  AS minutes_sum"
+)
+
+
+def _following_ids(
+    conn: sqlite3.Connection, viewer_row: sqlite3.Row | None, user_ids: list[int]
+) -> set[int]:
+    """Which of these users the viewer follows — ONE query for the whole list."""
+    if viewer_row is None or not user_ids:
+        return set()
+    placeholders = ",".join("?" for _ in user_ids)
+    rows = conn.execute(
+        f"SELECT followee_id FROM follows WHERE follower_id = ? AND followee_id IN ({placeholders})",  # noqa: S608,E501
+        (viewer_row["id"], *user_ids),
+    ).fetchall()
+    return {r["followee_id"] for r in rows}
+
+
+def _profiles_payload(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], viewer_row: sqlite3.Row | None
+) -> list[dict]:
+    """Serialize a LIST of users. Rows must come from a SELECT carrying _USER_STATS_COLS."""
+    follows = _following_ids(conn, viewer_row, [r["id"] for r in rows])
+    return [_profile(conn, r, viewer_row, following_ids=follows) for r in rows]
+
+
+def _profile(
+    conn: sqlite3.Connection,
+    user: sqlite3.Row,
+    viewer_row: sqlite3.Row | None,
+    following_ids: set[int] | None = None,
+) -> dict:
     uid = user["id"]
-    followers = conn.execute(
-        "SELECT COUNT(*) FROM follows WHERE followee_id = ?", (uid,)
-    ).fetchone()[0]
-    following = conn.execute(
-        "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
-    ).fetchone()[0]
-    posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
-    total_minutes = conn.execute(
-        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
-    ).fetchone()[0]
+    keys = user.keys()
+    if "follower_count" in keys:  # came from a SELECT with _USER_STATS_COLS — no extra I/O
+        followers = user["follower_count"]
+        following = user["following_count"]
+        posts = user["post_count"]
+        total_minutes = user["minutes_sum"]
+    else:
+        followers = conn.execute(
+            "SELECT COUNT(*) FROM follows WHERE followee_id = ?", (uid,)
+        ).fetchone()[0]
+        following = conn.execute(
+            "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
+        ).fetchone()[0]
+        posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
+        total_minutes = conn.execute(
+            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+        ).fetchone()[0]
     is_following = None
     if viewer_row is not None and viewer_row["id"] != uid:
-        is_following = bool(
-            conn.execute(
-                "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
-                (viewer_row["id"], uid),
-            ).fetchone()
-        )
+        if following_ids is not None:
+            is_following = uid in following_ids
+        else:
+            is_following = bool(
+                conn.execute(
+                    "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
+                    (viewer_row["id"], uid),
+                ).fetchone()
+            )
     is_me = viewer_row is not None and viewer_row["id"] == uid
     # Email + its verified state are PRIVATE — only ever returned to the account
     # owner (the app uses email_verified to know whether to prompt for the code).
@@ -469,20 +523,36 @@ def _parse_badges(raw: str | None) -> list[str]:
     return [str(b) for b in val][:MAX_REPERTOIRE] if isinstance(val, list) else []
 
 
-def _post_payload(conn: sqlite3.Connection, row: sqlite3.Row, viewer_id: int | None) -> dict:
-    likes = conn.execute(
-        "SELECT COUNT(*) FROM likes WHERE post_id = ?", (row["id"],)
-    ).fetchone()[0]
-    comments = conn.execute(
-        "SELECT COUNT(*) FROM comments WHERE post_id = ?", (row["id"],)
-    ).fetchone()[0]
-    liked = False
-    if viewer_id is not None:
+def _post_payload(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    viewer_id: int | None,
+    liked_ids: set[int] | None = None,
+) -> dict:
+    """Serialize one post. Counts ride along on `row` (see _POST_SELECT). Pass `liked_ids`
+    (from _posts_payload) to resolve "liked by me" for a whole page in one query; without
+    it we fall back to a single lookup, which is fine for the one-post create/like paths."""
+    keys = row.keys()
+    if "like_count" in keys:  # came from _POST_SELECT — the counts rode along, no extra I/O
+        likes = row["like_count"]
+        comments = row["comment_count"]
+    else:  # a plain `SELECT * FROM posts` row (e.g. the like/unlike routes) — count them
+        likes = conn.execute(
+            "SELECT COUNT(*) FROM likes WHERE post_id = ?", (row["id"],)
+        ).fetchone()[0]
+        comments = conn.execute(
+            "SELECT COUNT(*) FROM comments WHERE post_id = ?", (row["id"],)
+        ).fetchone()[0]
+    if liked_ids is not None:
+        liked = row["id"] in liked_ids
+    elif viewer_id is not None:
         liked = bool(
             conn.execute(
                 "SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?", (row["id"], viewer_id)
             ).fetchone()
         )
+    else:
+        liked = False
     grades = None
     if row["greens"] is not None or row["yellows"] is not None or row["reds"] is not None:
         grades = {
@@ -506,10 +576,37 @@ def _post_payload(conn: sqlite3.Connection, row: sqlite3.Row, viewer_id: int | N
     }
 
 
+# The like/comment counts come back WITH the post. They used to be two extra queries per
+# post inside _post_payload, so a 20-post feed cost ~61 round trips; now it's one.
 _POST_SELECT = (
-    "SELECT p.*, u.username, u.display_name, u.instrument, u.avatar "
+    "SELECT p.*, u.username, u.display_name, u.instrument, u.avatar, "
+    "(SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count, "
+    "(SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count "
     "FROM posts p JOIN users u ON u.id = p.user_id"
 )
+
+
+def _liked_post_ids(
+    conn: sqlite3.Connection, viewer_id: int | None, post_ids: list[int]
+) -> set[int]:
+    """Which of these posts the viewer has liked — ONE query for the whole page, instead
+    of a `SELECT 1 FROM likes` per post."""
+    if viewer_id is None or not post_ids:
+        return set()
+    placeholders = ",".join("?" for _ in post_ids)
+    rows = conn.execute(
+        f"SELECT post_id FROM likes WHERE user_id = ? AND post_id IN ({placeholders})",  # noqa: S608
+        (viewer_id, *post_ids),
+    ).fetchall()
+    return {r["post_id"] for r in rows}
+
+
+def _posts_payload(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], viewer_id: int | None
+) -> list[dict]:
+    """Serialize a page of posts with a single extra query for the viewer's likes."""
+    liked = _liked_post_ids(conn, viewer_id, [r["id"] for r in rows])
+    return [_post_payload(conn, r, viewer_id, liked_ids=liked) for r in rows]
 
 
 def _user_or_404(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
@@ -2126,14 +2223,18 @@ def search_users(
     if term:
         like = f"%{term}%"
         rows = conn.execute(
-            "SELECT * FROM users WHERE username LIKE ? OR lower(display_name) LIKE ? "
-            "ORDER BY username LIMIT ?",
+            f"SELECT u.*{_USER_STATS_COLS} FROM users u "  # noqa: S608
+            "WHERE u.username LIKE ? OR lower(u.display_name) LIKE ? "
+            "ORDER BY u.username LIMIT ?",
             (like, like, limit),
         ).fetchall()
     else:
         # No query -> newest members, a simple "discover people" default.
-        rows = conn.execute("SELECT * FROM users ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+        rows = conn.execute(
+            f"SELECT u.*{_USER_STATS_COLS} FROM users u ORDER BY u.id DESC LIMIT ?",  # noqa: S608
+            (limit,),
+        ).fetchall()
+    return {"users": _profiles_payload(conn, rows, viewer_row)}
 
 
 @router.get("/users/{username}")
@@ -2275,31 +2376,35 @@ def create_report(
 @router.get("/users/{username}/followers")
 def followers(
     username: str,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
     rows = conn.execute(
-        "SELECT u.* FROM follows f JOIN users u ON u.id = f.follower_id "
-        "WHERE f.followee_id = ? ORDER BY f.created_at DESC",
-        (target["id"],),
+        f"SELECT u.*{_USER_STATS_COLS} FROM follows f JOIN users u ON u.id = f.follower_id "  # noqa: S608
+        "WHERE f.followee_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
+        (target["id"], per_page, (page - 1) * per_page),
     ).fetchall()
-    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+    return {"users": _profiles_payload(conn, rows, viewer_row), "page": page}
 
 
 @router.get("/users/{username}/following")
 def following(
     username: str,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
     rows = conn.execute(
-        "SELECT u.* FROM follows f JOIN users u ON u.id = f.followee_id "
-        "WHERE f.follower_id = ? ORDER BY f.created_at DESC",
-        (target["id"],),
+        f"SELECT u.*{_USER_STATS_COLS} FROM follows f JOIN users u ON u.id = f.followee_id "  # noqa: S608
+        "WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
+        (target["id"], per_page, (page - 1) * per_page),
     ).fetchall()
-    return {"users": [_profile(conn, r, viewer_row) for r in rows]}
+    return {"users": _profiles_payload(conn, rows, viewer_row), "page": page}
 
 
 # --- Posts, feed, likes, comments ------------------------------------------------
@@ -2351,7 +2456,7 @@ def feed(
         + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
         (user["id"], user["id"], *fp, per, offset),
     ).fetchall()
-    return {"posts": [_post_payload(conn, r, user["id"]) for r in rows], "page": page}
+    return {"posts": _posts_payload(conn, rows, user["id"]), "page": page}
 
 
 @router.get("/posts/recent")
@@ -2367,7 +2472,7 @@ def recent_posts(
     rows = conn.execute(
         f"{_POST_SELECT}{where} ORDER BY p.id DESC LIMIT ?", (*fp, limit)
     ).fetchall()
-    return {"posts": [_post_payload(conn, r, viewer_id) for r in rows]}
+    return {"posts": _posts_payload(conn, rows, viewer_id)}
 
 
 @router.get("/users/{username}/posts")
@@ -2386,7 +2491,7 @@ def user_posts(
         f"{_POST_SELECT} WHERE p.user_id = ?" + frag + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
         (target["id"], *fp, per, offset),
     ).fetchall()
-    return {"posts": [_post_payload(conn, r, viewer_id) for r in rows], "page": page}
+    return {"posts": _posts_payload(conn, rows, viewer_id), "page": page}
 
 
 def _post_or_404(conn: sqlite3.Connection, post_id: int) -> sqlite3.Row:
@@ -2415,13 +2520,15 @@ def like_post(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    row = _post_or_404(conn, post_id)
+    _post_or_404(conn, post_id)  # 404 before we touch anything
     conn.execute(
         "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
         "ON CONFLICT DO NOTHING",
         (post_id, user["id"], cdb.utcnow_iso()),
     )
-    return _post_payload(conn, row, user["id"])
+    # Re-read AFTER the write: the counts now ride along on the row (_POST_SELECT), so a
+    # row fetched before the insert would report the pre-like count.
+    return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
 
 
 @router.delete("/posts/{post_id}/like")
@@ -2430,9 +2537,9 @@ def unlike_post(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    row = _post_or_404(conn, post_id)
+    _post_or_404(conn, post_id)
     conn.execute("DELETE FROM likes WHERE post_id = ? AND user_id = ?", (post_id, user["id"]))
-    return _post_payload(conn, row, user["id"])
+    return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
 
 
 @router.get("/posts/{post_id}/comments")
