@@ -70,6 +70,9 @@ export function FullscreenScore({
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
   const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
+  // Whole-score render progress (0..1). The cover stays up until it's 1 so the user
+  // never sees the janky partial render — just a progress bar — then the sheet appears.
+  const [renderPct, setRenderPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -188,17 +191,20 @@ export function FullscreenScore({
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = init.zoom;
-        // Draw the first pages fast, drop the spinner, then finish the rest of the
-        // score's pages in the background — all abortable via progRef on unmount.
-        const prog = renderProgressively(osmd, { onChunk: fitPages, viewportEl: host });
+        // Render the whole score behind an opaque cover + progress bar (the user OK'd
+        // the wait), so they never see the janky partial layout. Abortable via progRef.
+        const prog = renderProgressively(osmd, {
+          onChunk: fitPages,
+          viewportEl: host,
+          onProgress: (f) => {
+            if (!cancelled) setRenderPct(f);
+          },
+        });
         progRef.current = prog;
-        await prog.done;
+        await prog.complete; // hold the cover until every page is laid out
         if (cancelled) return;
-        setLoading(false); // first pages are up — the reader is usable now
-        fitPages();
-        await prog.complete; // lay out the remaining pages (so the page count is right)
-        if (cancelled) return;
-        fitPages();
+        fitPages(); // now all pages exist → correct page count
+        setLoading(false); // lift the cover — the finished sheet appears
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -280,9 +286,23 @@ export function FullscreenScore({
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
       <div ref={hostRef} style={horizontal ? pagesStyleH : pagesStyle} onScroll={onScroll} />
 
-      {loading && (
-        <div style={centerStyle} className="omr-status">
-          <span className="spinner" /> Loading notation…
+      {loading && !error && (
+        // Opaque cover over the render + a progress bar, so the user watches a clean
+        // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
+        // hatch (aborts the render on unmount).
+        <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
+          <span className="spinner" />
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
+          <div style={barTrackStyle}>
+            <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
+          </div>
+          <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
+          <div style={{ fontSize: "0.8rem", opacity: 0.6, maxWidth: 260, textAlign: "center" }}>
+            Please stay on this screen while a large score renders.
+          </div>
+          <button className="text-btn" onClick={onClose} style={{ marginTop: 8 }}>
+            Cancel
+          </button>
         </div>
       )}
       {error && (
@@ -397,6 +417,35 @@ const centerStyle: CSSProperties = {
   left: "50%",
   transform: "translate(-50%, -50%)",
   zIndex: 1001,
+};
+
+// Opaque render cover: sits above the notation AND the chrome (so ✕ can't be tapped
+// mid-render — Cancel is the deliberate escape), showing only the progress bar.
+const coverStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1002,
+  background: "#fff",
+  color: "#111",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 12,
+  padding: 24,
+};
+const barTrackStyle: CSSProperties = {
+  width: "min(280px, 70vw)",
+  height: 8,
+  borderRadius: 4,
+  background: "rgba(0,0,0,0.12)",
+  overflow: "hidden",
+};
+const barFillStyle: CSSProperties = {
+  height: "100%",
+  background: "#2563eb",
+  borderRadius: 4,
+  transition: "width 0.2s ease",
 };
 
 const roundBtn: CSSProperties = {

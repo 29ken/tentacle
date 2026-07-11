@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   defaultZoom,
@@ -52,6 +52,13 @@ interface ScoreViewProps {
    * already overflow at their zoom are left alone and scroll, cursor-followed.
    */
   autoFit?: boolean;
+  /**
+   * Render only the first screen and never scroll — a lightweight PREVIEW that never
+   * pays the whole-score layout (the freeze on a thousand-measure piece). Shows a
+   * "open full screen" hint; `onRequestFullscreen` wires the hint to the reader.
+   */
+  previewOnly?: boolean;
+  onRequestFullscreen?: () => void;
 }
 
 // Stable default so callers passing nothing don't churn the load effect.
@@ -164,6 +171,8 @@ export function ScoreView({
   cursorBeat,
   onSeekBeat,
   autoFit = false,
+  previewOnly = false,
+  onRequestFullscreen,
 }: ScoreViewProps) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
@@ -586,7 +595,7 @@ export function ScoreView({
         // the user read/scroll, then finish the rest of the score in the background.
         // On a thousand-note piece this makes the sheet interactive in a frame or two
         // instead of after a multi-second whole-score layout.
-        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current });
+        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, previewOnly });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
@@ -594,6 +603,9 @@ export function ScoreView({
         decorate();
         // Live render is up — drop the instant snapshot so taps reach the real sheet.
         if (snapshotRef.current) snapshotRef.current.innerHTML = "";
+        // Preview stops here — it never renders the whole score, so there's nothing to
+        // finish and its clipped SVG must not poison the full-render cache.
+        if (previewOnly) return;
         await prog.complete; // background finish — everything below the fold lays out
         if (cancelled) return;
         progressiveRef.current = null;
@@ -655,7 +667,12 @@ export function ScoreView({
         onPointerUp={handlePointerUp}
         onPointerCancel={() => (seekDragRef.current = null)}
         onClick={handleClick}
-        style={onSeekBeat ? { cursor: "pointer" } : undefined}
+        style={{
+          ...(onSeekBeat ? { cursor: "pointer" } : {}),
+          // Preview: clip to the first screen and don't scroll — reading the whole
+          // (possibly huge) piece happens in full screen, which won't freeze browsing.
+          ...(previewOnly ? { overflow: "hidden", maxHeight: "42vh" } : {}),
+        }}
         title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
       >
         {loading && (
@@ -665,6 +682,18 @@ export function ScoreView({
         )}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
         <div className="score-host" ref={hostRef} />
+        {previewOnly && !loading && !error && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestFullscreen?.();
+            }}
+            style={previewHintStyle}
+          >
+            ⛶ Preview — open full screen to read the whole piece
+          </button>
+        )}
         {/* Instant-reopen snapshot of the last render (see renderCache). pointer-events
             none so taps pass through to the real sheet; ponytail: top-anchored, doesn't
             scroll during the ~1s rehydrate, but the live render replaces it first. */}
@@ -685,6 +714,22 @@ export function ScoreView({
     </div>
   );
 }
+
+const previewHintStyle: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  width: "100%",
+  border: "none",
+  padding: "22px 12px 10px",
+  background: "linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0))",
+  color: "#fff",
+  fontSize: "0.8rem",
+  fontWeight: 600,
+  textAlign: "center",
+  cursor: "pointer",
+};
 
 /** Read OSMD's per-measure geometry and turn flagged measures into pixel rects. */
 function computeOverlays(osmd: OpenSheetMusicDisplay, flagged: number[]): Overlay[] {

@@ -168,6 +168,22 @@ export function LibraryDetail({
 
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
+
+  // Full screen renders the WHOLE score, which is a multi-second layout on a big piece
+  // (the preview above only draws the first page). Warn first so the wait + "can't leave
+  // until it's done" is expected, then open. Small scores open straight away.
+  const requestFullscreen = () => {
+    const big = (score.n_notes ?? 0) > 2000;
+    if (
+      big &&
+      !window.confirm(
+        "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?",
+      )
+    ) {
+      return;
+    }
+    setFullscreen(true);
+  };
   const meta = [
     score.composer,
     score.instrument,
@@ -214,7 +230,7 @@ export function LibraryDetail({
       ) : (
         <>
           <div className="row">
-            <button className="text-btn" onClick={() => setFullscreen(true)}>
+            <button className="text-btn" onClick={requestFullscreen}>
               ⛶ Full screen
             </button>
           </div>
@@ -230,6 +246,10 @@ export function LibraryDetail({
               musicXmlUrl={url}
               flaggedMeasures={[]}
               cursorBeat={listenBeat}
+              // A first-page-only preview so browsing never freezes on a huge score;
+              // reading the whole piece happens in full screen.
+              previewOnly
+              onRequestFullscreen={requestFullscreen}
               // Tap/drag a note to play from there — only once the panel's loaded a part.
               onSeekBeat={partTimeline ? (b) => listenRef.current?.playFrom(b) : undefined}
             />
