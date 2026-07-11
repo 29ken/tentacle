@@ -8,14 +8,66 @@ import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
 import UIKit
+import WebKit
 
 class TentacleViewController: CAPBridgeViewController {
+    // KVO tokens for the overscroll guards below; live as long as the controller.
+    private var contentOffsetObservation: NSKeyValueObservation?
+    private var themeColorObservation: NSKeyValueObservation?
+
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(WidgetBridgePlugin())
         bridge?.registerPluginInstance(SilentModePlugin())
         bridge?.registerPluginInstance(AudioRoutePlugin())
         bridge?.registerPluginInstance(AudioSessionPlugin())
         bridge?.registerPluginInstance(PracticeLockPlugin())
+    }
+
+    /**
+     * Kill the white blank screen when the scroll indicator is dragged past the
+     * page edges. Capacitor already sets scrollView.bounces = false, but iOS's
+     * grab-the-scroll-indicator gesture (iOS 13+) rubber-bands past the document
+     * anyway, exposing the native backing view (systemBackground — white) above
+     * and below the page. Two guards:
+     *
+     *  1. Clamp contentOffset into the document's legal range, so the indicator
+     *     drag pins at the edge instead of pulling the page off-screen.
+     *  2. Paint the webview's under-page/backing colors with the page's
+     *     <meta name="theme-color"> (state/useTheme keeps it in sync with the
+     *     active theme), so anything that still peeks past an edge matches the
+     *     app background instead of flashing white.
+     */
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        guard let webView else { return }
+
+        contentOffsetObservation = webView.scrollView.observe(\.contentOffset) { scrollView, _ in
+            let inset = scrollView.adjustedContentInset
+            let minY = -inset.top
+            let maxY = max(minY, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
+            let clampedY = min(max(scrollView.contentOffset.y, minY), maxY)
+            // Re-setting an in-range offset re-fires this observer once with an
+            // equal value, so the guard also terminates the recursion.
+            if clampedY != scrollView.contentOffset.y {
+                scrollView.contentOffset.y = clampedY
+            }
+        }
+
+        if #available(iOS 15.0, *) {
+            applyUnderPageColor()
+            themeColorObservation = webView.observe(\.themeColor) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.applyUnderPageColor() }
+            }
+        }
+    }
+
+    @available(iOS 15.0, *)
+    private func applyUnderPageColor() {
+        guard let webView else { return }
+        let bg = webView.themeColor ?? UIColor.systemBackground
+        webView.backgroundColor = bg
+        webView.scrollView.backgroundColor = bg
+        webView.underPageBackgroundColor = bg
     }
 
     // Lock the app to portrait. The Info.plist orientation keys are the app-wide
