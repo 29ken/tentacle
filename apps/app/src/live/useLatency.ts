@@ -13,6 +13,7 @@
  */
 import { create } from "zustand";
 import { detectAudioRoute, type AudioRoute } from "../audio/audioRoute.ts";
+import { canStore } from "../state/canStore.ts";
 
 const KEY = "tentacle.latency.inputMs";
 const PROF_KEY = "tentacle.latency.profiles";
@@ -36,14 +37,6 @@ export function resolveRoute(
   return saved != null
     ? { inputMs: saved, routeCalibrated: true }
     : { inputMs: activeMs, routeCalibrated: false };
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 function load(): number {

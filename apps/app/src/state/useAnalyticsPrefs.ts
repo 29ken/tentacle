@@ -6,16 +6,9 @@
  * Node/vitest), same pattern as state/useNotificationPrefs.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.analytics.enabled";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 /** Persisted opt-out, defaulting to enabled (only an explicit "false" disables). */
 export function loadAnalyticsEnabled(): boolean {

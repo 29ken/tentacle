@@ -12,6 +12,7 @@ import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { deleteLessonAudio } from "./lessonAudio.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
+import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.lessons.v1";
 const MAX_LESSONS = 300; // bound the stored blob; plenty of history
@@ -32,14 +33,6 @@ export interface Lesson {
 interface Persisted {
   version: 1;
   lessons: Lesson[];
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 function parse(raw: string | null): Lesson[] {

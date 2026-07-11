@@ -13,6 +13,7 @@ import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
 import { accountScope } from "./accountScope.ts";
 import { clearCache } from "./resourceCache.ts";
+import { canStore } from "./canStore.ts";
 import {
   getToken,
   getTokenSync,
@@ -25,14 +26,6 @@ import {
 } from "./secureToken.ts";
 
 const USER_KEY = "tentacle.community.v1";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function loadUser(): Profile | null {
   if (!canStore()) return null;

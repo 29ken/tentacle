@@ -79,15 +79,6 @@ export function SearchIcon(_: IconProps) {
   );
 }
 
-export function ClockIcon(_: IconProps) {
-  return (
-    <svg {...base} aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5V12l3 2" />
-    </svg>
-  );
-}
-
 export function GearIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">
@@ -139,27 +130,6 @@ export function ArrowLeftIcon(_: IconProps) {
     <svg {...base} aria-hidden="true">
       <line x1="19" y1="12" x2="5" y2="12" />
       <path d="M11 6l-6 6 6 6" />
-    </svg>
-  );
-}
-
-export function MedalIcon(_: IconProps) {
-  return (
-    <svg {...base} aria-hidden="true">
-      <circle cx="12" cy="9" r="5.5" />
-      <path d="M9.5 13.8L7.5 21l4.5-2.3L16.5 21l-2-7.2" />
-    </svg>
-  );
-}
-
-export function ScanIcon(_: IconProps) {
-  return (
-    <svg {...base} aria-hidden="true">
-      <path d="M4 8V6a2 2 0 0 1 2-2h2" />
-      <path d="M16 4h2a2 2 0 0 1 2 2v2" />
-      <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
-      <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
-      <line x1="8" y1="12" x2="16" y2="12" />
     </svg>
   );
 }
