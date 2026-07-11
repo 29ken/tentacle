@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
-  hideCursor,
   placeCursorAtBeat,
   renderProgressively,
   type ProgressiveRender,
@@ -10,6 +9,7 @@ import {
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
@@ -85,6 +85,25 @@ function keepLive(url: string, entry: LiveScore): void {
   }
 }
 
+/**
+ * Give the page real top/bottom margin back. `drawingParameters: "compact"` zeroes them,
+ * which leaves the top staff line flush against the page edge — so the measure number and
+ * anything reaching above the staff (slurs, ledger lines, high notes) is clipped. Must be
+ * re-applied after every `setOptions`, which re-runs the compact preset. OSMD units.
+ */
+const PAGE_MARGIN_UNITS = 6;
+
+function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
+    if (!rules) return;
+    rules.PageTopMargin = PAGE_MARGIN_UNITS;
+    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
+  } catch {
+    /* older OSMD without these rules — harmless */
+  }
+}
+
 /** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
 function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
   const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
@@ -151,6 +170,7 @@ export function FullscreenScore({
   const [beat, setBeat] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null); // non-null while dragging
   const scrubbingRef = useRef(false); // finger is down on the scrubber
+  const beatRef = useRef(0); // latest position, readable from non-reactive code (renderAt)
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
   // freezes while the user is trying to navigate away.
@@ -277,6 +297,11 @@ export function FullscreenScore({
       }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
+      // MUST come AFTER setOptions: setOptions re-applies the `compact` drawing preset,
+      // which zeroes the page margins — so setting these once at construction was being
+      // undone before every render, and the top staff line (plus slurs/ledger lines above
+      // it, and the measure number) kept getting clipped.
+      applyPageMargins(osmd);
       osmd.zoom = zoom;
       const prog = renderProgressively(osmd, {
         onChunk: fitPages,
@@ -293,6 +318,10 @@ export function FullscreenScore({
       host.scrollTop = 0;
       host.scrollLeft = 0;
       setPage(1);
+      // Park the playback line at the current position (start of the piece on a fresh
+      // open) so it's ALWAYS on screen — it's both your place-marker and the handle you
+      // drag to seek. Nothing to grab if it only appears while sounding.
+      placeCursorAtBeat(osmd, beatRef.current, false);
       setOsmdReady(true);
       setLoading(false);
     } catch (e) {
@@ -376,18 +405,7 @@ export function FullscreenScore({
       // the default translucent highlight box. follow:false — we page-turn ourselves.
       cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
     });
-    // "compact" drawing zeroes the page margins, so the top staff line sits flush to the
-    // page edge and anything above it (high notes, ledger lines, the measure number) gets
-    // clipped. Give real breathing room back. (OSMD units; ~10px·zoom each.)
-    try {
-      const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
-      if (rules) {
-        rules.PageTopMargin = 5;
-        rules.PageBottomMargin = 5;
-      }
-    } catch {
-      /* older OSMD without these rules — harmless */
-    }
+    applyPageMargins(osmd); // re-applied in renderAt too — setOptions resets these
     osmdRef.current = osmd;
 
     (async () => {
@@ -514,7 +532,10 @@ export function FullscreenScore({
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the
     // old beat while startFrom() (which may need a render first) gets going.
-    if (b != null) setBeat(b);
+    if (b != null) {
+      setBeat(b);
+      beatRef.current = b;
+    }
     setScrub(null);
     if (b != null) void startFrom(b);
   };
@@ -523,7 +544,17 @@ export function FullscreenScore({
   const onPointerDown = (e: React.PointerEvent) => {
     const cursorEl = (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })
       ?.cursor?.cursorElement;
-    if (!osmdReady || !cursorEl || e.target !== cursorEl) return;
+    if (!osmdReady || !cursorEl) return;
+    // Grab anywhere NEAR the line, not just the few pixels of the line itself — a thin
+    // cursor is almost impossible to hit with a fingertip.
+    const r = cursorEl.getBoundingClientRect();
+    const GRAB_PX = 24;
+    const near =
+      e.clientX >= r.left - GRAB_PX &&
+      e.clientX <= r.right + GRAB_PX &&
+      e.clientY >= r.top - GRAB_PX &&
+      e.clientY <= r.bottom + GRAB_PX;
+    if (!near) return; // let the tap fall through to the chrome toggle / page swipe
     seekDragRef.current = true;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     e.stopPropagation();
@@ -535,6 +566,7 @@ export function FullscreenScore({
     const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
     if (b != null) {
       setBeat(b);
+      beatRef.current = b;
       placeCursorAtBeat(osmd, b, false);
     }
     e.preventDefault();
@@ -570,13 +602,18 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!osmd || !loadedRef.current) return;
     if (b == null) {
-      hideCursor(osmd);
-      lastFollowPageRef.current = -1; // reset so a restart re-scrolls to the cursor page
+      // Playback stopped/paused. LEAVE THE LINE WHERE IT IS — it marks your place, and
+      // it's the handle you grab to scrub. (It used to be hidden here, so on pause the
+      // position was lost and there was nothing left to drag.)
+      lastFollowPageRef.current = -1; // a restart re-scrolls to the cursor's page
       return;
     }
     // While the user is dragging the scrubber, don't let playback write the position —
     // it would fight the finger and snap the thumb back to the sounding note.
-    if (!scrubbingRef.current) setBeat(b);
+    if (!scrubbingRef.current) {
+      setBeat(b);
+      beatRef.current = b;
+    }
     const cursor = (osmd as unknown as {
       cursor?: { cursorElement?: HTMLElement; currentPageNumber?: number };
     }).cursor;
@@ -721,7 +758,7 @@ export function FullscreenScore({
             disabled={loading}
             aria-label={playing ? "Pause" : "Play"}
           >
-            {playing ? "⏸" : "▶"}
+            {playing ? <PauseIcon /> : <PlayIcon />}
           </button>
           <span className="mono" style={timeTextStyle}>
             {fmtTime(currentS)}
@@ -758,7 +795,7 @@ export function FullscreenScore({
 
         <div style={actionRow}>
           <button className="primary" onClick={onPlayAlong}>
-            ▶ Play along
+            <PlayIcon /> Play along
           </button>
           <a
             className="text-btn"
