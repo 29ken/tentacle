@@ -1,79 +1,78 @@
-# Deploying the Tentacle API with HTTPS (AWS)
+# Deploying the Tentacle API (AWS)
 
-The app runs the tuner / practice / live-scoring fully **on-device**; this server is
-only needed for **OMR** (sheet-photo → MusicXML), the **pro-recording compare**, and
-the **community / classroom** features. Until you have real users you can keep running
-it locally (or over Tailscale). When you open it to real users, host it behind HTTPS —
-this is that path.
+The tuner / live pitch / practice run **on-device**; this server handles the
+post-take report (`/analyze`), the pro-recording **compare**, the **library**
+(search + note timelines), and **community / classroom / lessons**. All durable
+state lives in **Postgres (Aurora)** — the container is stateless, so it can be
+rolled or replaced freely.
 
-## How TLS works here
+## What actually runs
 
-You do **not** put a certificate on this app. TLS is terminated by the platform in
-front of it (an AWS load balancer, App Runner, or a reverse proxy); the app then
-receives plain HTTP plus `X-Forwarded-Proto: https`, which it trusts because the
-container runs uvicorn with `--proxy-headers` (already baked into the `Dockerfile`).
+```
+GitHub (main)                Cloudflare edge            AWS (us-east-1)
+─────────────                ───────────────            ───────────────
+your merged code  ── deploy.sh ─▶   ECR   ──▶   ECS Fargate SPOT task
+                                                  ├─ api container (this app, HTTP :8000)
+ api.jointentacle.com ◀── Cloudflare Tunnel ◀─────┤
+   (TLS terminates here)                           └─ cloudflared sidecar (outbound only)
+                                                         │
+                                                         ▼
+                                               Aurora Serverless v2 (Postgres)
+```
 
-The **client is already ready**: it reads the server URL from `VITE_API_BASE_URL` and a
-production build refuses to send the auth token over public cleartext (localhost / LAN /
-Tailscale `100.x` stay exempt, so dev keeps working). You just point it at the https URL.
+- **No certificate lives on this app.** TLS is terminated at **Cloudflare's edge**;
+  the `cloudflared` sidecar dials *out* to Cloudflare and forwards plain HTTP to
+  `localhost:8000`, so the task exposes **no inbound ports** to the internet.
+  uvicorn runs with `--proxy-headers` (see `Dockerfile`) so it trusts
+  `X-Forwarded-Proto: https`.
+- All infrastructure is **CloudFormation in `infra/aws/`**: `storage` (S3 + CloudFront
+  `cdn.jointentacle.com`), `cert` (wildcard ACM), `db` (Aurora), `ecr` (registry),
+  `ecs` (Fargate Spot task + tunnel). Change infra by editing those and running
+  `aws cloudformation deploy`.
 
-## 1. Build + run the container
+## Deploy a code change
+
+After your server change is merged to `main` and pulled locally:
 
 ```bash
-cd apps/server
-docker build -t tentacle-api .
-docker run -p 8000:8000 -v tentacle-data:/data \
-  -e TENTACLE_CORS_ORIGINS="capacitor://localhost,https://localhost" \
-  tentacle-api
+cd apps/server && ./deploy.sh
 ```
-> First build is large + slow (oemer/onnxruntime/opencv/librosa). If you won't expose
-> OMR publicly, you can trim those from `requirements.txt` for a much smaller image.
-> Test-build once and add any missing system lib to the `apt-get` line if an import fails.
 
-## 2. Pick an AWS front door (gives you the HTTPS)
+Builds the arm64 image → pushes to ECR → rolls the Fargate service (zero-downtime).
+It auto-starts Docker and runs `aws sso login` if the session has expired.
 
-- **AWS App Runner** — simplest: point it at the image/repo, it gives you a managed
-  `https://…awsapprunner.com` URL with automatic TLS + autoscaling. Best first move.
-- **ECS/Fargate behind an ALB** — create an HTTPS (443) listener on the ALB with an
-  **ACM** certificate for your domain; target group → the container's port 8000.
-- **EC2 + Caddy/nginx** — a reverse proxy that auto-provisions a Let's Encrypt cert and
-  proxies to `127.0.0.1:8000`.
+## Environment (set on the ECS task in `infra/aws/ecs.yaml`)
 
-All three terminate TLS in front and forward to the app over HTTP — no app change needed.
+| Var | Purpose | Where set |
+|-----|---------|-----------|
+| `DATABASE_URL` | Postgres connection; the fallback for all three stores | SSM `/tentacle/database-url` |
+| `TENTACLE_COMMUNITY_DB` / `_ANALYTICS_DB` / `_STUDENT_DB` | optional per-store overrides | — |
+| `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
+| `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
+| `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for CPU-heavy `/analyze` + `/compare` (default 60) | ecs.yaml |
+| `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
-## 3. Set the environment in production
+Secrets live in **SSM Parameter Store** (SecureString), never in git.
 
-| Var | Why |
-|-----|-----|
-| `TENTACLE_CORS_ORIGINS` | **Required.** The app's origins. For the Capacitor app: `capacitor://localhost` (iOS) and `https://localhost` (Android); add your web origin if you ship the site. Defaults to `*` (dev only). |
-| `TENTACLE_COMMUNITY_DB` | Path to the accounts DB on a **persistent volume** (the Dockerfile defaults it to `/data/community.db`). |
-| `ANTHROPIC_API_KEY` | Vision OMR + measure repair (only if you expose OMR). |
-| `TENTACLE_GOOGLE_CLIENT_IDS` | Comma-separated client IDs if you enable Google Sign-In. See `apps/app/GOOGLE_SIGNIN.md`. |
-| `TENTACLE_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | **Required for email sign-up in prod.** SMTP server that delivers the sign-up verification code. If `TENTACLE_SMTP_HOST` is unset, codes are only *logged*, not sent — fine for dev, but real users can never verify. `_STARTTLS` (default on) / `_SSL` pick the transport. |
+## Database
 
-> **Never set `TENTACLE_EMAIL_DEV_ECHO` in production.** It echoes the verification
-> code back in the API response (for local testing without a mail server) — a bypass
-> of the whole email check if left on.
+Aurora Serverless v2 Postgres (auto-pauses to 0 ACU when idle). The **community,
+analytics, and student** stores share it via `app/db_pg.py`; schema auto-creates
+on first connect (`CREATE TABLE IF NOT EXISTS`), so there's no manual DDL step.
+The library FTS5 catalog stays **SQLite** (a derived, read-only index).
 
-### Email verification
+## Point the app at the server
 
-New password sign-ups must confirm an emailed 6-digit code (`POST /community/register`
-→ code emailed → `POST /community/verify-email`) before they can post/comment/follow.
-Google accounts are created already-verified. Configure the `TENTACLE_SMTP_*` vars
-above so the code can actually be delivered.
-
-## 4. Point the app at it + rebuild
-
-```bash
-# apps/app/.env
-VITE_API_BASE_URL=https://api.yourdomain.com
+`apps/app/.env`:
 ```
-Then rebuild + redeploy the app (`npm run build` → `cap sync` → device/store). The prod
-build now talks to your TLS endpoint and will refuse any cleartext fallback.
+VITE_API_BASE_URL=https://api.jointentacle.com
+```
+Then rebuild + sync: `npm run build && (cd apps/app && npx cap sync ios)`. A
+production build refuses to send the auth token over cleartext (localhost / LAN
+stay exempt so local dev keeps working).
 
-## 5. Database note (real users)
+## Local development
 
-SQLite on a single instance + a persistent volume is fine to start. For multiple
-instances / real scale, move the community DB to **Postgres (RDS)** — the data layer is
-small and isolated (`app/community/db.py`). Never bake a real DB into the image
-(`.dockerignore` already excludes `*.db` / `_community/`).
+`./run.sh` — creates the venv, installs deps, sources a gitignored `.env`
+(e.g. `DATABASE_URL`), and runs `uvicorn --reload` on `:8000`. Local-only; prod
+uses the `Dockerfile` CMD and ships via `deploy.sh`.

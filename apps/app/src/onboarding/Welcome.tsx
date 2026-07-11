@@ -27,6 +27,15 @@ import { createPortal } from "react-dom";
 import { community, type Profile } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { signInWithGoogle } from "../state/googleSignIn.ts";
+import {
+  isFirebaseAuthEnabled,
+  firebaseSignUp,
+  firebaseSignIn,
+  firebaseVerifiedIdToken,
+  firebaseResendVerification,
+  firebaseSendPasswordReset,
+  firebaseSignInWithGoogleIdToken,
+} from "../state/firebaseAuth.ts";
 import { ProfileSetup } from "./ProfileSetup.tsx";
 import { Logo } from "../ui/Logo.tsx";
 
@@ -34,12 +43,18 @@ import { Logo } from "../ui/Logo.tsx";
 
 const SEEN_KEY = "tentacle.welcome.v1";
 
+/** Build-time switch: with a Firebase project configured (see FIREBASE_AUTH.md),
+ *  sign-up/sign-in run through Firebase Auth — link-click email verification and
+ *  password reset handled for us — and the app exchanges the Firebase token for
+ *  its normal session. Without one, the classic community register/login flow
+ *  below keeps working unchanged. */
+const FIREBASE = isFirebaseAuthEnabled();
+
 /** New-password minimum, mirroring the server's default gate
- *  (community/password_policy.py — lowered from NIST's 15 to reduce signup friction).
- *  Here it's only a UX nudge: the server is the authority and also runs the
- *  breach/common-password blocklist. Login is NOT gated, so a returning user with a
- *  pre-policy short password can still sign in. */
-const MIN_PASSWORD_LENGTH = 10;
+ *  (community/password_policy.py). Here it's only a UX nudge: the server is the
+ *  authority and also runs the breach/common-password blocklist. Login is NOT
+ *  gated, so a returning user with a pre-policy short password can still sign in. */
+const MIN_PASSWORD_LENGTH = 8;
 
 function canStore(): boolean {
   try {
@@ -138,7 +153,7 @@ function Letters({ text, from = 0 }: { text: string; from?: number }) {
   );
 }
 
-export function Welcome({ onClose }: { onClose: () => void }) {
+export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const reduce = useRef(prefersReducedMotion()).current;
   const [phase, setPhase] = useState<Phase>("hello");
   const [mode, setMode] = useState<"join" | "login">("join");
@@ -146,8 +161,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  // Sign-up is a small wizard (0 → 1 → 2); login stays a single screen and ignores this.
+  const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The pending sign-up awaiting its emailed code (phase "verify"). `devCode` is
@@ -166,6 +184,16 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
   const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  // Sign-up wizard: last step index and per-step "can advance / can submit" gate.
+  const LAST_JOIN_STEP = 2;
+  const passwordOk = password.length >= MIN_PASSWORD_LENGTH;
+  const confirmOk = confirm === password;
+  const stepValid = (s: number): boolean =>
+    s === 0
+      ? !!username.trim() && emailOk
+      : s === 1
+        ? birthYearOk
+        : passwordOk && confirmOk && acceptedTerms;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
   // chain, fully torn down on unmount. Reduced motion shows the first line flat.
@@ -223,15 +251,62 @@ export function Welcome({ onClose }: { onClose: () => void }) {
   // then close so the home tour can begin.
   const finishSetup = (updated?: Profile) => {
     if (updated) setUser(updated);
-    onClose();
+    // A brand-new account just walked through the whole welcome+setup flow, so it
+    // skips the "welcome back" greeting (which is for returning sign-ins).
+    onClose("setup");
+  };
+
+  // The sign-up form's answers, for the Firebase token exchange that creates the
+  // account (all optional there — an empty field just falls back server-side).
+  const joinDetails = () => ({
+    username: username.trim().toLowerCase() || undefined,
+    displayName: displayName.trim() || undefined,
+    birthYear: birthYearOk ? Number(birthYear) : undefined,
+    acceptedTerms,
+  });
+
+  // Switch New-here / Returning: reset the wizard to its first step.
+  const switchMode = (m: "join" | "login") => {
+    setMode(m);
+    setStep(0);
+    setError(null);
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    // Sign-up wizard: intermediate steps just advance (also handles Enter).
+    if (mode === "join" && step < LAST_JOIN_STEP) {
+      if (stepValid(step)) {
+        setStep(step + 1);
+        setError(null);
+      }
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       if (mode === "join") {
+        if (FIREBASE) {
+          // Firebase owns the credentials and emails a verification LINK. An
+          // already-registered email resumes (firebaseSignUp signs in with the
+          // same password), so a half-finished sign-up simply continues.
+          const res = await firebaseSignUp(email.trim(), password);
+          if (res.emailVerified) {
+            // Verified on an earlier attempt (e.g. retrying after "that username
+            // is taken") — no need to wait on email again; exchange and go.
+            const r = await community.loginWithFirebase(res.idToken, joinDetails());
+            signIn(r.token, r.user);
+            track("signup", { method: "password" });
+            startSetup(r.token, r.user);
+            return;
+          }
+          setPending({ username: username.trim().toLowerCase(), email: email.trim() });
+          setCode("");
+          setResendMsg(null);
+          setPhase("verify");
+          setBusy(false);
+          return;
+        }
         const res = await community.register(
           username.trim(),
           email.trim(),
@@ -252,6 +327,23 @@ export function Welcome({ onClose }: { onClose: () => void }) {
         setPhase("verify");
         setBusy(false);
       } else {
+        if (FIREBASE) {
+          const res = await firebaseSignIn(email.trim(), password);
+          if (!res.emailVerified) {
+            // Signed in but never confirmed the address — back to the link step
+            // (the server refuses the exchange until it's verified).
+            setPending({ username: "", email: email.trim() });
+            setResendMsg(null);
+            setPhase("verify");
+            setBusy(false);
+            return;
+          }
+          const r = await community.loginWithFirebase(res.idToken);
+          signIn(r.token, r.user);
+          track("signin", { method: "password" });
+          finish();
+          return;
+        }
         const res = await community.login(username.trim(), password);
         signIn(res.token, res.user);
         track("signin", { method: "password" });
@@ -281,15 +373,64 @@ export function Welcome({ onClose }: { onClose: () => void }) {
     }
   };
 
+  // Firebase flow: they say they tapped the emailed link — confirm with Firebase
+  // (reload + fresh token), then exchange it for the account's first session.
+  const submitLinkChecked = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const idToken = await firebaseVerifiedIdToken();
+      if (!idToken) {
+        setError("Not verified yet — tap the link in the email, then try again.");
+        setBusy(false);
+        return;
+      }
+      const res = await community.loginWithFirebase(idToken, joinDetails());
+      signIn(res.token, res.user);
+      track("signup", { method: "password" });
+      startSetup(res.token, res.user);
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
   const resendCode = async () => {
     if (!pending || busy) return;
     setBusy(true);
     setError(null);
     setResendMsg(null);
     try {
-      const res = await community.resendVerification(pending.username);
-      setPending({ ...pending, devCode: res.dev_code });
-      setResendMsg("Sent a fresh code — check your email.");
+      if (FIREBASE) {
+        await firebaseResendVerification();
+        setResendMsg("Sent a fresh link — check your email.");
+      } else {
+        const res = await community.resendVerification(pending.username);
+        setPending({ ...pending, devCode: res.dev_code });
+        setResendMsg("Sent a fresh code — check your email.");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Firebase-only: email a password-reset link (the classic flow has no reset
+  // path at all — this is new).
+  const forgotPassword = async () => {
+    if (busy) return;
+    if (!emailOk) {
+      setError("Enter your email above, then tap Forgot password.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setResendMsg(null);
+    try {
+      await firebaseSendPasswordReset(email.trim());
+      setResendMsg(`Sent a password-reset link to ${email.trim()}.`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -306,7 +447,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
     setError(null);
     try {
       const idToken = await signInWithGoogle();
-      const res = await community.loginWithGoogle(idToken);
+      // With Firebase on, the Google identity lives inside Firebase too (one
+      // identity system); either way the server answers with the same session.
+      const res = FIREBASE
+        ? await community.loginWithFirebase(await firebaseSignInWithGoogleIdToken(idToken))
+        : await community.loginWithGoogle(idToken);
       signIn(res.token, res.user);
       track(looksNewAccount(res.user) ? "signup" : "signin", { method: "google" });
       if (looksNewAccount(res.user)) startSetup(res.token, res.user);
@@ -392,47 +537,64 @@ export function Welcome({ onClose }: { onClose: () => void }) {
         {phase === "account" && (
           <div className="welcome-body">
             <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
-              <span className="welcome-formhead-text">The paperwork. As promised.</span>
-              <span className="welcome-stamp">Form 1 of 1</span>
+              <span className="welcome-formhead-text">
+                {mode === "login" ? "Welcome back." : "The paperwork. As promised."}
+              </span>
+              <span className="welcome-stamp">
+                {mode === "join" ? `Step ${step + 1} of ${LAST_JOIN_STEP + 1}` : "Form 1 of 1"}
+              </span>
             </div>
 
-            <div className="segmented reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
-              <button
-                type="button"
-                className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
-                onClick={() => setMode("join")}
-              >
-                New here
-              </button>
-              <button
-                type="button"
-                className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
-                onClick={() => setMode("login")}
-              >
-                Returning
-              </button>
-            </div>
+            {/* Mode toggle only on the first sign-up step (and on login); once the
+                wizard is underway, Back/Next takes over. */}
+            {(mode === "login" || step === 0) && (
+              <div className="segmented reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
+                <button
+                  type="button"
+                  className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
+                  onClick={() => switchMode("join")}
+                >
+                  New here
+                </button>
+                <button
+                  type="button"
+                  className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
+                  onClick={() => switchMode("login")}
+                >
+                  Returning
+                </button>
+              </div>
+            )}
 
             <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submit}>
-              <label>
-                Username <span className="hint-inline">(the name you'll mildly regret)</span>
-                <input
-                  type="text"
-                  name="username"
-                  id="welcome-username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g. anna.violin"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  autoComplete="username"
-                  autoFocus
-                  required
-                />
-              </label>
-              {mode === "join" && (
+              {/* Step 0 (join) / login: identity. */}
+              {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
                 <label>
-                  Email <span className="hint-inline">(we'll send a code to confirm it)</span>
+                  Username <span className="hint-inline">(the name you'll mildly regret)</span>
+                  <input
+                    type="text"
+                    name="username"
+                    id="welcome-username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="e.g. anna.violin"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    autoComplete="username"
+                    required
+                  />
+                </label>
+              )}
+              {((mode === "join" && step === 0) || (mode === "login" && FIREBASE)) && (
+                <label>
+                  Email{" "}
+                  <span className="hint-inline">
+                    {mode === "join"
+                      ? FIREBASE
+                        ? "(we'll email you a confirmation link)"
+                        : "(we'll send a code to confirm it)"
+                      : "(the one you signed up with)"}
+                  </span>
                   <input
                     type="email"
                     name="email"
@@ -448,7 +610,9 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
-              {mode === "join" && (
+
+              {/* Step 1 (join): about you. */}
+              {mode === "join" && step === 1 && (
                 <label>
                   Display name <span className="hint-inline">(what humans call you — optional)</span>
                   <input
@@ -459,10 +623,11 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                     placeholder="Anna K"
                     autoComplete="name"
                     maxLength={40}
+                    autoFocus
                   />
                 </label>
               )}
-              {mode === "join" && (
+              {mode === "join" && step === 1 && (
                 <label>
                   Birth year <span className="hint-inline">(required)</span>
                   <input
@@ -477,34 +642,60 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   />
                 </label>
               )}
-              <label>
-                Password{" "}
-                <span className="hint-inline">
-                  {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
-                </span>
-                <input
-                  // Remount on mode switch so iOS re-reads the autocomplete hint
-                  // (new-password ⇒ Strong Password generator; current-password ⇒ AutoFill).
-                  key={mode}
-                  type="password"
-                  name="password"
-                  id="welcome-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === "join" ? "at least 15 — try a few random words" : ""}
-                  minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
-                  autoComplete={mode === "join" ? "new-password" : "current-password"}
-                  required
-                />
-              </label>
-              {mode === "join" && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
+
+              {/* Step 2 (join) / login: password (twice on sign-up) + terms. */}
+              {((mode === "join" && step === 2) || mode === "login") && (
+                <label>
+                  Password{" "}
+                  <span className="hint-inline">
+                    {mode === "join" ? "(a passphrase — a few random words)" : "(your password)"}
+                  </span>
+                  <input
+                    // Remount on mode switch so iOS re-reads the autocomplete hint
+                    // (new-password ⇒ Strong Password generator; current-password ⇒ AutoFill).
+                    key={mode}
+                    type="password"
+                    name="password"
+                    id="welcome-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      mode === "join"
+                        ? `at least ${MIN_PASSWORD_LENGTH} — try a few random words`
+                        : ""
+                    }
+                    minLength={mode === "join" ? MIN_PASSWORD_LENGTH : 1}
+                    autoComplete={mode === "join" ? "new-password" : "current-password"}
+                    autoFocus={mode === "join" && step === 2}
+                    required
+                  />
+                </label>
+              )}
+              {mode === "join" && step === 2 && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
                 <p className="hint-inline">
                   {MIN_PASSWORD_LENGTH - password.length} more character
                   {MIN_PASSWORD_LENGTH - password.length === 1 ? "" : "s"} — random words get
                   there fastest.
                 </p>
               )}
-              {mode === "join" && (
+              {mode === "join" && step === 2 && (
+                <label>
+                  Confirm password <span className="hint-inline">(type it again)</span>
+                  <input
+                    type="password"
+                    name="confirm-password"
+                    id="welcome-confirm"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </label>
+              )}
+              {mode === "join" && step === 2 && confirm.length > 0 && confirm !== password && (
+                <p className="hint-inline">Those don't match yet.</p>
+              )}
+              {mode === "join" && step === 2 && (
                 <label
                   className="hint"
                   style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
@@ -521,66 +712,91 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                   </span>
                 </label>
               )}
+              {FIREBASE && mode === "login" && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  style={{ alignSelf: "flex-start" }}
+                  onClick={forgotPassword}
+                  disabled={busy}
+                >
+                  Forgot password?
+                </button>
+              )}
               {error && <p className="form-error">{error}</p>}
+              {resendMsg && <p className="hint-inline">{resendMsg}</p>}
               <button
                 className="primary welcome-cta"
                 disabled={
                   busy ||
-                  !username ||
-                  (mode === "join" &&
-                    (!emailOk ||
-                      password.length < MIN_PASSWORD_LENGTH ||
-                      !acceptedTerms ||
-                      !birthYearOk))
+                  (mode === "join" ? !stepValid(step) : FIREBASE ? !emailOk : !username)
                 }
               >
                 <span>
                   {busy
                     ? "Filing it…"
-                    : mode === "join"
-                      ? "Stamp it & continue →"
-                      : "Let me back in →"}
+                    : mode === "login"
+                      ? "Let me back in →"
+                      : step < LAST_JOIN_STEP
+                        ? "Next →"
+                        : "Stamp it & continue →"}
                 </span>
               </button>
             </form>
 
-            <div
-              className="welcome-or reveal"
-              style={{
-                ["--i" as string]: 10,
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                margin: "14px 0",
-                opacity: 0.7,
-                fontSize: 13,
-              }}
-            >
-              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
-              or
-              <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
-            </div>
+            {/* Google + "or" only where it belongs: login, or the first sign-up step. */}
+            {(mode === "login" || step === 0) && (
+              <>
+                <div
+                  className="welcome-or reveal"
+                  style={{
+                    ["--i" as string]: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    margin: "14px 0",
+                    opacity: 0.7,
+                    fontSize: 13,
+                  }}
+                >
+                  <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+                  or
+                  <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />
+                </div>
 
-            <button
-              type="button"
-              className="tonal welcome-cta reveal"
-              style={{
-                ["--i" as string]: 10,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 10,
-              }}
-              onClick={continueWithGoogle}
-              disabled={busy}
-            >
-              <GoogleGlyph />
-              <span>Continue with Google</span>
-            </button>
+                <button
+                  type="button"
+                  className="tonal welcome-cta reveal"
+                  style={{
+                    ["--i" as string]: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 10,
+                  }}
+                  onClick={continueWithGoogle}
+                  disabled={busy}
+                >
+                  <GoogleGlyph />
+                  <span>Continue with Google</span>
+                </button>
+              </>
+            )}
 
             <div className="welcome-actions welcome-actions-row reveal" style={{ ["--i" as string]: 11 }}>
-              <button className="text-btn" onClick={() => setPhase("hello")}>
-                ← Actually, wait
+              <button
+                className="text-btn"
+                onClick={() => {
+                  setError(null);
+                  // Sign-up: step back through the wizard; first step (or login) bails to hello.
+                  if (mode === "join" && step > 0) setStep(step - 1);
+                  else {
+                    setStep(0);
+                    setPhase("hello");
+                  }
+                }}
+              >
+                {mode === "join" && step > 0 ? "← Back" : "← Actually, wait"}
               </button>
               <button className="text-btn welcome-skip" onClick={finish}>
                 Skip for now
@@ -595,38 +811,61 @@ export function Welcome({ onClose }: { onClose: () => void }) {
               <span className="welcome-formhead-text">Check your email.</span>
               <span className="welcome-stamp">Form 1 of 1</span>
             </div>
-            <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
-              We sent a 6-digit code to <strong>{pending.email}</strong>. Type it in to finish —
-              the account isn't real until you do.
-            </p>
-            {pending.devCode && (
-              <p className="hint-inline reveal" style={{ ["--i" as string]: 9 }}>
-                Dev server (no mailer): your code is <strong>{pending.devCode}</strong>.
-              </p>
+            {FIREBASE ? (
+              <>
+                <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
+                  We sent a verification link to <strong>{pending.email}</strong>. Tap it, come
+                  back here, and finish up — the account isn't real until you do.
+                </p>
+                <div className="auth-form reveal" style={{ ["--i" as string]: 10 }}>
+                  {error && <p className="form-error">{error}</p>}
+                  {resendMsg && <p className="hint-inline">{resendMsg}</p>}
+                  <button
+                    type="button"
+                    className="primary welcome-cta"
+                    onClick={submitLinkChecked}
+                    disabled={busy}
+                  >
+                    <span>{busy ? "Checking…" : "I tapped the link →"}</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
+                  We sent a 6-digit code to <strong>{pending.email}</strong>. Type it in to finish —
+                  the account isn't real until you do.
+                </p>
+                {pending.devCode && (
+                  <p className="hint-inline reveal" style={{ ["--i" as string]: 9 }}>
+                    Dev server (no mailer): your code is <strong>{pending.devCode}</strong>.
+                  </p>
+                )}
+                <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submitCode}>
+                  <label>
+                    Verification code
+                    <input
+                      type="text"
+                      name="one-time-code"
+                      id="welcome-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="123456"
+                      maxLength={6}
+                      autoFocus
+                      required
+                    />
+                  </label>
+                  {error && <p className="form-error">{error}</p>}
+                  {resendMsg && <p className="hint-inline">{resendMsg}</p>}
+                  <button className="primary welcome-cta" disabled={busy || code.length < 6}>
+                    <span>{busy ? "Checking…" : "Verify & continue →"}</span>
+                  </button>
+                </form>
+              </>
             )}
-            <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submitCode}>
-              <label>
-                Verification code
-                <input
-                  type="text"
-                  name="one-time-code"
-                  id="welcome-code"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  placeholder="123456"
-                  maxLength={6}
-                  autoFocus
-                  required
-                />
-              </label>
-              {error && <p className="form-error">{error}</p>}
-              {resendMsg && <p className="hint-inline">{resendMsg}</p>}
-              <button className="primary welcome-cta" disabled={busy || code.length < 6}>
-                <span>{busy ? "Checking…" : "Verify & continue →"}</span>
-              </button>
-            </form>
             <div
               className="welcome-actions welcome-actions-row reveal"
               style={{ ["--i" as string]: 11 }}
@@ -641,7 +880,7 @@ export function Welcome({ onClose }: { onClose: () => void }) {
                 ← Wrong email?
               </button>
               <button className="text-btn" onClick={resendCode} disabled={busy}>
-                Resend code
+                {FIREBASE ? "Resend link" : "Resend code"}
               </button>
             </div>
           </div>

@@ -1,10 +1,8 @@
-import io
 from pathlib import Path
 
 import pytest
-from PIL import Image
 
-TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "omr"
+TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "scores"
 
 
 @pytest.fixture(autouse=True)
@@ -45,16 +43,29 @@ def errors_xml() -> str:
     return (TESTDATA / "scale_c_major_errors.musicxml").read_text(encoding="utf-8")
 
 
-@pytest.fixture(scope="session")
-def tiny_png_bytes() -> bytes:
-    """A real (if blank) PNG — the pipeline now preprocesses input for real."""
-    buf = io.BytesIO()
-    Image.new("RGB", (16, 16), "white").save(buf, "PNG")
-    return buf.getvalue()
+@pytest.fixture()
+def pg_db(monkeypatch):
+    """Point the community + analytics data layers at a throwaway Postgres schema.
 
+    The community/analytics stores run on Postgres, so their tests need a live DB.
+    Set ``TENTACLE_TEST_PG`` to a base DSN (a scratch database you don't mind being
+    wiped); each test that uses this fixture gets an empty ``public`` schema. When
+    the env var is unset the DB-backed tests skip, so the rest of the suite still
+    runs without Postgres.
+    """
+    import os
 
-@pytest.fixture
-def tiny_png_path(tmp_path, tiny_png_bytes) -> str:
-    p = tmp_path / "tiny.png"
-    p.write_bytes(tiny_png_bytes)
-    return str(p)
+    import psycopg
+
+    from app import db_pg
+
+    dsn = os.environ.get("TENTACLE_TEST_PG")
+    if not dsn:
+        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the community/analytics tests")
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
+    monkeypatch.setenv("TENTACLE_ANALYTICS_DB", dsn)
+    return dsn

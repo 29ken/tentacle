@@ -14,6 +14,9 @@ samples
 *.db
 *.db-shm
 *.db-wal
+# ...but DO bake the curated library catalog: deploy.sh copies it here from the local
+# corpus before the build; it powers /library search on the server.
+!seed_catalog.db
 .env
 *.env
 !.env.example

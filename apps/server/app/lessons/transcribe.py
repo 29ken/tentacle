@@ -1,0 +1,127 @@
+"""Transcription adapter. Default provider: Gladia (100+ languages, native
+code-switching, custom vocabulary). Swappable by ``TENTACLE_LESSON_TRANSCRIBER``.
+
+The provider is a thin function ``transcribe(audio, filename) -> Transcript``.
+Missing key raises ``TranscriptionUnavailable`` (a clean 503 upstream), never a
+crash. Network/format problems raise ``TranscriptionError`` (a 400/502 upstream).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+
+import httpx
+
+from .glossary import STRING_TERMS
+from .model import Transcript, TranscriptSegment
+
+GLADIA_BASE = "https://api.gladia.io/v2"
+# A lesson is long; give the async job real time but bound it.
+_POLL_TIMEOUT_S = float(os.environ.get("TENTACLE_LESSON_POLL_TIMEOUT_S", "600"))
+_POLL_INTERVAL_S = 3.0
+_HTTP_TIMEOUT_S = 60.0
+
+
+class TranscriptionUnavailable(RuntimeError):
+    """No transcription provider is configured (missing API key)."""
+
+
+class TranscriptionError(RuntimeError):
+    """The provider rejected the audio or failed."""
+
+
+def transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
+    """Transcribe lesson audio via the configured provider.
+
+    ``on_progress`` (optional) is called with a 0.0–1.0 fraction of estimated
+    transcription completion while polling, so a caller can drive a live bar."""
+    provider = os.environ.get("TENTACLE_LESSON_TRANSCRIBER", "gladia").strip().lower()
+    if provider == "gladia":
+        return _gladia_transcribe(audio, filename, on_progress)
+    raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
+
+
+def _gladia_transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
+    key = os.environ.get("GLADIA_API_KEY", "").strip()
+    if not key:
+        raise TranscriptionUnavailable(
+            "transcription is not configured on this server (set GLADIA_API_KEY)")
+    headers = {"x-gladia-key": key}
+    try:
+        with httpx.Client(timeout=_HTTP_TIMEOUT_S) as client:
+            # 1) upload the audio, get a short-lived URL to transcribe from.
+            up = client.post(
+                f"{GLADIA_BASE}/upload", headers=headers,
+                files={"audio": (filename or "lesson.m4a", audio)},
+            )
+            up.raise_for_status()
+            audio_url = up.json().get("audio_url")
+            if not audio_url:
+                raise TranscriptionError("upload returned no audio_url")
+
+            # 2) request transcription: auto language detection + code-switching,
+            #    and the string glossary as custom vocabulary to rescue terms.
+            req = client.post(
+                f"{GLADIA_BASE}/pre-recorded", headers=headers,
+                json={
+                    "audio_url": audio_url,
+                    "detect_language": True,
+                    "enable_code_switching": True,
+                    "diarization": True,
+                    "custom_vocabulary": STRING_TERMS,
+                },
+            )
+            req.raise_for_status()
+            result_url = req.json().get("result_url") or (
+                f"{GLADIA_BASE}/pre-recorded/{req.json().get('id')}")
+
+            # 3) poll until done (Gladia processes asynchronously). Report an
+            #    eased fraction as we wait — Gladia gives no true percentage, so
+            #    this asymptotes toward ~0.95 with elapsed time (never 1.0 until
+            #    the result actually lands).
+            started = time.monotonic()
+            deadline = started + _POLL_TIMEOUT_S
+            while True:
+                r = client.get(result_url, headers=headers)
+                r.raise_for_status()
+                body = r.json()
+                status = body.get("status")
+                if status == "done":
+                    if on_progress:
+                        on_progress(1.0)
+                    return _parse_gladia(body.get("result") or {})
+                if status == "error":
+                    raise TranscriptionError(f"transcription failed: {body.get('error')}")
+                if time.monotonic() > deadline:
+                    raise TranscriptionError("transcription timed out")
+                if on_progress:
+                    on_progress(min(0.95, 1.0 - math.exp(-(time.monotonic() - started) / 45.0)))
+                time.sleep(_POLL_INTERVAL_S)
+    except httpx.HTTPError as e:  # network / non-2xx
+        raise TranscriptionError(f"transcription provider error: {e}") from e
+
+
+def _parse_gladia(result: dict) -> Transcript:
+    tr = result.get("transcription") or {}
+    segments: list[TranscriptSegment] = []
+    langs: set[str] = set()
+    for u in tr.get("utterances") or []:
+        if not isinstance(u, dict):
+            continue
+        lang = str(u.get("language") or "")
+        if lang:
+            langs.add(lang)
+        segments.append(TranscriptSegment(
+            start_s=round(float(u.get("start", 0.0)), 2),
+            end_s=round(float(u.get("end", 0.0)), 2),
+            text=str(u.get("text") or "").strip(),
+            language=lang,
+            speaker=str(u.get("speaker") or ""),
+        ))
+    full = str(tr.get("full_transcript") or "").strip()
+    if not full:
+        full = " ".join(s.text for s in segments).strip()
+    detected = [str(x) for x in (tr.get("languages") or [])] or sorted(langs)
+    return Transcript(text=full, segments=segments, languages=detected, provider="gladia@v2")

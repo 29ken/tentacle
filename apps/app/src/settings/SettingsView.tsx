@@ -9,6 +9,8 @@ import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useHistory } from "../state/useHistory.ts";
+import { useGamification, normalizePersisted } from "../state/useGamification.ts";
 import { STRING_INSTRUMENTS, useInstrument, type InstrumentId } from "../state/useInstrument.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import { type SkillLevel } from "../scoring/grade.ts";
@@ -17,6 +19,7 @@ import {
   type NotificationPrefs,
 } from "../state/useNotificationPrefs.ts";
 import { Select } from "../ui/Select.tsx";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
 
@@ -78,7 +81,7 @@ function AnalysisEngineRow() {
 /**
  * The player's instrument — one app-wide choice that tunes the scale section's
  * default scale + range, the practice drills (open-string scales in the right
- * register), and the clef/range the OMR server reads a part against.
+ * register), and the clef/range used when reading a part.
  */
 function InstrumentRow() {
   const id = useInstrument((s) => s.id);
@@ -96,6 +99,54 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/** Default sheet-music size — the note size the full-screen reader opens at (also
+ *  updated whenever you change it in the reader). Device-local. */
+function SheetSizeRow() {
+  const sizeIdx = useSheetPrefs((s) => s.sizeIdx);
+  const setSizeIdx = useSheetPrefs((s) => s.setSizeIdx);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Sheet music size</span>
+        <span className="settings-row-sub">Note size the full-screen reader opens at.</span>
+      </div>
+      <Select
+        value={String(sizeIdx)}
+        onChange={(v) => setSizeIdx(Number(v))}
+        options={[
+          { value: "0", label: "Small" },
+          { value: "1", label: "Medium" },
+          { value: "2", label: "Large" },
+        ]}
+        title="Default sheet-music size"
+      />
+    </div>
+  );
+}
+
+/** Page-turn direction in the full-screen reader — swipe ←→ or ↕ (applies next open). */
+function PageDirectionRow() {
+  const direction = useSheetPrefs((s) => s.direction);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Page turn</span>
+        <span className="settings-row-sub">How you flip pages in the full-screen reader.</span>
+      </div>
+      <Select
+        value={direction}
+        onChange={(v) => setDirection(v as "horizontal" | "vertical")}
+        options={[
+          { value: "horizontal", label: "Swipe ← →" },
+          { value: "vertical", label: "Swipe ↑ ↓" },
+        ]}
+        title="Page-turn direction"
       />
     </div>
   );
@@ -449,6 +500,106 @@ function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => v
   );
 }
 
+/** Reset practice progress — wipes XP, badges and history on this device AND
+ *  overwrites the account's server backup with empty, so nothing is restored on
+ *  the next sign-in (the backup, not just the device copy, is the reason a
+ *  linked account keeps its old progress). Keeps the account itself — username,
+ *  posts, follows. Irreversible, so it's a two-step confirm like deletion. */
+function ResetProgress({ token }: { token: string }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const reset = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const empty = normalizePersisted(undefined);
+      // Wipe the device stores first (persisted empty under the account's scoped
+      // keys)…
+      useHistory.getState().clear();
+      useGamification.getState().hydrate(empty);
+      // …then overwrite the server backup so a later pull/merge can't bring it
+      // back, and clear the mirrored profile stats (XP, badges, featured badges).
+      await community.putState(token, { v: 1, runs: [], sheets: {}, gamify: empty });
+      await community.syncStats(token, 0, []);
+      await community.editProfile(token, { featured_badges: [] });
+      setDone(true);
+      setConfirming(false);
+    } catch {
+      setErr("Couldn't reset — check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Reset progress</span>
+          <span className="settings-row-sub">Done — your XP, badges and history are cleared.</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!confirming) {
+    return (
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Reset progress</span>
+          <span className="settings-row-sub">
+            Clear your XP, badges and practice history — on this device and your account backup.
+            Keeps your profile, posts and follows.
+          </span>
+        </div>
+        <button
+          className="tonal"
+          style={{ color: "var(--md-sys-color-error)" }}
+          onClick={() => setConfirming(true)}
+        >
+          Reset…
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+      <span className="settings-row-sub">
+        This clears your XP, badges and practice history on every device and on the server backup.
+        It can&apos;t be undone. Your account, posts and follows stay.
+      </span>
+      {err && (
+        <span className="settings-row-sub" style={{ color: "var(--md-sys-color-error)" }}>
+          {err}
+        </span>
+      )}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button
+          className="tonal"
+          onClick={() => {
+            setConfirming(false);
+            setErr(null);
+          }}
+          disabled={busy}
+        >
+          Cancel
+        </button>
+        <button
+          className="primary"
+          style={{ background: "var(--md-sys-color-error)" }}
+          onClick={reset}
+          disabled={busy}
+        >
+          {busy ? "Resetting…" : "Reset everything"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
   const user = useCommunityAuth((s) => s.user);
@@ -485,6 +636,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
       </div>
       <ChangePassword token={token} />
       <DownloadData token={token} />
+      <ResetProgress token={token} />
       <DeleteAccount token={token} onDeleted={() => onSignedOut?.()} />
     </div>
   );
@@ -626,6 +778,8 @@ export function SettingsView({
         </div>
         <InstrumentRow />
         <LevelRow />
+        <SheetSizeRow />
+        <PageDirectionRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">

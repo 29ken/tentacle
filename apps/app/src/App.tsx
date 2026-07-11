@@ -2,12 +2,12 @@ import { track } from "./analytics/track.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tuner } from "./tuner/Tuner.tsx";
 import { StudentProfileView } from "./student/StudentProfileView.tsx";
+import { LessonsView } from "./lessons/LessonsView.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
-import { OmrWizard } from "./omr/OmrWizard.tsx";
 import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
@@ -19,7 +19,6 @@ import {
   GearIcon,
   MetronomeIcon,
   MicIcon,
-  ScanIcon,
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
@@ -36,6 +35,10 @@ import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
+import { useSharedImport } from "./state/useSharedImport.ts";
+import { usePendingShare } from "./state/usePendingShare.ts";
+import { OfflineBar } from "./ui/OfflineBar.tsx";
+import { SheetPrefsPrompt } from "./onboarding/SheetPrefsPrompt.tsx";
 import { useStudioStatsSync } from "./state/useStudioStatsSync.ts";
 import { useStudioPresence } from "./state/useStudioPresence.ts";
 import { usePrefetchRepertoire } from "./state/usePrefetchRepertoire.ts";
@@ -52,6 +55,7 @@ import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundChe
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
+import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
@@ -64,12 +68,12 @@ type Push =
   | "notifications"
   | "scales"
   | "play"
-  | "import"
   | "settings"
   | "soundcheck"
   | "bowcheck"
   | "practiceset"
-  | "skills";
+  | "skills"
+  | "lessons";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
@@ -90,10 +94,10 @@ const PUSH_META: Record<Push, PushMeta> = {
   bowcheck: { title: "Bow control", icon: <TuneIcon />, hue: "green" },
   practiceset: { title: "Daily practice set", icon: <TargetIcon />, hue: "pink" },
   play: { title: "Karaoke", icon: <MicIcon />, hue: "blue", wide: true },
-  import: { title: "Import sheet music", icon: <ScanIcon />, hue: "cyan" },
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
+  lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
 
 /** Timing tracks the CSS page-turn animation (see styles.css "Motion"). */
@@ -152,6 +156,23 @@ export function App() {
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
+  // One-time sheet-music setup (size + page direction) — shown once per device (new
+  // account, or the same account on a new device: screen sizes differ so it's per-device).
+  const [showSheetPrompt, setShowSheetPrompt] = useState(() => {
+    try {
+      return !localStorage.getItem("tentacle.sheetPrefsSeen");
+    } catch {
+      return false;
+    }
+  });
+  const dismissSheetPrompt = () => {
+    try {
+      localStorage.setItem("tentacle.sheetPrefsSeen", "1");
+    } catch {
+      /* ignore */
+    }
+    setShowSheetPrompt(false);
+  };
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
   const [pushed, setPushed] = useState<Push | null>(null);
@@ -254,6 +275,16 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
+  // A file shared into the app (Voice Memos / Files / Photos → "Copy to Tentacle" on
+  // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
+  // it up and processes it (LessonsView consumes + clears the pending file).
+  useSharedImport();
+  const sharedFile = usePendingShare((s) => s.file);
+  useEffect(() => {
+    if (sharedFile) push("lessons");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- push is stable per render
+  }, [sharedFile]);
+
   const pop = () => {
     if (busy.current || pushed === null) return;
     busy.current = true;
@@ -341,6 +372,9 @@ export function App() {
 
   // First-run welcome (account setup) — shows once, before the guided tour.
   const [welcomeOpen, setWelcomeOpen] = useState(() => !isWelcomeSeen());
+  // Display name to greet after a successful sign-in; the WelcomeBack overlay
+  // shows briefly then clears it. Null = no greeting in flight.
+  const [greetName, setGreetName] = useState<string | null>(null);
   // Guided tour — auto-starts once the boot veil has lifted, on the home tab
   // (its data-tour anchors live there + on the bottom nav); replayable from
   // Settings → Help.
@@ -371,6 +405,15 @@ export function App() {
   // screen — the full join/login surface — rather than the bare Community
   // sign-in panel, so signing in always looks the same as first run.
   const openWelcome = () => setWelcomeOpen(true);
+  // Welcome closed. On a real sign-in — not a brand-new account finishing setup
+  // (context "setup"), and not a skip while signed out — play a brief greeting
+  // before the home screen takes over.
+  const closeWelcome = (context?: "setup") => {
+    setWelcomeOpen(false);
+    if (context === "setup") return;
+    const { token, user } = useCommunityAuth.getState();
+    if (token && user) setGreetName(user.display_name || user.username);
+  };
 
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
@@ -482,13 +525,13 @@ export function App() {
         return (
           <KaraokeView
             onExit={() => selectTab("home")}
-            onImport={() => push("import")}
             onFindMusic={() => selectTab("library")}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
             onOpenTuner={() => push("tuner")}
             onOpenMetronome={() => push("metronome")}
             onOpenPracticeSet={() => push("practiceset")}
+            onOpenLessons={() => push("lessons")}
           />
         );
       case "library":
@@ -503,6 +546,8 @@ export function App() {
     <>
       {veil}
       <div className="app-shell">
+        <OfflineBar />
+        {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
           key={tab}
           className={["tab-main", `tab-${tab}`, tab === "home" ? "home-tab" : "", wideTab ? "wide" : ""].join(" ")}
@@ -518,7 +563,8 @@ export function App() {
         {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
-      {welcomeOpen && <Welcome onClose={() => setWelcomeOpen(false)} />}
+      {welcomeOpen && <Welcome onClose={closeWelcome} />}
+      {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
     </>
   );
@@ -555,8 +601,6 @@ function pushedNode(
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
       return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
-    case "import":
-      return <OmrWizard onGoToScore={cb.onGoToPlay} />;
     case "settings":
       return (
         <SettingsView
@@ -569,5 +613,7 @@ function pushedNode(
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
     case "skills":
       return <StudentProfileView />;
+    case "lessons":
+      return <LessonsView />;
   }
 }

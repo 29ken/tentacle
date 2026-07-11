@@ -8,8 +8,6 @@ import { StudioView } from "../studio/StudioView.tsx";
 interface KaraokeViewProps {
   /** Leave the full-screen studio flow (back arrow → previous tab). */
   onExit: () => void;
-  /** "My sheet music" → the OMR import wizard (used inside the Studio). */
-  onImport: () => void;
   /** "Find a piece" → the Library tab (used inside the Studio). */
   onFindMusic: () => void;
   /** Open strings & bow control warm-up (used inside the Studio). */
@@ -22,6 +20,8 @@ interface KaraokeViewProps {
   onOpenMetronome: () => void;
   /** Daily practice set (used inside the Studio). */
   onOpenPracticeSet: () => void;
+  /** Lessons — record → transcribe → summarize (used inside the Studio). */
+  onOpenLessons: () => void;
 }
 
 /**
@@ -35,13 +35,13 @@ interface KaraokeViewProps {
  */
 export function KaraokeView({
   onExit,
-  onImport,
   onFindMusic,
   onWarmup,
   onScales,
   onOpenTuner,
   onOpenMetronome,
   onOpenPracticeSet,
+  onOpenLessons,
 }: KaraokeViewProps) {
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
@@ -57,7 +57,7 @@ export function KaraokeView({
         onOpenBowcheck={onWarmup}
         onOpenPracticeSet={onOpenPracticeSet}
         onFindMusic={onFindMusic}
-        onImport={onImport}
+        onOpenLessons={onOpenLessons}
       />
     );
   }

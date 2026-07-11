@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import re
-import sqlite3
+import sqlite3  # kept only for the nominal Row/Connection type hints below
 import threading
 import time
 from typing import Iterator
@@ -23,9 +23,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from .. import db_pg
 from . import db as cdb
 from . import content_filter
 from . import email_send
+from . import firebase_oauth
 from . import google_oauth
 from .password_policy import validate_new_password
 
@@ -231,6 +233,20 @@ class UsernameChange(BaseModel):
 class GoogleAuth(BaseModel):
     # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
     id_token: str = Field(min_length=1, max_length=8192)
+
+
+class FirebaseAuth(BaseModel):
+    # The ID token (a signed JWT) the Firebase Auth client SDK holds after sign-in.
+    id_token: str = Field(min_length=1, max_length=8192)
+    # Everything below is only read when this Firebase identity has no account yet
+    # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
+    # + Terms acceptance a password registration collects. All optional — a provider
+    # sign-in (e.g. Google-through-Firebase) may create an account without them,
+    # exactly like /oauth/google does today.
+    username: str | None = Field(default=None, max_length=80)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class EmailVerify(BaseModel):
@@ -584,6 +600,12 @@ def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
+    # When Firebase is the identity provider, the classic password path is CLOSED —
+    # otherwise an old-build client could create/use accounts that bypass Firebase
+    # (and its email verification). Pre-Firebase accounts migrate by signing in
+    # with the same email through /oauth/firebase.
+    if firebase_oauth.is_configured():
+        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     # Throttle account creation per source IP (stops mass-signup / username squatting).
     ip_key = f"register:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
@@ -614,12 +636,15 @@ def register(
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
             "birth_year, tos_accepted_at, tos_version, consent_status, email_verified) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
             (username, display, email, salt, pass_hash, now,
              creds.birth_year, now, TOS_VERSION, consent_status),
         )
-        user_id = cur.lastrowid
-    except sqlite3.IntegrityError:
+        user_id = cur.fetchone()["id"]
+    except db_pg.IntegrityError:
+        # A failed INSERT aborts the transaction in Postgres; roll back before the
+        # reclaim SELECT/UPDATE below can run on this same connection.
+        conn.rollback()
         # Username taken. If it's an UNVERIFIED password account — an abandoned or
         # mistyped-email sign-up that never confirmed (owns nothing, reserves no
         # email) — let this registration reclaim it in place: overwrite its
@@ -653,6 +678,10 @@ def register(
 def login(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
+    # Classic password login is CLOSED when Firebase is the identity provider — this
+    # is what stops an old account (or old-build client) from bypassing Firebase.
+    if firebase_oauth.is_configured():
+        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     username = creds.username.lower().strip()
     ip = _client_ip(request)
     ip_key = f"login:ip:{ip}"
@@ -755,7 +784,7 @@ def verify_email(
         raise HTTPException(status_code=409, detail="an account already uses that email")
     try:
         conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
-    except sqlite3.IntegrityError:
+    except db_pg.IntegrityError:
         conn.rollback()
         raise HTTPException(status_code=409, detail="an account already uses that email")
     conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
@@ -859,7 +888,7 @@ def oauth_google(
         salt = cdb.new_salt()
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
-            "created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+            "created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING *",
             (
                 username,
                 (identity.name or "").strip() or username,
@@ -870,7 +899,106 @@ def oauth_google(
                 cdb.utcnow_iso(),
             ),
         )
-        user = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+        user = cur.fetchone()
+
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+    )
+    return {"token": token, "user": _profile(conn, user, user)}
+
+
+@router.post("/oauth/firebase")
+def oauth_firebase(
+    body: FirebaseAuth, request: Request, conn: sqlite3.Connection = Depends(get_db)
+) -> dict:
+    """Sign in (or sign up) with Firebase Auth. The app signs in through the
+    Firebase client SDK (email/password or a provider), then sends the Firebase
+    ID token; we verify it, find-or-create the matching account and issue a
+    session — the same ``{token, user}`` shape as register/login. Firebase owns
+    the credentials (verification emails, password reset); the Tentacle session
+    stays the per-request credential."""
+    # Can create an account, so it shares the oauth/register per-IP brake.
+    ip_key = f"oauth:ip:{_client_ip(request)}"
+    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_record(ip_key, _REGISTER_WINDOW_S)
+
+    identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    if not identity.email_verified:
+        # Firebase sets email_verified once the user clicks the emailed link (or
+        # signs in via a provider that vouches for the address). Until then the
+        # address could belong to someone else — no account linking or creation.
+        raise HTTPException(
+            status_code=401,
+            detail="verify your email first — tap the link we sent, then try again",
+        )
+    email = identity.email.lower() if identity.email else None
+
+    # 1) Returning Firebase user — matched by Firebase's stable account id.
+    user = conn.execute(
+        "SELECT * FROM users WHERE firebase_uid = ?", (identity.uid,)
+    ).fetchone()
+
+    # 2) Else link to an existing account with the same (verified) email — a
+    #    pre-Firebase password or Google account continues instead of duplicating.
+    if user is None and email:
+        existing = conn.execute(
+            "SELECT * FROM users WHERE email = ? AND firebase_uid IS NULL", (email,)
+        ).fetchone()
+        if existing is not None:
+            # Firebase vouches for this (verified) email, so the linked account is
+            # email-verified from here on even if it was a pending password sign-up.
+            conn.execute(
+                "UPDATE users SET firebase_uid = ?, email_verified = 1 WHERE id = ?",
+                (identity.uid, existing["id"]),
+            )
+            conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (existing["id"],))
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
+
+    # 3) New player — provision an account. A sign-up form sends the chosen handle
+    #    plus the age gate + Terms acceptance; a bare provider sign-in sends none
+    #    and gets a derived handle (mirrors /oauth/google).
+    if user is None:
+        if body.username:
+            username = body.username.lower().strip()
+            if not USERNAME_RE.match(username):
+                raise HTTPException(
+                    status_code=400,
+                    detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
+                )
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+                raise HTTPException(status_code=409, detail="that username is taken")
+        else:
+            username = _unique_username(conn, email, identity.name)
+        # The age gate + Terms run whenever the form sent them (raising on a half
+        # answer); a bare provider sign-in stays 'none', like /oauth/google.
+        if body.birth_year is not None or body.accepted_terms:
+            consent_status = _check_age_and_terms(body)
+            tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
+        else:
+            consent_status, tos_at, tos_ver = "none", None, None
+        display = (body.display_name or identity.name or "").strip() or username
+        cur = conn.execute(
+            "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, "
+            "pass_hash, created_at, email_verified, birth_year, tos_accepted_at, "
+            "tos_version, consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) "
+            "RETURNING *",
+            (
+                username,
+                display,
+                email,
+                identity.uid,
+                cdb.new_salt(),
+                cdb.random_password_hash(),  # no local password — Firebase is the credential
+                cdb.utcnow_iso(),
+                body.birth_year,
+                tos_at,
+                tos_ver,
+                consent_status,
+            ),
+        )
+        user = cur.fetchone()
 
     token = cdb.new_token()
     conn.execute(
@@ -936,8 +1064,8 @@ def delete_account(
 ) -> dict:
     """Permanently delete the signed-in account and everything it owns. One DELETE on
     the users row cascades to sessions, posts, likes, comments, follows, repertoire,
-    studio presence/comments and classroom membership (ON DELETE CASCADE +
-    PRAGMA foreign_keys = ON). Required for account-based App Store apps
+    studio presence/comments and classroom membership (ON DELETE CASCADE, which
+    Postgres always enforces). Required for account-based App Store apps
     (Guideline 5.1.1(v)) and for GDPR/CCPA erasure."""
     conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
     return {"deleted": True}
@@ -956,7 +1084,8 @@ def export_my_data(
     def rows(sql: str, *params) -> list[dict]:
         try:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
-        except sqlite3.OperationalError:
+        except db_pg.Error:
+            conn.rollback()  # clear the aborted tx so later reads still run
             return []  # table not present in this build
 
     profile = {k: user[k] for k in user.keys() if k not in ("pass_salt", "pass_hash")}
@@ -1020,7 +1149,8 @@ def change_username(
     if name != user["username"]:
         try:
             conn.execute("UPDATE users SET username = ? WHERE id = ?", (name, user["id"]))
-        except sqlite3.IntegrityError:
+        except db_pg.IntegrityError:
+            conn.rollback()
             raise HTTPException(status_code=409, detail="that username is taken")
     fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     return _profile(conn, fresh, fresh)
@@ -1102,7 +1232,7 @@ def update_practice_minutes(
         conn.execute(
             "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
             "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET "
-            "minutes = MAX(practice_minutes.minutes, excluded.minutes), "
+            "minutes = GREATEST(practice_minutes.minutes, excluded.minutes), "
             "updated_at = excluded.updated_at",
             (user["id"], day, m, now),
         )
@@ -1140,7 +1270,9 @@ def leaderboard(
         "SELECT u.*, SUM(pm.minutes) AS total FROM practice_minutes pm "
         "JOIN users u ON u.id = pm.user_id "
         f"WHERE {' AND '.join(where)} "
-        "GROUP BY pm.user_id HAVING total > 0 "
+        # GROUP BY the users PK so Postgres lets us SELECT u.* (functional
+        # dependency); HAVING can't see the SELECT alias, so repeat the aggregate.
+        "GROUP BY u.id HAVING SUM(pm.minutes) > 0 "
         "ORDER BY total DESC, u.username ASC LIMIT ?",
         (*params, limit),
     ).fetchall()
@@ -1638,10 +1770,10 @@ def create_classroom(
     code = _unique_class_code(conn)
     cur = conn.execute(
         "INSERT INTO classrooms (owner_id, name, code, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?) RETURNING id",
         (user["id"], name[:MAX_CLASS_NAME], code, now, now),
     )
-    class_id = cur.lastrowid
+    class_id = cur.fetchone()["id"]
     conn.execute(
         "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
         "VALUES (?, ?, 'teacher', ?)",
@@ -1916,11 +2048,11 @@ def add_repertoire(
     ).fetchone()[0]
     if count >= MAX_REPERTOIRE:
         raise HTTPException(status_code=400, detail=f"your repertoire is full ({MAX_REPERTOIRE} max)")
-    # INSERT OR IGNORE: re-saving a piece already in the list is a no-op, not an error.
+    # ON CONFLICT DO NOTHING: re-saving a piece already in the list is a no-op, not an error.
     conn.execute(
-        "INSERT OR IGNORE INTO repertoire "
+        "INSERT INTO repertoire "
         "(user_id, source, ext_id, title, composer, instrument, kind, musicxml_url, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         (
             user["id"],
             item.source,
@@ -2031,7 +2163,8 @@ def follow(
     _require_consent(user)
     _require_verified_email(user)
     conn.execute(
-        "INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)",
+        "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT DO NOTHING",
         (user["id"], target["id"], cdb.utcnow_iso()),
     )
     return _profile(conn, target, user)
@@ -2063,7 +2196,8 @@ def block_user(
     if target["id"] == user["id"]:
         raise HTTPException(status_code=400, detail="you can't block yourself")
     conn.execute(
-        "INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)",
+        "INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT DO NOTHING",
         (user["id"], target["id"], cdb.utcnow_iso()),
     )
     conn.execute(
@@ -2103,8 +2237,8 @@ def create_report(
     _rate_check(f"report:{user['id']}", 30, 3600.0)
     _rate_record(f"report:{user['id']}", 3600.0)
     conn.execute(
-        "INSERT OR IGNORE INTO reports (reporter_id, target_type, target_id, reason, note, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         (user["id"], body.target_type, body.target_id, body.reason.strip(),
          body.note.strip(), cdb.utcnow_iso()),
     )
@@ -2156,7 +2290,7 @@ def create_post(
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             user["id"],
             post.caption.strip(),
@@ -2169,7 +2303,8 @@ def create_post(
             cdb.utcnow_iso(),
         ),
     )
-    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (cur.lastrowid,)).fetchone()
+    new_id = cur.fetchone()["id"]
+    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (new_id,)).fetchone()
     return _post_payload(conn, row, user["id"])
 
 
@@ -2255,7 +2390,8 @@ def like_post(
 ) -> dict:
     row = _post_or_404(conn, post_id)
     conn.execute(
-        "INSERT OR IGNORE INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?)",
+        "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT DO NOTHING",
         (post_id, user["id"], cdb.utcnow_iso()),
     )
     return _post_payload(conn, row, user["id"])
@@ -2311,11 +2447,11 @@ def add_comment(
     _require_consent(user)
     _require_verified_email(user)
     cur = conn.execute(
-        "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id",
         (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),
     )
     return {
-        "id": cur.lastrowid,
+        "id": cur.fetchone()["id"],
         "author": _mini_user(user),
         "text": comment.text.strip(),
         "created_at": cdb.utcnow_iso(),

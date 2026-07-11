@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { hideCursor, placeCursorAtBeat, renderProgressively } from "../ui/osmdView.ts";
+import {
+  hideCursor,
+  placeCursorAtBeat,
+  renderProgressively,
+  type ProgressiveRender,
+} from "../ui/osmdView.ts";
 import { ListenButton } from "../live/ListenButton.tsx";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import type { AnalyzeTarget } from "../api/client.ts";
 
 /**
@@ -28,7 +36,6 @@ const SCALES = [
   { label: "AA", units: 140 },
   { label: "AAA", units: 95 }, // biggest, most readable notes
 ];
-const DEFAULT_SCALE = 1;
 // OSMD's cursor positions itself at 10px·zoom per unit, so the page→pixel mapping
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
@@ -54,12 +61,29 @@ export function FullscreenScore({
   const hostRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
+  // In-flight progressive render, so leaving mid-render can abort it — otherwise the
+  // background whole-score pass keeps seizing the thread after unmount and the app
+  // freezes while the user is trying to navigate away.
+  const progRef = useRef<ProgressiveRender | null>(null);
+  // Last page the Listen auto-flip scrolled to, so we animate a page turn only when
+  // the beat actually crosses onto a new page — not once per note on the same page
+  // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
+  const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
+  // Whole-score render progress (0..1). The cover stays up until it's 1 so the user
+  // never sees the janky partial render — just a progress bar — then the sheet appears.
+  const [renderPct, setRenderPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
   const [chrome, setChrome] = useState(true);
-  const [scaleIdx, setScaleIdx] = useState(DEFAULT_SCALE);
+  // Seed from the saved default so the size the player last picked opens by default.
+  const [scaleIdx, setScaleIdx] = useState(() => useSheetPrefs.getState().sizeIdx);
+  // Page-turn axis, fixed for this reader session (changing it in Settings applies on
+  // next open). Horizontal = swipe ←→; vertical = OSMD's native ↕ stacking.
+  // ⚠️ Horizontal lays OSMD's vertical pages sideways + remaps the cursor — needs
+  //    on-device tuning (scroll-snap on absolute pages, cursor left/top remap).
+  const [horizontal] = useState(() => useSheetPrefs.getState().direction === "horizontal");
 
   // Page format + zoom for a note-size preset: a page takes the *visible* area's
   // aspect ratio (the host, already inset by the safe-area padding below), and
@@ -81,12 +105,25 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!host) return;
     const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
-    wraps.forEach((w) => {
-      Object.assign(w.style, {
-        scrollSnapAlign: "start",
-        scrollSnapStop: "always",
-        margin: "0 auto",
-      });
+    wraps.forEach((w, i) => {
+      if (horizontal) {
+        // Lay OSMD's vertically-stacked pages side by side so a ←→ swipe turns pages.
+        Object.assign(w.style, {
+          position: "absolute",
+          top: "0",
+          left: `${i * 100}%`,
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          scrollSnapAlign: "start",
+          scrollSnapStop: "always",
+          margin: "0",
+        });
+      } else {
+        Object.assign(w.style, { scrollSnapAlign: "start", scrollSnapStop: "always", margin: "0 auto" });
+      }
     });
     setPages(wraps.length);
   };
@@ -96,13 +133,17 @@ export function FullscreenScore({
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current) return;
     setScaleIdx(idx);
+    useSheetPrefs.getState().setSizeIdx(idx); // remember it as the default
     try {
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
       osmd.zoom = zoom;
       osmd.render();
       fitPages();
-      if (hostRef.current) hostRef.current.scrollTop = 0;
+      if (hostRef.current) {
+        hostRef.current.scrollTop = 0;
+        hostRef.current.scrollLeft = 0;
+      }
       setPage(1);
     } catch {
       /* a render during teardown is harmless */
@@ -116,33 +157,54 @@ export function FullscreenScore({
     setLoading(true);
     setError(null);
     loadedRef.current = false;
-    const init = layoutFor(SCALES[DEFAULT_SCALE].units);
+    const init = layoutFor(SCALES[useSheetPrefs.getState().sizeIdx].units);
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
       drawTitle: false,
       pageFormat: init.pageFormat,
+      // A bold, clearly-visible playback line for Listen (the default cursor is a
+      // faint highlight). follow:false — we page-snap to it ourselves in followBeat.
+      cursorsOptions: [{ type: 0, color: "#2563eb", alpha: 0.35, follow: false }],
     });
     osmdRef.current = osmd;
 
     (async () => {
       try {
-        // ponytail: plain fetch (HTTP-cached; the inline ScoreView already loaded
-        // this URL before fullscreen can be opened) rather than wiring into
-        // ScoreView's in-memory cache — keeps this self-contained to the section.
-        const r = await fetch(musicXmlUrl);
-        if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
-        const xml = await r.text();
+        // Read through the durable tiers the inline ScoreView already warmed —
+        // persisted view cache, then the non-evicting downloads bucket — before the
+        // network, so fullscreen reuses the cached file and opens offline for
+        // downloaded pieces (a plain fetch did neither).
+        const xml =
+          (await readPersistedXml(musicXmlUrl)) ??
+          (await useDownloads.getState().pinnedXml(musicXmlUrl)) ??
+          (await (async () => {
+            const r = await fetch(musicXmlUrl);
+            if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
+            const t = await r.text();
+            void writePersistedXml(musicXmlUrl, t);
+            return t;
+          })());
         if (cancelled) return;
         await osmd.load(xml);
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = init.zoom;
-        const prog = renderProgressively(osmd, fitPages);
-        await prog.done;
+        // Render the whole score behind an opaque cover + progress bar (the user OK'd
+        // the wait), so they never see the janky partial layout. Abortable via progRef.
+        const prog = renderProgressively(osmd, {
+          onChunk: fitPages,
+          viewportEl: host,
+          onProgress: (f) => {
+            if (!cancelled) setRenderPct(f);
+          },
+        });
+        progRef.current = prog;
+        await prog.complete; // hold the cover until every page is laid out
         if (cancelled) return;
-        fitPages();
+        fitPages(); // now all pages exist → correct page count
+        setLoading(false); // lift the cover — the finished sheet appears
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -152,6 +214,8 @@ export function FullscreenScore({
 
     return () => {
       cancelled = true;
+      progRef.current?.cancel(); // stop the background render so leaving is instant
+      progRef.current = null;
     };
   }, [musicXmlUrl]);
 
@@ -177,23 +241,40 @@ export function FullscreenScore({
     if (!osmd || !loadedRef.current) return;
     if (beat == null) {
       hideCursor(osmd);
+      lastFollowPageRef.current = -1; // reset so a restart re-scrolls to the cursor page
       return;
     }
     placeCursorAtBeat(osmd, beat, false);
     const el = (osmd as unknown as { cursor?: { cursorElement?: HTMLElement } }).cursor
       ?.cursorElement;
-    if (el && host && host.clientHeight) {
-      const top = parseFloat(el.style.top) || 0;
-      const ph = host.clientHeight;
-      const target = Math.floor(top / ph) * ph;
-      if (Math.abs(host.scrollTop - target) > 4) host.scrollTo({ top: target, behavior: "smooth" });
+    if (!el || !host || !host.clientHeight) return;
+    const ph = host.clientHeight;
+    const top = parseFloat(el.style.top) || 0;
+    const pageIdx = Math.floor(top / ph);
+    // The cursor bar moves within the page every note; only the page-turn scroll is
+    // gated on actually crossing to a new page.
+    const turned = pageIdx !== lastFollowPageRef.current;
+    if (horizontal) {
+      // OSMD placed the cursor in its vertical page-stack coordinate; move it onto the
+      // sideways page it belongs to, then flip to that page. ⚠️ verify left/top on device.
+      const pw = host.clientWidth || 1;
+      const left = parseFloat(el.style.left) || 0;
+      el.style.left = `${pageIdx * pw + left}px`;
+      el.style.top = `${top - pageIdx * ph}px`;
+      if (turned) host.scrollTo({ left: pageIdx * pw, behavior: "smooth" });
+    } else if (turned) {
+      host.scrollTo({ top: pageIdx * ph, behavior: "smooth" });
     }
+    lastFollowPageRef.current = pageIdx;
   };
 
   const onScroll = () => {
     const host = hostRef.current;
-    if (!host || !host.clientHeight) return;
-    const p = Math.round(host.scrollTop / host.clientHeight) + 1;
+    if (!host) return;
+    const span = horizontal ? host.clientWidth : host.clientHeight;
+    const pos = horizontal ? host.scrollLeft : host.scrollTop;
+    if (!span) return;
+    const p = Math.round(pos / span) + 1;
     setPage((cur) => (cur === p ? cur : p));
   };
 
@@ -203,11 +284,25 @@ export function FullscreenScore({
   return createPortal(
     // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle} onScroll={onScroll} />
+      <div ref={hostRef} style={horizontal ? pagesStyleH : pagesStyle} onScroll={onScroll} />
 
-      {loading && (
-        <div style={centerStyle} className="omr-status">
-          <span className="spinner" /> Loading notation…
+      {loading && !error && (
+        // Opaque cover over the render + a progress bar, so the user watches a clean
+        // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
+        // hatch (aborts the render on unmount).
+        <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
+          <span className="spinner" />
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
+          <div style={barTrackStyle}>
+            <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
+          </div>
+          <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
+          <div style={{ fontSize: "0.8rem", opacity: 0.6, maxWidth: 260, textAlign: "center" }}>
+            Please stay on this screen while a large score renders.
+          </div>
+          <button className="text-btn" onClick={onClose} style={{ marginTop: 8 }}>
+            Cancel
+          </button>
         </div>
       )}
       {error && (
@@ -303,12 +398,54 @@ const pagesStyle: CSSProperties = {
   WebkitOverflowScrolling: "touch",
 };
 
+// Horizontal (←→ swipe) variant: pages are laid side by side (see fitPages) and the
+// container scrolls/snaps on the x-axis. ⚠️ scroll-snap over absolutely-positioned
+// pages needs on-device verification.
+const pagesStyleH: CSSProperties = {
+  position: "relative",
+  width: "100%",
+  height: "100%",
+  overflowX: "auto",
+  overflowY: "hidden",
+  scrollSnapType: "x mandatory",
+  WebkitOverflowScrolling: "touch",
+};
+
 const centerStyle: CSSProperties = {
   position: "absolute",
   top: "50%",
   left: "50%",
   transform: "translate(-50%, -50%)",
   zIndex: 1001,
+};
+
+// Opaque render cover: sits above the notation AND the chrome (so ✕ can't be tapped
+// mid-render — Cancel is the deliberate escape), showing only the progress bar.
+const coverStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1002,
+  background: "#fff",
+  color: "#111",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 12,
+  padding: 24,
+};
+const barTrackStyle: CSSProperties = {
+  width: "min(280px, 70vw)",
+  height: 8,
+  borderRadius: 4,
+  background: "rgba(0,0,0,0.12)",
+  overflow: "hidden",
+};
+const barFillStyle: CSSProperties = {
+  height: "100%",
+  background: "#2563eb",
+  borderRadius: 4,
+  transition: "width 0.2s ease",
 };
 
 const roundBtn: CSSProperties = {

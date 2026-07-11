@@ -2,14 +2,17 @@
  * Where the auth bearer token lives at rest.
  *
  *  - Native (iOS/Android): the OS secure enclave via @aparajita/capacitor-secure-storage
- *    (iOS Keychain / Android Keystore-backed). Unlike WebView localStorage, it isn't
- *    pulled into a device backup or readable by other apps. The plugin is imported
- *    lazily so web/vitest never touch native plugin code.
- *  - Web / tests: plain localStorage (there is no Keychain in a browser) — the same
- *    risk profile as before, so this path is unchanged.
+ *    (iOS Keychain / Android Keystore-backed) is the primary, hardware-protected store.
+ *    We ALSO mirror the token into WebView localStorage as a durable fallback and a
+ *    synchronous boot seed: on some devices the Keychain item didn't survive a full app
+ *    kill, so a Keychain-only token silently vanished and signed the user out on every
+ *    reopen. localStorage is app-private; the small trade is that it can ride into a
+ *    device backup — acceptable to keep people signed in. Reads prefer the Keychain and
+ *    fall back to localStorage. The plugin is imported lazily so web/vitest never touch
+ *    native plugin code.
+ *  - Web / tests: plain localStorage (there is no Keychain in a browser).
  *
- * The profile (non-sensitive) stays in localStorage and is handled by useCommunityAuth;
- * only the token moves here.
+ * The profile (non-sensitive) is likewise mirrored (see getUserBlob) so it survives too.
  */
 import { Capacitor } from "@capacitor/core";
 
@@ -35,11 +38,11 @@ export function tokenIsEncrypted(): boolean {
   return Capacitor.isNativePlatform();
 }
 
-/** Synchronous seed for the WEB path only (no Keychain in a browser, so there's no
- *  async gap). Migrates an existing token out of the legacy blob into TOKEN_KEY.
- *  Returns null on native — there the token is read asynchronously by getToken(). */
-export function getTokenSyncWeb(): string | null {
-  if (Capacitor.isNativePlatform()) return null;
+/** Synchronous token read from localStorage — the fast seed used at store
+ *  construction on every platform, and on native the durable fallback for when the
+ *  Keychain didn't hold the token across an app kill. Also migrates a token out of the
+ *  legacy combined blob into TOKEN_KEY. */
+export function getTokenSync(): string | null {
   const direct = lsGet(TOKEN_KEY);
   if (direct) return direct;
   try {
@@ -62,23 +65,33 @@ export function getTokenSyncWeb(): string | null {
 }
 
 export async function getToken(): Promise<string | null> {
-  if (!Capacitor.isNativePlatform()) return getTokenSyncWeb();
+  if (!Capacitor.isNativePlatform()) return getTokenSync();
   try {
-    return await (await secure()).getItem(TOKEN_KEY);
+    // Bound the native Keychain read: in some iOS/WKWebView states the secure-storage
+    // call can hang and never resolve, which freezes any caller that awaits this —
+    // e.g. a lesson upload stuck forever at "0% uploading" (community requests don't
+    // hit this; they use the cached store token). The token is mirrored in
+    // localStorage, so timing out and falling back is safe.
+    const fromKeychain = await Promise.race([
+      (async () => (await secure()).getItem(TOKEN_KEY))(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    if (fromKeychain) return fromKeychain;
   } catch {
-    return null;
+    /* fall through to the localStorage mirror */
   }
+  return getTokenSync(); // Keychain empty / slow / unavailable — use the durable fallback
 }
 
 export async function setToken(token: string): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    try {
-      localStorage.setItem(TOKEN_KEY, token);
-    } catch {
-      /* ignore */
-    }
-    return;
+  // Always keep a localStorage copy — the synchronous boot seed and the durable
+  // fallback if the Keychain write fails or its item doesn't survive an app kill.
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* ignore */
   }
+  if (!Capacitor.isNativePlatform()) return;
   try {
     await (await secure()).setItem(TOKEN_KEY, token);
   } catch (e) {
@@ -87,16 +100,47 @@ export async function setToken(token: string): Promise<void> {
 }
 
 export async function clearToken(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    try {
-      localStorage.removeItem(TOKEN_KEY);
-    } catch {
-      /* ignore */
-    }
-    return;
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
   }
+  if (!Capacitor.isNativePlatform()) return;
   try {
     await (await secure()).removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+const SECURE_USER_KEY = "tentacle.user";
+
+/** The profile is non-sensitive, but on native it must survive an app kill just
+ *  like the token — WebView localStorage can be evicted on termination, which drops
+ *  `user` and shows the signed-out screen even though the Keychain token is intact.
+ *  So on native we mirror the profile into secure storage; web keeps localStorage. */
+export async function getUserBlob(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await (await secure()).getItem(SECURE_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function setUserBlob(json: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await (await secure()).setItem(SECURE_USER_KEY, json);
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function clearUserBlob(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await (await secure()).removeItem(SECURE_USER_KEY);
   } catch {
     /* ignore */
   }
@@ -106,7 +150,7 @@ export async function clearToken(): Promise<void> {
  *  the Keychain, then strip it from localStorage — but only AFTER the secure write is
  *  confirmed, so an interrupted migration never strands the user signed-out. */
 export async function migrateLegacyToken(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return; // web migration happens in getTokenSyncWeb
+  if (!Capacitor.isNativePlatform()) return; // web migration happens in getTokenSync
   const raw = lsGet(LEGACY_KEY);
   if (!raw) return;
   let parsed: { token?: unknown };

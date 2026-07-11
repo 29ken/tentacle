@@ -1,0 +1,112 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle score storage: a private S3 bucket holding the corpus MusicXML (the app
+  renders it client-side via OSMD — the server does not render), served fast + secure
+  through CloudFront (Origin Access Control). Single source of truth for the storage
+  layer — edit here, not in the console.
+
+Parameters:
+  BucketName:
+    Type: String
+    Default: jointentacle-scores
+    Description: Globally-unique S3 bucket name for the rendered SVGs.
+  CdnDomain:
+    Type: String
+    Default: cdn.jointentacle.com
+    Description: Public hostname served by the CloudFront distribution.
+  CertificateArn:
+    Type: String
+    Default: arn:aws:acm:us-east-1:354354997235:certificate/059dd328-17e5-43ea-8634-f7efafdbf88f
+    Description: Wildcard ACM cert (*.jointentacle.com) from the tentacle-cert stack; must be us-east-1.
+
+Resources:
+  # The vault: private, encrypted, nothing public.
+  ScoresBucket:
+    Type: AWS::S3::Bucket
+    # The 222k-score MusicXML corpus lives here — deleting/replacing the stack must
+    # NOT nuke it (re-uploading is a multi-hour job). Empty the bucket by hand if you
+    # ever truly mean to delete it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # The access badge: only CloudFront may read the bucket.
+  ScoresOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${BucketName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # The front door: HTTPS-only, compressed, aggressively cached (immutable assets).
+  ScoresDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Tentacle rendered scores CDN
+        HttpVersion: http2and3
+        Aliases:
+          - !Ref CdnDomain
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        DefaultCacheBehavior:
+          TargetOriginId: s3-scores
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # AWS managed: CachingOptimized
+          # CORS: the app fetches these from capacitor://localhost (a different origin),
+          # so responses need Access-Control-Allow-Origin or WebKit blocks them ("Load
+          # failed"). SimpleCORS adds ACAO: * — fine for public, static MusicXML.
+          ResponseHeadersPolicyId: 60669652-455b-4ae9-85a4-c4c02393f86c  # AWS managed: SimpleCORS
+        Origins:
+          - Id: s3-scores
+            DomainName: !GetAtt ScoresBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt ScoresOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+
+  # Tell the bucket to trust ONLY this distribution.
+  ScoresBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ScoresBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${ScoresBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ScoresDistribution.Id}'
+
+Outputs:
+  BucketNameOut:
+    Description: The S3 bucket holding the rendered SVGs.
+    Value: !Ref ScoresBucket
+  DistributionId:
+    Description: CloudFront distribution id.
+    Value: !Ref ScoresDistribution
+  DistributionDomain:
+    Description: Temporary CloudFront URL — test SVGs here before attaching cdn.jointentacle.com
+    Value: !GetAtt ScoresDistribution.DomainName

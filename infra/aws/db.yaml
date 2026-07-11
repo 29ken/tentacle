@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle database: Aurora Serverless v2 (PostgreSQL) with auto-pause to zero.
+  Compute pauses after idle (first request then waits ~15s to resume); the
+  storage layer stays on (~$0.10/GB-mo). Expected ~$3-8/mo at current traffic.
+  Auto-pause discipline: nothing may poll this DB while idle - keep /health
+  DB-free, no keepalive crons. Master password is managed by RDS in Secrets
+  Manager (never written down anywhere).
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to place the DB in (the account's default VPC).
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two subnets in different AZs (default-VPC subnets).
+  AllowedCidr:
+    Type: String
+    Default: 116.67.189.108/32
+    Description: >
+      The ONLY address allowed to reach Postgres (the developer's current IP).
+      Update when your IP changes; later, replace with the ECS service's
+      security group instead of an IP.
+  EngineVersion:
+    Type: String
+    Default: '16.6'
+    Description: aurora-postgresql version (auto-pause needs >= 16.3).
+  MaxAcu:
+    Type: Number
+    Default: 1
+    Description: Ceiling while awake (1 ACU ~= $0.12/hr max burn).
+
+Resources:
+  # The lock: port 5432 answers only to AllowedCidr, nothing else.
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Tentacle Aurora - Postgres from the allowed address only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: !Ref AllowedCidr
+          Description: developer IP (dev phase)
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Tentacle Aurora subnets (default VPC)
+      SubnetIds: !Ref SubnetIds
+
+  # The brain+cabinet: Serverless v2 cluster that pauses to 0 ACU when idle.
+  DbCluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot            # if the stack is ever deleted, keep a final snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: !Ref EngineVersion
+      DatabaseName: tentacle
+      MasterUsername: tentacle
+      ManageMasterUserPassword: true    # RDS keeps the password in Secrets Manager (free for the master secret)
+      StorageEncrypted: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: 0                  # 0 = allowed to pause completely when idle
+        MaxCapacity: !Ref MaxAcu
+        SecondsUntilAutoPause: 300      # pause after 5 quiet minutes
+      VpcSecurityGroupIds:
+        - !GetAtt DbSecurityGroup.GroupId
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      BackupRetentionPeriod: 7          # nightly backups kept a week (free up to DB size)
+      DeletionProtection: true          # refuse deletes until this flag is flipped off first
+
+  # The (single) serverless instance attached to the cluster.
+  DbInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: aurora-postgresql
+      DBClusterIdentifier: !Ref DbCluster
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: true          # dev phase: reachable (only) from AllowedCidr; flip false once the server runs in-VPC
+
+Outputs:
+  Endpoint:
+    Description: Host to connect to (goes in DATABASE_URL).
+    Value: !GetAtt DbCluster.Endpoint.Address
+  Port:
+    Value: !GetAtt DbCluster.Endpoint.Port
+  MasterSecretArn:
+    Description: Secrets Manager entry holding the master password.
+    Value: !GetAtt DbCluster.MasterUserSecret.SecretArn
+  DatabaseUrlShape:
+    Description: DATABASE_URL template (password comes from the secret above).
+    Value: !Sub 'postgresql://tentacle:<password-from-secret>@${DbCluster.Endpoint.Address}:5432/tentacle'

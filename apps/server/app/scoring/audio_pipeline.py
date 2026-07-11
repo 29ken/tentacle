@@ -116,15 +116,18 @@ def _ffmpeg_decode(path: str):
         capture_output=True, text=True,
     )
     sr_str = probe.stdout.strip()
-    if not sr_str.isdigit():
-        raise RuntimeError("ffprobe could not read sample rate")
-    sr = int(sr_str)
+    # iOS's MediaRecorder emits a fragmented MP4 whose sample rate ffprobe often can't
+    # read from the container header — but ffmpeg still decodes the audio fine. So
+    # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
+    # (this is what made the phone's "get full report" always fail).
+    sr = int(sr_str) if sr_str.isdigit() else 48000
     proc = subprocess.run(
-        ["ffmpeg", "-v", "quiet", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"ffmpeg decode failed (rc={proc.returncode})")
+        err = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise RuntimeError(f"ffmpeg decode failed (rc={proc.returncode}): {err}")
     y = np.frombuffer(proc.stdout, dtype=np.float32).copy()  # copy: frombuffer is read-only
     if y.size == 0:
         raise RuntimeError("ffmpeg produced no samples")
@@ -368,6 +371,37 @@ def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
     when None the env-configured engine is used.
     """
     return analyze_audio_tracks(wav_path, engine)[0]
+
+
+def warmup() -> None:
+    """Pre-compile the numba/librosa JIT paths (pitch + onset detection) at startup.
+
+    librosa's detectors JIT-compile on their FIRST call in a process — ~2s on a fast
+    machine, but MINUTES on the 0.5 vCPU Fargate task, which made the very first
+    ``/analyze`` after a deploy look like a hang. Running a tiny synthetic take through
+    the real detectors here compiles exactly those functions ahead of any request, so
+    real reports are warm (sub-second). Best-effort and silent — if it fails, the first
+    request just pays the JIT as before. Call it in a background thread at startup.
+    """
+    try:
+        import os
+        import tempfile
+
+        import soundfile as sf
+
+        sr = 22050
+        t = np.arange(sr, dtype=np.float32) / sr
+        y = (0.1 * np.sin(2 * np.pi * 220.0 * t)).astype(np.float32)  # 1 s tone
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            sf.write(path, y, sr)
+            analyze_audio_tracks(path)
+            detect_onsets(path)
+        finally:
+            os.unlink(path)
+    except Exception:  # noqa: BLE001 — warmup is best-effort
+        pass
 
 
 # --- recording quality (bad-take detection) ---------------------------------

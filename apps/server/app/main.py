@@ -2,17 +2,14 @@
 
 Endpoints:
   GET  /health                       -> liveness + version
-  POST /jobs                         -> upload an image/PDF, enqueue an OMR job
-  GET  /jobs/{job_id}                -> poll job status/result
-  GET  /results/{job_id}.musicxml    -> download the produced MusicXML
   GET  /scores                       -> built-in library pieces (for scoring)
   POST /analyze                      -> upload a recording (+ score) -> performance report
   /community/*                       -> accounts, profiles, follows, practice feed
   /student/*                         -> student model: sessions, skills, diagnosis, plans
 
-Heavy/off-device work lives here: OMR (Phase 1) and score-based intonation
-scoring (Phase 4, adapted from github.com/29ken/main-tentacles). The live tuner,
-pitch detection, practice, and playback all run on-device.
+Heavy/off-device work lives here: score-based intonation scoring (Phase 4,
+adapted from github.com/29ken/main-tentacles). The live tuner, pitch detection,
+practice, and playback all run on-device.
 """
 
 from __future__ import annotations
@@ -22,12 +19,13 @@ import logging
 import os
 import tempfile
 import threading
+import time
 import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -37,8 +35,8 @@ from . import __version__
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .lessons.api import router as lessons_router
 from .compare import compare_recordings
-from .jobs import ENGINE_CHOICES, UPLOAD_DIR, JobQueue
 from .library.api import router as library_router
 from .library.providers import get_provider
 from .library.titles import normalize_title
@@ -71,8 +69,6 @@ from .scoring import (
 # requests queue briefly instead of thrashing. No behavioural change.
 _ANALYSIS_SLOTS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))
 
-queue = JobQueue(num_workers=2)
-
 # Built-in, public-domain library pieces available for scoring.
 SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 
@@ -82,7 +78,39 @@ SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 # not hardened against malicious input).
 MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
-MAX_IMAGE_MB = int(os.environ.get("TENTACLE_MAX_IMAGE_MB", "20"))
+
+# Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
+# unauthenticated until real auth (Firebase) lands, so bound what any single
+# address can burn. Sliding one-hour window; 0 disables (trusted LAN / load
+# tests). Behind a proxy this sees the client IP via --proxy-headers.
+# ponytail: per-process state — right for a single instance; move to an
+# ALB/WAF rate rule or a shared store when scaling past one instance.
+ANALYZE_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYZE_MAX_PER_HOUR", "60"))
+_RATE_WINDOW_S = 3600.0
+_rate_hits: dict[str, list[float]] = {}
+_rate_lock = threading.Lock()
+
+
+def _check_rate_limit(request: Request) -> None:
+    """429 when one client IP exceeds the hourly analysis budget."""
+    if ANALYZE_MAX_PER_HOUR <= 0:
+        return
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(ip, []) if now - t < _RATE_WINDOW_S]
+        if len(hits) >= ANALYZE_MAX_PER_HOUR:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many analyses from this address — try again later.",
+            )
+        hits.append(now)
+        _rate_hits[ip] = hits
+        # Keep the table bounded: drop IPs whose window has fully expired.
+        if len(_rate_hits) > 10_000:
+            stale = [k for k, v in _rate_hits.items() if not v or now - v[-1] >= _RATE_WINDOW_S]
+            for k in stale:
+                del _rate_hits[k]
 
 
 def _read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
@@ -124,23 +152,30 @@ def _check_score_payload(data: bytes, what: str = "score") -> None:
 
 
 def _setup_logging() -> None:
-    """Make our OMR progress logs visible alongside uvicorn's output."""
-    omr_log = logging.getLogger("tentacle")
-    omr_log.setLevel(logging.INFO)
-    if not omr_log.handlers and not logging.getLogger().handlers:
+    """Make the app's progress logs visible alongside uvicorn's output."""
+    app_log = logging.getLogger("tentacle")
+    app_log.setLevel(logging.INFO)
+    if not app_log.handlers and not logging.getLogger().handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-        omr_log.addHandler(handler)
-    omr_log.propagate = True
+        app_log.addHandler(handler)
+    app_log.propagate = True
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _setup_logging()
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    await queue.start()
+    # Compile the heavy audio-analysis JIT paths in the background so the first
+    # /analyze isn't a multi-minute cold start on the small task (librosa JITs on
+    # first use). Non-blocking so /health and normal routes stay responsive; a take
+    # analysed in the first ~minute after a restart still pays it, everything after
+    # is warm.
+    import threading
+
+    from .scoring.audio_pipeline import warmup
+
+    threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
-    await queue.stop()
 
 
 app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
@@ -175,6 +210,9 @@ app.include_router(analytics_router)
 # Student Model: sessions, skills, diagnosis, plans (separate DB, event-sourced).
 app.include_router(student_router)
 
+# Lessons: record a lesson, transcribe (multilingual) + summarize (Claude).
+app.include_router(lessons_router)
+
 
 class HealthResponse(BaseModel):
     status: str
@@ -182,69 +220,9 @@ class HealthResponse(BaseModel):
     version: str
 
 
-class JobResponse(BaseModel):
-    id: str
-    status: str
-    stage: str | None = None
-    progress: float = 0.0
-    result_musicxml_url: str | None = None
-    flagged_measures: list[int] = []
-    engine: str | None = None
-    error: str | None = None
-
-
 @app.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     return HealthResponse(status="ok", service="tentacle-api", version=__version__)
-
-
-@app.post("/jobs", response_model=JobResponse)
-async def create_job(
-    file: UploadFile = File(...),
-    instrument: str | None = Form(default=None),
-    engine: str | None = Form(default=None),
-) -> JobResponse:
-    """Accept a sheet-music image/PDF and enqueue an OMR job.
-
-    ``engine`` selects the OMR engine: ``ensemble`` (default, AI vision + oemer +
-    Audiveris), or a single engine to run in isolation — ``oemer``, ``vision``,
-    or ``audiveris``. Singles run without the AI repair layer (a pure run).
-    """
-    if engine is not None and engine not in ENGINE_CHOICES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"unknown engine '{engine}'. Choose one of: {', '.join(ENGINE_CHOICES)}.",
-        )
-    original = Path(file.filename or "upload").name
-    suffix = Path(original).suffix or ".png"
-    data = _read_upload(file, MAX_IMAGE_MB, "image/PDF")
-    # Write the upload to a unique file BEFORE enqueueing, so a worker can never
-    # pick the job up before its input exists.
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(suffix=suffix, dir=str(UPLOAD_DIR))
-    dest = Path(tmp_name)
-    with open(fd, "wb") as out:
-        out.write(data)
-    job = queue.create(filename=original, input_path=dest, instrument=instrument, engine=engine)
-    return JobResponse(**job.to_dict())
-
-
-@app.get("/jobs/{job_id}", response_model=JobResponse)
-async def get_job(job_id: str) -> JobResponse:
-    job = queue.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="job not found")
-    return JobResponse(**job.to_dict())
-
-
-@app.get("/results/{job_id}.musicxml")
-async def get_result(job_id: str) -> FileResponse:
-    path = queue.result_path(job_id)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="result not ready")
-    return FileResponse(
-        path, media_type="application/vnd.recordare.musicxml+xml", filename=path.name
-    )
 
 
 # --- Score-based scoring (Phase 4) -----------------------------------------
@@ -370,6 +348,7 @@ def score_notes_from_upload(score: UploadFile = File(...), part: int | None = No
 
 @app.post("/compare")
 def compare(
+    request: Request,
     audio: UploadFile = File(...),
     reference: UploadFile = File(...),
     segments: int = Form(12),
@@ -383,6 +362,7 @@ def compare(
 
     Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
     """
+    _check_rate_limit(request)
     paths: list[str] = []
     _ANALYSIS_SLOTS.acquire()
     try:
@@ -412,6 +392,7 @@ def compare(
 
 @app.post("/analyze")
 def analyze(
+    request: Request,
     audio: UploadFile = File(...),
     score_id: str | None = Form(None),
     score: UploadFile | None = File(None),
@@ -458,6 +439,7 @@ def analyze(
     Defined as a sync endpoint so FastAPI runs the (blocking) librosa analysis in
     its threadpool instead of stalling the event loop.
     """
+    _check_rate_limit(request)
     if not score_id and score is None and not (library_source and library_id):
         raise HTTPException(
             status_code=400,
@@ -523,14 +505,24 @@ def analyze(
         try:
             points, raw_points = analyze_audio_tracks(graded_path, engine=pitch_engine)
             onsets = detect_onsets(graded_path)
-        except Exception:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400,
-                detail="couldn't read that recording — is it a valid audio file?",
-            )
+        except Exception as e:  # noqa: BLE001
+            # Log the real cause (this used to be swallowed, so failures were invisible
+            # in the server logs) and surface a specific, actionable reason to the app —
+            # an empty/too-quiet/clipping take when we can tell, else the actual error.
+            logging.getLogger("tentacle").exception("analyze: could not process recording")
+            try:
+                problems = audio_quality(graded_path)
+            except Exception:  # noqa: BLE001
+                problems = []
+            hint = problems[0] if problems else f"{type(e).__name__}: {e}"
+            raise HTTPException(status_code=400, detail=f"couldn't read that recording — {hint}")
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust
         # to a wrong/absent score marking) rather than a rigid, drift-prone grid.
+        # Preserve the score's INTENDED tempo first — the fit overwrites `bpm`, and
+        # without keeping it a uniform rush/drag becomes invisible (tempo adherence,
+        # measured downstream, needs both the intended and the fitted tempo).
+        score_bpm = bpm
         if auto_tempo:
             bpm = fit_tempo_from_onsets(expected, onsets, bpm)
         # Double stops / chords are measured straight from the spectrum by the
@@ -544,6 +536,7 @@ def analyze(
         # the ORIGINAL take (untrimmed — the client plays the whole recording back),
         # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
+        report.score_bpm = round(score_bpm, 2) if score_bpm else None
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.

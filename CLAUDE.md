@@ -3,6 +3,21 @@
 **Read this before any code work.** Tentacle organizes work into one long-lived git branch
 per app section. Follow this process every session.
 
+## AWS — ask first, explain every command
+
+The user is learning AWS and wants to stay in control of the account. For **any** AWS-touching
+action (`aws` CLI, CloudFormation deploys, SDK calls, console instructions):
+
+- **Before running it, show the command and explain in plain language what it does and why** —
+  one short line per command is enough.
+- **Wait for the user's go-ahead** before executing anything that creates, changes, or deletes
+  AWS resources. Read-only inspection (`list`/`describe`/`get`/`ls`, `sts get-caller-identity`,
+  `validate-template`) may run without asking, but still say what it's checking.
+- Destructive actions (delete/replace a bucket, distribution, stack, database) are **always**
+  proposed first and run by the user or only after an explicit yes — never inferred.
+- Infra is code: changes go through `infra/aws/*.yaml` (CloudFormation) on the `infra` branch,
+  not ad-hoc console/CLI edits. Local CLI auth: `aws sso login --profile tentacle`.
+
 ## How work reaches `main`
 
 - Each section has its own branch (see map). Do feature work **on that branch** — never commit
@@ -33,7 +48,7 @@ per app section. Follow this process every session.
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
 | Metronome  | `metronome` | `metronome/`                                                     |
 | Practice   | `practice`  | `practice/`, `scales/`, `quests/`, `history/`                   |
-| Studio     | `studio`    | `studio/`, `state/useStudio*`, `state/studioTime*`              |
+| Studio     | `studio`    | `studio/`, `lessons/`, `state/useStudio*`, `state/studioTime*`, `state/lessons.ts`, `apps/server/app/lessons/` (lesson recorder → transcribe → summarize rides on Studio) |
 | Home       | `home`      | `home/`                                                          |
 | Settings   | `settings`  | `settings/`                                                      |
 | Analytics  | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` (first-party product analytics) |
@@ -49,7 +64,8 @@ per app section. Follow this process every session.
   Xcode signing and `cap sync` churn stay **local per clone** (see "Native iOS / Xcode").
 - The list is a starting set, not a ceiling — a genuinely new section gets a new bare-named branch
   (that's how `studio` was added). But fold sub-features into the closest existing section rather
-  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`).
+  than spawning a branch (e.g. `classroom/` rides on `community`, `onboarding/` on `ui-theme`,
+  `lessons/` — the lesson recorder/transcriber/summarizer — rides on `studio`).
 - **Name collisions:** if a bare name would clash with an existing `<section>/<topic>` remote
   branch, suffix it. The UI section uses **`ui-theme`** (not bare `ui`) to avoid ever colliding
   with a `ui/<topic>` namespace.

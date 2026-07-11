@@ -344,6 +344,32 @@ export const community = {
     });
   },
 
+  /** Exchange a Firebase ID token (any provider) for a Tentacle session; the
+   *  server verifies it and find-or-creates the account. The optional fields are
+   *  only read when the account doesn't exist yet — the handle chosen on the
+   *  sign-up form plus the age/Terms answers; omitted (e.g. on plain sign-in or
+   *  Google-through-Firebase) a new account gets a handle derived from the email. */
+  loginWithFirebase(
+    idToken: string,
+    opts?: {
+      username?: string;
+      displayName?: string;
+      birthYear?: number;
+      acceptedTerms?: boolean;
+    },
+  ): Promise<AuthResponse> {
+    return request<AuthResponse>("/community/oauth/firebase", null, {
+      method: "POST",
+      body: {
+        id_token: idToken,
+        username: opts?.username || null,
+        display_name: opts?.displayName || null,
+        birth_year: opts?.birthYear ?? null,
+        accepted_terms: opts?.acceptedTerms ?? false,
+      },
+    });
+  },
+
   logout(token: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
   },

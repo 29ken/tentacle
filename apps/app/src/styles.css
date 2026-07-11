@@ -482,7 +482,7 @@ h1 {
   gap: 20px;
   background: var(--md-surface);
   color: var(--md-on-surface);
-  /* The veil's slow lift (kept in step with BOOT_REVEAL_MS in App.tsx). */
+  /* The veil's lift (kept in step with BOOT_REVEAL_MS in App.tsx). */
   transition: opacity 1.8s cubic-bezier(0.6, 0.14, 0, 1);
 }
 
@@ -4930,10 +4930,14 @@ input[type="password"]:focus {
   left:0;
   z-index:9500;
   display:flex;
+  flex-direction:column;
   align-items:center;
-  justify-content:center;
   padding:24px;
-  overflow:hidden;
+  /* Pad past the notch/home-indicator so the card's bottom (skip link, fine
+     print, final CTA) isn't clipped by overflow:hidden on a device. */
+  padding-top:calc(24px + env(safe-area-inset-top, 0px));
+  padding-bottom:calc(24px + env(safe-area-inset-bottom, 0px));
+  overflow-y:auto;
   background:var(--md-surface);
   animation:welcome-fade .32s var(--emph-decel, ease-out) both
 }
@@ -4983,9 +4987,7 @@ input[type="password"]:focus {
   z-index:1;
   width:100%;
   max-width:460px;
-  max-height:100%;
   margin:auto;
-  overflow-y:auto;
   padding:4px;
   animation:welcome-rise .52s var(--spring, cubic-bezier(.2, .9, .3, 1.2)) both
 }
@@ -9115,6 +9117,108 @@ html.dark {
   cursor: pointer;
 }
 
+/* ----------------------------------------------------------------------------
+   LARGE SCREENS — iPad & desktop
+   ----------------------------------------------------------------------------
+   The app is phone-first: a single centered reading column with a full-bleed
+   bottom bar. On a tablet or desktop viewport that reads as a stretched phone —
+   a lonely cluster of tabs floating in a bar that spans a metre of glass, and
+   chrome that hugs the far window edges while the content sits centered. The
+   content columns already cap + center themselves (`main`, `.home-feed`); what's
+   left is the chrome. Here we (1) lift the tab bar into a centered floating dock,
+   (2) align the pushed-view app bar with the content column, and (3) cap + center
+   the studio mini-bar so it stops spanning the whole window.
+
+   Kicks in at 700px, which clears iPad portrait (768+) and desktop while leaving
+   every phone — and iPad Split View / Slide Over — on the native full-bleed bar.
+   Placed after the base chrome rules so these win where the widths overlap. */
+@media (min-width: 700px) {
+  /* Tab bar → centered floating dock: sized to its contents and lifted off the
+     bottom edge, rounded into a pill so it reads as an intentional dock rather
+     than a phone bar stretched across the window. */
+  .bottom-nav {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 12px;
+    gap: 4px;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--shape-full);
+    box-shadow: var(--elev-2);
+  }
+
+  /* Items no longer stretch to fill the screen — each gets a fixed, label-wide
+     slot so the dock stays compact. */
+  .bottom-nav-item {
+    flex: 0 0 auto;
+    width: 84px;
+    max-width: none;
+  }
+
+  /* Content clears the floating dock (bar height + its bottom offset), not the
+     full-bleed bar's safe-area strip. */
+  .tab-main {
+    padding-bottom: calc(30px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Pushed views (tools, settings, play): the sticky app bar stays full-bleed
+     glass, but its controls indent to line up with the centered content column
+     instead of hugging the window's left/right edges. Aligned to the default
+     680px column; the wider notation views (.wide, 780) sit a hair past it. */
+  .m3-top-app-bar {
+    padding-left: max(14px, calc((100% - 680px) / 2));
+    padding-right: max(14px, calc((100% - 680px) / 2));
+  }
+
+  /* Studio mini-bar (mini-player above the dock): cap + center over the column
+     so it tracks the content instead of spanning the whole window. */
+  .studio-minibar {
+    width: 100%;
+    max-width: 560px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   LARGE SCREENS — content fills the width (iPad 13", desktop)
+   ----------------------------------------------------------------------------
+   The chrome pass above stops the app reading as a stretched phone, but the
+   *content* still sat in a ≤680px reading column, leaving big empty margins on
+   a 13" iPad / desktop. The fix is deliberately NOT multi-column: keep every
+   screen's existing single-column, stacked layout exactly as it is on the phone
+   — the Home feed's sections stay top-to-bottom, the Library stays one card per
+   row — and simply let the outer container grow sideways to use the screen.
+
+   Kicks in at 700px (clears iPad portrait; phones + iPad Split View keep the
+   phone width). Placed after the base + @880 caps so these win where the widths
+   overlap. */
+@media (min-width: 700px) {
+  /* Widen every content column to fill the screen — same layout, just wider.
+     Capped so a lone column doesn't sprawl on a huge monitor; the existing side
+     padding is the gutter, so max-width only ever grows the column past the
+     phone width, never shrinks it. `.tab-main.home-tab` keeps its own
+     `max-width: none`, so `.home-feed` is what actually caps the Home tab. */
+  main {
+    max-width: 1400px;
+  }
+  main.wide {
+    max-width: 1400px;
+  }
+  .home-feed {
+    max-width: 1400px;
+  }
+
+  /* Home stat widgets stretch with the feed instead of sitting narrow-centered
+     under a now-wide hero. */
+  .home-bento .home-widgets {
+    max-width: none;
+  }
+}
+
 /* Fallback "triple-click to lock" nudge (ui/LockPrompt.tsx) — a top banner shown
    when a locked practice session couldn't lock the device automatically. */
 .lock-prompt {
@@ -9177,4 +9281,65 @@ html.dark {
   color: var(--md-on-primary);
   font-size: 0.85rem;
   cursor: pointer;
+}
+
+/* --- Post-sign-in greeting (WelcomeBack.tsx): a brief full-screen "welcome back"
+   that fades in over home, holds, then fades out. Reuses wl-rise/welcome-fade. --- */
+.welcomeback-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--md-surface);
+  animation: welcome-fade 0.3s var(--emph-decel, ease-out) both;
+}
+.welcomeback-layer.is-leaving {
+  animation: welcomeback-out 0.42s ease-in forwards;
+}
+.welcomeback-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.welcomeback-logo {
+  display: inline-flex;
+  animation: wl-rise 0.5s var(--spring, cubic-bezier(0.2, 0.9, 0.3, 1.2)) both;
+}
+.welcomeback-eyebrow {
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+  color: var(--md-on-surface-variant);
+  opacity: 0;
+  animation: wl-rise 0.5s var(--emph-decel, cubic-bezier(0.05, 0.7, 0.1, 1)) both;
+  animation-delay: 0.16s;
+}
+.welcomeback-name {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+  opacity: 0;
+  animation: wl-rise 0.55s var(--spring, cubic-bezier(0.2, 0.9, 0.3, 1.2)) both;
+  animation-delay: 0.28s;
+}
+@keyframes welcomeback-out {
+  to {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcomeback-layer,
+  .welcomeback-layer.is-leaving,
+  .welcomeback-logo,
+  .welcomeback-eyebrow,
+  .welcomeback-name {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+  }
 }

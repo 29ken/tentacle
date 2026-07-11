@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { api, type LibraryScore, type ScorePart } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import { TempoSlider, sectionLabel, useTempo } from "../components/TempoSlider.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
@@ -167,6 +168,22 @@ export function LibraryDetail({
 
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
+
+  // Full screen renders the WHOLE score, which is a multi-second layout on a big piece
+  // (the preview above only draws the first page). Warn first so the wait + "can't leave
+  // until it's done" is expected, then open. Small scores open straight away.
+  const requestFullscreen = () => {
+    const big = (score.n_notes ?? 0) > 2000;
+    if (
+      big &&
+      !window.confirm(
+        "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?",
+      )
+    ) {
+      return;
+    }
+    setFullscreen(true);
+  };
   const meta = [
     score.composer,
     score.instrument,
@@ -213,7 +230,7 @@ export function LibraryDetail({
       ) : (
         <>
           <div className="row">
-            <button className="text-btn" onClick={() => setFullscreen(true)}>
+            <button className="text-btn" onClick={requestFullscreen}>
               ⛶ Full screen
             </button>
           </div>
@@ -229,6 +246,10 @@ export function LibraryDetail({
               musicXmlUrl={url}
               flaggedMeasures={[]}
               cursorBeat={listenBeat}
+              // A first-page-only preview so browsing never freezes on a huge score;
+              // reading the whole piece happens in full screen.
+              previewOnly
+              onRequestFullscreen={requestFullscreen}
               // Tap/drag a note to play from there — only once the panel's loaded a part.
               onSeekBeat={partTimeline ? (b) => listenRef.current?.playFrom(b) : undefined}
             />
@@ -265,6 +286,7 @@ export function LibraryDetail({
               <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
                 Download
               </a>
+              <DownloadButton score={score} />
             </div>
           </div>
 
@@ -473,5 +495,41 @@ function SaveToRepertoire({
       )}
       {error && <span className="form-error">{error}</span>}
     </div>
+  );
+}
+
+/** Pin a piece for offline use (MusicXML + timeline) via useDownloads, with state. */
+function DownloadButton({ score }: { score: LibraryScore }) {
+  const downloaded = useDownloads((s) => s.list.some((d) => d.uid === score.uid));
+  const busy = useDownloads((s) => s.busy === score.uid);
+  const progress = useDownloads((s) => (s.busy === score.uid ? s.progress : 0));
+  const download = useDownloads((s) => s.download);
+  const remove = useDownloads((s) => s.remove);
+  const [failed, setFailed] = useState(false);
+  if (score.kind === "external") return null; // PDF-only links have no in-app music to pin
+  const onClick = async () => {
+    if (downloaded) return void remove(score.uid);
+    setFailed(false);
+    if (!(await download(score))) setFailed(true);
+  };
+  const pct = Math.round(progress * 100);
+  return (
+    <button className="text-btn" onClick={onClick} disabled={busy} style={{ position: "relative" }}>
+      {busy ? `Saving… ${pct}%` : downloaded ? "Saved offline ✓" : failed ? "Retry" : "Save offline"}
+      {busy && (
+        <span
+          aria-hidden
+          style={{
+            position: "absolute",
+            left: 0,
+            bottom: 0,
+            height: 2,
+            width: `${pct}%`,
+            background: "var(--accent, #2563eb)",
+            transition: "width 0.2s ease",
+          }}
+        />
+      )}
+    </button>
   );
 }

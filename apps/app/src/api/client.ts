@@ -1,12 +1,12 @@
 /**
  * Thin client for the FastAPI backend.
  *
- * The backend handles the heavy, off-device work (OMR + audio comparison) and
+ * The backend handles the heavy, off-device work (audio analysis + library) and
  * serves each piece's note timeline (parsed from MusicXML server-side). The live
  * tuner, pitch detection, metronome, practice drills, and real-time intonation
  * grading all run on-device — a fetched timeline is cached (state/scoreCache.ts)
  * so a piece replays and grades OFFLINE after its first fetch. What DOES go through
- * here: OMR, /analyze (the deep post-take report), audio comparison, the library,
+ * here: /analyze (the deep post-take report), audio comparison, the library,
  * and the one-time note-timeline fetch. See docs/ARCHITECTURE.md → Commercial /
  * Backend Architecture.
  */
@@ -14,12 +14,13 @@
 import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 
-const DEFAULT_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://localhost:8000";
+// The app always talks to the production cloud API — no localhost fallback.
+const DEFAULT_BASE_URL = "https://api.jointentacle.com";
 
-/** Settings can point the app at a different server (essential on a phone, where
- *  localhost is the device itself). Persisted; empty/unset = the build default. */
+/** Settings can still point the app at a different server at runtime (persisted;
+ *  essential on a phone, and the escape hatch for local dev). Empty = the default above. */
 const BASE_URL_KEY = "tentacle.apiBase";
 
 export function apiBaseUrl(): string {
@@ -80,36 +81,26 @@ export interface HealthResponse {
   version: string;
 }
 
-export type JobStatus = "queued" | "processing" | "done" | "error";
 
-/** OMR engine selection (mirrors the backend's ENGINE_CHOICES). */
-export type OmrEngineChoice = "ensemble" | "remote" | "vision" | "oemer" | "audiveris";
-
-export interface OmrJob {
-  id: string;
-  status: JobStatus;
-  /** Human-readable current stage, e.g. "Detecting staff lines & symbols". */
-  stage?: string | null;
-  /** Coarse progress 0..1. */
-  progress?: number;
-  /** Present when status === "done": URL/key of the produced MusicXML. */
-  result_musicxml_url?: string | null;
-  /** Measures the pipeline flagged for human review (validator / engine disagreement). */
-  flagged_measures?: number[];
-  /** OMR engine that produced the result (e.g. "oemer"). */
-  engine?: string | null;
-  error?: string | null;
-}
+// Consecutive fetch rejections. A single one is often a transient blip (a DNS
+// hiccup, one aborted request, a slow POST timing out), not a real disconnect —
+// so we only flip the whole app "offline" after two in a row, avoiding a flapping
+// OfflineBar. Any success resets it.
+let consecutiveFailures = 0;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, init);
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true); // the server answered — we're online
   } catch (e) {
     // Deliberate aborts (stale searches) must pass through untranslated.
     if (e instanceof DOMException && e.name === "AbortError") throw e;
-    // fetch rejects with an opaque TypeError when the server is unreachable —
-    // every section surfaces this message, so make it say what to actually do.
+    // fetch rejects with an opaque TypeError when the server is unreachable — flag
+    // offline (the OfflineBar shows) so every section can degrade gracefully, but
+    // only once a second request also fails, so one blip doesn't flash the banner.
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );
@@ -195,27 +186,6 @@ export const api = {
 
   health(): Promise<HealthResponse> {
     return request<HealthResponse>("/health");
-  },
-
-  /**
-   * Upload a sheet-music image/PDF and enqueue an OMR job. The server stores the
-   * file, runs the pipeline (oemer -> validators), and returns a job to poll.
-   */
-  createOmrJob(file: File, instrument?: string, engine?: OmrEngineChoice): Promise<OmrJob> {
-    const form = new FormData();
-    form.append("file", file);
-    if (instrument) form.append("instrument", instrument);
-    if (engine) form.append("engine", engine);
-    return request<OmrJob>("/jobs", { method: "POST", body: form });
-  },
-
-  getOmrJob(id: string): Promise<OmrJob> {
-    return request<OmrJob>(`/jobs/${id}`);
-  },
-
-  /** Absolute URL to a finished job's MusicXML (for OSMD rendering / download). */
-  resultUrl(job: OmrJob): string | null {
-    return job.result_musicxml_url ? `${apiBaseUrl()}${job.result_musicxml_url}` : null;
   },
 
   /** Built-in library pieces available for score-based scoring. */
@@ -365,9 +335,13 @@ export const api = {
     return res.movements;
   },
 
-  /** Absolute URL to a library score's MusicXML (for OSMD / download). */
-  libraryMusicXmlUrl(score: LibraryScore): string {
-    return `${apiBaseUrl()}${score.musicxml_url}`;
+  /** Absolute URL to a library score's MusicXML (for OSMD / download). The server
+   *  emits an absolute CDN URL in prod (S3+CloudFront) and a server-relative path in
+   *  local dev — use it as-is when it's already absolute. Structural param so both
+   *  LibraryScore and RepertoireItem callers share this one URL rule (no drift). */
+  libraryMusicXmlUrl(score: { musicxml_url: string }): string {
+    const url = score.musicxml_url;
+    return /^https?:\/\//.test(url) ? url : `${apiBaseUrl()}${url}`;
   },
 
   /** Absolute URL to a built-in piece's MusicXML (for OSMD notation). */

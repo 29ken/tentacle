@@ -4,6 +4,7 @@ import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import { intervalLabel, pureInterval } from "./interval.ts";
 import { droneLeak } from "./leak.ts";
+import { setStudioReferenceTone } from "../state/studioListener.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -137,6 +138,14 @@ function useTone(a4: number) {
     },
     [],
   );
+
+  // While a tone plays, its sound leaks into the mic. Tell the Studio passive
+  // listener to ignore those frames (a dead-in-tune drone would otherwise score
+  // as flawless intonation). No-op unless a studio session is listening.
+  useEffect(() => {
+    setStudioReferenceTone(playing);
+    return () => setStudioReferenceTone(false);
+  }, [playing]);
 
   // Keep `a4` referenced so the hook re-reads it (the caller recomputes hz).
   void a4;

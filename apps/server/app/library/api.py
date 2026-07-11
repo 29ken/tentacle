@@ -1,7 +1,7 @@
 """/library/* endpoints — search the corpus, fetch a score's MusicXML / notes.
 
 Thin layer over the provider registry. ``musicxml_url`` is server-built (and URL-
-encoded) so the frontend uses it directly, exactly like the OMR ``result_musicxml_url``.
+encoded) so the frontend uses it directly.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from ..scoring.score_pipeline import (
     solo_part_index,
 )
 from . import catalog
+from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .sources import SOURCES
 from .titles import normalize_title
@@ -74,11 +75,16 @@ class LibrarySearchResponse(BaseModel):
 def _to_score(row: dict) -> LibraryScore:
     source, ext = row["source"], str(row["ext_id"])
     kind = row.get("kind", "musicxml")
-    musicxml_url = (
-        ""
-        if kind == "external"
-        else f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
-    )
+    # Serve MusicXML through the API, NOT a direct CDN URL. iOS's WKWebView (origin
+    # capacitor://localhost) rejects the CloudFront CDN's wildcard `Access-Control-
+    # Allow-Origin: *` and the fetch fails with "Load failed"; the API's CORS echoes
+    # the specific origin, so it works (same as every other request the app makes).
+    # The corpus still isn't on the server — the pdmx provider fetches each file from
+    # the CDN on demand and caches it (see providers/pdmx.py + TENTACLE_SCORES_CDN).
+    if kind == "external":
+        musicxml_url = ""
+    else:
+        musicxml_url = f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
     return LibraryScore(
         uid=row["uid"],
         source=source,
@@ -256,7 +262,10 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
         except OSError:
             pass
     try:
-        xml = provider.musicxml(uid)
+        # Reuse the path already resolved for the ETag (which also warmed the CDN
+        # cache) instead of re-resolving via provider.musicxml(); fall back for
+        # providers without a musicxml_path.
+        xml = read_musicxml(path) if path is not None else provider.musicxml(uid)
     except FileNotFoundError:
         raise HTTPException(404, "MusicXML not found for this score")
     return Response(content=xml, media_type=_MUSICXML_MEDIA, headers=headers)

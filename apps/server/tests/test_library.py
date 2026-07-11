@@ -14,7 +14,7 @@ from app.library.mxl import read_musicxml
 from app.library.providers.base import REGISTRY, register
 from app.library.providers.pdmx import PdmxProvider
 from app.library.providers.thesession import TheSessionProvider
-from app.omr.musicxml import load_score
+from music21 import converter
 
 _CONTAINER = (
     '<?xml version="1.0"?><container><rootfiles>'
@@ -175,7 +175,7 @@ def test_read_mxl_round_trips(tmp_path, truth_xml):
     _make_mxl(p, truth_xml)
     xml = read_musicxml(p)
     assert "score-partwise" in xml
-    assert len(load_score(xml).parts) >= 1  # parseable MusicXML
+    assert len(converter.parse(xml, format="musicxml").parts) >= 1  # parseable MusicXML
 
 
 def test_ingest_skips_license_conflicts(pdmx_dataset):
@@ -274,7 +274,7 @@ def test_thesession_ingest_and_abc_to_musicxml(tmp_path, monkeypatch):
     assert row["title"] == "Test Reel" and row["genre"] == "reel"
     xml = prov.musicxml("thesession:1")  # ABC -> MusicXML via music21
     assert "score-partwise" in xml
-    assert len(load_score(xml).parts) >= 1
+    assert len(converter.parse(xml, format="musicxml").parts) >= 1
 
 
 def test_search_spans_sources(tmp_path, monkeypatch, truth_xml):
@@ -696,3 +696,52 @@ def test_openscore_requires_musescore_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(download_openscore, "find_mscore", lambda: None)
     with pytest.raises(RuntimeError, match="MuseScore"):
         download_openscore.fetch(root=tmp_path)  # gated before any network/clone
+
+
+def test_cdn_cache_dedups_concurrent_misses(tmp_path, monkeypatch):
+    """Two simultaneous cold fetches for the same score must collapse into ONE CDN
+    fetch (per-ext lock + re-check), and cache a complete, uncorrupted file."""
+    import gzip as _gzip
+    import threading as _threading
+    import urllib.request as _urlreq
+
+    from app.library.providers import pdmx as pdmx_mod
+
+    monkeypatch.setattr(pdmx_mod, "_CDN_CACHE", tmp_path / "cache")
+    monkeypatch.setenv("TENTACLE_SCORES_CDN", "https://cdn.test/")
+    xml = b"<score-partwise/>"
+    calls = {"n": 0}
+    calls_lock = _threading.Lock()
+
+    class _FakeResp:
+        headers = {"Content-Encoding": "gzip"}
+        def read(self):
+            with calls_lock:
+                calls["n"] += 1
+            _threading.Event().wait(0.05)  # widen the race window
+            return _gzip.compress(xml)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(_urlreq, "urlopen", lambda *a, **k: _FakeResp())
+
+    provider = pdmx_mod.PdmxProvider()
+    row = {"ext_id": "abc123"}
+    results: list = []
+    barrier = _threading.Barrier(2)
+
+    def worker():
+        barrier.wait()  # both threads enter the cold path together
+        results.append(provider._cdn_cache_path(row))
+
+    threads = [_threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert calls["n"] == 1, f"expected a single CDN fetch, got {calls['n']}"
+    assert results[0] == results[1] and results[0] is not None
+    assert results[0].read_bytes() == xml

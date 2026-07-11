@@ -14,10 +14,13 @@ import type { Profile } from "../api/community.ts";
 import { accountScope } from "./accountScope.ts";
 import {
   getToken,
-  getTokenSyncWeb,
+  getTokenSync,
   setToken,
   clearToken,
   migrateLegacyToken,
+  getUserBlob,
+  setUserBlob,
+  clearUserBlob,
 } from "./secureToken.ts";
 
 const USER_KEY = "tentacle.community.v1";
@@ -42,13 +45,18 @@ function loadUser(): Profile | null {
 }
 
 function saveUser(user: Profile | null): void {
-  if (!canStore()) return;
-  try {
-    if (user) localStorage.setItem(USER_KEY, JSON.stringify({ user }));
-    else localStorage.removeItem(USER_KEY);
-  } catch {
-    /* quota/serialization issues must never break the app */
+  if (canStore()) {
+    try {
+      if (user) localStorage.setItem(USER_KEY, JSON.stringify({ user }));
+      else localStorage.removeItem(USER_KEY);
+    } catch {
+      /* quota/serialization issues must never break the app */
+    }
   }
+  // Native: mirror into the Keychain so a WebView-localStorage eviction on app kill
+  // can't drop the profile and strand a valid token on the signed-out screen.
+  if (user) void setUserBlob(JSON.stringify(user));
+  else void clearUserBlob();
 }
 
 const STRIKE_KEY = "tentacle.community.authStrikes.v1";
@@ -113,15 +121,31 @@ interface CommunityAuthState {
 }
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
-  // Web seeds the token synchronously; native fills it in via hydrate().
-  token: getTokenSyncWeb(),
+  // Seed the token synchronously from localStorage on every platform (native now
+  // mirrors it there too), so a signed-in user isn't flashed the logged-out screen
+  // before hydrate() runs; hydrate() then reconciles with the Keychain.
+  token: getTokenSync(),
   user: loadUser(),
   hydrated: !Capacitor.isNativePlatform(),
   hydrate: async () => {
     if (get().hydrated) return;
     await migrateLegacyToken();
     const token = await getToken();
-    set({ token, hydrated: true });
+    let user = get().user;
+    if (token && !user) {
+      // The localStorage profile was evicted (iOS can wipe WebView storage on a
+      // full kill); restore it from the durable Keychain copy so the still-valid
+      // token keeps the user signed in instead of dumping them at the login screen.
+      const blob = await getUserBlob();
+      if (blob) {
+        try {
+          user = JSON.parse(blob) as Profile;
+        } catch {
+          /* corrupt blob → stay signed out */
+        }
+      }
+    }
+    set({ token, user, hydrated: true });
   },
   signIn: (token, user) => {
     void setToken(token);
@@ -141,12 +165,19 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     set({ user });
   },
   signOut: () => {
+    const username = get().user?.username ?? null;
     void clearToken();
     saveUser(null);
     clearAuthStrikes();
-    // Back to the anonymous scope: this account's data stays cached on the
-    // device under its suffix, but is no longer shown.
+    // Also drop the Firebase identity (best-effort, lazy — a no-op when Firebase
+    // isn't configured or was never used this run) so the next sign-in starts clean.
+    void import("./firebaseAuth.ts").then((m) => m.firebaseSignOut());
+    // Back to the anonymous scope, then erase this account's on-device copy so a
+    // signed-out account leaves nothing a recycled username could inherit on a
+    // shared device. The server backup restores it on the next sign-in (see
+    // usePracticeSync), so no real data is lost.
     accountScope.switchTo(null);
+    accountScope.clearAccount(username);
     set({ token: null, user: null });
   },
 }));

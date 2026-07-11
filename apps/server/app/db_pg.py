@@ -15,6 +15,7 @@ instead of autoincrement.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Callable, Iterable, Sequence
 
 import psycopg
@@ -108,19 +109,28 @@ def resolve_dsn(dsn: str | None, env_var: str) -> str:
 # every request would add a round trip and DDL lock churn. The guard is keyed by
 # (dsn, init) — not dsn alone — so the community and analytics schemas both get
 # created even when they share one database (they use separate databases in prod,
-# but tests point both at one). A rare startup race just runs the idempotent init
-# twice — harmless, since init is CREATE ... IF NOT EXISTS.
-# ponytail: process-local init guard; fine because init is idempotent.
+# but tests point both at one).
+# The init MUST be serialized: two concurrent first-requests each running the schema
+# DDL at once DEADLOCK on Postgres's exclusive locks (sqlite tolerated the race;
+# Postgres does not). _init_lock lets only one thread run it — the rest wait, then
+# see the key present and skip.
+# ponytail: process-local lock; running >1 task against a FRESH db would still need a
+# pg_advisory_xact_lock around the DDL. Fine at 1 task.
 _initialized: set[tuple] = set()
+_init_lock = threading.Lock()
 
 
 def connect(dsn: str, init: Callable[["Conn"], None]) -> "Conn":
     conn = Conn(psycopg.connect(dsn, row_factory=_row_factory))
     key = (dsn, init)
     if key not in _initialized:
-        init(conn)
-        conn.commit()
-        _initialized.add(key)
+        # Double-checked: hot path stays a plain set lookup once initialised; the
+        # lock only bites on the cold-start race (see note above the lock).
+        with _init_lock:
+            if key not in _initialized:
+                init(conn)
+                conn.commit()
+                _initialized.add(key)
     return conn
 
 

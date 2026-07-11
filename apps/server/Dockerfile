@@ -1,13 +1,16 @@
 # Tentacle API — production container.
 #
-# TLS is terminated UPSTREAM (AWS ALB / App Runner / a reverse proxy), so this
-# serves plain HTTP and trusts the forwarded scheme via --proxy-headers. See
-# DEPLOY.md for the full AWS + HTTPS walkthrough.
+# TLS is terminated UPSTREAM (Cloudflare Tunnel edge in prod; any reverse proxy
+# locally), so this serves plain HTTP and trusts the forwarded scheme via
+# --proxy-headers. See DEPLOY.md for the full deploy walkthrough.
 FROM python:3.11-slim
 
-# Runtime libs the audio / OMR stack needs (opencv-headless, soundfile, numba).
+# Runtime libs the audio stack needs. libsndfile covers WAV/FLAC/OGG; ffmpeg is
+# REQUIRED to decode the AAC/M4A the app records on iOS (and WebM/Opus elsewhere)
+# — without it, /analyze fails with "couldn't read that recording" and no graded
+# take can be scored or fed to the Student Model.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libglib2.0-0 libgomp1 libsndfile1 \
+      libgomp1 libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -19,10 +22,17 @@ RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r re
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
 
-# Community SQLite DB — mount a persistent volume here in production so accounts
-# survive restarts/redeploys (see DEPLOY.md; move to Postgres for multi-instance).
-ENV TENTACLE_COMMUNITY_DB=/data/community.db
-VOLUME ["/data"]
+# Curated library catalog. deploy.sh copies _library/library_curated.db (built by
+# `python -m app.library.curate`) to ./seed_catalog.db before the build; TENTACLE_LIBRARY_DB
+# points the app at it. Baked in so /library search works without the 4.2 GB corpus on
+# the server (the full 66 MB catalog is git/docker-ignored; un-ignored via !seed_catalog.db).
+COPY seed_catalog.db /app/seed_catalog.db
+ENV TENTACLE_LIBRARY_DB=/app/seed_catalog.db
+
+# All durable data lives in external Postgres (see DEPLOY.md). Set the connection
+# URLs at deploy time — DATABASE_URL, or the per-section overrides
+# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is
+# baked into the image.
 
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator

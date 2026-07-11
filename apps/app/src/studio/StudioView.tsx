@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import {
   MetronomeIcon,
-  ScanIcon,
+  MicIcon,
   ScoreIcon,
   SearchIcon,
   TargetIcon,
@@ -14,6 +14,7 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
+import { useLobbyPlayingMonitor } from "./useLobbyPlayingMonitor.ts";
 
 export interface StudioViewProps {
   onOpenTuner: () => void;
@@ -23,8 +24,8 @@ export interface StudioViewProps {
   onOpenPracticeSet: () => void;
   /** Browse the library for a piece to play along to. */
   onFindMusic: () => void;
-  /** Import your own sheet music (OMR). */
-  onImport: () => void;
+  /** Open the Lessons tool (record → transcribe → summarize). */
+  onOpenLessons: () => void;
 }
 
 interface Tool {
@@ -41,7 +42,7 @@ const TOOLS: Tool[] = [
   { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
   { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
   { label: "Find a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
-  { label: "My sheet music", icon: <ScanIcon />, hue: "cyan", onOpen: "onImport" },
+  { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
 ];
 
 const VIS_LABEL: Record<StudioVisibility, string> = {
@@ -71,6 +72,11 @@ export function StudioView(props: StudioViewProps) {
   useEffect(() => {
     setActiveTool("");
   }, [setActiveTool]);
+
+  // Keep the practice clock running when the user plays in the lobby without
+  // opening a tool: a lightweight loudness listener feeds the "is playing" signal
+  // (see useLobbyPlayingMonitor). Only active while this lobby is mounted.
+  useLobbyPlayingMonitor();
 
   if (!session) return null;
 

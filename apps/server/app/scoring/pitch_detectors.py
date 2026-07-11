@@ -21,7 +21,7 @@ and real takes (``scripts/eval_pitch_bench.py`` / ``scripts/eval_engines.py``):
   but still far under realtime. **Optional and self-disabling**: it needs the
   ``swift_f0`` package, so if it is absent it silently degrades to YIN. Availability
   is probed with ``importlib.util.find_spec`` and a missing engine never raises at
-  import time (mirrors the OMR optional-engine pattern in ``app/omr/vision.py``).
+  import time.
 
 Two engines were evaluated and DROPPED — they survive only as reference baselines
 in the research bench (``tests/bench_eval.py``), never shipped:
@@ -49,15 +49,20 @@ import numpy as np
 
 log = logging.getLogger("tentacle.scoring")
 
-# Pitch search range — a violin's open G3 (196 Hz) up to high positions; shared by
-# both engines so their outputs are directly comparable. C2..C7 mirrors pYIN's
-# historical bounds and comfortably brackets the instrument.
+# Pitch search range — a violin's open G3 (196 Hz) up to the top of the E string
+# and beyond; shared by both engines so their outputs are directly comparable.
+# FMAX must clear the real ceiling: high E-string notes reach E7 (2637 Hz), so a
+# 2093 Hz (C7) cap forbade the required YIN lags and returned CONFIDENT octave-DOWN
+# errors (E7 → ~1325 Hz) that the voicing gate did not catch. 2800 Hz brackets E7
+# with headroom while staying below F7 (the first note above the violin's range).
 FMIN_HZ = 65.41   # C2
-FMAX_HZ = 2093.0  # C7
+FMAX_HZ = 2800.0  # ~F7, just above the violin's top E7 (2637 Hz)
 
-# Pitch tracking needs no more than ~16 kHz, and resampling down is most of YIN's
-# speed win (the violin's top note, C7≈2093 Hz, is well under the 8 kHz Nyquist).
-PITCH_SR = 16000       # resample to this for pitch tracking (from e.g. 44.1/48 kHz)
+# Pitch tracking is resampled down for YIN's speed win, but the rate must keep the
+# top note well under Nyquist AND leave YIN room for lags at FMAX: at 16 kHz the
+# min lag for 2637 Hz is only ~6 samples (too coarse), so E7 was untrackable. 32 kHz
+# gives ~12 samples at E7 — accurate up top, still far under the runtime budget.
+PITCH_SR = 32000       # resample to this for pitch tracking (from e.g. 44.1/48 kHz)
 YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
 
 # YIN analysis frame, in samples at PITCH_SR. librosa's default (2048 = 128 ms) is

@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
+from datetime import datetime, timezone
 from typing import Iterator
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from app import db_pg
 from app.community.api import viewer  # optional signed-in user (or None)
 from . import db as adb
 
@@ -54,7 +55,7 @@ MAX_PROP_KEYS = 20
 MAX_PROP_STR = 200
 
 
-def get_analytics_db() -> Iterator[sqlite3.Connection]:
+def get_analytics_db() -> Iterator[db_pg.Conn]:
     conn = adb.connect()
     try:
         yield conn
@@ -63,7 +64,7 @@ def get_analytics_db() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def _consent_pending(user: sqlite3.Row | None) -> bool:
+def _consent_pending(user: dict | None) -> bool:
     """True for an under-13 account still awaiting verifiable parental consent."""
     if user is None:
         return False
@@ -116,8 +117,8 @@ class EventBatch(BaseModel):
 @router.post("/events")
 def ingest(
     batch: EventBatch,
-    user: sqlite3.Row | None = Depends(viewer),
-    conn: sqlite3.Connection = Depends(get_analytics_db),
+    user: dict | None = Depends(viewer),
+    conn: db_pg.Conn = Depends(get_analytics_db),
 ) -> dict:
     if len(batch.events) > MAX_BATCH:
         raise HTTPException(status_code=413, detail=f"max {MAX_BATCH} events per batch")
@@ -156,7 +157,7 @@ def ingest(
 @router.get("/summary")
 def summary(
     x_analytics_admin: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_analytics_db),
+    conn: db_pg.Conn = Depends(get_analytics_db),
 ) -> dict:
     """Owner-only at-a-glance metrics. Disabled (404) unless
     ``TENTACLE_ANALYTICS_ADMIN_TOKEN`` is set and the request presents it via the
@@ -172,9 +173,12 @@ def summary(
         r["name"]: r["n"]
         for r in conn.execute("SELECT name, COUNT(*) AS n FROM events GROUP BY name ORDER BY n DESC")
     }
-    # Distinct signed-in users seen today (server_ts is ISO UTC → prefix match).
+    # Distinct signed-in users seen today (server_ts is fixed-width ISO UTC, so a
+    # lexicographic >= against today's UTC midnight is a correct "since midnight").
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
     dau = conn.execute(
         "SELECT COUNT(DISTINCT user_id) AS n FROM events "
-        "WHERE user_id IS NOT NULL AND server_ts >= strftime('%Y-%m-%dT00:00:00Z','now')"
+        "WHERE user_id IS NOT NULL AND server_ts >= ?",
+        (today,),
     ).fetchone()["n"]
     return {"total_events": total, "by_name": by_name, "dau_signed_in": dau}

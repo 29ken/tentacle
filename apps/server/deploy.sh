@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# One-command deploy of the live server. Run this AFTER your server changes are
+# merged to main and pulled locally:  cd apps/server && ./deploy.sh
+#
+# It builds the image on this Mac, pushes it to ECR, and rolls the running
+# Fargate service to it (zero-downtime rolling update, ~2-3 min).
+#
+# ponytail: uses the ':latest' tag + force-new-deployment — simplest thing that
+# works for one environment. If you ever want instant rollback or a real
+# staging/prod split, tag images per-commit (git SHA) instead and point the
+# task at that tag.
+set -euo pipefail
+cd "$(dirname "$0")"                       # -> apps/server
+
+export AWS_PROFILE="${AWS_PROFILE:-tentacle}"
+REGION=us-east-1
+ACCOUNT=354354997235
+REGISTRY="$ACCOUNT.dkr.ecr.$REGION.amazonaws.com"
+REPO="$REGISTRY/tentacle-api"
+
+# --- preflight: make sure Docker is up (auto-launch Docker Desktop, wait for it) ---
+if ! docker info >/dev/null 2>&1; then
+  echo "==> Docker not running — launching Docker Desktop in the background…"
+  open -a Docker
+  for _ in $(seq 1 90); do docker info >/dev/null 2>&1 && break; sleep 2; done
+  docker info >/dev/null 2>&1 || { echo "FATAL: Docker didn't come up in ~3 min. Open it manually and retry."; exit 1; }
+  echo "    Docker is up."
+fi
+
+# --- preflight: make sure the AWS SSO session is valid (auto re-login if expired) ---
+if ! aws sts get-caller-identity >/dev/null 2>&1; then
+  echo "==> AWS session expired — opening browser to log in (click Allow)…"
+  aws sso login --profile "$AWS_PROFILE"
+fi
+
+# --- bake the curated library catalog into the build context ---
+# app.library.curate builds _library/library_curated.db (kept local, like the corpus);
+# copy it into the context (dereferences the _library symlink, which points outside it)
+# so the image can COPY it. It powers /library search on the server — without it, empty.
+if [ ! -f _library/library_curated.db ]; then
+  echo "FATAL: _library/library_curated.db missing — build it first with:"
+  echo "       ./.venv/bin/python -m app.library.curate"
+  exit 1
+fi
+cp -f _library/library_curated.db seed_catalog.db
+
+echo "==> building image (linux/arm64, matches the Fargate task)…"
+docker build --platform linux/arm64 -t tentacle-api .
+
+echo "==> logging in to ECR…"
+aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+
+echo "==> pushing image…"
+docker tag tentacle-api:latest "${REPO}:latest"
+docker push "${REPO}:latest"
+
+echo "==> rolling the live service to the new image…"
+aws ecs update-service --cluster tentacle --service tentacle-api \
+  --force-new-deployment --region "$REGION" >/dev/null
+
+echo "==> waiting for the new task to become healthy (old one drains after)…"
+aws ecs wait services-stable --cluster tentacle --services tentacle-api --region "$REGION"
+
+echo "==> live:"
+curl -s -o /dev/null -w "    https://api.jointentacle.com/health -> HTTP %{http_code}\n" https://api.jointentacle.com/health
+echo "==> done."
