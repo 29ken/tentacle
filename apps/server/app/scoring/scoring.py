@@ -234,8 +234,20 @@ def fit_tempo_from_onsets(
         cap = 0.5 * spb
         # Try a few offsets (align the first note to each of the earliest onsets).
         for off in ons[:6] - exp[0]:
-            d = np.abs((exp + off)[:, None] - ons[None, :]).min(axis=1)
-            cost = float(np.mean(np.minimum(d, cap))) / spb
+            grid = exp + off
+            d_en = np.minimum(np.abs(grid[:, None] - ons[None, :]).min(axis=1), cap)
+            # Symmetric cost: onsets INSIDE the grid's span that no expected note
+            # explains vote AGAINST this tempo. One-directional cost lets a short
+            # expected grid (partial take, graded_notes) ride a slower grid onto
+            # metronome-tail clicks — classic tempo halving. Onsets beyond the
+            # span (the un-graded tail itself) stay free.
+            in_span = ons[(ons >= grid[0] - cap) & (ons <= grid[-1] + cap)]
+            if len(in_span):
+                d_ne = np.minimum(np.abs(in_span[:, None] - grid[None, :]).min(axis=1), cap)
+                mean_d = 0.5 * (float(np.mean(d_en)) + float(np.mean(d_ne)))
+            else:
+                mean_d = float(np.mean(d_en))
+            cost = mean_d / spb
             if cost < best_cost:
                 best_cost, best_bpm = cost, bpm
     # Only trust the fit if the onsets genuinely align to a tempo.

@@ -53,6 +53,7 @@ OCTAVE_FOLD_RATIO = 1.9
 ONSET_HOP = 512               # librosa onset default (frames are in these units)
 ONSET_ENERGY_RATIO = 1.12     # attack peak must be >= this x the local energy floor
 ONSET_ATTACK_MS = 70          # window after the onset to look for the attack peak
+ONSET_PREROLL_MS = 100        # silent pad so the FIRST onset can backtrack (see detect_onsets)
 
 # --- Chord / double-stop analysis (adapted from 29ken/main-tentacles) ----------
 # Score-informed multi-pitch: instead of blind polyphonic detection, we measure
@@ -459,6 +460,13 @@ def detect_onsets(wav_path: str) -> list[float]:
     re-articulation, which sharpens both the per-note timing and the tempo fit.
     """
     y, sr = load_trimmed(wav_path)
+    # Silence-trim anchors the first attack at (or near) sample 0, so backtracking
+    # has no pre-attack frames to walk into and reads the FIRST onset ~2 frames
+    # (~23 ms) late on every take — a systematic bias that also anchors the tempo
+    # fit late. Pad a short silent pre-roll to give backtracking room, then report
+    # times in the original (unpadded) zero so every other stage stays aligned.
+    pad = int(round(ONSET_PREROLL_MS / 1000.0 * sr))
+    y = np.concatenate([np.zeros(pad, dtype=y.dtype), y])
     onset_frames = librosa.onset.onset_detect(
         y=y, sr=sr, hop_length=ONSET_HOP, backtrack=True
     )
@@ -474,7 +482,7 @@ def detect_onsets(wav_path: str) -> list[float]:
         if peak >= base * ONSET_ENERGY_RATIO:
             kept.append(f)
     onset_times = librosa.frames_to_time(np.asarray(kept), sr=sr, hop_length=ONSET_HOP)
-    return [float(t * 1000.0) for t in onset_times]
+    return [max(0.0, float(t * 1000.0) - ONSET_PREROLL_MS) for t in onset_times]
 
 
 @functools.lru_cache(maxsize=16)
