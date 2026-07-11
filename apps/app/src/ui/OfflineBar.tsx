@@ -24,6 +24,8 @@ const barStyle: CSSProperties = {
   color: "#fff",
   textAlign: "center",
   padding: "6px 12px",
+  // Clear the status bar / notch so the text isn't hidden under it (see screenshots).
+  paddingTop: "calc(env(safe-area-inset-top, 0px) + 6px)",
   fontSize: "0.82rem",
   fontWeight: 600,
   letterSpacing: 0.2,
