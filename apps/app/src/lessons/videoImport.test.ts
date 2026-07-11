@@ -112,3 +112,32 @@ describe("pickVideoAudio", () => {
     expect(await pickVideoAudio(() => {})).toBeNull();
   });
 });
+
+describe("extractSharedVideo", () => {
+  it("extracts from a shared file path and returns the audio blob", async () => {
+    const blob = new Blob(["aac"]);
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const extract = vi.fn().mockResolvedValue({ path: "/tmp/out.m4a" });
+    mockCore({
+      platform: "ios",
+      available: true,
+      plugin: {
+        addListener: vi.fn().mockResolvedValue({ remove: vi.fn() }),
+        extract,
+        cleanup,
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ blob: async () => blob }));
+    const { extractSharedVideo } = await import("./videoImport.ts");
+    const out = await extractSharedVideo("file:///Inbox/lesson.mov", () => {});
+    expect(out).toBe(blob);
+    expect(extract).toHaveBeenCalledWith({ path: "file:///Inbox/lesson.mov" });
+    expect(cleanup).toHaveBeenCalledWith({ path: "/tmp/out.m4a" });
+  });
+
+  it("returns null off iOS so the caller can fall back to the raw read", async () => {
+    mockCore({ platform: "web" });
+    const { extractSharedVideo } = await import("./videoImport.ts");
+    expect(await extractSharedVideo("file:///x.mov", () => {})).toBeNull();
+  });
+});
