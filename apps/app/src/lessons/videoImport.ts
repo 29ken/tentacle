@@ -1,12 +1,13 @@
 /**
- * iOS native video import — picks a video from Photos and extracts JUST its
- * audio track on-device (AudioExtractPlugin in TentacleViewController.swift,
- * AVAssetExportSession → .m4a), so a multi-GB lesson video becomes a small
- * audio file BEFORE upload. Uploading the raw video can't work: the hosted
- * API caps lessons at 80 MB and Cloudflare hard-resets bodies over 100 MB
- * (see MAX_UPLOAD_MB in api/lessons.ts). Every call is a safe no-op off iOS
- * or on an older native build without the plugin — the caller falls back to
- * the plain <input type="file"> path.
+ * iOS native video import — picks a video from Photos (or takes a video file
+ * shared into the app) and extracts JUST its audio track on-device
+ * (AudioExtractPlugin in TentacleViewController.swift, mono 64 kbps AAC ≈
+ * 28 MB/hour), so a multi-GB lesson video becomes a small audio file BEFORE
+ * upload. Uploading the raw video can't work: the hosted API caps lessons at
+ * 80 MB and Cloudflare hard-resets bodies over 100 MB (see MAX_UPLOAD_MB in
+ * api/lessons.ts). Every call is a safe no-op off iOS or on an older native
+ * build without the plugin — the caller falls back to the plain
+ * <input type="file"> path.
  */
 import type { PluginListenerHandle } from "@capacitor/core";
 
@@ -19,6 +20,7 @@ interface ExtractResult {
 
 interface AudioExtractPlugin {
   pickAndExtract(): Promise<ExtractResult>;
+  extract(options: { path: string }): Promise<ExtractResult>;
   cleanup(options: { path: string }): Promise<void>;
   addListener(
     eventName: "progress",
@@ -68,13 +70,41 @@ export async function pickVideoAudio(
   try {
     const res = await p.pickAndExtract();
     if (res.cancelled || !res.path) return "cancelled";
-    // The extracted .m4a sits in the app's tmp dir; the Capacitor local server
-    // streams it to the WebView as a same-origin fetch — no base64 round-trip.
-    const { Capacitor } = await import("@capacitor/core");
-    const blob = await (await fetch(Capacitor.convertFileSrc(res.path))).blob();
-    void p.cleanup({ path: res.path });
-    return blob;
+    return await fetchExtracted(p, res.path);
   } finally {
     void handle.remove();
   }
+}
+
+/**
+ * Extract the audio track from a video file already on disk — a video shared
+ * into the app ("Copy to Tentacle" → Documents/Inbox file:// URL). Same
+ * contract as pickVideoAudio, minus the picker (so no "cancelled"). The input
+ * file is consumed by the native side.
+ */
+export async function extractSharedVideo(
+  fileUrl: string,
+  onProgress: (p: { stage: string; progress: number }) => void,
+): Promise<Blob | null> {
+  const p = await get();
+  if (!p) return null;
+  const handle = await p.addListener("progress", (d) =>
+    onProgress({ stage: String(d.stage), progress: Number(d.progress) || 0 }),
+  );
+  try {
+    const res = await p.extract({ path: fileUrl });
+    if (!res.path) return null;
+    return await fetchExtracted(p, res.path);
+  } finally {
+    void handle.remove();
+  }
+}
+
+/** Pull the extracted .m4a into the WebView, then delete it. The Capacitor
+ *  local server streams it as a same-origin fetch — no base64 round-trip. */
+async function fetchExtracted(p: AudioExtractPlugin, path: string): Promise<Blob> {
+  const { Capacitor } = await import("@capacitor/core");
+  const blob = await (await fetch(Capacitor.convertFileSrc(path))).blob();
+  void p.cleanup({ path });
+  return blob;
 }
