@@ -7,10 +7,8 @@ import {
   type LibrarySort,
 } from "../api/client.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
-import { groupMovements, type LibraryItem, type WorkGroup } from "./groupMovements.ts";
+import { groupMovements, movementLabel, type WorkGroup } from "./groupMovements.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
-import { WorkAlbum } from "./WorkAlbum.tsx";
-import { CoverTile } from "./CoverTile.tsx";
 import { Select } from "../ui/Select.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
@@ -58,33 +56,6 @@ interface LibrarySnapshot {
   results: LibraryScore[];
   total: number;
   page: number;
-  view?: LibraryView;
-}
-
-/** How the result list is organized: everything mixed, only collections
- *  (multi-movement works), only standalone pieces, or grouped by composer. */
-type LibraryView = "all" | "collections" | "pieces" | "composers";
-
-const VIEWS: Array<{ value: LibraryView; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "collections", label: "Collections" },
-  { value: "pieces", label: "Pieces" },
-  { value: "composers", label: "Composers" },
-];
-
-/** Group results under their composer, alphabetically, unknowns last. */
-function composerGroups(items: LibraryItem[]): Array<[string, LibraryItem[]]> {
-  const groups = new Map<string, LibraryItem[]>();
-  for (const it of items) {
-    const name =
-      (it.kind === "single" ? it.score.composer : it.composer)?.trim() || "Unknown composer";
-    const g = groups.get(name);
-    if (g) g.push(it);
-    else groups.set(name, [it]);
-  }
-  return [...groups.entries()].sort(([a], [b]) =>
-    a === "Unknown composer" ? 1 : b === "Unknown composer" ? -1 : a.localeCompare(b),
-  );
 }
 
 // Curated filter values. Backend matches as a case-insensitive substring, so these
@@ -119,12 +90,32 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<LibraryScore | null>(null);
-  const [view, setView] = useState<LibraryView>(snap?.view ?? "all");
-  // Collection opened as an album-style page (WorkAlbum) — it fetches and shows
-  // the work's complete movement list, not just what the search happened to load.
-  const [openWork, setOpenWork] = useState<WorkGroup | null>(null);
   const online = useConnectivity((s) => s.online);
   const downloads = useDownloads((s) => s.list);
+  // Expanded multi-movement work cards, and the complete movement list fetched for
+  // each (the search list only carries whichever movements happened to load).
+  const [expandedWorks, setExpandedWorks] = useState<Set<string>>(new Set());
+  const [workMovements, setWorkMovements] = useState<Record<string, LibraryScore[]>>({});
+
+  const toggleWork = useCallback((work: WorkGroup) => {
+    setExpandedWorks((prev) => {
+      const next = new Set(prev);
+      if (next.has(work.workUid)) next.delete(work.workUid);
+      else next.add(work.workUid);
+      return next;
+    });
+    // Fetch the full, ordered movement list once, the first time it's opened.
+    setWorkMovements((have) => {
+      if (have[work.workUid]) return have;
+      void api
+        .workMovements(work.workUid)
+        .then((movs) => {
+          if (movs.length) setWorkMovements((m) => ({ ...m, [work.workUid]: movs }));
+        })
+        .catch(() => {}); // keep the seeded movements on failure
+      return have;
+    });
+  }, []);
 
   // One in-flight search at a time: firing a new one aborts the old, so a slow
   // stale response can never overwrite fresher results (and the connection stops
@@ -185,9 +176,9 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   // the staleness clock while the user is actively browsing.
   useEffect(() => {
     writeCache<LibrarySnapshot>(SNAPSHOT_KEY, {
-      q, source, sort, instrument, genre, solo, format, sources, results, total, page, view,
+      q, source, sort, instrument, genre, solo, format, sources, results, total, page,
     });
-  }, [q, source, sort, instrument, genre, solo, format, sources, results, total, page, view]);
+  }, [q, source, sort, instrument, genre, solo, format, sources, results, total, page]);
 
   // Warm the durable MusicXML cache for the first results, so opening one is a cache
   // hit (ScoreView.loadMusicXml reads xmlStore under this exact URL) — the network
@@ -242,15 +233,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         score={selected}
         onBack={() => setSelected(null)}
         onPractice={onPractice}
-        backLabel={openWork ? "← Collection" : undefined}
       />
-    );
-  }
-
-  // A collection opened from the list: album-style page of its pieces.
-  if (openWork) {
-    return (
-      <WorkAlbum work={openWork} onBack={() => setOpenWork(null)} onOpen={setSelected} />
     );
   }
 
@@ -282,10 +265,8 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                     <span className="library-card-title">
                       <span className="library-card-name">{d.title}</span>
                     </span>
-                    {d.composer && <span className="library-card-composer">{d.composer}</span>}
-                    <span className="library-card-tags">
-                      <span className="tag-chip tag-play">Playable</span>
-                      {d.instrument && <span className="tag-chip">{d.instrument}</span>}
+                    <span className="hint">
+                      {[d.composer, d.instrument].filter(Boolean).join(" · ")}
                     </span>
                   </button>
                 </li>
@@ -298,60 +279,6 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   }
 
   const hasMore = results.length < total;
-
-  // Results organized the Violy way: works collapse into collection (album)
-  // cards, everything else is a formatted piece row; the tabs narrow the view.
-  const items = groupMovements(results);
-  const shown =
-    view === "collections"
-      ? items.filter((it) => it.kind === "work")
-      : view === "pieces"
-        ? items.filter((it) => it.kind === "single")
-        : items;
-
-  const renderItem = (item: LibraryItem) => {
-    if (item.kind === "single") {
-      const s = item.score;
-      return (
-        <li key={s.uid}>
-          <button className="library-card" onClick={() => setSelected(s)}>
-            <span className="library-card-title">
-              <span className="library-card-name">{s.title}</span>
-            </span>
-            <span className="library-card-composer">{s.composer ?? "Unknown composer"}</span>
-            <span className="library-card-tags">
-              {s.kind === "external" ? (
-                <span className="tag-chip">PDF</span>
-              ) : (
-                <span className="tag-chip tag-play">Playable</span>
-              )}
-              {s.is_solo && <span className="tag-chip tag-solo">Solo</span>}
-              {s.instrument && <span className="tag-chip">{s.instrument}</span>}
-              {s.genre && <span className="tag-chip">{s.genre}</span>}
-            </span>
-          </button>
-        </li>
-      );
-    }
-    return (
-      <li key={item.workUid}>
-        <button className="library-card library-album-card" onClick={() => setOpenWork(item)}>
-          <CoverTile title={item.title} composer={item.composer} />
-          <span className="library-album-body">
-            <span className="library-card-title">
-              <span className="library-card-name">{item.title}</span>
-            </span>
-            <span className="library-card-composer">{item.composer ?? "Unknown composer"}</span>
-            <span className="library-card-tags">
-              <span className="badge-work">Collection</span>
-              {item.instrument && <span className="tag-chip">{item.instrument}</span>}
-            </span>
-          </span>
-          <span className="album-piece-chevron" aria-hidden="true">›</span>
-        </button>
-      </li>
-    );
-  };
 
   return (
     <PullToRefresh onRefresh={refresh}>
@@ -482,45 +409,63 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
 
       {error && <p className="status-bad mono">{error}</p>}
 
-      {results.length > 0 && (
-        <div className="segmented library-view-tabs">
-          {VIEWS.map((v) => (
-            <button
-              key={v.value}
-              type="button"
-              className={`segment${view === v.value ? " segment-active" : ""}`}
-              onClick={() => setView(v.value)}
-            >
-              {v.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {view === "composers" ? (
-        composerGroups(items).map(([name, group]) => (
-          <section key={name} className="library-composer-group">
-            <h3 className="library-group-head">
-              <span className="library-group-name">{name}</span>
-              <span className="hint">
-                {group.length} result{group.length === 1 ? "" : "s"}
-              </span>
-            </h3>
-            <ul className="library-list">{group.map(renderItem)}</ul>
-          </section>
-        ))
-      ) : (
-        <>
-          <ul className="library-list">{shown.map(renderItem)}</ul>
-          {!loading && results.length > 0 && shown.length === 0 && (
-            <p className="hint">
-              {view === "collections"
-                ? "No collections in these results — collections group the movements of a larger work (a partita, a set of caprices)."
-                : "No standalone pieces in these results."}
-            </p>
-          )}
-        </>
-      )}
+      <ul className="library-list">
+        {groupMovements(results).map((item) => {
+          if (item.kind === "single") {
+            const s = item.score;
+            return (
+              <li key={s.uid}>
+                <button className="library-card" onClick={() => setSelected(s)}>
+                  <span className="library-card-title">
+                    <span className="library-card-name">{s.title}</span>
+                    {s.is_solo && <span className="badge-solo">Solo</span>}
+                    {s.kind === "external" && <span className="badge-pdf">PDF</span>}
+                  </span>
+                  <span className="hint">
+                    {[s.composer, s.instrument, s.genre, s.n_notes ? `${s.n_notes} notes` : null, s.source]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </button>
+              </li>
+            );
+          }
+          const open = expandedWorks.has(item.workUid);
+          const movements = workMovements[item.workUid] ?? item.movements;
+          return (
+            <li key={item.workUid}>
+              <button
+                className="library-card library-work-card"
+                aria-expanded={open}
+                onClick={() => toggleWork(item)}
+              >
+                <span className="library-card-title">
+                  <span className="library-card-name">{item.title}</span>
+                  <span className="badge-work">{open ? "▾" : "▸"} movements</span>
+                </span>
+                <span className="hint">
+                  {[item.composer, item.instrument, "multi-movement work", item.source]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </button>
+              {open && (
+                <ul className="library-movements">
+                  {movements.map((m, i) => (
+                    <li key={m.uid}>
+                      <button className="library-movement" onClick={() => setSelected(m)}>
+                        <span className="library-movement-num">{m.movement_number ?? i + 1}</span>
+                        <span className="library-movement-name">{movementLabel(item, m)}</span>
+                        {m.n_notes ? <span className="hint">{m.n_notes} notes</span> : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
+      </ul>
 
       {!loading && !error && results.length === 0 && (
         <p className="hint">
