@@ -5,10 +5,17 @@
  * 28 MB/hour), so a multi-GB lesson video becomes a small audio file BEFORE
  * upload. Uploading the raw video can't work: the hosted API caps lessons at
  * 80 MB and Cloudflare hard-resets bodies over 100 MB (see MAX_UPLOAD_MB in
- * api/lessons.ts). Every call is a safe no-op off iOS or on an older native
- * build without the plugin — the caller falls back to the plain
- * <input type="file"> path.
+ * api/lessons.ts).
+ *
+ * Availability is decided SYNCHRONOUSLY at module load, on purpose: the plugin
+ * headers are injected before any app JS runs, and an earlier async version
+ * (lazy import + promise + useEffect) was observed never delivering its
+ * verdict on-device — the "Import video" button silently stayed hidden. A
+ * plain boolean can't race anything. Off iOS, or on an older native build
+ * without the plugin, everything here is a safe no-op and callers fall back
+ * to the plain <input type="file"> path.
  */
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import type { PluginListenerHandle } from "@capacitor/core";
 
 interface ExtractResult {
@@ -28,27 +35,15 @@ interface AudioExtractPlugin {
   ): Promise<PluginListenerHandle>;
 }
 
-let plugin: AudioExtractPlugin | null | undefined;
-
-async function get(): Promise<AudioExtractPlugin | null> {
-  if (plugin === undefined) {
-    const { Capacitor, registerPlugin } = await import("@capacitor/core");
-    plugin =
-      Capacitor.getPlatform() === "ios" && Capacitor.isPluginAvailable("AudioExtract")
-        ? registerPlugin<AudioExtractPlugin>("AudioExtract")
-        : null;
-  }
-  return plugin ?? null;
-}
+const plugin: AudioExtractPlugin | null =
+  Capacitor.getPlatform() === "ios" && Capacitor.isPluginAvailable("AudioExtract")
+    ? registerPlugin<AudioExtractPlugin>("AudioExtract")
+    : null;
 
 /** True when the native pick-a-video-and-extract-audio path exists (iOS with a
  *  new enough native build). Gates the dedicated "Import video" button. */
-export async function videoImportAvailable(): Promise<boolean> {
-  try {
-    return (await get()) !== null;
-  } catch {
-    return false;
-  }
+export function videoImportAvailable(): boolean {
+  return plugin !== null;
 }
 
 /**
@@ -62,15 +57,14 @@ export async function videoImportAvailable(): Promise<boolean> {
 export async function pickVideoAudio(
   onProgress: (p: { stage: string; progress: number }) => void,
 ): Promise<Blob | "cancelled" | null> {
-  const p = await get();
-  if (!p) return null;
-  const handle = await p.addListener("progress", (d) =>
+  if (!plugin) return null;
+  const handle = await plugin.addListener("progress", (d) =>
     onProgress({ stage: String(d.stage), progress: Number(d.progress) || 0 }),
   );
   try {
-    const res = await p.pickAndExtract();
+    const res = await plugin.pickAndExtract();
     if (res.cancelled || !res.path) return "cancelled";
-    return await fetchExtracted(p, res.path);
+    return await fetchExtracted(plugin, res.path);
   } finally {
     void handle.remove();
   }
@@ -86,15 +80,14 @@ export async function extractSharedVideo(
   fileUrl: string,
   onProgress: (p: { stage: string; progress: number }) => void,
 ): Promise<Blob | null> {
-  const p = await get();
-  if (!p) return null;
-  const handle = await p.addListener("progress", (d) =>
+  if (!plugin) return null;
+  const handle = await plugin.addListener("progress", (d) =>
     onProgress({ stage: String(d.stage), progress: Number(d.progress) || 0 }),
   );
   try {
-    const res = await p.extract({ path: fileUrl });
+    const res = await plugin.extract({ path: fileUrl });
     if (!res.path) return null;
-    return await fetchExtracted(p, res.path);
+    return await fetchExtracted(plugin, res.path);
   } finally {
     void handle.remove();
   }
@@ -103,7 +96,6 @@ export async function extractSharedVideo(
 /** Pull the extracted .m4a into the WebView, then delete it. The Capacitor
  *  local server streams it as a same-origin fetch — no base64 round-trip. */
 async function fetchExtracted(p: AudioExtractPlugin, path: string): Promise<Blob> {
-  const { Capacitor } = await import("@capacitor/core");
   const blob = await (await fetch(Capacitor.convertFileSrc(path))).blob();
   void p.cleanup({ path });
   return blob;

@@ -86,12 +86,11 @@ export function LessonsView() {
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [nativeVideo, setNativeVideo] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    void videoImportAvailable().then(setNativeVideo);
-  }, []);
+  // Synchronous on purpose — an async check raced React and could leave the
+  // "Import video" button hidden on devices that support it (see videoImport).
+  const nativeVideo = videoImportAvailable();
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
 
