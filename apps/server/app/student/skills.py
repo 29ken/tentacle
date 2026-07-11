@@ -134,13 +134,13 @@ def _seed() -> None:
                  "ear — no spectral audio measure yet, so never scored from a take.",
                  edges=(SkillEdge("bow_control", "component_of"),),
                  observable_via=("teacher",)),
-        SkillDef("vibrato", "Vibrato usage", "expression",
-                 "Whether vibrato is applied on sustained notes in a piece (coverage) — "
-                 "application, NOT technique quality. Low confidence: the score rarely "
-                 "marks where vibrato belongs, and rate/width/evenness can only be judged "
-                 "in a controlled long-tone exercise (a future Vibrato-control lab).",
+        SkillDef("vibrato", "Vibrato", "expression",
+                 "Controlled vibrato — rate, width, evenness. Not scorable from pieces "
+                 "(the score doesn't mark where vibrato belongs, and styles legitimately "
+                 "differ), so it needs a controlled long-tone lab or a teacher's ear. "
+                 "Takes still report rate/width/coverage descriptively, unscored.",
                  edges=_pre("note_steadiness"),
-                 observable_via=("graded_take", "audio")),
+                 observable_via=("teacher",)),  # + "lab" once the vibrato lab ships
         SkillDef("dynamics", "Dynamics", "expression",
                  "Shaping loudness to the score's markings. Needs those markings as a "
                  "reference and a calibrated mic (phone gain flattens loudness) — a "
