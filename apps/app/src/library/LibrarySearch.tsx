@@ -13,8 +13,25 @@ import { Select } from "../ui/Select.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
+import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 
 const PER_PAGE = 20;
+
+/** Minimal LibraryScore from a saved offline piece, enough for LibraryDetail to open
+ *  and render it from the pinned MusicXML (no network). */
+function downloadedToScore(d: DownloadedPiece): LibraryScore {
+  return {
+    uid: d.uid,
+    source: d.source,
+    ext_id: d.ext_id,
+    title: d.title,
+    composer: d.composer,
+    instrument: d.instrument,
+    musicxml_url: d.musicxml_url,
+    kind: "musicxml",
+  };
+}
 // How many of the visible results to pre-warm into the durable MusicXML cache so a
 // tap opens instantly. Bounded so a search never pulls an unbounded amount of data.
 const PREFETCH_TOP = 8;
@@ -73,6 +90,8 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<LibraryScore | null>(null);
+  const online = useConnectivity((s) => s.online);
+  const downloads = useDownloads((s) => s.list);
   // Expanded multi-movement work cards, and the complete movement list fetched for
   // each (the search list only carries whichever movements happened to load).
   const [expandedWorks, setExpandedWorks] = useState<Set<string>>(new Set());
@@ -215,6 +234,47 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         onBack={() => setSelected(null)}
         onPractice={onPractice}
       />
+    );
+  }
+
+  // Offline: the server is unreachable, so drop the search UI (and the scary "can't
+  // reach the practice server" error) and show the pieces saved for offline use — the
+  // only ones that actually open without a connection.
+  if (!online) {
+    return (
+      <div className="panel">
+        <div className="row">
+          <strong>Library</strong>
+          <span className="hint">Offline</span>
+        </div>
+        {downloads.length === 0 ? (
+          <p className="hint" style={{ marginTop: 8 }}>
+            You&apos;re offline and haven&apos;t saved any pieces yet. While online, open a piece
+            and tap <strong>Save offline</strong> to read it here with no connection.
+          </p>
+        ) : (
+          <>
+            <p className="hint" style={{ marginTop: 8 }}>
+              You&apos;re offline — showing the {downloads.length} piece
+              {downloads.length === 1 ? "" : "s"} you saved.
+            </p>
+            <ul className="library-list">
+              {downloads.map((d) => (
+                <li key={d.uid}>
+                  <button className="library-card" onClick={() => setSelected(downloadedToScore(d))}>
+                    <span className="library-card-title">
+                      <span className="library-card-name">{d.title}</span>
+                    </span>
+                    <span className="hint">
+                      {[d.composer, d.instrument].filter(Boolean).join(" · ")}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     );
   }
 
