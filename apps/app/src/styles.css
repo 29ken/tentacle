@@ -2859,28 +2859,47 @@ html.dark .score-wrap {
   overflow-wrap: anywhere;
 }
 
-.badge-solo,
-.badge-pdf {
+/* Piece rows are formatted title / composer / tag chips (the Violy layout,
+   Tentacle skin): a muted composer line, then small outlined capability chips. */
+.library-card-composer {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.library-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tag-chip {
   display: inline-block;
   padding: 2px 9px;
   border-radius: var(--shape-full);
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  border: 1px solid var(--md-outline-variant);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
 }
 
-.badge-solo {
+/* Capability chip — playable in-app gets the brass accent (Violy outlines its
+   capability tags in its brand blue; ours is the aged-brass accent). */
+.tag-play {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+.tag-solo {
   background: var(--md-primary-container);
+  border-color: transparent;
   color: var(--md-on-primary-container);
 }
 
-.badge-pdf {
-  background: var(--md-surface-container-highest);
-  color: var(--md-on-surface-variant);
-}
-
-/* Multi-movement work: a card that expands to its movements (a partita's dances). */
+/* Collection (multi-movement work) badge, on album cards and the album page. */
 .badge-work {
   display: inline-block;
   padding: 2px 9px;
@@ -2893,41 +2912,215 @@ html.dark .score-wrap {
   color: var(--md-on-secondary-container);
 }
 
-.library-movements {
-  list-style: none;
-  margin: 4px 0 2px;
-  padding: 0 0 0 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border-left: 2px solid var(--md-outline-variant);
+/* View tabs: All / Collections / Pieces / Composers (reuses .segmented). */
+.library-view-tabs {
+  margin-top: 12px;
 }
 
-.library-movement {
+.library-view-tabs .segment {
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 0.78rem;
+}
+
+/* Composer view: results grouped under composer section headers. */
+.library-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0 0;
+  font-size: 0.95rem;
+}
+
+.library-group-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Generated "edition cover" tile — stands in for album artwork the catalog
+   doesn't have: a deep plate tone (stable per piece) framing the composer's
+   surname. Plates keep fixed colors across light/dark, like real artwork. */
+.cover-tile {
+  flex: 0 0 auto;
+  display: flex;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--cover-bg, #4e3a24);
+  color: #f1e8d4;
+  overflow: hidden;
+}
+
+.cover-thumb {
+  width: 56px;
+  height: 56px;
+}
+
+.cover-hero {
+  width: 104px;
+  height: 104px;
+  padding: 8px;
+  border-radius: 12px;
+  box-shadow: var(--elev-1);
+}
+
+.cover-frame {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-align: center;
+  padding: 2px 4px;
+  border: 1px solid color-mix(in srgb, #f1e8d4 40%, transparent);
+  border-radius: 4px;
+}
+
+.cover-name {
+  max-width: 100%;
+  font-family: var(--font-display);
+  font-size: 0.52rem;
+  line-height: 1.1;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cover-hero .cover-name {
+  font-size: 0.95rem;
+  letter-spacing: 0.1em;
+}
+
+.cover-title {
+  font-size: 0.52rem;
+  line-height: 1.25;
+  opacity: 0.85;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Edition-plate tones, hash-picked per piece (see library/cover.ts). */
+.cover-tone-0 { --cover-bg: #4a482d; } /* olive */
+.cover-tone-1 { --cover-bg: #5a2e2a; } /* oxblood */
+.cover-tone-2 { --cover-bg: #2f3d4e; } /* slate */
+.cover-tone-3 { --cover-bg: #2e4636; } /* forest */
+.cover-tone-4 { --cover-bg: #46304b; } /* plum */
+.cover-tone-5 { --cover-bg: #4e3a24; } /* umber */
+.cover-tone-6 { --cover-bg: #33312c; } /* charcoal */
+.cover-tone-7 { --cover-bg: #24484a; } /* teal */
+
+/* Collection card in the results list: cover thumb + title/composer + chevron. */
+.library-album-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+
+.library-album-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Album page (WorkAlbum): cover + title header, count rule, hairline rows. */
+.album-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.album-id {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.album-composer {
+  margin: 3px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.album-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.album-count {
+  margin: 18px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--md-outline-variant);
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.album-pieces {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.album-pieces > li {
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+
+.album-piece {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   text-align: left;
-  padding: 10px 14px;
-  background: var(--md-surface-container-low);
+  padding: 14px 2px;
+  background: none;
   border: none;
-  border-radius: var(--shape-m);
+  border-radius: var(--shape-s, 8px);
   cursor: pointer;
   color: var(--md-on-surface);
   transition: background 140ms, transform 200ms var(--spring);
 }
 
 @media (hover: hover) {
-  .library-movement:hover {
+  .album-piece:hover {
     background: var(--md-surface-container);
   }
 }
 
-.library-movement:active {
-  transform: scale(0.985);
+.album-piece:active {
+  transform: scale(0.99);
 }
 
+.album-piece-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.album-piece-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.album-piece-chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+/* Movement-number bubble, on album-page rows. */
 .library-movement-num {
   flex: 0 0 auto;
   width: 22px;
@@ -2942,15 +3135,8 @@ html.dark .score-wrap {
   font-weight: 700;
 }
 
-.library-movement-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.library-movement .hint {
-  flex: 0 0 auto;
+.library-detail-tags {
+  margin-top: 8px;
 }
 
 .library-title {
