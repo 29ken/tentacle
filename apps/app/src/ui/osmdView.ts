@@ -237,7 +237,7 @@ export function usePinchZoom(
  * through a macrotask (setTimeout) scheduled from inside the rAF resumes us only
  * AFTER this frame has painted and the browser has processed pending input — the
  * actual breather. setTimeout fallback for environments without rAF. */
-function nextFrame(): Promise<void> {
+export function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => setTimeout(resolve, 0));
@@ -269,6 +269,56 @@ const FILL_SCREENS = 2.5;
  * real score (2^24 measures), so this only ever fires on a degenerate layout. */
 const MAX_FILL_STEPS = 24;
 
+const nowMs = (): number =>
+  typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+
+/**
+ * What a progress bar needs to animate through a render it cannot interrupt.
+ *
+ * `value` is the measured truth. But the whole-score pass is ONE synchronous OSMD call —
+ * no thread to report from, no paint until it returns — so a bar fed only truth freezes
+ * at ~20% and then jumps to 100%. `next`/`etaMs` say where the bar is headed and roughly
+ * how long it has to get there, which is what makes a smooth (compositor-side) animation
+ * possible across the blocking frame. See ui/SmoothBar.
+ */
+export interface RenderProgress {
+  /** Measured progress, 0..1. Monotonic; 1 only when the score is fully drawn. */
+  value: number;
+  /** Where the NEXT update is expected to land (omitted = nothing more is coming). */
+  next?: number;
+  /** Expected ms until that update. Estimate, deliberately biased to over-run. */
+  etaMs?: number;
+}
+
+/**
+ * Rolling ms-per-measure of OSMD layout, and ms-per-KB of MusicXML parse — the two costs a
+ * bar has to predict, since both are paid inside single blocking calls. Seeded with rough
+ * phone-class guesses and re-calibrated from every real pass, so they're module-level: the
+ * second score you open is estimated from the first, not from a constant.
+ *
+ * ponytail: crude EWMAs, deliberately. They only pace an animation — a bad estimate makes
+ * the bar early or slow, never wrong (SmoothBar refuses to paint 100% off an estimate).
+ */
+let msPerMeasure = 1.5;
+let msPerKb = 2.5;
+const ewma = (prev: number, sample: number) =>
+  Number.isFinite(sample) && sample > 0 ? prev * 0.6 + sample * 0.4 : prev;
+
+/** How long `osmd.load(xml)` is likely to block for. */
+export function estimateParseMs(xml: string): number {
+  return Math.max(250, (xml.length / 1024) * msPerKb);
+}
+
+/** Feed a real parse back in, so the next score's estimate is calibrated to this device. */
+export function recordParseMs(xml: string, ms: number): void {
+  msPerKb = ewma(msPerKb, ms / Math.max(1, xml.length / 1024));
+}
+
+/** The final whole-score pass lays out every measure again and does more cross-page work
+ * than a small window suggests; over-estimate it, so the bar crawls at the end (fine)
+ * rather than parking at CREEP_MAX on a still-frozen screen (the thing we're fixing). */
+const FULL_PASS_SLACK = 1.4;
+
 export interface ProgressiveRender {
   /** Resolves once enough of the score is drawn to fill the viewport — the caller
    * drops the "Rendering…" spinner here, so the sheet is interactive fast even on a
@@ -286,9 +336,10 @@ export interface ProgressiveOptions {
   /** Runs after every render pass — for decoration the caller keeps roughly in sync
    * as the score grows; the final, geometry-exact decoration belongs after `complete`. */
   onChunk?: () => void;
-  /** Rough render progress 0..1 (measures drawn / total), for a loading bar on a big
-   * score. Not linear in time (later windows cost more), but monotonic and honest. */
-  onProgress?: (fraction: number) => void;
+  /** Render progress for a loading bar on a big score: the measured fraction, plus where
+   * the next update lands and how long it should take (the bar animates across the
+   * blocking passes on that estimate — see RenderProgress / ui/SmoothBar). */
+  onProgress?: (p: RenderProgress) => void;
   /** Stop after the viewport-fill pass — skip the whole-score background finish. For a
    * PREVIEW that only ever shows the first screen(s), so a huge piece never pays the
    * one big O(score) frame. `complete` resolves together with `done`. */
@@ -374,10 +425,20 @@ export function renderProgressively(
   const done = new Promise<void>((r) => (resolveDone = r));
   const complete = new Promise<void>((r) => (resolveComplete = r));
 
+  /** Measured fraction of the score drawn. Capped: only the final pass reports 1. */
+  const drawn = (measures: number) => Math.min(0.95, total > 0 ? measures / total : 0.95);
+
+  /** Time a render pass and fold its cost into the ms/measure estimate. */
+  const timedRender = (measures: number): void => {
+    const t0 = nowMs();
+    osmd.render();
+    msPerMeasure = ewma(msPerMeasure, (nowMs() - t0) / Math.max(1, measures));
+  };
+
   const run = async (): Promise<void> => {
     if (total <= PROGRESSIVE_MIN_MEASURES) {
-      osmd.render(); // one fast pass; no windowing, both phases land at once
-      onProgress?.(1);
+      timedRender(total); // one fast pass; no windowing, both phases land at once
+      onProgress?.({ value: 1 });
       resolveDone();
       resolveComplete();
       return;
@@ -398,10 +459,24 @@ export function renderProgressively(
       for (let step = 0; upTo < total && step < maxSteps; step++, upTo *= 2) {
         if (cancelled) return;
         osmd.setOptions({ drawUpToMeasureNumber: upTo });
-        osmd.render();
+        timedRender(upTo);
         onChunk?.();
-        onProgress?.(Math.min(0.95, upTo / total));
-        if (drawnHeightPx() >= targetPx) break; // enough on screen — hand off
+        // Is this the last window before the whole-score pass? If so the next thing the
+        // bar will hear about is completion — an O(score) frame it must animate across,
+        // so hand it that target and the predicted duration now, while we still can.
+        const filled = drawnHeightPx() >= targetPx;
+        const last = filled || upTo * 2 >= total || step + 1 >= maxSteps;
+        const nextMeasures = last ? total : upTo * 2;
+        onProgress?.(
+          previewOnly && last
+            ? { value: drawn(upTo) } // a preview stops here — nothing more is coming
+            : {
+                value: drawn(upTo),
+                next: last ? 1 : drawn(nextMeasures),
+                etaMs: msPerMeasure * nextMeasures * (last ? FULL_PASS_SLACK : 1),
+              },
+        );
+        if (filled) break; // enough on screen — hand off
         await nextFrame();
       }
       resolveDone(); // viewport is up; the caller can drop the spinner now
@@ -413,9 +488,9 @@ export function renderProgressively(
       await nextFrame();
       if (cancelled) return;
       drawAll();
-      osmd.render();
+      timedRender(total);
       onChunk?.();
-      onProgress?.(1);
+      onProgress?.({ value: 1 });
     } finally {
       // Never leave a partial window set for the next render (zoom/resize/reload),
       // and unblock anyone awaiting either phase even if we bailed early/cancelled.
