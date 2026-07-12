@@ -140,6 +140,29 @@ function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
   }
 }
 
+/**
+ * The playback line: type 1 = CursorType.ThinLeft, a thin vertical LINE at the play
+ * position rather than a highlight box. follow:false — WE turn the pages; OSMD's own
+ * follow calls scrollIntoView on every cursor update and fights the page-turn logic.
+ */
+const CURSOR_OPTIONS = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
+
+/**
+ * Re-assert the cursor style. MUST run after every `setOptions`, exactly like the page
+ * margins — because setOptions does this:
+ *
+ *     options.cursorsOptions ? this.cursorsOptions = options.cursorsOptions
+ *                            : this.cursorsOptions = [{ type: Standard, color: "#33e02f", … }]
+ *
+ * i.e. a call that merely sets `pageFormat` silently throws our cursor away and restores
+ * OSMD's default — the GREEN translucent highlight box, with follow:true. Since `render()`
+ * rebuilds the cursor from `cursorsOptions` every time, the reader has never once drawn the
+ * thin blue line it was configured with; it's been the green box all along.
+ */
+function applyCursorStyle(osmd: OpenSheetMusicDisplay): void {
+  (osmd as unknown as { cursorsOptions: unknown }).cursorsOptions = CURSOR_OPTIONS;
+}
+
 /** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
 function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
   const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
@@ -368,11 +391,12 @@ export function FullscreenScore({
       }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
-      // MUST come AFTER setOptions: setOptions re-applies the `compact` drawing preset,
-      // which zeroes the page margins — so setting these once at construction was being
-      // undone before every render, and the top staff line (plus slurs/ledger lines above
-      // it, and the measure number) kept getting clipped.
+      // BOTH must come AFTER setOptions, which quietly resets them to OSMD's defaults:
+      // the `compact` preset zeroes the page margins (clipping the top staff line), and an
+      // absent `cursorsOptions` restores the green highlight-box cursor. Setting either at
+      // construction is pointless — every render undoes it first.
       applyPageMargins(osmd);
+      applyCursorStyle(osmd);
       osmd.zoom = zoom;
       const prog = renderProgressively(osmd, {
         onChunk: fitPages,
@@ -624,15 +648,20 @@ export function FullscreenScore({
     (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })?.cursor
       ?.cursorElement;
 
-  /** The grabbed line pops out — thicker, glowing, above the staff — so it's obvious the
-   * hold landed and the finger now owns the line rather than the page. */
+  /** The grabbed line pops out — thicker and a touch taller — so it's obvious the hold
+   * landed and the finger now owns the line rather than the page.
+   *
+   * Scale ONLY. A `drop-shadow` here painted a blue glow OUTSIDE the img's box, and WebKit
+   * invalidates the box, not the spill — so dragging the line smeared a trail of glowing
+   * bars down the score that never washed out. `will-change` puts it on its own layer for
+   * the drag, so moving it can't dirty the notation underneath either. */
   const showGrabbed = (on: boolean) => {
     const el = cursorEl();
     if (!el) return;
-    el.style.transition = "transform 120ms ease-out, filter 120ms ease-out";
+    el.style.transition = "transform 120ms ease-out";
     el.style.transformOrigin = "center center";
-    el.style.transform = on ? "scaleX(2.6) scaleY(1.05)" : "";
-    el.style.filter = on ? "drop-shadow(0 0 7px rgba(37,99,235,0.9))" : "";
+    el.style.transform = on ? "scaleX(3) scaleY(1.05)" : "";
+    el.style.willChange = on ? "transform" : "";
   };
 
   /** Which page is actually under the viewport right now. Read from the scroller, not from
@@ -694,6 +723,9 @@ export function FullscreenScore({
       host.setPointerCapture?.(e.pointerId);
       impactMedium(); // the hold landed — you have the line
       showGrabbed(true);
+      // Picking the line up while it's playing pauses: the music would otherwise carry on
+      // dragging the line out from under the finger. Dropping it plays from where it lands.
+      listenRef.current?.stop();
     };
     // A mouse can't fight a touch-scroller for the gesture, so it grabs on press.
     if (e.pointerType === "mouse") return grab();

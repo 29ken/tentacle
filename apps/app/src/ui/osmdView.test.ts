@@ -25,24 +25,34 @@ describe("defaultZoom", () => {
   });
 });
 
-/** Minimal stand-in for OSMD: records the render() calls and the
- * drawUpToMeasureNumber each setOptions() asked for. */
+/** OSMD's default cursor: a green translucent highlight BOX that scrolls the container
+ * itself (follow). What every viewer here is deliberately not using. */
+const OSMD_DEFAULT_CURSOR = [{ type: 0, color: "#33e02f", alpha: 0.5, follow: true }];
+/** A thin blue LINE that leaves the scrolling to us — what the reader configures. */
+const OUR_CURSOR = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
+
+/** Minimal stand-in for OSMD: records the render() calls and the drawUpToMeasureNumber each
+ * setOptions() asked for — and reproduces setOptions' booby trap, that an omitted
+ * cursorsOptions RESETS the cursor to OSMD's default instead of leaving it alone. */
 function fakeOsmd(measures: number) {
   const setOptions: number[] = [];
   let render = 0;
-  return {
+  const osmd = {
     Sheet: { SourceMeasures: new Array(measures) },
+    cursorsOptions: OSMD_DEFAULT_CURSOR as unknown,
     render: () => {
       render++;
     },
-    setOptions: (o: { drawUpToMeasureNumber?: number }) => {
+    setOptions: (o: { drawUpToMeasureNumber?: number; cursorsOptions?: unknown }) => {
       if (o.drawUpToMeasureNumber !== undefined) setOptions.push(o.drawUpToMeasureNumber);
+      osmd.cursorsOptions = o.cursorsOptions ?? OSMD_DEFAULT_CURSOR; // OSMD really does this
     },
     get renderCount() {
       return render;
     },
     windows: setOptions,
   };
+  return osmd;
 }
 
 /** A stand-in scroll container whose SVG grows `pxPerRender` taller per render(),
@@ -175,6 +185,17 @@ describe("renderProgressively", () => {
     expect(handoff.value).toBeLessThan(1);
     expect(handoff.next).toBe(1);
     expect(handoff.etaMs).toBeGreaterThan(0);
+  });
+
+  it("keeps the caller's cursor — every setOptions silently resets it to OSMD's default", async () => {
+    // The reader wants a thin blue LINE it scrolls itself. OSMD's setOptions restores its
+    // green highlight box (follow:true) whenever a call omits cursorsOptions — and every
+    // window we draw is such a call, so one render used to be enough to lose it. The reader
+    // then drew a green box that scrolled the page from under the auto-page-turn logic.
+    const osmd = fakeOsmd(100);
+    osmd.cursorsOptions = OUR_CURSOR;
+    await renderProgressively(osmd as never).complete;
+    expect(osmd.cursorsOptions).toEqual(OUR_CURSOR);
   });
 
   it("stops rendering further windows once cancelled and restores draw-all", async () => {

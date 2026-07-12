@@ -388,9 +388,28 @@ export function renderProgressively(
     typeof options === "function" ? { onChunk: options } : options;
   const { onChunk, onProgress, previewOnly, viewportEl } = opts;
   let cancelled = false;
+
+  /**
+   * setOptions, minus the booby trap. OSMD's setOptions ends with:
+   *
+   *     options.cursorsOptions ? this.cursorsOptions = options.cursorsOptions
+   *                            : this.cursorsOptions = [{ type: Standard, "#33e02f", … }]
+   *
+   * — so ANY call that omits cursorsOptions (ours only ever set drawUpToMeasureNumber)
+   * silently throws the caller's cursor away and restores OSMD's default green highlight
+   * box, with follow:true. `render()` rebuilds the cursor from cursorsOptions every time,
+   * so one windowed render was enough to undo whatever cursor the viewer configured. Carry
+   * it across. (The engraving rules survive these calls — only this one is clobbered.)
+   */
+  const setOptions = (o: Record<string, unknown>) => {
+    const cursors = (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions;
+    osmd.setOptions(o);
+    if (cursors) (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions = cursors;
+  };
+
   const drawAll = () => {
     try {
-      osmd.setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
+      setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
     } catch {
       /* options set during teardown — ignore */
     }
@@ -458,7 +477,7 @@ export function renderProgressively(
       let upTo = PROGRESSIVE_FIRST_WINDOW;
       for (let step = 0; upTo < total && step < maxSteps; step++, upTo *= 2) {
         if (cancelled) return;
-        osmd.setOptions({ drawUpToMeasureNumber: upTo });
+        setOptions({ drawUpToMeasureNumber: upTo });
         timedRender(upTo);
         onChunk?.();
         // Is this the last window before the whole-score pass? If so the next thing the
