@@ -14,6 +14,8 @@ import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { impactMedium, selectionChanged } from "../ui/haptics.ts";
+import { edgeDirection } from "./edgeTurn.ts";
 import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -50,6 +52,23 @@ const UNIT_PX = 10;
 /** Slice of the progress bar owned by the MusicXML parse on a fresh open (the layout
  * owns the rest). Roughly what the two cost relative to each other on a big score. */
 const PARSE_SHARE = 0.3;
+
+// --- Grabbing the playback line ------------------------------------------------------
+/** Grab anywhere NEAR the line, not just the few px of the line itself — a 3px cursor is
+ * impossible to hit with a fingertip. */
+const GRAB_PX = 26;
+/** Hold the line still this long to grab it. Below it, the gesture belongs to the page
+ * scroller (a swipe), which is why dragging used to turn the page instead of the line. */
+const HOLD_MS = 320;
+/** Move further than this before the hold lands and it was a swipe, not a grab. */
+const HOLD_SLOP_PX = 10;
+/** Drag into this band at the edge of the screen to arm the auto page turn. */
+const EDGE_PX = 64;
+/** …and linger there this long for each turn (it repeats while you stay). */
+const EDGE_DWELL_MS = 550;
+/** A smooth page turn is still animating for about this long, and the notation under the
+ * finger is mid-flight — don't read a beat off it until it settles. */
+const TURN_SETTLE_MS = 450;
 
 /**
  * Reopened scores keep their LIVE ENGINE, not a picture of it.
@@ -169,7 +188,21 @@ export function FullscreenScore({
   // computes in that space — to a page. Assuming "page height == viewport height" was
   // wrong (page margins change it), which is why the auto page-turn never fired.
   const pageTopsRef = useRef<number[]>([]);
-  const seekDragRef = useRef(false);
+  const pagesRef = useRef(0); // page count, readable from the edge-turn timer (state is stale there)
+  // Dragging the playback line. The line lives INSIDE the page scroller, so a plain
+  // pointerdown-to-drag fought the scroller for the gesture and the page moved instead.
+  // It's now a press-and-hold: hold the line still → it pops out (+ haptic) and only then
+  // do we own the gesture; move first and it's an ordinary page swipe, untouched.
+  const seekDragRef = useRef(false); // the line is GRABBED — we own the gesture
+  const holdTimerRef = useRef(0); // press-and-hold in progress (not yet grabbed)
+  const holdFromRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  // A touch drop still synthesizes a click, which would toggle the chrome every time you
+  // let go of the line. Set on drop, cleared by the next press — so a missing click can't
+  // leave it armed and swallow a later tap.
+  const eatClickRef = useRef(false);
+  const edgeTimerRef = useRef(0); // dwelling in an edge zone → auto page turn, repeating
+  const edgeDirRef = useRef(0); // -1 = back, +1 = forward, 0 = not at an edge
+  const turnUntilRef = useRef(0); // while a page-turn animates, the sheet under the finger lies
   // Playback transport (play/pause + scrubber + duration), driven through listenRef.
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -252,6 +285,7 @@ export function FullscreenScore({
         Object.assign(w.style, { scrollSnapAlign: "start", scrollSnapStop: "always", margin: "0 auto" });
       }
     });
+    pagesRef.current = wraps.length; // the edge-turn timer needs this without a re-render
     setPages(wraps.length);
   };
 
@@ -572,47 +606,166 @@ export function FullscreenScore({
     if (b != null) void startFrom(b);
   };
 
-  // Drag the playback LINE itself to scrub, and play from where you drop it.
+  const cursorEl = (): HTMLElement | undefined =>
+    (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })?.cursor
+      ?.cursorElement;
+
+  /** The grabbed line pops out — thicker, glowing, above the staff — so it's obvious the
+   * hold landed and the finger now owns the line rather than the page. */
+  const showGrabbed = (on: boolean) => {
+    const el = cursorEl();
+    if (!el) return;
+    el.style.transition = "transform 120ms ease-out, filter 120ms ease-out";
+    el.style.transformOrigin = "center center";
+    el.style.transform = on ? "scaleX(2.6) scaleY(1.05)" : "";
+    el.style.filter = on ? "drop-shadow(0 0 7px rgba(37,99,235,0.9))" : "";
+  };
+
+  /** Which page is actually under the viewport right now. Read from the scroller, not from
+   * `page` state, because the edge-turn timer's closure would hold a stale one. */
+  const pageIdxNow = (host: HTMLDivElement): number => {
+    if (horizontal) return Math.round(host.scrollLeft / (host.clientWidth || 1));
+    const tops = pageTopsRef.current;
+    if (!tops.length) return Math.round(host.scrollTop / (host.clientHeight || 1));
+    return tops.reduce(
+      (best, t, i) =>
+        Math.abs(t - host.scrollTop) < Math.abs(tops[best] - host.scrollTop) ? i : best,
+      0,
+    );
+  };
+
+  const stopEdgeTurn = () => {
+    window.clearInterval(edgeTimerRef.current);
+    edgeTimerRef.current = 0;
+    edgeDirRef.current = 0;
+  };
+
+  const cancelHold = () => {
+    window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = 0;
+    holdFromRef.current = null;
+  };
+
+  /** Turn one page while the line is being dragged — the reader follows the finger to the
+   * edge and keeps going, so you can drag the line onto a page that isn't on screen yet. */
+  const turnPage = (dir: number) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const idx = pageIdxNow(host);
+    const next = Math.min(Math.max(idx + dir, 0), Math.max(0, pagesRef.current - 1));
+    if (next === idx) return; // already at the first/last page
+    turnUntilRef.current = performance.now() + TURN_SETTLE_MS;
+    if (horizontal) host.scrollTo({ left: next * (host.clientWidth || 1), behavior: "smooth" });
+    else host.scrollTo({ top: pageTopsRef.current[next] ?? 0, behavior: "smooth" });
+    selectionChanged(); // a tick per page, so turns are felt without looking
+  };
+
+  /** Press and HOLD the line to grab it; a plain drag stays a page swipe. */
   const onPointerDown = (e: React.PointerEvent) => {
-    const cursorEl = (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })
-      ?.cursor?.cursorElement;
-    if (!osmdReady || !cursorEl) return;
-    // Grab anywhere NEAR the line, not just the few pixels of the line itself — a thin
-    // cursor is almost impossible to hit with a fingertip.
-    const r = cursorEl.getBoundingClientRect();
-    const GRAB_PX = 24;
+    eatClickRef.current = false;
+    const el = cursorEl();
+    if (!osmdReady || !el) return;
+    const r = el.getBoundingClientRect();
     const near =
       e.clientX >= r.left - GRAB_PX &&
       e.clientX <= r.right + GRAB_PX &&
       e.clientY >= r.top - GRAB_PX &&
       e.clientY <= r.bottom + GRAB_PX;
-    if (!near) return; // let the tap fall through to the chrome toggle / page swipe
-    seekDragRef.current = true;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    e.stopPropagation();
+    if (!near) return; // let it fall through to the chrome toggle / page swipe
+    const host = e.currentTarget;
+    const grab = () => {
+      holdTimerRef.current = 0;
+      holdFromRef.current = null;
+      seekDragRef.current = true;
+      host.setPointerCapture?.(e.pointerId);
+      impactMedium(); // the hold landed — you have the line
+      showGrabbed(true);
+    };
+    // A mouse can't fight a touch-scroller for the gesture, so it grabs on press.
+    if (e.pointerType === "mouse") return grab();
+    holdFromRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    holdTimerRef.current = window.setTimeout(grab, HOLD_MS);
   };
+
   const onPointerMove = (e: React.PointerEvent) => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
-    if (!seekDragRef.current || !osmd || !host) return;
-    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
+    if (!osmd || !host) return;
+
+    // Still deciding: moving this early means they meant to swipe the page, not grab.
+    const from = holdFromRef.current;
+    if (from && !seekDragRef.current) {
+      if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > HOLD_SLOP_PX) cancelHold();
+      return;
+    }
+    if (!seekDragRef.current) return;
+
+    // Hold near an edge and the pages keep turning under the line (repeating, so you can
+    // carry it several pages). Re-arm only when the zone CHANGES, or the dwell restarts
+    // on every frame and it never fires.
+    const dir = edgeDirection(
+      e.clientX,
+      e.clientY,
+      host.getBoundingClientRect(),
+      horizontal,
+      EDGE_PX,
+    );
+    if (dir !== edgeDirRef.current) {
+      stopEdgeTurn();
+      edgeDirRef.current = dir;
+      if (dir !== 0) edgeTimerRef.current = window.setInterval(() => turnPage(dir), EDGE_DWELL_MS);
+    }
+
+    // Mid-turn the notation is sliding past the finger, so the note "under" it is whatever
+    // happens to be flying by — leave the line where it is until the page settles.
+    if (performance.now() < turnUntilRef.current) return;
+    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
     if (b != null) {
       setBeat(b);
       beatRef.current = b;
       placeCursorAtBeat(osmd, b, false);
     }
-    e.preventDefault();
   };
+
   const onPointerUp = (e: React.PointerEvent) => {
-    const osmd = osmdRef.current;
-    const host = hostRef.current;
+    cancelHold();
+    stopEdgeTurn();
     if (!seekDragRef.current) return;
     seekDragRef.current = false;
-    e.stopPropagation(); // don't let the drop toggle the chrome
+    showGrabbed(false);
+    eatClickRef.current = true; // the drop is not a tap — don't toggle the chrome
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
     if (!osmd || !host) return;
-    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
-    if (b != null) void startFrom(b);
+    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
+    void startFrom(b ?? beatRef.current); // play from where it was dropped
   };
+
+  const onPointerCancel = () => {
+    cancelHold();
+    stopEdgeTurn();
+    if (!seekDragRef.current) return;
+    seekDragRef.current = false;
+    showGrabbed(false);
+  };
+
+  // While the line is grabbed the page must NOT scroll under it. touch-action can't do
+  // this — WebKit decides scrollability when the touch starts, long before the hold has
+  // landed — so we veto the scroll per-move instead. It has to be a native, NON-passive
+  // listener: React attaches its own touchmove passively, where preventDefault is a no-op.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const veto = (e: TouchEvent) => {
+      if (seekDragRef.current) e.preventDefault();
+    };
+    host.addEventListener("touchmove", veto, { passive: false });
+    return () => {
+      host.removeEventListener("touchmove", veto);
+      window.clearTimeout(holdTimerRef.current);
+      window.clearInterval(edgeTimerRef.current);
+    };
+  }, []);
 
   // Esc to exit; lock background scroll while the overlay is up.
   useEffect(() => {
@@ -689,7 +842,16 @@ export function FullscreenScore({
 
   return createPortal(
     // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
-    <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
+    <div
+      style={overlayStyle}
+      onClick={() => {
+        if (eatClickRef.current) {
+          eatClickRef.current = false;
+          return; // that "tap" was letting go of the line
+        }
+        setChrome((c) => !c);
+      }}
+    >
       <div
         ref={hostRef}
         style={horizontal ? pagesStyleH : pagesStyle}
@@ -697,7 +859,7 @@ export function FullscreenScore({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => (seekDragRef.current = false)}
+        onPointerCancel={onPointerCancel}
       />
       {loading && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
@@ -855,6 +1017,14 @@ const overlayStyle: CSSProperties = {
   paddingRight: "env(safe-area-inset-right, 0px)",
 };
 
+// Holding a finger still on the sheet must grab the playback line — NOT raise iOS's
+// text-selection magnifier / callout over the notation, which steals the gesture.
+const noLongPressUI: CSSProperties = {
+  userSelect: "none",
+  WebkitUserSelect: "none",
+  WebkitTouchCallout: "none",
+};
+
 const pagesStyle: CSSProperties = {
   position: "relative",
   width: "100%",
@@ -863,6 +1033,7 @@ const pagesStyle: CSSProperties = {
   overflowY: "auto",
   scrollSnapType: "y mandatory",
   WebkitOverflowScrolling: "touch",
+  ...noLongPressUI,
 };
 
 // Horizontal (←→ swipe) variant: pages are laid side by side (see fitPages) and the
@@ -876,6 +1047,7 @@ const pagesStyleH: CSSProperties = {
   overflowY: "hidden",
   scrollSnapType: "x mandatory",
   WebkitOverflowScrolling: "touch",
+  ...noLongPressUI,
 };
 
 const centerStyle: CSSProperties = {
