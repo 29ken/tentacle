@@ -2,10 +2,15 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
+  estimateParseMs,
+  nextFrame,
   placeCursorAtBeat,
+  recordParseMs,
   renderProgressively,
   type ProgressiveRender,
+  type RenderProgress,
 } from "../ui/osmdView.ts";
+import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
@@ -41,6 +46,10 @@ const SCALES = [
 // OSMD's cursor positions itself at 10px·zoom per unit, so the page→pixel mapping
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
+
+/** Slice of the progress bar owned by the MusicXML parse on a fresh open (the layout
+ * owns the rest). Roughly what the two cost relative to each other on a big score. */
+const PARSE_SHARE = 0.3;
 
 /**
  * Reopened scores keep their LIVE ENGINE, not a picture of it.
@@ -180,9 +189,13 @@ export function FullscreenScore({
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
   const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
-  // Whole-score render progress (0..1). The cover stays up until it's 1 so the user
-  // never sees the janky partial render — just a progress bar — then the sheet appears.
-  const [renderPct, setRenderPct] = useState(0);
+  // Progress behind the cover, which stays up until the score is fully drawn — the user
+  // watches a bar, not the notation flickering in. Both costs it reports (the MusicXML
+  // parse and the whole-score layout pass) are single blocking calls that can't report
+  // from the inside, so each update also carries a predicted target + duration for
+  // SmoothBar to animate across them; otherwise the bar just freezes mid-render.
+  const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
+  const [preparing, setPreparing] = useState(true); // parsing (no notation yet)
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -287,13 +300,28 @@ export function FullscreenScore({
     const seq = ++renderSeqRef.current;
     setScaleIdx(idx);
     useSheetPrefs.getState().setSizeIdx(idx);
-    setRenderPct(0);
+    const xml = xmlRef.current;
+    // The parse only happens on a FRESH open; a note-size change re-lays-out the engine
+    // that's already loaded. So it only owns a slice of the bar when it's actually run.
+    const needsParse = !loadedRef.current;
+    const base = needsParse ? PARSE_SHARE : 0;
+    setPreparing(needsParse);
+    setProgress({ value: 0, next: base, etaMs: needsParse ? estimateParseMs(xml) : 0 });
     setLoading(true);
     try {
-      if (!loadedRef.current) {
-        await osmd.load(xmlRef.current); // the big synchronous parse — behind the cover
+      if (needsParse) {
+        // Let the cover + bar actually PAINT before we seize the thread: osmd.load is
+        // synchronous under its promise, so without this yield the parse runs before the
+        // browser ever draws the cover, and the bar starts life already frozen.
+        await nextFrame();
+        if (!mountedRef.current || seq !== renderSeqRef.current) return;
+        const t0 = performance.now();
+        await osmd.load(xml); // the big synchronous parse — behind the cover
+        recordParseMs(xml, performance.now() - t0); // calibrate the next score's estimate
         if (!mountedRef.current || seq !== renderSeqRef.current) return;
         loadedRef.current = true;
+        setPreparing(false);
+        setProgress({ value: base });
       }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
@@ -306,8 +334,15 @@ export function FullscreenScore({
       const prog = renderProgressively(osmd, {
         onChunk: fitPages,
         viewportEl: host,
-        onProgress: (f) => {
-          if (mountedRef.current && seq === renderSeqRef.current) setRenderPct(f);
+        // The layout drives the rest of the bar, above whatever slice the parse took.
+        onProgress: (p) => {
+          if (!mountedRef.current || seq !== renderSeqRef.current) return;
+          const span = 1 - base;
+          setProgress({
+            value: base + p.value * span,
+            next: p.next == null ? undefined : base + p.next * span,
+            etaMs: p.etaMs,
+          });
         },
       });
       progRef.current = prog;
@@ -673,19 +708,13 @@ export function FullscreenScore({
         // hatch (aborts the render on unmount).
         <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
           <span className="spinner" />
-          {/* Parsing (osmd.load) reports no progress, so show "Preparing…" until the
-              layout pass starts driving the bar — honest rather than a stuck 0%. */}
+          {/* No numeric %: the passes that dominate the wait block the main thread, so a
+              React-rendered number physically cannot tick during them — it would sit at a
+              stale "18%" beside a bar that's visibly moving. The bar IS the readout. */}
           <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>
-            {renderPct > 0 ? "Rendering…" : "Preparing…"}
+            {preparing ? "Preparing…" : "Rendering…"}
           </div>
-          {renderPct > 0 && (
-            <>
-              <div style={barTrackStyle}>
-                <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
-              </div>
-              <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
-            </>
-          )}
+          <SmoothBar {...progress} />
           <div style={{ fontSize: "0.8rem", opacity: 0.6, maxWidth: 260, textAlign: "center" }}>
             Please stay on this screen while a large score renders.
           </div>
@@ -884,20 +913,6 @@ const coverStyle: CSSProperties = {
   gap: 12,
   padding: 24,
 };
-const barTrackStyle: CSSProperties = {
-  width: "min(280px, 70vw)",
-  height: 8,
-  borderRadius: 4,
-  background: "rgba(0,0,0,0.12)",
-  overflow: "hidden",
-};
-const barFillStyle: CSSProperties = {
-  height: "100%",
-  background: "#2563eb",
-  borderRadius: 4,
-  transition: "width 0.2s ease",
-};
-
 const roundBtn: CSSProperties = {
   position: "absolute",
   zIndex: 1002,

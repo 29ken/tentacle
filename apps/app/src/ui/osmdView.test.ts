@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultZoom, fitZoomFor, renderProgressively } from "./osmdView.ts";
+import {
+  defaultZoom,
+  fitZoomFor,
+  renderProgressively,
+  type RenderProgress,
+} from "./osmdView.ts";
 
 describe("defaultZoom", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -150,6 +155,26 @@ describe("renderProgressively", () => {
     expect(osmd.renderCount).toBe(3); // then one background pass finished the score
     expect(osmd.windows.slice(0, 2)).toEqual([8, 16]);
     expect(osmd.windows.at(-1)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("hands the bar a target + ETA for the blocking whole-score pass", async () => {
+    const osmd = fakeOsmd(200);
+    const viewportEl = fakeViewport(() => osmd.renderCount, 100, 200);
+    const seen: RenderProgress[] = [];
+    await renderProgressively(osmd as never, { viewportEl, onProgress: (p) => seen.push(p) })
+      .complete;
+
+    const values = seen.map((p) => p.value);
+    expect(values).toEqual([...values].sort((a, b) => a - b)); // monotonic — never rewinds
+    expect(seen.at(-1)).toEqual({ value: 1 }); // only the finished score reports 1
+
+    // The last fill window is the bar's last chance to hear anything: what follows is one
+    // synchronous whole-score render, during which nothing can report and nothing repaints.
+    // So it must say where the bar is going (1) and roughly how long it has to get there.
+    const handoff = seen.at(-2)!;
+    expect(handoff.value).toBeLessThan(1);
+    expect(handoff.next).toBe(1);
+    expect(handoff.etaMs).toBeGreaterThan(0);
   });
 
   it("stops rendering further windows once cancelled and restores draw-all", async () => {
