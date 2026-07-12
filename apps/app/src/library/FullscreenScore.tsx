@@ -70,6 +70,14 @@ const EDGE_DWELL_MS = 550;
  * finger is mid-flight — don't read a beat off it until it settles. */
 const TURN_SETTLE_MS = 450;
 
+// --- Handing the screen over to the sheet ---------------------------------------------
+/** Let the finished bar be seen for a beat before the cover starts to leave — a bar that
+ * vanishes at 90% reads as "it gave up", not "it's done". */
+const COVER_HOLD_MS = 220;
+/** …then the cover lifts off the notation over this long, instead of blinking out of
+ * existence and dumping a wall of staves on the eye in one frame. */
+const COVER_FADE_MS = 340;
+
 /**
  * Reopened scores keep their LIVE ENGINE, not a picture of it.
  *
@@ -219,6 +227,9 @@ export function FullscreenScore({
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
   const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
+  // The cover outlives `loading`: when the render lands it holds a beat (so the bar is seen
+  // reaching the end rather than being yanked away mid-fill), then lifts off the sheet.
+  const [covered, setCovered] = useState(true);
   // Progress behind the cover, which stays up until the score is fully drawn — the user
   // watches a bar, not the notation flickering in. Both costs it reports (the MusicXML
   // parse and the whole-score layout pass) are single blocking calls that can't report
@@ -339,6 +350,7 @@ export function FullscreenScore({
     setPreparing(needsParse);
     setProgress({ value: 0, next: base, etaMs: needsParse ? estimateParseMs(xml) : 0 });
     setLoading(true);
+    setCovered(true); // hide the layout being rebuilt (a note-size change re-covers too)
     try {
       if (needsParse) {
         // Let the cover + bar actually PAINT before we seize the thread: osmd.load is
@@ -438,6 +450,8 @@ export function FullscreenScore({
         fitPages();
         setOsmdReady(true);
         setLoading(false);
+        setCovered(false); // nothing was rendered — don't fade a cover in front of a sheet
+        //                    that's already there; this path must stay instant.
       } else {
         // Rotated, or a different note size: re-lay-out only. No re-parse.
         setOsmdReady(false);
@@ -767,6 +781,17 @@ export function FullscreenScore({
     };
   }, []);
 
+  // Hand the screen over to the sheet: hold on the full bar, fade the cover off, THEN drop
+  // it. (Unmounting on `loading` alone is the hard cut — the sheet just appears.) Raising
+  // the cover is the renders' job, not this effect's: a reopen off the live cache lowers it
+  // during the very first commit, and re-raising it here would fade a cover in front of a
+  // sheet that was already on screen.
+  useEffect(() => {
+    if (loading || !covered) return;
+    const t = window.setTimeout(() => setCovered(false), COVER_HOLD_MS + COVER_FADE_MS);
+    return () => window.clearTimeout(t);
+  }, [loading, covered]);
+
   // Esc to exit; lock background scroll while the overlay is up.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -861,11 +886,14 @@ export function FullscreenScore({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
       />
-      {loading && !error && (
+      {covered && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
-        // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
+        // "Rendering…" instead of the notation flickering in. Cancel is the escape
         // hatch (aborts the render on unmount).
-        <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
+        <div
+          style={loading ? coverStyle : coverLeavingStyle}
+          onClick={(e) => e.stopPropagation()}
+        >
           <span className="spinner" />
           {/* No numeric %: the passes that dominate the wait block the main thread, so a
               React-rendered number physically cannot tick during them — it would sit at a
@@ -1075,6 +1103,19 @@ const coverStyle: CSSProperties = {
   justifyContent: "center",
   gap: 12,
   padding: 24,
+  opacity: 1,
+  // Only transform/opacity — both compositor-side, so the reveal stays smooth even if the
+  // main thread is still busy settling the freshly-rendered sheet.
+  transition: `opacity ${COVER_FADE_MS}ms ease-out ${COVER_HOLD_MS}ms, transform ${COVER_FADE_MS}ms ease-out ${COVER_HOLD_MS}ms`,
+};
+
+/** The render landed: the cover lifts away — fading out while easing up a touch — and the
+ * sheet is revealed under it, rather than replacing it between one frame and the next. */
+const coverLeavingStyle: CSSProperties = {
+  ...coverStyle,
+  opacity: 0,
+  transform: "scale(1.04)",
+  pointerEvents: "none", // the sheet is live the moment the fade starts
 };
 const roundBtn: CSSProperties = {
   position: "absolute",
