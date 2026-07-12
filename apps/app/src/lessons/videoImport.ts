@@ -10,7 +10,7 @@
  * Availability is decided SYNCHRONOUSLY at module load, on purpose: the plugin
  * headers are injected before any app JS runs, and an earlier async version
  * (lazy import + promise + useEffect) was observed never delivering its
- * verdict on-device — the "Import video" button silently stayed hidden. A
+ * verdict on-device — the video-import option silently stayed hidden. A
  * plain boolean can't race anything. Off iOS, or on an older native build
  * without the plugin, everything here is a safe no-op and callers fall back
  * to the plain <input type="file"> path.
@@ -41,7 +41,7 @@ const plugin: AudioExtractPlugin | null =
     : null;
 
 /** True when the native pick-a-video-and-extract-audio path exists (iOS with a
- *  new enough native build). Gates the dedicated "Import video" button. */
+ *  new enough native build). Gates the "Video from Photos" import option. */
 export function videoImportAvailable(): boolean {
   return plugin !== null;
 }
