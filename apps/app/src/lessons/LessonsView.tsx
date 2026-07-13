@@ -8,11 +8,12 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
-import { lessonFromResult, useLessons } from "../state/lessons.ts";
+import { lessonFromResult, MAX_LESSON_LANGS, useLessons } from "../state/lessons.ts";
 import { saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
+import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -23,15 +24,33 @@ function fmtClock(s: number): string {
 const ERROR_MESSAGE: Record<LessonError, string> = {
   "signed-out": "Sign in to process lessons — the transcript and summary are made on the server.",
   unconfigured: "Lesson transcription isn't set up on this server yet (missing API key).",
-  "too-large": "That recording is too long to upload. Try a shorter clip.",
+  "too-large":
+    "That file is too big to upload — video files usually are, because the video track counts too. Import the audio by itself (a voice memo works), or record the lesson in the app.",
   "timed-out":
     "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.",
   failed: "Couldn't process that lesson. Check your connection and try again.",
 };
 
+/** Languages a lesson can be declared in — native names so each teacher spots
+ *  theirs instantly. ISO-639-1 codes matching Gladia's language set. */
+const LESSON_LANGS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: "en", label: "English" },
+  { code: "ko", label: "한국어" },
+  { code: "zh", label: "中文" },
+  { code: "ja", label: "日本語" },
+  { code: "es", label: "Español" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "it", label: "Italiano" },
+  { code: "pt", label: "Português" },
+  { code: "ru", label: "Русский" },
+];
+
 const STAGE_LABEL: Record<string, string> = {
+  loading: "Reading the video…",
+  extracting: "Extracting the audio…",
   uploading: "Uploading…",
-  transcribing: "Transcribing (any language)…",
+  transcribing: "Transcribing…",
   summarizing: "Writing the summary…",
   done: "Done",
 };
@@ -76,13 +95,21 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
 export function LessonsView() {
   const lessons = useLessons((s) => s.lessons);
   const add = useLessons((s) => s.add);
+  const langs = useLessons((s) => s.langs);
+  const setLangs = useLessons((s) => s.setLangs);
   const recorder = useLessonRecorder();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The language step shown after tapping Record/Import, before the lesson starts.
+  const [setup, setSetup] = useState<"record" | "import" | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // Synchronous on purpose — an async check raced React and could leave the
+  // "Import video" button hidden on devices that support it (see videoImport).
+  const nativeVideo = videoImportAvailable();
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
 
@@ -95,7 +122,7 @@ export function LessonsView() {
       // reject (the Keychain read, or a non-JSON body from a proxy error page). Without
       // this, setProcessing(false) never ran and the user was stuck on the spinner
       // forever with no error and no retry.
-      const outcome = await processLesson(audio, `lesson.${ext}`, setProgress);
+      const outcome = await processLesson(audio, `lesson.${ext}`, setProgress, langs);
       if (!outcome.ok) {
         setError(
           outcome.detail
@@ -121,6 +148,38 @@ export function LessonsView() {
     const blob = await recorder.stop();
     if (blob) await ingest(blob, recorder.ext);
     else setError("Nothing was recorded — check microphone access.");
+  }
+
+  // Toggle a declared lesson language. Auto = empty selection; at the cap the
+  // oldest pick rolls off so switching languages never needs a deselect first.
+  function toggleLang(code: string) {
+    if (langs.includes(code)) setLangs(langs.filter((c) => c !== code));
+    else if (langs.length < MAX_LESSON_LANGS) setLangs([...langs, code]);
+    else setLangs([...langs.slice(1), code]);
+  }
+
+  // Native iOS path: pick a video from Photos and extract just its audio track
+  // on-device (a multi-GB video becomes a small .m4a), then feed the normal
+  // upload. The first progress event doubles as "a video was actually picked",
+  // so the spinner never covers the picker itself.
+  async function importVideo() {
+    setError(null);
+    try {
+      const audio = await pickVideoAudio((p) => {
+        setProcessing(true);
+        setProgress(p);
+      });
+      if (audio === "cancelled" || !audio) {
+        setProcessing(false);
+        return;
+      }
+      await ingest(audio, "m4a");
+    } catch (e) {
+      setProcessing(false);
+      setError(
+        `Couldn't get the audio out of that video. (${e instanceof Error ? e.message : String(e)})`,
+      );
+    }
   }
 
   // A file shared into the app (Voice Memos / Files / Photos — see useSharedImport)
@@ -162,27 +221,109 @@ export function LessonsView() {
           <h2>Lessons</h2>
         </div>
         <p className="hint" style={{ margin: "0 0 10px" }}>
-          Record your lesson and Tentacle transcribes it (any language) and writes a summary —
-          key topics, teacher feedback, and homework. Play the recording back and tap any line
-          to jump to that moment. Recording captures your teacher's voice, so get their OK first.
+          Record your lesson — or import one as a video or audio file — and Tentacle
+          transcribes it and writes a summary: key topics, teacher feedback, and homework.
+          Play the recording back and tap any line to jump to that moment. Recording captures
+          your teacher's voice, so get their OK first.
         </p>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="primary" onClick={() => void recorder.start()}>Record a lesson</button>
-          <button className="chip" onClick={() => fileRef.current?.click()}>Import audio/video</button>
-          <input
-            ref={fileRef}
-            type="file"
-            // Allow a video from Photos too — the server strips it to audio (only the
-            // audio track is transcribed).
-            accept="audio/*,video/*"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase());
-            }}
-          />
-        </div>
+        {setup === null ? (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="primary" onClick={() => setSetup("record")}>Record a lesson</button>
+            <button className="chip" onClick={() => setSetup("import")}>Import a lesson</button>
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 10 }}>
+            <p style={{ margin: 0, fontWeight: 600 }}>
+              {setup === "record" ? "Record a lesson" : "Import a lesson"}
+            </p>
+            <p className="hint" style={{ margin: 0 }}>
+              What language(s) is the lesson in? Pick up to {MAX_LESSON_LANGS} if your teacher
+              mixes languages — telling the transcriber what to listen for makes mixed-language
+              lessons far more accurate.
+            </p>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                className={`chip${langs.length === 0 ? " chip-active" : ""}`}
+                onClick={() => setLangs([])}
+              >
+                Auto
+              </button>
+              {LESSON_LANGS.map(({ code, label }) => (
+                <button
+                  key={code}
+                  className={`chip${langs.includes(code) ? " chip-active" : ""}`}
+                  onClick={() => toggleLang(code)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {setup === "record" ? (
+                <button
+                  className="primary"
+                  onClick={() => {
+                    setSetup(null);
+                    void recorder.start();
+                  }}
+                >
+                  Start recording
+                </button>
+              ) : nativeVideo ? (
+                // iOS keeps videos and audio in different system pickers: videos
+                // live in Photos (the on-device audio extractor), audio files in
+                // the Files app — so the import step offers both sources.
+                <>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      setSetup(null);
+                      void importVideo();
+                    }}
+                  >
+                    Video from Photos
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      setSetup(null);
+                      fileRef.current?.click();
+                    }}
+                  >
+                    Audio file
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="primary"
+                  onClick={() => {
+                    setSetup(null);
+                    fileRef.current?.click();
+                  }}
+                >
+                  Choose a file
+                </button>
+              )}
+              <button className="chip" onClick={() => setSetup(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          // With the native extractor, videos go through "Video from Photos"
+          // (the audio track is pulled out on-device — a raw lesson video is
+          // far over the upload cap), so the file picker is audio-only there.
+          // Elsewhere, still accept video and let the size pre-flight give an
+          // honest verdict.
+          accept={nativeVideo ? "audio/*" : "audio/*,video/*"}
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase());
+          }}
+        />
         {recorder.error && (
           <p className="hint" style={{ margin: "8px 0 0", color: "var(--danger, #e5484d)" }}>
             Microphone: {recorder.error}

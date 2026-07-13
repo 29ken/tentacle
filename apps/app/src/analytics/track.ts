@@ -17,6 +17,7 @@ import { Capacitor } from "@capacitor/core";
 import { apiBaseUrl, isCleartextBase } from "../api/client.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
+import { canStore } from "../state/canStore.ts";
 
 /** The events worth measuring. Must stay a subset of the server's allow-list. */
 export type AnalyticsEvent =
@@ -77,14 +78,6 @@ function appVersion(): string {
     return (import.meta.env.VITE_APP_VERSION as string | undefined) ?? "";
   } catch {
     return "";
-  }
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
   }
 }
 

@@ -34,7 +34,13 @@ from .contract import (
     ReportAnalysis,
 )
 from .pitch_detectors import active_engine, active_floor
-from .scoring import EDGE_TRIM, align_notes, cents_between
+from .scoring import (
+    EDGE_TRIM,
+    align_notes,
+    cents_between,
+    points_between,
+    points_in_window,
+)
 
 # A note must last at least this long for vibrato to be meaningful (shorter notes
 # don't give the oscillation room to develop).
@@ -45,6 +51,10 @@ VIBRATO_MIN_RATE_HZ = 3.5
 VIBRATO_MAX_RATE_HZ = 9.0
 # Below this peak-to-peak swing there's no real vibrato to report.
 VIBRATO_MIN_EXTENT_CENTS = 8.0
+# Steadiness measures the SLOW wobble of the pitch centre; everything at or above
+# this frequency is the vibrato band (see VIBRATO_MIN_RATE_HZ) and is removed
+# before measuring, so intentional vibrato can never read as "unsteady".
+STEADINESS_MAX_HZ = 3.0
 # Notes at least this long count as "sustained" for the vibrato-coverage stat.
 SUSTAINED_MS = 500.0
 # How far the take's average pitch must lean before we call it a sharp/flat habit.
@@ -291,12 +301,19 @@ def _cents_series(points: list[PitchPoint], target_hz: float) -> tuple[np.ndarra
     return t, c
 
 
-def _vibrato(times_s: np.ndarray, cents: np.ndarray) -> tuple[float | None, float | None]:
+def _vibrato(
+    times_s: np.ndarray,
+    cents: np.ndarray,
+    min_rate_hz: float = VIBRATO_MIN_RATE_HZ,
+) -> tuple[float | None, float | None]:
     """Estimate (rate_hz, extent_cents) from a note's detrended pitch contour.
 
-    Rate comes from mean-crossing spacing of the detrended signal; extent is a
-    robust peak-to-peak (5th..95th percentile) of the oscillation. Returns
-    (None, None) when there's no believable vibrato.
+    Rate comes from the median gap between interpolated mean-crossings; extent is
+    a robust peak-to-peak (5th..95th percentile) of the oscillation. Returns
+    (None, None) when there's no believable vibrato. ``min_rate_hz`` exists for a
+    controlled long-tone context (the vibrato lab), where a learner's slow ~3 Hz
+    vibrato is real signal — piece reports keep the stricter default so slow bow
+    wobble is never reported as vibrato.
     """
     n = len(cents)
     if n < 6 or times_s[-1] <= times_s[0]:
@@ -309,16 +326,25 @@ def _vibrato(times_s: np.ndarray, cents: np.ndarray) -> tuple[float | None, floa
     if extent < VIBRATO_MIN_EXTENT_CENTS:
         return None, None
 
-    # Mean crossings (signal already ~zero-mean after detrend).
+    # Mean crossings (signal already ~zero-mean after detrend). Rate comes from
+    # the MEDIAN half-period between linearly-interpolated crossing TIMES: the
+    # old count/duration estimate quantised rate in steps of 1/(2*duration)
+    # (~±0.45 Hz on a 1.5 s note, worse on short notes, measured 4 Hz → 4.41);
+    # interpolated crossing gaps are sub-frame accurate and duration-independent.
     signs = np.sign(osc)
     signs[signs == 0] = 1
-    crossings = np.where(np.diff(signs) != 0)[0]
-    if len(crossings) < 2:
+    idx = np.where(np.diff(signs) != 0)[0]
+    if len(idx) < 3:  # need ≥2 half-period gaps to call it an oscillation
         return None, None
-    duration = float(times_s[-1] - times_s[0])
-    # Each full cycle has two mean-crossings.
-    rate = (len(crossings) / 2.0) / duration if duration > 0 else 0.0
-    if not (VIBRATO_MIN_RATE_HZ <= rate <= VIBRATO_MAX_RATE_HZ):
+    denom = osc[idx] - osc[idx + 1]
+    frac = np.where(np.abs(denom) > 1e-12, osc[idx] / denom, 0.5)
+    t_cross = times_s[idx] + frac * (times_s[idx + 1] - times_s[idx])
+    gaps = np.diff(t_cross)
+    gaps = gaps[gaps > 1e-6]
+    if len(gaps) == 0:
+        return None, None
+    rate = 1.0 / (2.0 * float(np.median(gaps)))
+    if not (min_rate_hz <= rate <= VIBRATO_MAX_RATE_HZ):
         return None, None
     return round(rate, 2), round(extent, 1)
 
@@ -364,17 +390,36 @@ def _note_metrics(
     m.duration_ms = round(end_ms - start_ms, 1)
     m.loudness_db = _window_loudness_db(db, hop_s, start_ms, end_ms)
     if len(cents) >= 3:
-        # Steadiness: spread of the contour after removing slow drift. Stays on
-        # the SMOOTHED contour on purpose — it measures residual instability (bow
-        # wobble), not the intentional vibrato oscillation. Guarded like
-        # classify_gesture: drop frames hugging the ±600¢ octave-fold seam so a
-        # single detector octave-flicker can't masquerade as an unsteady note.
+        # Steadiness: spread of the pitch-centre contour after removing slow drift
+        # AND the vibrato band. The 150 ms vibrato-smooth alone is NOT enough — a
+        # 5.5 Hz cycle (182 ms period) outlives the median window and leaks ~9¢ of
+        # phantom "wobble", docking exactly the players who vibrate. So the kept
+        # frames are interpolated onto a uniform grid and low-passed below
+        # STEADINESS_MAX_HZ before measuring. Guarded like classify_gesture: drop
+        # frames hugging the ±600¢ octave-fold seam so a single detector
+        # octave-flicker can't masquerade as an unsteady note.
         keep = np.abs(np.abs(cents) - 600.0) >= GESTURE_FOLD_NEAR
         st, sc = times_s[keep], cents[keep]
-        if len(sc) >= 4 and st[-1] > st[0]:
+        if len(sc) >= 8 and st[-1] > st[0]:
+            step = float(np.median(np.diff(st)))
+            tg = np.arange(st[0], st[-1] + step / 2.0, step) if step > 0 else st
+            sg = np.interp(tg, st, sc)
+            mean = float(np.mean(sg))
+            spec = np.fft.rfft(sg - mean)
+            spec[np.fft.rfftfreq(len(sg), d=step) >= STEADINESS_MAX_HZ] = 0.0
+            slow = np.fft.irfft(spec, n=len(sg)) + mean
+            coeffs = np.polyfit(tg, slow, 1)
+            resid = slow - np.polyval(coeffs, tg)
+            # MAD-clamp the residual so one flicker frame doesn't blow up the std.
+            mad = float(np.median(np.abs(resid - np.median(resid))))
+            if mad > 0:
+                resid = resid[np.abs(resid - np.median(resid)) <= 5.0 * mad]
+            m.steadiness_cents = round(float(np.std(resid)) if len(resid) else 0.0, 1)
+            m.drift_cents = round(float(np.polyval(coeffs, tg[-1]) - np.polyval(coeffs, tg[0])), 1)
+        elif len(sc) >= 4 and st[-1] > st[0]:
+            # Too few frames for a meaningful low-pass: detrend + clamp as before.
             coeffs = np.polyfit(st, sc, 1)
             resid = sc - np.polyval(coeffs, st)
-            # MAD-clamp the residual so one flicker frame doesn't blow up the std.
             mad = float(np.median(np.abs(resid - np.median(resid))))
             if mad > 0:
                 resid = resid[np.abs(resid - np.median(resid)) <= 5.0 * mad]
@@ -398,9 +443,11 @@ def _note_metrics(
     return m
 
 
-def _points_in_window(points: list[PitchPoint], start_ms: float, end_ms: float) -> list[PitchPoint]:
-    pad = (end_ms - start_ms) * EDGE_TRIM
-    return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
+# NOTE: the linear-scan `_points_in_window` that used to live here is gone. It was a second
+# copy of scoring.points_in_window — which had already been rewritten to bisect precisely
+# because a per-note linear pass is O(notes x points) (~7M comparisons for a 400-note score
+# against a 3-minute take). This file called it THREE times per note, so it carried 3x the
+# cost the other copy had declared unaffordable. Use the shared, bisected versions.
 
 
 def attach_note_metrics(
@@ -442,8 +489,9 @@ def attach_note_metrics(
         note = by_index.get(res.index)
         if note is None or note.is_rest or res.detected_hz is None:
             continue
-        win_points = _points_in_window(points, start_ms, end_ms)
-        raw_win = _points_in_window(raw_points, start_ms, end_ms) if raw_points else None
+        # NB argument order: (start, end, points) — the deleted local helper took points first.
+        win_points = points_in_window(start_ms, end_ms, points)
+        raw_win = points_in_window(start_ms, end_ms, raw_points) if raw_points else None
         target = res.target_hz or note.target_hz
         res.metrics = _note_metrics(win_points, target, db, hop_s, start_ms, end_ms,
                                     raw_points=raw_win)
@@ -453,7 +501,7 @@ def attach_note_metrics(
         # pitch contour can't be classified meaningfully.
         if note.is_chord:
             continue
-        full_window = [p for p in points if start_ms <= p.timestamp_ms <= end_ms]
+        full_window = points_between(start_ms, end_ms, points)  # untrimmed, but bisected
         prev_hz = prev_hz_by_index.get(res.index)
         prev_iv = cents_between(prev_hz, target) if prev_hz and target > 0 else None
         g = classify_gesture(

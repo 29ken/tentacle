@@ -2,14 +2,19 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
-  hideCursor,
+  estimateParseMs,
+  nextFrame,
   placeCursorAtBeat,
+  recordParseMs,
   renderProgressively,
   type ProgressiveRender,
+  type RenderProgress,
 } from "../ui/osmdView.ts";
+import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
@@ -27,8 +32,8 @@ import { api, type AnalyzeTarget } from "../api/client.ts";
  *
  * A single tap toggles the chrome: ✕ (top-right) to exit, an A/AA/AAA button
  * (top-left) to resize the notation, a page counter, and the action bar
- * (play along · listen · download · score · record) along the bottom. Pressing
- * Listen plays the melody with a moving bar and turns pages as it goes.
+ * (play along · listen · download) along the bottom. Pressing Listen plays
+ * the melody with a moving bar and turns pages as it goes.
  */
 
 // Note-size presets: page width in OSMD units. Pages fill the screen, so a
@@ -42,13 +47,72 @@ const SCALES = [
 // must use the same 10 for the cursor to land on the notation.
 const UNIT_PX = 10;
 
+/** Slice of the progress bar owned by the MusicXML parse on a fresh open (the layout
+ * owns the rest). Roughly what the two cost relative to each other on a big score. */
+const PARSE_SHARE = 0.3;
+
 /**
- * Rendered fullscreen SVG by piece+size+direction, so reopening a recently-viewed
- * score (or a size you've already used) paints instantly instead of re-laying-out.
- * ~20 pieces × 3 sizes; LRU-evicted (each entry is a large SVG string).
+ * Reopened scores keep their LIVE ENGINE, not a picture of it.
+ *
+ * We used to cache the rendered SVG markup and paint it back on reopen. That was wrong
+ * twice over: a detached SVG re-parented into a differently-measured container lays out
+ * wrong (visibly misaligned), and — more fundamentally — a picture carries none of OSMD's
+ * in-memory layout, so the playback cursor, page turns and seeking couldn't work without
+ * re-parsing and re-rendering the whole score. Pressing Listen re-rendered.
+ *
+ * Instead we keep the loaded OpenSheetMusicDisplay ALIVE together with its own container
+ * DOM node, detached on close and re-attached on reopen. Reopening is then instant AND
+ * fully interactive — it IS the render, not a snapshot of one.
+ *
+ * Cost: each entry pins a parsed score plus its rendered SVG, so this is deliberately a
+ * handful of pieces, not twenty. (It also can't survive the app being killed — OSMD's
+ * model isn't serialisable — so a cold start pays one honest render.)
  */
-const fsRenderCache = new Map<string, string>();
-const FS_RENDER_CACHE_MAX = 60;
+interface LiveScore {
+  osmd: OpenSheetMusicDisplay;
+  /** OSMD's own container; we move this node in and out of the reader's host. */
+  container: HTMLDivElement;
+  /** The layout this is currently rendered at — a mismatch means re-render (no re-parse). */
+  sizeIdx: number;
+  horizontal: boolean;
+  vw: number;
+  vh: number;
+}
+const liveScores = new Map<string, LiveScore>();
+// Deliberately small: a big score's parsed model + rendered SVG is heavy, and this is a
+// phone. Two covers the case that matters (close a piece and reopen it, or flip between
+// two) without holding a pile of scores in memory.
+const MAX_LIVE_SCORES = 2;
+
+function keepLive(url: string, entry: LiveScore): void {
+  liveScores.delete(url);
+  liveScores.set(url, entry); // re-insert so Map order tracks recency
+  while (liveScores.size > MAX_LIVE_SCORES) {
+    const oldest = liveScores.keys().next().value;
+    if (oldest === undefined) break;
+    liveScores.delete(oldest); // dropping the ref lets OSMD + its SVG be collected
+  }
+}
+
+/**
+ * Give the page real top/bottom margin back. `drawingParameters: "compact"` zeroes them,
+ * which leaves the top staff line flush against the page edge — so the measure number and
+ * anything reaching above the staff (slurs, ledger lines, high notes) is clipped. Must be
+ * re-applied after every `setOptions`, which re-runs the compact preset. OSMD units.
+ */
+const PAGE_MARGIN_UNITS = 6;
+
+function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
+    if (!rules) return;
+    rules.PageTopMargin = PAGE_MARGIN_UNITS;
+    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
+  } catch {
+    /* older OSMD without these rules — harmless */
+  }
+}
+
 /** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
 function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
   const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
@@ -70,21 +134,11 @@ function fmtTime(s: number): string {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
 
-function cacheFsRender(key: string, svg: string): void {
-  fsRenderCache.delete(key);
-  fsRenderCache.set(key, svg);
-  if (fsRenderCache.size > FS_RENDER_CACHE_MAX) {
-    const oldest = fsRenderCache.keys().next().value;
-    if (oldest !== undefined) fsRenderCache.delete(oldest);
-  }
-}
-
 export function FullscreenScore({
   musicXmlUrl,
   listen,
   downloadUrl,
   onPlayAlong,
-  onScore,
   onClose,
 }: {
   musicXmlUrl: string;
@@ -93,13 +147,12 @@ export function FullscreenScore({
   downloadUrl: string;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
-  /** Leave the reader for the score-a-recording screen (upload or record a take). */
-  onScore: () => void;
   onClose: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  // Cached-render overlay. Kept strictly OUTSIDE OSMD's container (see paintCached).
-  const snapshotRef = useRef<HTMLDivElement>(null);
+  // OSMD's own container div. We own this node (not React) so it can be moved in and out
+  // of the host across opens, carrying the live engine's rendered DOM with it.
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const renderSeqRef = useRef(0); // only the newest renderAt may write the cache / go ready
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
@@ -122,6 +175,8 @@ export function FullscreenScore({
   const [playing, setPlaying] = useState(false);
   const [beat, setBeat] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null); // non-null while dragging
+  const scrubbingRef = useRef(false); // finger is down on the scrubber
+  const beatRef = useRef(0); // latest position, readable from non-reactive code (renderAt)
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
   // freezes while the user is trying to navigate away.
@@ -131,9 +186,13 @@ export function FullscreenScore({
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
   const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
-  // Whole-score render progress (0..1). The cover stays up until it's 1 so the user
-  // never sees the janky partial render — just a progress bar — then the sheet appears.
-  const [renderPct, setRenderPct] = useState(0);
+  // Progress behind the cover, which stays up until the score is fully drawn — the user
+  // watches a bar, not the notation flickering in. Both costs it reports (the MusicXML
+  // parse and the whole-score layout pass) are single blocking calls that can't report
+  // from the inside, so each update also carries a predicted target + duration for
+  // SmoothBar to animate across them; otherwise the bar just freezes mid-render.
+  const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
+  const [preparing, setPreparing] = useState(true); // parsing (no notation yet)
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -196,29 +255,32 @@ export function FullscreenScore({
     setPages(wraps.length);
   };
 
-  const cacheKeyFor = (idx: number) => `${musicXmlUrl}|${idx}|${horizontal ? "h" : "v"}`;
+  /** Is the kept-alive engine already laid out for exactly this screen + size + axis? */
+  const liveMatches = (live: LiveScore, idx: number) => {
+    const host = hostRef.current;
+    return (
+      !!host &&
+      live.sizeIdx === idx &&
+      live.horizontal === horizontal &&
+      live.vw === host.clientWidth &&
+      live.vh === host.clientHeight
+    );
+  };
 
-  /**
-   * Show a previously-cached render — instant, no OSMD work (so no parse/render freeze).
-   *
-   * It goes into a SEPARATE overlay div, never into OSMD's own container: OSMD only
-   * clears the container if a drawer already exists, so on its FIRST render it *appends*
-   * — painting the cache into the host meant a later render stacked a second copy of the
-   * score under it (and cached that doubled markup). The overlay also keeps the live
-   * cursor (which lives inside OSMD's page div) from being wiped.
-   */
-  const paintCached = (idx: number, cachedSvg: string) => {
-    const snap = snapshotRef.current;
-    if (!snap) return;
-    setScaleIdx(idx);
-    useSheetPrefs.getState().setSizeIdx(idx);
-    snap.innerHTML = cachedSvg;
-    snap.scrollTop = 0;
-    snap.scrollLeft = 0;
-    setPages(snap.querySelectorAll('[id^="osmdCanvasPage"]').length);
-    setPage(1);
-    setOsmdReady(false); // OSMD isn't laid out — Listen renders it on demand
-    setLoading(false);
+  /** Remember the LIVE engine under the layout it is currently rendered at. */
+  const stashLive = (idx: number) => {
+    const osmd = osmdRef.current;
+    const container = containerRef.current;
+    const host = hostRef.current;
+    if (!osmd || !container || !host) return;
+    keepLive(musicXmlUrl, {
+      osmd,
+      container,
+      sizeIdx: idx,
+      horizontal,
+      vw: host.clientWidth,
+      vh: host.clientHeight,
+    });
   };
 
   // Load OSMD (once) + render at note-size `idx` behind the cover + progress bar, then
@@ -235,34 +297,63 @@ export function FullscreenScore({
     const seq = ++renderSeqRef.current;
     setScaleIdx(idx);
     useSheetPrefs.getState().setSizeIdx(idx);
-    setRenderPct(0);
+    const xml = xmlRef.current;
+    // The parse only happens on a FRESH open; a note-size change re-lays-out the engine
+    // that's already loaded. So it only owns a slice of the bar when it's actually run.
+    const needsParse = !loadedRef.current;
+    const base = needsParse ? PARSE_SHARE : 0;
+    setPreparing(needsParse);
+    setProgress({ value: 0, next: base, etaMs: needsParse ? estimateParseMs(xml) : 0 });
     setLoading(true);
     try {
-      if (!loadedRef.current) {
-        await osmd.load(xmlRef.current); // the big synchronous parse — behind the cover
+      if (needsParse) {
+        // Let the cover + bar actually PAINT before we seize the thread: osmd.load is
+        // synchronous under its promise, so without this yield the parse runs before the
+        // browser ever draws the cover, and the bar starts life already frozen.
+        await nextFrame();
+        if (!mountedRef.current || seq !== renderSeqRef.current) return;
+        const t0 = performance.now();
+        await osmd.load(xml); // the big synchronous parse — behind the cover
+        recordParseMs(xml, performance.now() - t0); // calibrate the next score's estimate
         if (!mountedRef.current || seq !== renderSeqRef.current) return;
         loadedRef.current = true;
+        setPreparing(false);
+        setProgress({ value: base });
       }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
+      // MUST come AFTER setOptions: setOptions re-applies the `compact` drawing preset,
+      // which zeroes the page margins — so setting these once at construction was being
+      // undone before every render, and the top staff line (plus slurs/ledger lines above
+      // it, and the measure number) kept getting clipped.
+      applyPageMargins(osmd);
       osmd.zoom = zoom;
       const prog = renderProgressively(osmd, {
         onChunk: fitPages,
         viewportEl: host,
-        onProgress: (f) => {
-          if (mountedRef.current && seq === renderSeqRef.current) setRenderPct(f);
+        // The layout drives the rest of the bar, above whatever slice the parse took.
+        onProgress: (p) => {
+          if (!mountedRef.current || seq !== renderSeqRef.current) return;
+          const span = 1 - base;
+          setProgress({
+            value: base + p.value * span,
+            next: p.next == null ? undefined : base + p.next * span,
+            etaMs: p.etaMs,
+          });
         },
       });
       progRef.current = prog;
       await prog.complete;
       if (!mountedRef.current || seq !== renderSeqRef.current) return; // a newer render won
       fitPages();
-      cacheFsRender(cacheKeyFor(idx), host.innerHTML);
-      // The live OSMD render takes over from the cached image.
-      if (snapshotRef.current) snapshotRef.current.innerHTML = "";
+      stashLive(idx); // keep the ENGINE alive so reopening is instant AND still interactive
       host.scrollTop = 0;
       host.scrollLeft = 0;
       setPage(1);
+      // Park the playback line at the current position (start of the piece on a fresh
+      // open) so it's ALWAYS on screen — it's both your place-marker and the handle you
+      // drag to seek. Nothing to grab if it only appears while sounding.
+      placeCursorAtBeat(osmd, beatRef.current, false);
       setOsmdReady(true);
       setLoading(false);
     } catch (e) {
@@ -276,18 +367,15 @@ export function FullscreenScore({
     }
   };
 
-  // Re-paginate at a new note size: instant from cache, otherwise a real render.
+  // A new note size always re-lays-out — but never re-PARSES (the engine is already
+  // loaded). Playback stops because the cursor's page geometry moves under it.
   const applyScale = (idx: number) => {
-    // Re-laying-out (or swapping to a cached image) destroys the playback line, so stop
-    // playback rather than leaving audio running with no cursor.
     listenRef.current?.stop();
-    const cached = fsRenderCache.get(cacheKeyFor(idx));
-    if (cached) paintCached(idx, cached);
-    else void renderAt(idx);
+    void renderAt(idx);
   };
 
-  // Ensure OSMD is laid out (needed for the Listen cursor) — renders on demand if the
-  // view is currently showing a cached image.
+  // A reopened score brings its laid-out engine back, so this is normally a no-op. Kept
+  // because the transport calls it before starting playback.
   const ensureRendered = async (): Promise<void> => {
     if (osmdReady) return;
     await renderAt(scaleIdx);
@@ -298,12 +386,48 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!host) return; // no cleanup registered on this path — set mountedRef AFTER it
     mountedRef.current = true;
-    setLoading(true);
     setError(null);
+    const initIdx = useSheetPrefs.getState().sizeIdx;
+
+    // --- Reopen: bring the LIVE engine back ------------------------------------------
+    const live = liveScores.get(musicXmlUrl);
+    if (live) {
+      osmdRef.current = live.osmd;
+      containerRef.current = live.container;
+      loadedRef.current = true; // already parsed — never pay that again for this piece
+      host.replaceChildren(live.container);
+      if (liveMatches(live, initIdx)) {
+        // Same screen, same note size, same axis: this IS the render we left behind, with
+        // its layout, cursor and geometry intact. Nothing to do — it's immediately usable.
+        keepLive(musicXmlUrl, live); // touch it: most-recently-used
+        setScaleIdx(initIdx);
+        fitPages();
+        setOsmdReady(true);
+        setLoading(false);
+      } else {
+        // Rotated, or a different note size: re-lay-out only. No re-parse.
+        setOsmdReady(false);
+        void renderAt(initIdx);
+      }
+      return () => {
+        cancelled = true;
+        mountedRef.current = false;
+        progRef.current?.cancel();
+        progRef.current = null;
+        live.container.remove(); // detach, but KEEP the engine for the next open
+      };
+    }
+
+    // --- First open of this piece: build the engine on its own container --------------
+    setLoading(true);
     setOsmdReady(false);
     loadedRef.current = false;
-    const initIdx = useSheetPrefs.getState().sizeIdx;
-    const osmd = new OpenSheetMusicDisplay(host, {
+    const container = document.createElement("div");
+    container.style.width = "100%";
+    host.replaceChildren(container);
+    containerRef.current = container;
+
+    const osmd = new OpenSheetMusicDisplay(container, {
       autoResize: false,
       backend: "svg",
       drawingParameters: "compact",
@@ -313,18 +437,7 @@ export function FullscreenScore({
       // the default translucent highlight box. follow:false — we page-turn ourselves.
       cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
     });
-    // "compact" drawing zeroes the page margins, so the top staff line sits flush to the
-    // page edge and anything above it (high notes, ledger lines) gets clipped. Give a
-    // little top+bottom breathing room back. (OSMD units; ~10px·zoom each.)
-    try {
-      const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
-      if (rules) {
-        rules.PageTopMargin = 2.5;
-        rules.PageBottomMargin = 2.5;
-      }
-    } catch {
-      /* older OSMD without these rules — harmless */
-    }
+    applyPageMargins(osmd); // re-applied in renderAt too — setOptions resets these
     osmdRef.current = osmd;
 
     (async () => {
@@ -345,12 +458,7 @@ export function FullscreenScore({
           })());
         if (cancelled) return;
         xmlRef.current = xml;
-        // Instant reopen: if we rendered this exact piece+size+direction before, paint
-        // the cached SVG straight in — no parse, no render, no freeze. Otherwise pay the
-        // parse + layout once, behind the cover + progress bar.
-        const cached = fsRenderCache.get(cacheKeyFor(initIdx));
-        if (cached) paintCached(initIdx, cached);
-        else await renderAt(initIdx);
+        await renderAt(initIdx); // parse + layout, once, behind the cover + progress bar
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : String(e));
@@ -364,6 +472,9 @@ export function FullscreenScore({
       mountedRef.current = false;
       progRef.current?.cancel(); // stop the background render so leaving is instant
       progRef.current = null;
+      // Detach the container but DON'T destroy the engine — `liveScores` holds it (stashed
+      // once the render lands), so the next open re-attaches this exact laid-out score.
+      container.remove();
     };
   }, [musicXmlUrl]);
 
@@ -377,6 +488,20 @@ export function FullscreenScore({
     const id = window.setTimeout(() => listenRef.current?.playFrom(Math.max(0, from)), 0);
     return () => window.clearTimeout(id);
   }, [osmdReady]);
+
+  // Safety net: if a drag ends off the thumb, the input's own pointerup may never fire —
+  // `scrub` would stay pinned and the bar would look frozen. Commit on any global release.
+  useEffect(() => {
+    if (!scrubbingRef.current) return;
+    const done = () => commitScrub();
+    window.addEventListener("pointerup", done);
+    window.addEventListener("pointercancel", done);
+    return () => {
+      window.removeEventListener("pointerup", done);
+      window.removeEventListener("pointercancel", done);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrub]);
 
   // Fetch the note timeline up front so the transport can show a real duration before
   // you press play (cached by the API client / offline downloads, so usually instant).
@@ -434,10 +559,15 @@ export function FullscreenScore({
   };
 
   const commitScrub = () => {
+    if (!scrubbingRef.current && scrub == null) return;
+    scrubbingRef.current = false;
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the
     // old beat while startFrom() (which may need a render first) gets going.
-    if (b != null) setBeat(b);
+    if (b != null) {
+      setBeat(b);
+      beatRef.current = b;
+    }
     setScrub(null);
     if (b != null) void startFrom(b);
   };
@@ -446,7 +576,17 @@ export function FullscreenScore({
   const onPointerDown = (e: React.PointerEvent) => {
     const cursorEl = (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })
       ?.cursor?.cursorElement;
-    if (!osmdReady || !cursorEl || e.target !== cursorEl) return;
+    if (!osmdReady || !cursorEl) return;
+    // Grab anywhere NEAR the line, not just the few pixels of the line itself — a thin
+    // cursor is almost impossible to hit with a fingertip.
+    const r = cursorEl.getBoundingClientRect();
+    const GRAB_PX = 24;
+    const near =
+      e.clientX >= r.left - GRAB_PX &&
+      e.clientX <= r.right + GRAB_PX &&
+      e.clientY >= r.top - GRAB_PX &&
+      e.clientY <= r.bottom + GRAB_PX;
+    if (!near) return; // let the tap fall through to the chrome toggle / page swipe
     seekDragRef.current = true;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     e.stopPropagation();
@@ -458,6 +598,7 @@ export function FullscreenScore({
     const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
     if (b != null) {
       setBeat(b);
+      beatRef.current = b;
       placeCursorAtBeat(osmd, b, false);
     }
     e.preventDefault();
@@ -493,11 +634,18 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!osmd || !loadedRef.current) return;
     if (b == null) {
-      hideCursor(osmd);
-      lastFollowPageRef.current = -1; // reset so a restart re-scrolls to the cursor page
+      // Playback stopped/paused. LEAVE THE LINE WHERE IT IS — it marks your place, and
+      // it's the handle you grab to scrub. (It used to be hidden here, so on pause the
+      // position was lost and there was nothing left to drag.)
+      lastFollowPageRef.current = -1; // a restart re-scrolls to the cursor's page
       return;
     }
-    setBeat(b);
+    // While the user is dragging the scrubber, don't let playback write the position —
+    // it would fight the finger and snap the thumb back to the sounding note.
+    if (!scrubbingRef.current) {
+      setBeat(b);
+      beatRef.current = b;
+    }
     const cursor = (osmd as unknown as {
       cursor?: { cursorElement?: HTMLElement; currentPageNumber?: number };
     }).cursor;
@@ -551,40 +699,19 @@ export function FullscreenScore({
         onPointerUp={onPointerUp}
         onPointerCancel={() => (seekDragRef.current = false)}
       />
-      {/* Cached-render overlay: shown instead of the live sheet until OSMD is laid out.
-          Sits OVER the host (which stays measurable underneath so layoutFor works) and
-          scrolls on its own, so reading a cached score costs no OSMD work at all. */}
-      <div
-        ref={snapshotRef}
-        style={{
-          ...(horizontal ? pagesStyleH : pagesStyle),
-          position: "absolute",
-          inset: 0,
-          background: "#fff",
-          display: osmdReady ? "none" : "block",
-        }}
-        onScroll={onScroll}
-      />
-
       {loading && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
         // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
         // hatch (aborts the render on unmount).
         <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
           <span className="spinner" />
-          {/* Parsing (osmd.load) reports no progress, so show "Preparing…" until the
-              layout pass starts driving the bar — honest rather than a stuck 0%. */}
+          {/* No numeric %: the passes that dominate the wait block the main thread, so a
+              React-rendered number physically cannot tick during them — it would sit at a
+              stale "18%" beside a bar that's visibly moving. The bar IS the readout. */}
           <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>
-            {renderPct > 0 ? "Rendering…" : "Preparing…"}
+            {preparing ? "Preparing…" : "Rendering…"}
           </div>
-          {renderPct > 0 && (
-            <>
-              <div style={barTrackStyle}>
-                <div style={{ ...barFillStyle, width: `${Math.round(renderPct * 100)}%` }} />
-              </div>
-              <div className="mono" style={{ fontSize: "0.9rem" }}>{Math.round(renderPct * 100)}%</div>
-            </>
-          )}
+          <SmoothBar {...progress} />
           <div style={{ fontSize: "0.8rem", opacity: 0.6, maxWidth: 260, textAlign: "center" }}>
             Please stay on this screen while a large score renders.
           </div>
@@ -632,14 +759,19 @@ export function FullscreenScore({
       <div style={hidden(barStyle)} onClick={(e) => e.stopPropagation()}>
         {/* Headless playback engine — the transport below drives it through listenRef. */}
         <div style={{ display: "none" }}>
+          {/* Deliberately NOT passed a `timeline` prop: ListenButton's effect depends on
+              it and its cleanup STOPS playback, so handing it a timeline that arrives
+              mid-song would cut the audio. It fetches (and caches) its own from `target`;
+              `onTimeline` just tells us what it got, so the transport knows the duration
+              even if our own fetch below never landed. */}
           <ListenButton
             ref={listenRef}
-            timeline={timeline}
             target={listen.target}
             title={listen.title}
             tempoMap={listen.tempoMap}
             onBeat={followBeat}
             onPlayingChange={setPlaying}
+            onTimeline={setTimeline}
           />
         </div>
 
@@ -652,7 +784,7 @@ export function FullscreenScore({
             disabled={loading}
             aria-label={playing ? "Pause" : "Play"}
           >
-            {playing ? "⏸" : "▶"}
+            {playing ? <PauseIcon /> : <PlayIcon />}
           </button>
           <span className="mono" style={timeTextStyle}>
             {fmtTime(currentS)}
@@ -663,8 +795,19 @@ export function FullscreenScore({
             max={Math.max(totalBeats, 0.01)}
             step={0.01}
             value={shownBeat}
-            disabled={!timeline}
+            // Enabled as soon as we know how long the piece is — from EITHER our own
+            // fetch or ListenButton's (onTimeline). It used to hang off our fetch alone,
+            // so the bar sat disabled (undraggable) while Listen happily played.
+            disabled={totalBeats <= 0}
             aria-label="Seek"
+            // Flag the drag so playback stops yanking the thumb (see followBeat). We do
+            // NOT setPointerCapture or force touch-action here: a native range already
+            // captures the pointer itself, and overriding that risks breaking iOS's own
+            // slider handling — which is the behaviour we're trying to restore.
+            onPointerDown={(e) => {
+              scrubbingRef.current = true;
+              e.stopPropagation();
+            }}
             onChange={(e) => setScrub(Number(e.currentTarget.value))}
             onPointerUp={commitScrub}
             onPointerCancel={commitScrub}
@@ -677,12 +820,12 @@ export function FullscreenScore({
         </div>
 
         <div style={actionRow}>
-          <button className="primary" onClick={onPlayAlong}>
-            ▶ Play along
+          <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
+            <PlayIcon /> Play along
           </button>
           <a
             className="text-btn"
-            style={{ color: "#fff" }}
+            style={downloadStyle}
             href={downloadUrl}
             target="_blank"
             rel="noreferrer"
@@ -690,12 +833,6 @@ export function FullscreenScore({
           >
             Download
           </a>
-          <button className="tonal" onClick={onScore}>
-            Score
-          </button>
-          <button className="tonal" onClick={onScore}>
-            Record
-          </button>
         </div>
       </div>
     </div>,
@@ -767,20 +904,6 @@ const coverStyle: CSSProperties = {
   gap: 12,
   padding: 24,
 };
-const barTrackStyle: CSSProperties = {
-  width: "min(280px, 70vw)",
-  height: 8,
-  borderRadius: 4,
-  background: "rgba(0,0,0,0.12)",
-  overflow: "hidden",
-};
-const barFillStyle: CSSProperties = {
-  height: "100%",
-  background: "#2563eb",
-  borderRadius: 4,
-  transition: "width 0.2s ease",
-};
-
 const roundBtn: CSSProperties = {
   position: "absolute",
   zIndex: 1002,
@@ -833,12 +956,24 @@ const timeTextStyle: CSSProperties = {
   minWidth: 38,
   textAlign: "center",
 };
+// The two actions split the row evenly and share the primary button's height,
+// so the pill and the text link read as one aligned pair.
 const actionRow: CSSProperties = {
   display: "flex",
-  flexWrap: "wrap",
   gap: 8,
+  alignItems: "stretch",
+  justifyContent: "center",
+  width: "100%",
+  maxWidth: 420,
+};
+const actionItemStyle: CSSProperties = { flex: 1 };
+const downloadStyle: CSSProperties = {
+  ...actionItemStyle,
+  display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
+  minHeight: 44,
+  color: "#fff",
 };
 
 const barStyle: CSSProperties = {

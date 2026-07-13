@@ -20,10 +20,49 @@ from typing import Callable, Iterable, Sequence
 
 import psycopg
 
+try:  # psycopg's `pool` extra. Optional so a dev box without it still runs (see _pool_for).
+    from psycopg_pool import ConnectionPool
+except Exception:  # noqa: BLE001 - pragma: no cover
+    ConnectionPool = None  # type: ignore[assignment]
+
 # Re-exported so call sites catch DB errors without importing psycopg directly.
 Error = psycopg.Error
 IntegrityError = psycopg.errors.IntegrityError
 OperationalError = psycopg.errors.OperationalError
+
+# --- Connection pooling ------------------------------------------------------------
+# Every request used to call psycopg.connect() — i.e. a full TCP + TLS handshake to
+# Aurora, tens of ms, on a 0.5 vCPU box. Worse, /student/* and /analytics/* depend on
+# BOTH their own get_db and community's current_user, so they paid it TWICE per request.
+# Pooling keeps warm connections around; `connect()`/`Conn.close()` keep their old shape,
+# so no call site changes — close() just hands the connection back instead of dropping it.
+_pools: dict[str, "ConnectionPool"] = {}
+_pool_lock = threading.Lock()
+# Per-DSN cap. Three DSNs (community/analytics/student) x this, against Aurora.
+POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
+
+
+def _pool_for(dsn: str):
+    """The pool for a DSN, created on first use. None when psycopg_pool isn't installed,
+    in which case connect() falls back to the old connection-per-call behaviour."""
+    if ConnectionPool is None:
+        return None
+    pool = _pools.get(dsn)
+    if pool is not None:
+        return pool
+    with _pool_lock:
+        pool = _pools.get(dsn)
+        if pool is None:
+            pool = ConnectionPool(
+                dsn,
+                min_size=1,
+                max_size=POOL_MAX,
+                kwargs={"row_factory": _row_factory},
+                open=False,
+            )
+            pool.open()
+            _pools[dsn] = pool
+    return pool
 
 
 class Row(dict):
@@ -71,8 +110,9 @@ def _split(script: str) -> list[str]:
 class Conn:
     """A minimal ``sqlite3.Connection`` look-alike over a psycopg connection."""
 
-    def __init__(self, pg: psycopg.Connection) -> None:
+    def __init__(self, pg: psycopg.Connection, pool: "ConnectionPool | None" = None) -> None:
         self._pg = pg
+        self._pool = pool  # set = close() returns it to the pool instead of dropping it
 
     def execute(self, sql: str, params: Sequence = ()):  # -> psycopg.Cursor
         return self._pg.execute(_translate(sql), tuple(params))
@@ -93,7 +133,16 @@ class Conn:
         self._pg.rollback()
 
     def close(self) -> None:
-        self._pg.close()
+        if self._pool is None:
+            self._pg.close()
+            return
+        # Hand it back, not away. Roll back first so a handler that raised (and so never
+        # committed) can't leak an open transaction into the next request that borrows it.
+        try:
+            self._pg.rollback()
+        except Exception:  # noqa: BLE001 - a dead connection still has to leave our hands
+            pass
+        self._pool.putconn(self._pg)
 
 
 def resolve_dsn(dsn: str | None, env_var: str) -> str:
@@ -121,7 +170,11 @@ _init_lock = threading.Lock()
 
 
 def connect(dsn: str, init: Callable[["Conn"], None]) -> "Conn":
-    conn = Conn(psycopg.connect(dsn, row_factory=_row_factory))
+    pool = _pool_for(dsn)
+    if pool is None:
+        conn = Conn(psycopg.connect(dsn, row_factory=_row_factory))
+    else:
+        conn = Conn(pool.getconn(), pool)
     key = (dsn, init)
     if key not in _initialized:
         # Double-checked: hot path stays a plain set lookup once initialised; the

@@ -8,6 +8,7 @@
 import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { canStore } from "./canStore.ts";
 import {
   addRun,
   MAX_RUNS,
@@ -22,14 +23,6 @@ import {
 // Base keys — suffixed per signed-in account (see accountScope.ts).
 const KEY = "tentacle.history.v1";
 const SHEETS_KEY = "tentacle.history.sheets.v1";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function parseRuns(raw: string | null): PracticeRun[] {
   try {

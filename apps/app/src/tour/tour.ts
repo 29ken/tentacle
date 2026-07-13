@@ -1,3 +1,4 @@
+import { canStore } from "../state/canStore.ts";
 /**
  * Guided tour — the first-run walkthrough of the app.
  *
@@ -51,14 +52,6 @@ export const TOUR_STEPS: TourStep[] = [
 /* --- Seen flag (guarded localStorage, mirrors Sound Check's onboarded flag) --- */
 
 const SEEN_KEY = "tentacle.tour.v1";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 export function isTourSeen(): boolean {
   if (!canStore()) return true; // can't persist → don't replay every launch

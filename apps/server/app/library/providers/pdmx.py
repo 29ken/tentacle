@@ -53,12 +53,15 @@ class PdmxProvider:
         return Path(env) if env else _FALLBACK_ROOT
 
     def search(self, q: str, page: int, per_page: int) -> tuple[list[dict], int]:
-        with closing(catalog.connect()) as conn:
-            return catalog.search(conn, q, page, per_page, source=self.name)
+        # reader() = the long-lived per-thread connection (do NOT close it). connect()
+        # opened a FRESH sqlite handle per call — re-running 5 PRAGMAs (incl. a 64 MB
+        # cache + 256 MB mmap) and init_db, then throwing the warmed page cache away.
+        # Opening one score fires /musicxml AND /notes, so that was 2-3 handles per open,
+        # and it defeated catalog's id(conn)-keyed row cache, forcing a full FTS scan.
+        return catalog.search(catalog.reader(), q, page, per_page, source=self.name)
 
     def get(self, uid: str) -> dict | None:
-        with closing(catalog.connect()) as conn:
-            return catalog.get(conn, uid)
+        return catalog.get(catalog.reader(), uid)
 
     def musicxml_path(self, uid: str) -> Path | None:
         row = self.get(uid)

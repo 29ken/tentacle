@@ -7,7 +7,6 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
-import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification, normalizePersisted } from "../state/useGamification.ts";
@@ -51,33 +50,6 @@ const MIN_PASSWORD_LENGTH = 15;
  * the device itself, so pointing at the computer running the server — e.g.
  * http://192.168.1.20:8000 — is what makes Library/Score/Import work at all.
  */
-/**
- * Picks the pitch detector used to grade UPLOADED recordings. Uploads run on the
- * server and can afford a heavier, more accurate engine than the on-device live
- * path — so this is a quality/speed trade the player chooses. SwiftF0 needs its
- * package on the server; if absent, the server falls back to YIN.
- */
-function AnalysisEngineRow() {
-  const engine = useAnalysisEngine((s) => s.engine);
-  const setEngine = useAnalysisEngine((s) => s.setEngine);
-  return (
-    <div className="settings-row">
-      <div className="settings-row-text">
-        <span className="settings-row-title">Analysis accuracy</span>
-        <span className="settings-row-sub">
-          Detector for graded recordings. More accurate = slower (SwiftF0 needs server support).
-        </span>
-      </div>
-      <Select
-        value={engine}
-        onChange={(v) => setEngine(v as typeof engine)}
-        options={ENGINE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-        title="Pitch detector for recording analysis"
-      />
-    </div>
-  );
-}
-
 /**
  * The player's instrument — one app-wide choice that tunes the scale section's
  * default scale + range, the practice drills (open-string scales in the right
@@ -817,7 +789,6 @@ export function SettingsView({
             label="Lock into practice"
           />
         </div>
-        <AnalysisEngineRow />
         <ServerRow />
       </div>
 

@@ -15,16 +15,9 @@ import { useMicRms } from "../audio/useMicRms.ts";
 import { measureRoundTripLatency } from "../live/latency.ts";
 import { useLatency } from "../live/useLatency.ts";
 import { A4_OPTIONS, loadA4, useA4 } from "../state/useA4.ts";
+import { canStore } from "../state/canStore.ts";
 
 const DONE_KEY = "tentacle.onboarded";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 export function isOnboarded(): boolean {
   if (!canStore()) return true; // can't persist → don't nag every launch

@@ -7,6 +7,7 @@
  * step, and — in System mode — follows prefers-color-scheme changes live.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -15,14 +16,6 @@ const CB_KEY = "tentacle.colorblind";
 const SCALE_KEY = "tentacle.textScale";
 const LIGHT_BG = "#e8dbc0";
 const DARK_BG = "#100c0a";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function load(): ThemeMode {
   // Dark-first: a fresh install opens dark (the site's default look).

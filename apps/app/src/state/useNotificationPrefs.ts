@@ -7,6 +7,7 @@
  * Node/vitest), same pattern as state/useA4 and state/useAnalysisEngine.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 export interface NotificationPrefs {
   /** A daily nudge to pick up the instrument. */
@@ -24,14 +25,6 @@ export const NOTIFICATION_DEFAULTS: NotificationPrefs = {
 };
 
 const KEY = "tentacle.notifications";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 /** The persisted prefs merged over the defaults (tolerant of partial/old data). */
 export function loadNotificationPrefs(): NotificationPrefs {

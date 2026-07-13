@@ -53,6 +53,7 @@ OCTAVE_FOLD_RATIO = 1.9
 ONSET_HOP = 512               # librosa onset default (frames are in these units)
 ONSET_ENERGY_RATIO = 1.12     # attack peak must be >= this x the local energy floor
 ONSET_ATTACK_MS = 70          # window after the onset to look for the attack peak
+ONSET_PREROLL_MS = 100        # silent pad so the FIRST onset can backtrack (see detect_onsets)
 
 # --- Chord / double-stop analysis (adapted from 29ken/main-tentacles) ----------
 # Score-informed multi-pitch: instead of blind polyphonic detection, we measure
@@ -459,12 +460,25 @@ def detect_onsets(wav_path: str) -> list[float]:
     re-articulation, which sharpens both the per-note timing and the tempo fit.
     """
     y, sr = load_trimmed(wav_path)
+    # Silence-trim anchors the first attack at (or near) sample 0, so backtracking
+    # has no pre-attack frames to walk into and reads the FIRST onset ~2 frames
+    # (~23 ms) late on every take — a systematic bias that also anchors the tempo
+    # fit late. A silent pre-roll gives backtracking that room, but it must stay
+    # OUT of the peak-picking signal: onset_detect max-normalizes the flux
+    # envelope, and the hard silence→signal edge at the pad boundary becomes that
+    # max, drowning every real onset on noisy takes (recall 1.0 → 0.25). So pick
+    # peaks on the raw take, then backtrack them on the padded envelope — the pad
+    # is a whole number of hops, so frames align exactly between the two.
+    pad_frames = max(1, round(ONSET_PREROLL_MS / 1000.0 * sr / ONSET_HOP))
+    y_pad = np.concatenate([np.zeros(pad_frames * ONSET_HOP, dtype=y.dtype), y])
     onset_frames = librosa.onset.onset_detect(
-        y=y, sr=sr, hop_length=ONSET_HOP, backtrack=True
+        y=y, sr=sr, hop_length=ONSET_HOP, backtrack=False
     )
     if len(onset_frames) == 0:
         return []
-    rms = librosa.feature.rms(y=y, frame_length=2 * ONSET_HOP, hop_length=ONSET_HOP)[0]
+    env_pad = librosa.onset.onset_strength(y=y_pad, sr=sr, hop_length=ONSET_HOP)
+    onset_frames = librosa.onset.onset_backtrack(onset_frames + pad_frames, env_pad)
+    rms = librosa.feature.rms(y=y_pad, frame_length=2 * ONSET_HOP, hop_length=ONSET_HOP)[0]
     win = max(2, int(ONSET_ATTACK_MS / 1000.0 * sr / ONSET_HOP))
     kept = []
     for f in (int(f) for f in onset_frames):
@@ -474,7 +488,8 @@ def detect_onsets(wav_path: str) -> list[float]:
         if peak >= base * ONSET_ENERGY_RATIO:
             kept.append(f)
     onset_times = librosa.frames_to_time(np.asarray(kept), sr=sr, hop_length=ONSET_HOP)
-    return [float(t * 1000.0) for t in onset_times]
+    pad_ms = pad_frames * ONSET_HOP / sr * 1000.0
+    return [max(0.0, float(t * 1000.0) - pad_ms) for t in onset_times]
 
 
 @functools.lru_cache(maxsize=16)

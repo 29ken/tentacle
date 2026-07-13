@@ -32,18 +32,35 @@ class TranscriptionError(RuntimeError):
     """The provider rejected the audio or failed."""
 
 
-def transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
+def transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
     """Transcribe lesson audio via the configured provider.
 
     ``on_progress`` (optional) is called with a 0.0–1.0 fraction of estimated
-    transcription completion while polling, so a caller can drive a live bar."""
+    transcription completion while polling, so a caller can drive a live bar.
+    ``languages`` (optional) is the teacher's declared lesson language(s) —
+    ISO-639 codes that constrain detection (see ``_language_config``)."""
     provider = os.environ.get("TENTACLE_LESSON_TRANSCRIBER", "gladia").strip().lower()
     if provider == "gladia":
-        return _gladia_transcribe(audio, filename, on_progress)
+        return _gladia_transcribe(audio, filename, on_progress, languages)
     raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
 
 
-def _gladia_transcribe(audio: bytes, filename: str, on_progress=None) -> Transcript:
+def _language_config(languages) -> dict:
+    """Gladia v2 ``language_config`` from the user's declared lesson languages.
+
+    - none: detect freely, per utterance (a mixed lesson may switch languages).
+    - one: force that language for the whole lesson (the API ignores
+      code_switching in this case; sent false for clarity).
+    - several (a multilingual teacher, up to 3 in the UI): per-utterance
+      detection CONSTRAINED to that set — unconstrained code-switching picks
+      from 100+ languages and mislabels utterances, which is what made
+      mixed-language lessons transcribe badly.
+    """
+    langs = list(languages or [])
+    return {"languages": langs, "code_switching": len(langs) != 1}
+
+
+def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
     key = os.environ.get("GLADIA_API_KEY", "").strip()
     if not key:
         raise TranscriptionUnavailable(
@@ -61,18 +78,28 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None) -> Transcr
             if not audio_url:
                 raise TranscriptionError("upload returned no audio_url")
 
-            # 2) request transcription: auto language detection + code-switching,
-            #    and the string glossary as custom vocabulary to rescue terms.
-            req = client.post(
-                f"{GLADIA_BASE}/pre-recorded", headers=headers,
-                json={
-                    "audio_url": audio_url,
-                    "detect_language": True,
-                    "enable_code_switching": True,
-                    "diarization": True,
-                    "custom_vocabulary": STRING_TERMS,
-                },
-            )
+            # 2) request transcription. language_config is the CURRENT v2 schema —
+            #    the legacy top-level detect_language/enable_code_switching flags
+            #    are no longer in the API and were being silently ignored (mixed
+            #    lessons got pinned to the first detected language). The string
+            #    glossary rides along as custom vocabulary to rescue terms.
+            def init(langs) -> httpx.Response:
+                return client.post(
+                    f"{GLADIA_BASE}/pre-recorded", headers=headers,
+                    json={
+                        "audio_url": audio_url,
+                        "language_config": _language_config(langs),
+                        "diarization": True,
+                        "custom_vocabulary": STRING_TERMS,
+                    },
+                )
+
+            req = init(languages)
+            if languages and req.is_client_error:
+                # A declared language Gladia doesn't support (e.g. a well-formed
+                # ISO-639-2 code) must not fail the lesson after the audio is
+                # already uploaded — degrade to unconstrained auto-detect.
+                req = init(None)
             req.raise_for_status()
             result_url = req.json().get("result_url") or (
                 f"{GLADIA_BASE}/pre-recorded/{req.json().get('id')}")
@@ -105,6 +132,11 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None) -> Transcr
 
 def _parse_gladia(result: dict) -> Transcript:
     tr = result.get("transcription") or {}
+    meta = result.get("metadata") or {}
+    try:
+        duration_s = max(0.0, float(meta.get("audio_duration") or 0.0))
+    except (TypeError, ValueError):
+        duration_s = 0.0
     segments: list[TranscriptSegment] = []
     langs: set[str] = set()
     for u in tr.get("utterances") or []:
@@ -124,4 +156,5 @@ def _parse_gladia(result: dict) -> Transcript:
     if not full:
         full = " ".join(s.text for s in segments).strip()
     detected = [str(x) for x in (tr.get("languages") or [])] or sorted(langs)
-    return Transcript(text=full, segments=segments, languages=detected, provider="gladia@v2")
+    return Transcript(text=full, segments=segments, languages=detected,
+                      provider="gladia@v2", duration_s=duration_s)

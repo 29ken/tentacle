@@ -14,7 +14,7 @@
  */
 
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import type { NoteResult } from "../api/client.ts";
+import type { NoteResult, PitchResult } from "../api/client.ts";
 
 // --- Colour scheme -----------------------------------------------------------
 // Concrete hexes (OSMD needs literal colours). Intonation hues match
@@ -93,6 +93,44 @@ function noteBeat(srcNote: any): number | null {
   }
 }
 
+/**
+ * The per-pitch verdict a specific notehead of a double stop / chord wears. The
+ * server grades each chord pitch on its own (`chord_notes`) — the lower string can
+ * be flat while the upper is clean — so a chord's heads must NOT all be painted
+ * with the chord-level roll-up. Matched by frequency (nearest `target_hz`, within
+ * a quarter tone) so enharmonic spelling differences between OSMD and the server
+ * can't break the pairing. Returns null for single notes and unmatched heads —
+ * callers fall back to the chord-level result.
+ */
+export function chordPitchAt(
+  res: NoteResult,
+  noteHz: number | null | undefined,
+): PitchResult | null {
+  const chord = res.chord_notes;
+  if (!chord?.length || noteHz == null || !(noteHz > 0)) return null;
+  let best: PitchResult | null = null;
+  let bestCents = 50; // must sit within a quarter tone of the printed pitch
+  for (const p of chord) {
+    if (!(p.target_hz > 0)) continue;
+    const d = Math.abs(1200 * Math.log2(p.target_hz / noteHz));
+    if (d < bestCents) {
+      best = p;
+      bestCents = d;
+    }
+  }
+  return best;
+}
+
+/** The printed frequency of an OSMD source note (null when unavailable). */
+function noteHz(srcNote: any): number | null {
+  try {
+    const f = srcNote?.Pitch?.Frequency;
+    return typeof f === "number" && f > 0 ? f : null;
+  } catch {
+    return null;
+  }
+}
+
 // --- Painting ----------------------------------------------------------------
 
 /**
@@ -116,7 +154,10 @@ export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): vo
           const res = lookup(beat);
           if (!res) continue;
           entryRes = entryRes ?? res;
-          note.NoteheadColor = colors[res.grade] ?? colors.missing;
+          // A double stop is graded per pitch — paint THIS head's own verdict,
+          // not the chord roll-up (fall back to it when the head can't be matched).
+          const grade = chordPitchAt(res, noteHz(note))?.grade ?? res.grade;
+          note.NoteheadColor = colors[grade] ?? colors.missing;
         }
         // Stem colour = timing, only when measured and actually off the beat, so
         // on-time notes keep default stems and off-beat ones stand out.
@@ -218,7 +259,13 @@ export function computeArrows(
             const beat = noteBeat(src);
             if (beat == null) continue;
             const res = lookup(beat);
-            if (!res || res.cents_off == null || (res.grade !== "yellow" && res.grade !== "red")) {
+            if (!res) continue;
+            // Per-pitch verdict for double stops: each head gets its own arrow
+            // direction & severity (the chord-level cents describe only one pitch).
+            const pitchRes = chordPitchAt(res, noteHz(src));
+            const grade = pitchRes ? pitchRes.grade : res.grade;
+            const centsOff = pitchRes ? pitchRes.cents_off : res.cents_off;
+            if (centsOff == null || (grade !== "yellow" && grade !== "red")) {
               continue;
             }
             let left: number;
@@ -236,16 +283,17 @@ export function computeArrows(
               left = baseLeft + pos.x * unit;
               top = baseTop + pos.y * unit;
             }
-            const sharp = res.cents_off > 0;
-            const cents = Math.round(res.cents_off);
+            const sharp = centsOff > 0;
+            const cents = Math.round(centsOff);
+            const name = pitchRes?.pitch_name ?? res.pitch_name;
             out.push({
-              key: `${res.index}`,
+              key: `${res.index}:${ni}`, // per head — a chord's heads share res.index
               left,
               top,
               dir: sharp ? "up" : "down",
-              color: colors[res.grade],
-              grade: res.grade,
-              label: `${res.pitch_name} ${cents > 0 ? "+" : ""}${cents}¢ ${sharp ? "sharp" : "flat"}`,
+              color: colors[grade],
+              grade,
+              label: `${name} ${cents > 0 ? "+" : ""}${cents}¢ ${sharp ? "sharp" : "flat"}`,
             });
           }
         }
