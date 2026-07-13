@@ -5,11 +5,13 @@
  * Runs the EXACT on-device pitch pipeline (worklet framing + pitchy-MPM/pitchfinder-YIN,
  * see public/worklets/pitch-processor.js and src/pitch/detector.ts) over a recorded take,
  * so the clarity/rms/hz per-frame stream the offline scorer sees matches what the phone
- * sees in src/practice/BowCheck.tsx. That lets us:
- *   • reproduce the CURRENT bow score on real recordings of actual bowing, and
- *   • compute CANDIDATE strands (dynamic evenness, bow-change smoothness, pitch steadiness)
- *     so we can check each one fires for its OWN fault and tune thresholds against takes
- *     that are deliberately bad in one dimension at a time.
+ * sees in src/practice/BowCheck.tsx — then scores it with the same four-strand engine as
+ * src/practice/bowScore.ts (mirrored here in plain JS; keep the constants in sync).
+ *
+ * The engine was calibrated 2026-07-13 against the labeled single-fault takes in
+ * apps/server/recording_protocol/bow/ (whole-take scores: cleans 90-98, warmup 99,
+ * bulge 70, fade 76, onescratch 65, bounce 41, scratch 19, growl ~1) and each strand
+ * adversarially verified: this harness is the tool to re-run if constants change.
  *
  * Usage (run from apps/app so node_modules resolves):
  *   node scripts/bowcheck-analyze.mjs <file.(m4a|wav|flac)> [--sr 48000] [--csv out.csv] [--json]
@@ -31,18 +33,26 @@ const RMS_SILENT = 0.004; // worklet gate (== usePitch RMS_MIN)
 const OCTAVE_TOLERANCE_CENTS = 50;
 const YIN_JUMP_CENTS = 700;
 const YIN_EVERY_FRAMES = 16;
-// BowCheck.tsx scorer constants (CURRENT engine)
-const BOW_RMS_MIN = 0.01; // frames quieter than this are "between strokes", not graded
-const BOW_WINDOW = 160; // rolling read window (frames) used live
+
+// ── Scoring constants — mirror of src/practice/bowScore.ts ──────────────────────
+const HOP_S = 1024 / 48000;
+const BOW_RMS_MIN = 0.01;
 const CLARITY_FLOOR = 0.7;
 const CLARITY_CLEAN = 0.96;
-const EVENNESS_SPAN = 0.25;
-const CLARITY_MIN = 0.9; // display/voiced gate (detector)
+const SCRATCH_CLARITY = 0.85;
+const ATTACK_GUARD_FRAMES = 2;
+const BREAK_FREE = 0.01;
+const BREAK_MAX = 0.25;
+const BREAK_PENALTY_FLOOR = 0.05;
+const DYN = { SMOOTH: 7, ENV_MIN: 0.01, DIP_RATIO: 0.6, MIN_STROKE: 24, MIN_DUR_S: 1.5, TRIM: 0.12, DCV_FLOOR: 0.1, DCV_SPAN: 0.8, WARMUP_STROKES: 3 };
+const PITCH = { WIN: 24, SEED: 4, FOLD_CENTS: 50, CLARITY_MIN: 0.9, DEAD: 0.01, SPAN: 0.25 };
+const REV = { H_FRAC: 0.3, H_FLOOR: 0.005, MAX_GAP_FRAMES: 12, MIN_FRAMES: 120 };
+const ROUGHNESS_SPAN_DEFAULT = 2.6; // slider 50 of 1.4..3.8
 
 const centsBetween = (a, b) => 1200 * Math.log2(a / b);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-const sd = (xs) => {
+const pstdev = (xs) => {
   if (xs.length < 2) return 0;
   const m = mean(xs);
   return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length);
@@ -52,14 +62,6 @@ const median = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   const i = s.length >> 1;
   return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2;
-};
-const percentile = (xs, p) => {
-  if (!xs.length) return 0;
-  const s = [...xs].sort((a, b) => a - b);
-  const idx = clamp01(p) * (s.length - 1);
-  const lo = Math.floor(idx),
-    hi = Math.ceil(idx);
-  return s[lo] + (s[hi] - s[lo]) * (idx - lo);
 };
 
 // ── Decode any audio file to mono Float32 PCM at the target sample rate ─────────
@@ -117,183 +119,246 @@ function frames(pcm, sr) {
     const rms = Math.sqrt(ss / WINDOW);
     const t = (start + WINDOW / 2) / sr;
     if (rms < RMS_SILENT) {
-      out.push({ t, rms, clarity: 0, hz: 0, voiced: false });
+      out.push({ t, rms, clarity: 0, hz: 0 });
       continue;
     }
     const win = pcm.subarray(start, start + WINDOW);
     const { hz, clarity } = detect(win);
-    out.push({ t, rms, clarity, hz, voiced: clarity >= CLARITY_MIN });
+    out.push({ t, rms, clarity, hz });
   }
   return out;
 }
 
-// ── CURRENT engine (mirror of BowCheck.tsx score()), over a given frame slice ───
-function currentScore(graded) {
-  if (graded.length < 12) return null;
-  const cl = graded.map((s) => s.clarity);
-  const m = mean(cl);
-  const s = sd(cl);
-  const tone = clamp01((m - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR));
-  const evenness = clamp01(1 - s / EVENNESS_SPAN);
-  const bow = Math.round(100 * tone * (0.4 + 0.6 * evenness));
-  return { bow, tone, evenness, meanClarity: m, sdClarity: s };
+// ── Strand 1: cleanliness = tone ramp × broken-sound penalty ─────────────────────
+function cleanlinessStrand(fr) {
+  const soundingCl = [];
+  let run = 0;
+  let graded = 0;
+  let breaks = 0;
+  for (const f of fr) {
+    if (f.rms >= BOW_RMS_MIN) {
+      run++;
+      soundingCl.push(f.clarity);
+      if (run > ATTACK_GUARD_FRAMES) {
+        graded++;
+        if (f.clarity < SCRATCH_CLARITY) breaks++;
+      }
+    } else run = 0;
+  }
+  if (soundingCl.length < 12) return null;
+  const tone = clamp01((mean(soundingCl) - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR));
+  const breakFrac = graded ? breaks / graded : 0;
+  const penalty = Math.max(BREAK_PENALTY_FLOOR, clamp01(1 - (breakFrac - BREAK_FREE) / (BREAK_MAX - BREAK_FREE)));
+  return { tone, breakFrac, factor: tone * penalty };
 }
 
-// Final live value: the CURRENT engine grades a rolling window of the most recent
-// BOW_WINDOW *graded* frames (rms ≥ BOW_RMS_MIN), so reproduce that, plus the
-// whole-take version for a stable single number.
-function currentEngine(fr) {
-  const graded = fr.filter((f) => f.rms >= BOW_RMS_MIN);
-  return {
-    wholeTake: currentScore(graded),
-    rollingFinal: currentScore(graded.slice(-BOW_WINDOW)),
-    gradedFrames: graded.length,
-  };
+// ── Strand 2: dynamic evenness — median per-stroke core CV of the MA7 envelope ──
+function envelope(rms) {
+  const half = DYN.SMOOTH >> 1;
+  const n = rms.length;
+  const env = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const lo = Math.max(0, i - half);
+    const hi = Math.min(n, i + half + 1);
+    let s = 0;
+    for (let j = lo; j < hi; j++) s += rms[j];
+    env[i] = s / (hi - lo);
+  }
+  return env;
 }
-
-// ── Stroke segmentation: split the take into bow strokes at the rms dips that
-// mark bow changes, so we can measure traits WITHIN a stroke (dynamic evenness)
-// and AT the change (smoothness) rather than smearing them across the whole take. ─
-function segmentStrokes(fr) {
-  const voiced = fr.filter((f) => f.rms >= BOW_RMS_MIN);
-  if (voiced.length < 8) return { strokes: [], changes: [] };
-  const peak = percentile(voiced.map((f) => f.rms), 0.9);
-  const onThresh = 0.25 * peak; // sounding if rms above this
-  // Mark each frame sounding/quiet, then collect contiguous sounding runs as strokes.
-  const strokes = [];
-  let cur = null;
-  for (let i = 0; i < fr.length; i++) {
-    const sounding = fr[i].rms >= Math.max(onThresh, BOW_RMS_MIN);
-    if (sounding) {
-      if (!cur) cur = { i0: i, frames: [] };
-      cur.frames.push(fr[i]);
-    } else if (cur) {
-      if (cur.frames.length >= 6) strokes.push(cur); // ≥~125ms
-      cur = null;
+function splitAtDips(env, s, e) {
+  const bounds = [s];
+  let last = s;
+  let peakLeft = env[s];
+  let minVal = null;
+  let minIdx = 0;
+  for (let i = s + 1; i < e; i++) {
+    const v = env[i];
+    if (minVal === null) {
+      if (v >= peakLeft) peakLeft = v;
+      else if (v < DYN.DIP_RATIO * peakLeft) {
+        minVal = v;
+        minIdx = i;
+      }
+    } else if (v < minVal) {
+      minVal = v;
+      minIdx = i;
+    } else if (minVal < DYN.DIP_RATIO * peakLeft && v > minVal / DYN.DIP_RATIO) {
+      if (minIdx - last >= DYN.MIN_STROKE) {
+        bounds.push(minIdx);
+        last = minIdx;
+        peakLeft = v;
+      }
+      minVal = null;
     }
   }
-  if (cur && cur.frames.length >= 6) strokes.push(cur);
-  // Bow changes = the gaps between consecutive strokes (the dip the player crosses).
-  const changes = [];
-  for (let k = 1; k < strokes.length; k++) {
-    const prev = strokes[k - 1];
-    const next = strokes[k];
-    const gapStart = prev.frames[prev.frames.length - 1].t;
-    const gapEnd = next.frames[0].t;
-    const between = fr.filter((f) => f.t > gapStart && f.t < gapEnd);
-    const avgStroke = (mean(prev.frames.map((f) => f.rms)) + mean(next.frames.map((f) => f.rms))) / 2;
-    const minRms = between.length ? Math.min(...between.map((f) => f.rms)) : avgStroke;
-    const minClarity = between.length ? Math.min(...between.map((f) => f.clarity)) : 1;
-    changes.push({
-      widthMs: (gapEnd - gapStart) * 1000,
-      depth: avgStroke > 0 ? clamp01(1 - minRms / avgStroke) : 0, // 0 seamless, 1 full dropout
-      minClarity,
-    });
+  bounds.push(e);
+  const out = [];
+  for (let i = 0; i < bounds.length - 1; i++) out.push([bounds[i], bounds[i + 1]]);
+  return out;
+}
+function evennessStrand(fr) {
+  const env = envelope(fr.map((f) => f.rms));
+  const strokes = [];
+  let start = null;
+  for (let i = 0; i <= env.length; i++) {
+    const on = i < env.length && env[i] >= DYN.ENV_MIN;
+    if (on && start === null) start = i;
+    else if (!on && start !== null) {
+      strokes.push(...splitAtDips(env, start, i));
+      start = null;
+    }
   }
-  return { strokes, changes };
+  const cvs = [];
+  for (const [s, e] of strokes) {
+    const n = e - s;
+    if (n * HOP_S < DYN.MIN_DUR_S) continue;
+    const k = Math.round(DYN.TRIM * n);
+    const core = env.slice(s + k, e - k);
+    if (core.length < 4) continue;
+    const m = mean(core);
+    if (m > 0) cvs.push(pstdev(core) / m);
+  }
+  if (cvs.length < DYN.WARMUP_STROKES) return { dcv: null, strokes: cvs.length, factor: 1 };
+  const dcv = median(cvs);
+  return { dcv, strokes: cvs.length, factor: clamp01(1 - (dcv - DYN.DCV_FLOOR) / DYN.DCV_SPAN) };
 }
 
-// trim attack/release ramps from a stroke (the ends aren't the steady core)
-function strokeCore(s) {
-  const n = s.frames.length;
-  const cut = Math.max(1, Math.round(n * 0.12));
-  return s.frames.slice(cut, n - cut);
-}
-
-// ── CANDIDATE strands (orthogonal, pedagogically-named; tune against labeled takes) ─
-function candidate(fr) {
-  const graded = fr.filter((f) => f.rms >= BOW_RMS_MIN);
-  if (graded.length < 12) return null;
-  const { strokes, changes } = segmentStrokes(fr);
-
-  // 1) Cleanliness — tone purity. Mean clarity (current) PLUS the "tone break" view:
-  //    fraction of graded frames whose clarity drops into scratch territory, and the
-  //    low-percentile clarity. These catch brief scratches the mean ignores.
-  const cl = graded.map((f) => f.clarity);
-  const meanClarity = mean(cl);
-  const p10Clarity = percentile(cl, 0.1);
-  const SCRATCH = 0.85; // provisional — clarity below this ≈ audible roughness (TO CALIBRATE)
-  const breakFrac = cl.filter((c) => c < SCRATCH).length / cl.length;
-
-  // 2) Dynamic evenness — steady volume WITHIN each bow stroke (the real "even bow").
-  //    Per-stroke rms coefficient of variation over the stroke core; aggregate (median).
-  const strokeCVs = strokes
-    .map((s) => {
-      const core = strokeCore(s).map((f) => f.rms);
-      const m = mean(core);
-      return m > 0 ? sd(core) / m : 0;
-    })
-    .filter((x) => Number.isFinite(x));
-  const dynCV = strokeCVs.length ? median(strokeCVs) : null;
-
-  // 3) Bow-change smoothness — at each change, how deep/wide the dip and whether the
-  //    tone craters. Aggregate the worst-ish (75th pct) depth and the min crossover clarity.
-  const changeDepth = changes.length ? percentile(changes.map((c) => c.depth), 0.75) : null;
-  const changeMinClarity = changes.length ? median(changes.map((c) => c.minClarity)) : null;
-
-  // 4) Pitch steadiness on the (open) string — cents sd around each stroke's median hz,
-  //    over voiced frames. On an open string any wobble is bow-pressure pull, not fingering.
-  const centsDevs = [];
-  for (const s of strokes) {
-    const vf = strokeCore(s).filter((f) => f.voiced && f.hz > 0);
-    if (vf.length < 8) continue;
-    const med = median(vf.map((f) => f.hz));
-    for (const f of vf) centsDevs.push(centsBetween(f.hz, med));
+// ── Strand 3: pitch steadiness — octave-fold defect rate vs rolling median ──────
+function pitchStrand(fr) {
+  const buf = [];
+  let measured = 0;
+  let defects = 0;
+  const hzs = [];
+  for (const f of fr) {
+    if (!(f.rms >= BOW_RMS_MIN && f.clarity >= PITCH.CLARITY_MIN && f.hz > 0)) continue;
+    hzs.push(f.hz);
+    if (buf.length >= PITCH.SEED) {
+      const ref = median(buf);
+      const k = Math.round(Math.log2(ref / f.hz));
+      const c = 1200 * Math.log2((f.hz * 2 ** k) / ref);
+      measured++;
+      if (k !== 0 || Math.abs(c) > PITCH.FOLD_CENTS) defects++;
+    }
+    buf.push(f.hz);
+    if (buf.length > PITCH.WIN) buf.shift();
   }
-  const pitchCentsSd = centsDevs.length >= 8 ? sd(centsDevs) : null;
-
+  const defectRate = measured ? defects / measured : 0;
   return {
-    strokes: strokes.length,
-    changes: changes.length,
-    meanClarity,
-    p10Clarity,
-    breakFrac,
-    dynCV,
-    changeDepth,
-    changeMinClarity,
-    pitchCentsSd,
+    defectRate,
+    medHz: hzs.length ? median(hzs) : 0,
+    factor: clamp01(1 - Math.max(0, defectRate - PITCH.DEAD) / PITCH.SPAN),
   };
 }
 
-function analyzeFile(path, { sr, csv, json }) {
+// ── Strand 4: continuity — interval-gated fast-reversal rate (confirm basis) ────
+function fastRevRate(rms) {
+  const n = rms.length;
+  if (n < 2) return 0;
+  const h = Math.max(REV.H_FRAC * mean(rms), REV.H_FLOOR);
+  let dir = 0;
+  let ext = rms[0];
+  let lo = rms[0];
+  let hi = rms[0];
+  let counted = 0;
+  let prevConfirm = null;
+  for (let i = 1; i < n; i++) {
+    const v = rms[i];
+    if (dir === 0) {
+      if (v > hi) hi = v;
+      if (v < lo) lo = v;
+      if (v <= hi - h) {
+        dir = -1;
+        ext = v;
+      } else if (v >= lo + h) {
+        dir = 1;
+        ext = v;
+      }
+    } else if (dir === 1) {
+      if (v > ext) ext = v;
+      else if (v <= ext - h) {
+        if (prevConfirm !== null && i - prevConfirm <= REV.MAX_GAP_FRAMES) counted++;
+        prevConfirm = i;
+        dir = -1;
+        ext = v;
+      }
+    } else if (v < ext) {
+      ext = v;
+    } else if (v >= ext + h) {
+      if (prevConfirm !== null && i - prevConfirm <= REV.MAX_GAP_FRAMES) counted++;
+      prevConfirm = i;
+      dir = 1;
+      ext = v;
+    }
+  }
+  return counted / ((n - 1) * HOP_S);
+}
+function continuityStrand(fr, span) {
+  const rms = fr.map((f) => f.rms);
+  const whole = fastRevRate(rms);
+  // median over the live 160-frame rolling windows = the number the player sees
+  const wins = [];
+  for (let s = 0; s + 160 <= rms.length; s++) wins.push(fastRevRate(rms.slice(s, s + 160)));
+  const fMed = wins.length ? median(wins) : whole;
+  return { fastRevWhole: whole, fastRevMed: fMed, factor: clamp01(1 - fMed / span) };
+}
+
+// ── Composite (mirror of bowScore.ts score(); factors from whole-take strands) ──
+function newEngine(fr, span = ROUGHNESS_SPAN_DEFAULT) {
+  const cl = cleanlinessStrand(fr);
+  if (!cl) return null;
+  const dyn = evennessStrand(fr);
+  const pit = pitchStrand(fr);
+  const con = continuityStrand(fr, span);
+  const bow = Math.round(
+    100 * cl.factor * (0.5 + 0.5 * dyn.factor) * (0.4 + 0.6 * pit.factor) * (0.5 + 0.5 * con.factor),
+  );
+  return { bow, cl, dyn, pit, con };
+}
+
+// ── Legacy engine (pre-2026-07-13), kept for before/after comparison ─────────────
+function legacyEngine(fr) {
+  const cl = fr.filter((f) => f.rms >= BOW_RMS_MIN).map((f) => f.clarity);
+  if (cl.length < 12) return null;
+  const tone = clamp01((mean(cl) - CLARITY_FLOOR) / (CLARITY_CLEAN - CLARITY_FLOOR));
+  const evenness = clamp01(1 - pstdev(cl) / 0.25);
+  return { bow: Math.round(100 * tone * (0.4 + 0.6 * evenness)) };
+}
+
+function analyzeFile(path, { sr, csv }) {
   const pcm = decode(path, sr);
   const fr = frames(pcm, sr);
-  const dur = pcm.length / sr;
-  const cur = currentEngine(fr);
-  const cand = candidate(fr);
   if (csv) {
     const lines = ["t,rms,clarity,hz,voiced"];
     for (const f of fr)
-      lines.push(`${f.t.toFixed(4)},${f.rms.toFixed(5)},${f.clarity.toFixed(4)},${f.hz.toFixed(2)},${f.voiced ? 1 : 0}`);
+      lines.push(
+        `${f.t.toFixed(4)},${f.rms.toFixed(5)},${f.clarity.toFixed(4)},${f.hz.toFixed(2)},${f.clarity >= 0.9 ? 1 : 0}`,
+      );
     writeFileSync(csv, lines.join("\n"));
   }
-  return { file: basename(path), durationSec: dur, frames: fr.length, current: cur, candidate: cand };
+  return {
+    file: basename(path),
+    durationSec: pcm.length / sr,
+    frames: fr.length,
+    engine: newEngine(fr),
+    legacy: legacyEngine(fr),
+  };
 }
 
 const fmt = (x, d = 3) => (x == null ? " — " : typeof x === "number" ? x.toFixed(d) : String(x));
 
 function printOne(rep, json = false) {
-  const c = rep.current;
-  const k = rep.candidate;
-  console.log(`\n══ ${rep.file}  (${rep.durationSec.toFixed(1)}s, ${rep.frames} frames, ${c.gradedFrames} graded) ══`);
-  if (c.wholeTake) {
-    console.log(
-      `CURRENT engine   bow=${c.wholeTake.bow}  ` +
-        `cleanliness=${Math.round(c.wholeTake.tone * 100)}%  evenness=${Math.round(c.wholeTake.evenness * 100)}%` +
-        `   (meanClarity=${fmt(c.wholeTake.meanClarity)}, sdClarity=${fmt(c.wholeTake.sdClarity)})`,
-    );
-    if (c.rollingFinal) console.log(`   rolling-160 final bow=${c.rollingFinal.bow}`);
-  } else {
-    console.log("CURRENT engine   (too few graded frames to score)");
+  const e = rep.engine;
+  console.log(`\n══ ${rep.file}  (${rep.durationSec.toFixed(1)}s, ${rep.frames} frames) ══`);
+  if (!e) {
+    console.log("   (too little sounding material to score)");
+    return;
   }
-  if (k) {
-    console.log("CANDIDATE strands (raw, pre-calibration):");
-    console.log(`   strokes=${k.strokes}  changes=${k.changes}`);
-    console.log(`   cleanliness:  meanClarity=${fmt(k.meanClarity)}  p10Clarity=${fmt(k.p10Clarity)}  breakFrac=${fmt(k.breakFrac)}`);
-    console.log(`   dynamic evenness (per-stroke rms CV, lower=steadier): ${fmt(k.dynCV)}`);
-    console.log(`   bow-change smoothness: depth75=${fmt(k.changeDepth)} (0=seamless) minClarity=${fmt(k.changeMinClarity)}`);
-    console.log(`   pitch steadiness (open string, cents sd): ${fmt(k.pitchCentsSd, 1)}`);
-  }
+  console.log(`bow = ${e.bow}   (legacy engine: ${rep.legacy ? rep.legacy.bow : "—"})`);
+  console.log(`   cleanliness ${Math.round(e.cl.factor * 100)}%  (tone=${fmt(e.cl.tone)}, breakFrac=${fmt(e.cl.breakFrac, 4)})`);
+  console.log(`   evenness    ${Math.round(e.dyn.factor * 100)}%  (DCV=${fmt(e.dyn.dcv)}, strokes=${e.dyn.strokes})`);
+  console.log(`   pitch       ${Math.round(e.pit.factor * 100)}%  (defectRate=${fmt(e.pit.defectRate, 4)}, medHz=${fmt(e.pit.medHz, 1)})`);
+  console.log(`   continuity  ${Math.round(e.con.factor * 100)}%  (fastRev med=${fmt(e.con.fastRevMed, 2)}/s whole=${fmt(e.con.fastRevWhole, 2)}/s)`);
   if (json) console.log(JSON.stringify(rep, null, 2));
 }
 
@@ -346,24 +411,27 @@ function main() {
   }
   if (reports.length > 1) {
     console.log("\n══ SUMMARY TABLE ══");
-    const head = ["file", "bow", "clean%", "even%", "meanCl", "p10Cl", "break", "dynCV", "chgDep", "chgCl", "ctsSd"];
+    const head = ["file", "bow", "legacy", "clean%", "even%", "pitch%", "cont%", "breakFr", "DCV", "defRate", "fRevMed"];
     console.log(head.join("\t"));
     for (const r of reports) {
-      const c = r.current.wholeTake;
-      const k = r.candidate || {};
+      const e = r.engine;
+      if (!e) {
+        console.log(`${r.file.slice(0, 22)}\t—`);
+        continue;
+      }
       console.log(
         [
           r.file.slice(0, 22),
-          c ? c.bow : "—",
-          c ? Math.round(c.tone * 100) : "—",
-          c ? Math.round(c.evenness * 100) : "—",
-          fmt(k.meanClarity, 2),
-          fmt(k.p10Clarity, 2),
-          fmt(k.breakFrac, 2),
-          fmt(k.dynCV, 2),
-          fmt(k.changeDepth, 2),
-          fmt(k.changeMinClarity, 2),
-          fmt(k.pitchCentsSd, 1),
+          e.bow,
+          r.legacy ? r.legacy.bow : "—",
+          Math.round(e.cl.factor * 100),
+          Math.round(e.dyn.factor * 100),
+          Math.round(e.pit.factor * 100),
+          Math.round(e.con.factor * 100),
+          fmt(e.cl.breakFrac, 3),
+          fmt(e.dyn.dcv, 3),
+          fmt(e.pit.defectRate, 3),
+          fmt(e.con.fastRevMed, 2),
         ].join("\t"),
       );
     }
