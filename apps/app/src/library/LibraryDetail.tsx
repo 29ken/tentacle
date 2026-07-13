@@ -25,6 +25,8 @@ const FullscreenScore = lazy(() =>
 const PREVIEW_MAX_NOTES = 1500;
 
 const bigScorePlaceholder: CSSProperties = {
+  // Buttons shrink-wrap to their content even as flex containers — stretch to the row.
+  width: "100%",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
