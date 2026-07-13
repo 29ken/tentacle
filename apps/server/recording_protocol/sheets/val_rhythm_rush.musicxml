@@ -7,7 +7,7 @@
     <measure number="1">
       <attributes><divisions>4</divisions><key><fifths>2</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
       <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>80</per-minute></metronome></direction-type><sound tempo="80"/></direction>
-      <direction placement="above"><direction-type><words>Click ON at 80. First half locked — then rush.</words></direction-type></direction>
+      <direction placement="above"><direction-type><words>Click ON at 80. First half locked to the click — then consistently early, not faster.</words></direction-type></direction>
       <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
@@ -17,20 +17,21 @@
       <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>C</step><alter>1</alter><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <direction placement="above"><direction-type><words>top note ONCE — do not repeat</words></direction-type></direction>
       <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
     </measure>
     <measure number="3">
-      <direction placement="above"><direction-type><words color="#C0392B">from here: deliberately push AHEAD of the click</words></direction-type></direction>
-      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <direction placement="above"><direction-type><words color="#C0392B">from here: every note clearly EARLY (~a 16th ahead), but keep the notes separate</words></direction-type></direction>
       <note><pitch><step>C</step><alter>1</alter><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
     </measure>
     <measure number="4">
-      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
       <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <note><rest/><duration>4</duration><type>quarter</type></note>
     </measure>
   </part>
 </score-partwise>

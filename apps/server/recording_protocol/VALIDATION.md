@@ -27,8 +27,9 @@ error on purpose), so detected vs. intended can be compared exactly.
 ## The takes
 
 ### A. Intonation (2 takes)
-- `val_int_clean` — D major scale, 1 octave up and down, quarter notes at 60 bpm,
-  as **perfectly in tune** as you can (tune carefully first; use a drone if you like).
+- `val_int_clean` — D major scale, 1 octave up and down **(top note played ONCE
+  — do not repeat it at the turn)**, quarter notes at 60 bpm, as **perfectly in
+  tune** as you can (tune carefully first; use a drone if you like).
 - `val_int_sharp3` — the same scale, but play **every F# noticeably sharp** —
   aim "halfway to G" (~50 cents). Everything else in tune.
 
@@ -101,3 +102,36 @@ Analysis: each file is converted (`afconvert -f WAVE -d LEI16 in.m4a out.wav`)
 and run through the real `/analyze` pipeline; detected values are compared to
 the intended ground truth above, and the per-strand accuracy grades in the audit
 scorecard get confirmed or corrected with real-world data.
+
+## Round 1 results (2026-07-13, all 19 takes recorded)
+
+**17 of 19 validated.** Highlights: sharp-F# take read +60/+53c on exactly the
+two F#s; wrong-note take flagged exactly one note (+241c) at the right spot;
+octave slip flagged (`octave_off=1`) without counting wrong; detune double stop
+read D pure / B +36c; steadiness wobble > clean on every note; vibrato ordering
+correct (extent 15→33→50c, rate 4.4→4.6→5.7 Hz, cross-checked score-free);
+pitch tracking held to E7 (2669 Hz) on the real E-string ascent. Player's open
+strings measured ~A442 — a real ~+9c tuning offset the detector reported
+faithfully, not a bias.
+
+**Detector fixes this round produced** (validated by re-running the takes):
+1. *Missing-note ghost* (karaoke `scoring.py`): a skipped note whose neighbour
+   rings out (worst with a same-pitch neighbour) graded as played. Now: no
+   matched onset + window less than half voiced → `missing`.
+2. *Alignment-integrity censors* (student `baseline.py`): a one-note slip
+   (player turns a scale on a single top note when the score wrote two) or a
+   tempo collapse (pulse-free playing) misgrades every later note; the student
+   model now censors `note_accuracy` on those signatures instead of ingesting it.
+3. *Intonation = correct notes only* (student `baseline.py`): the intonation
+   observation now averages cents over correctly-played notes (ramp
+   `100*(1-mac/60)`), instead of importing `pitch_score`, which conflated wrong
+   notes (note_accuracy's signal) with out-of-tune ones.
+
+**Protocol fixes:** scale sheets are now 15 notes (single top note — matches how
+players actually turn); `val_rhythm_rush` instruction rewritten (early, not
+faster — keep notes separate).
+
+**Re-record (2 takes):** `val_vib_slow_narrow` (first note wasn't a clean
+sustained D5 — start cleanly, vibrate from the first second) and
+`val_rhythm_rush` (rushed half smeared notes together; play each note ~a 16th
+early but distinctly). Everything else needs nothing.
