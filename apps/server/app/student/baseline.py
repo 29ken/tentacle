@@ -88,6 +88,42 @@ def _note_correct(n: dict) -> bool:
     return True
 
 
+# Alignment integrity (validated on real recordings, 2026-07-13): when the
+# score-to-audio grid fails, per-note pitch targets are garbage and note counts
+# lie. Two failure signatures, both observed live: (a) a SLIP — the player adds
+# or drops one note (e.g. plays the top of a scale once instead of twice) and
+# every later window grades a neighbour's note, reading as a RUN of consecutive
+# huge cents errors; (b) TEMPO COLLAPSE — pulse-free playing makes the fitted
+# tempo land far from the marked one while most notes read "wrong". Honest wrong
+# notes scatter; four-in-a-row is near-certainly the grid, so we censor rather
+# than ingest (a false observation poisons the EWMA; a censored one just waits
+# for the next take).
+_SUSPECT_RUN = 4
+_TEMPO_MISFIT = 0.25          # |fitted-marked|/marked beyond this ...
+_WRONG_FLOOD = 0.4            # ... plus this fraction of "wrong" notes = collapse
+
+
+def _alignment_ok(report: dict, acc_rows: list[dict]) -> bool:
+    """False when the take's per-note pitch targets can't be trusted."""
+    run = 0
+    for n in acc_rows:
+        c = n.get("cents_off")
+        if isinstance(c, (int, float)) and abs(float(c)) >= _WRONG_NOTE_CENTS:
+            run += 1
+            if run >= _SUSPECT_RUN:
+                return False
+        else:
+            run = 0
+    intended, fitted = report.get("score_bpm"), report.get("tempo_bpm")
+    if (isinstance(intended, (int, float)) and isinstance(fitted, (int, float))
+            and intended > 0 and acc_rows):
+        dev = abs(float(fitted) - float(intended)) / float(intended)
+        wrong = sum(1 for n in acc_rows if not _note_correct(n))
+        if dev > _TEMPO_MISFIT and wrong / len(acc_rows) >= _WRONG_FLOOD:
+            return False
+    return True
+
+
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
@@ -208,17 +244,28 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
                     len(acc_rows) / 2.0, "graded_take")
             continue
 
-        pitch = report.get("pitch_score")
-        if isinstance(pitch, (int, float)):
-            add("intonation", float(pitch), n_notes, "graded_take")
+        aligned = _alignment_ok(report, acc_rows)
+
+        # Intonation: how in-tune the CORRECTLY-PLAYED notes are. pitch_score
+        # conflates wrong notes with out-of-tune notes — wrong notes are
+        # note_accuracy's signal, and under a grid failure misgraded notes read
+        # ~±200c and self-exclude here. Same cents→score ramp as passive
+        # listening (100*(1-mac/60)) so the shared EWMA doesn't drift with the
+        # evidence mix; weight = the notes actually measured.
+        in_tune_rows = [n for n in acc_rows if _note_correct(n)]
+        if in_tune_rows:
+            mac = sum(abs(float(n["cents_off"])) for n in in_tune_rows) / len(in_tune_rows)
+            add("intonation", 100.0 * (1.0 - mac / 60.0),
+                float(len(in_tune_rows)), "graded_take")
 
         # Note accuracy: did they play the RIGHT notes — distinct from intonation
         # (how in-tune the right notes were). Correct = played + right pitch class
         # (see _note_correct); missed and wrong-pitch notes count against. Clean
         # octave slips are NOT penalised (grading is octave-invariant), but a
         # flagged octave that is also badly off within the octave counts wrong.
-        # Full weight — a direct per-note count, like intonation.
-        if acc_rows:
+        # Full weight — a direct per-note count — but only when the score-to-audio
+        # alignment is trustworthy (see _alignment_ok).
+        if acc_rows and aligned:
             correct = sum(1 for n in acc_rows if _note_correct(n))
             add("note_accuracy", 100.0 * correct / len(acc_rows),
                 float(len(acc_rows)), "graded_take")

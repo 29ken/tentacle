@@ -19,12 +19,17 @@ error on purpose), so detected vs. intended can be compared exactly.
   `apps/server/recording_protocol/real/`
 - Where a take needs a metronome, use the app's metronome (or any metronome)
   at the stated bpm, audible in the recording is fine.
+- **Engraved sheet music for every take** lives in `sheets/` (one
+  `val_*.musicxml` per take; deliberate errors marked in red). `val_notes_ref`
+  is the clean Twinkle reference the note-accuracy takes deviate from — the
+  analyzer scores against it; don't record it.
 
 ## The takes
 
 ### A. Intonation (2 takes)
-- `val_int_clean` — D major scale, 1 octave up and down, quarter notes at 60 bpm,
-  as **perfectly in tune** as you can (tune carefully first; use a drone if you like).
+- `val_int_clean` — D major scale, 1 octave up and down **(top note played ONCE
+  — do not repeat it at the turn)**, quarter notes at 60 bpm, as **perfectly in
+  tune** as you can (tune carefully first; use a drone if you like).
 - `val_int_sharp3` — the same scale, but play **every F# noticeably sharp** —
   aim "halfway to G" (~50 cents). Everything else in tune.
 
@@ -45,8 +50,10 @@ error on purpose), so detected vs. intended can be compared exactly.
 ### D. Double stops (2 takes)
 - `val_ds_open` — slow open-string double stops: D+A together (4 s), then A+E
   together (4 s), twice each, in tune.
-- `val_ds_detune` — D+A double stop, but **finger the A slightly sharp on the
-  D-string** (play A on D string + open A, with the fingered A noticeably sharp).
+- `val_ds_detune` — open D + **1st-finger B on the A string**, with the B
+  deliberately **~40¢ sharp** (the open D stays pure). Hold 4 s, twice.
+  (A major sixth resolves per voice — the earlier "fingered A vs open A" idea
+  was a detuned *unison*, which just beats and smears into one voice.)
 
 ### E. Note steadiness (2 takes)
 - `val_steady_clean` — four long tones (D4, A4, D5, A5), 4 s each, **no vibrato**,
@@ -95,3 +102,56 @@ Analysis: each file is converted (`afconvert -f WAVE -d LEI16 in.m4a out.wav`)
 and run through the real `/analyze` pipeline; detected values are compared to
 the intended ground truth above, and the per-strand accuracy grades in the audit
 scorecard get confirmed or corrected with real-world data.
+
+## Round 1 results (2026-07-13, all 19 takes recorded)
+
+**17 of 19 validated.** Highlights: sharp-F# take read +60/+53c on exactly the
+two F#s; wrong-note take flagged exactly one note (+241c) at the right spot;
+octave slip flagged (`octave_off=1`) without counting wrong; detune double stop
+read D pure / B +36c; steadiness wobble > clean on every note; vibrato ordering
+correct (extent 15→33→50c, rate 4.4→4.6→5.7 Hz, cross-checked score-free);
+pitch tracking held to E7 (2669 Hz) on the real E-string ascent. Player's open
+strings measured ~A442 — a real ~+9c tuning offset the detector reported
+faithfully, not a bias.
+
+**Detector fixes this round produced** (validated by re-running the takes):
+1. *Missing-note ghost* (karaoke `scoring.py`): a skipped note whose neighbour
+   rings out (worst with a same-pitch neighbour) graded as played. Now: no
+   matched onset + window less than half voiced → `missing`.
+2. *Alignment-integrity censors* (student `baseline.py`): a one-note slip
+   (player turns a scale on a single top note when the score wrote two) or a
+   tempo collapse (pulse-free playing) misgrades every later note; the student
+   model now censors `note_accuracy` on those signatures instead of ingesting it.
+3. *Intonation = correct notes only* (student `baseline.py`): the intonation
+   observation now averages cents over correctly-played notes (ramp
+   `100*(1-mac/60)`), instead of importing `pitch_score`, which conflated wrong
+   notes (note_accuracy's signal) with out-of-tune ones.
+
+**Protocol fixes:** scale sheets are now 15 notes (single top note — matches how
+players actually turn); `val_rhythm_rush` instruction rewritten (early, not
+faster — keep notes separate).
+
+**Re-record (2 takes):** `val_vib_slow_narrow` (first note wasn't a clean
+sustained D5 — start cleanly, vibrate from the first second) and
+`val_rhythm_rush` (rushed half smeared notes together; play each note ~a 16th
+early but distinctly). Everything else needs nothing.
+
+## Round 2 (2026-07-13, the two re-records as `*2.m4a`) — 19/19 validated
+
+- `val_vib_slow_narrow2` — both notes detected: rate 4.4/4.3 Hz, extent
+  16.5/15.8c, coverage 1.0, steadiness stays clean (1.2/1.7c). Slow-narrow
+  vibrato neither vanishes nor leaks into steadiness. Full vibrato ordering
+  across takes: extent 16 → 33 → 50c, rate 4.35 → 4.6 → 5.65 Hz.
+- `val_rhythm_rush2` — no slip, all 15 notes graded; rhythm 100→85.9 and
+  tempo_stability 85.5→45.9 vs the steady take. Honest finding: with an
+  audible click humans phase-correct reflexively, so "rushing" manifests as
+  large timing jitter (strong earlies alternating with corrections), not a
+  sustained uniform lead — which is exactly what tempo_stability measures.
+  A sustained tempo offset only occurs click-off, where the auto-tempo
+  adherence path already catches it (`val_tempo_fast`, fitted 92.2 vs 80).
+
+Every strand detector is now validated end-to-end on a real violin and the
+iPad microphone. Remaining known limitation (protocol-only shape): a
+free-tempo take graded against a marked-tempo score (`val_highreg`) still
+misaligns per-note; ingestion censors it, and score-to-audio DTW alignment
+is the eventual structural fix.
