@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyPageMargins,
   defaultZoom,
   fitZoomFor,
   renderProgressively,
@@ -127,6 +128,28 @@ describe("fitZoomFor (live-stage auto-fit)", () => {
     expect(fitZoomFor(1, 100, 0, AW, AH, MIN, MAX)).toBeNull();
     expect(fitZoomFor(1, 100, 100, 0, AH, MIN, MAX)).toBeNull();
     expect(fitZoomFor(1, 100, 100, AW, -5, MIN, MAX)).toBeNull();
+  });
+});
+
+describe("applyPageMargins", () => {
+  it("sets the top margin COMPACT MODE reads — PageTopMargin alone is ignored", () => {
+    // The whole point. Every viewer runs drawingParameters:"compact", and OSMD's layout is
+    //   y = rules.CompactMode ? rules.PageTopMarginNarrow : rules.PageTopMargin
+    // so setting the obvious-looking field does nothing and the first staff stays flush
+    // with the page edge — clipping the tempo text, measure number and anything above it.
+    // If someone deletes the "duplicate" Narrow line, the top starts getting cut again.
+    const osmd = {
+      EngravingRules: { PageTopMargin: 0, PageTopMarginNarrow: 0, PageBottomMargin: 0 },
+    };
+    applyPageMargins(osmd as never);
+    const r = osmd.EngravingRules;
+    expect(r.PageTopMarginNarrow).toBeGreaterThan(0);
+    expect(r.PageTopMarginNarrow).toBe(r.PageTopMargin);
+    expect(r.PageBottomMargin).toBeGreaterThan(0);
+  });
+
+  it("survives an OSMD build that has no EngravingRules", () => {
+    expect(() => applyPageMargins({} as never)).not.toThrow();
   });
 });
 

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
+  applyCursorStyle,
+  applyPageMargins,
+  CURSOR_OPTIONS,
   estimateParseMs,
   nextFrame,
   placeCursorAtBeat,
@@ -121,47 +124,6 @@ function keepLive(url: string, entry: LiveScore): void {
   }
 }
 
-/**
- * Give the page real top/bottom margin back. `drawingParameters: "compact"` zeroes them,
- * which leaves the top staff line flush against the page edge — so the measure number and
- * anything reaching above the staff (slurs, ledger lines, high notes) is clipped. Must be
- * re-applied after every `setOptions`, which re-runs the compact preset. OSMD units.
- */
-const PAGE_MARGIN_UNITS = 6;
-
-function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
-  try {
-    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
-    if (!rules) return;
-    rules.PageTopMargin = PAGE_MARGIN_UNITS;
-    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
-  } catch {
-    /* older OSMD without these rules — harmless */
-  }
-}
-
-/**
- * The playback line: type 1 = CursorType.ThinLeft, a thin vertical LINE at the play
- * position rather than a highlight box. follow:false — WE turn the pages; OSMD's own
- * follow calls scrollIntoView on every cursor update and fights the page-turn logic.
- */
-const CURSOR_OPTIONS = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
-
-/**
- * Re-assert the cursor style. MUST run after every `setOptions`, exactly like the page
- * margins — because setOptions does this:
- *
- *     options.cursorsOptions ? this.cursorsOptions = options.cursorsOptions
- *                            : this.cursorsOptions = [{ type: Standard, color: "#33e02f", … }]
- *
- * i.e. a call that merely sets `pageFormat` silently throws our cursor away and restores
- * OSMD's default — the GREEN translucent highlight box, with follow:true. Since `render()`
- * rebuilds the cursor from `cursorsOptions` every time, the reader has never once drawn the
- * thin blue line it was configured with; it's been the green box all along.
- */
-function applyCursorStyle(osmd: OpenSheetMusicDisplay): void {
-  (osmd as unknown as { cursorsOptions: unknown }).cursorsOptions = CURSOR_OPTIONS;
-}
 
 /** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
 function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
@@ -505,9 +467,7 @@ export function FullscreenScore({
       drawingParameters: "compact",
       drawTitle: false,
       pageFormat: layoutFor(SCALES[initIdx].units).pageFormat,
-      // type 1 = CursorType.ThinLeft — a thin vertical LINE at the play position, not
-      // the default translucent highlight box. follow:false — we page-turn ourselves.
-      cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
+      cursorsOptions: CURSOR_OPTIONS, // …and re-asserted before every render; see applyCursorStyle
     });
     applyPageMargins(osmd); // re-applied in renderAt too — setOptions resets these
     osmdRef.current = osmd;
