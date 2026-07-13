@@ -135,3 +135,23 @@ faster — keep notes separate).
 sustained D5 — start cleanly, vibrate from the first second) and
 `val_rhythm_rush` (rushed half smeared notes together; play each note ~a 16th
 early but distinctly). Everything else needs nothing.
+
+## Round 2 (2026-07-13, the two re-records as `*2.m4a`) — 19/19 validated
+
+- `val_vib_slow_narrow2` — both notes detected: rate 4.4/4.3 Hz, extent
+  16.5/15.8c, coverage 1.0, steadiness stays clean (1.2/1.7c). Slow-narrow
+  vibrato neither vanishes nor leaks into steadiness. Full vibrato ordering
+  across takes: extent 16 → 33 → 50c, rate 4.35 → 4.6 → 5.65 Hz.
+- `val_rhythm_rush2` — no slip, all 15 notes graded; rhythm 100→85.9 and
+  tempo_stability 85.5→45.9 vs the steady take. Honest finding: with an
+  audible click humans phase-correct reflexively, so "rushing" manifests as
+  large timing jitter (strong earlies alternating with corrections), not a
+  sustained uniform lead — which is exactly what tempo_stability measures.
+  A sustained tempo offset only occurs click-off, where the auto-tempo
+  adherence path already catches it (`val_tempo_fast`, fitted 92.2 vs 80).
+
+Every strand detector is now validated end-to-end on a real violin and the
+iPad microphone. Remaining known limitation (protocol-only shape): a
+free-tempo take graded against a marked-tempo score (`val_highreg`) still
+misaligns per-note; ingestion censors it, and score-to-audio DTW alignment
+is the eventual structural fix.

@@ -414,6 +414,21 @@ def score_note(
         return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing",
                           timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats,
                           measure=note.measure)
+    # A skipped note leaves a specific signature (seen on real recordings): no
+    # onset anchored the window (timing_off None) AND the window is mostly
+    # unvoiced — the few frames it does contain are the previous note's ring-out
+    # or the next note's early entry, and grading their median reports a note
+    # the player never played (worst when the neighbour has the SAME pitch,
+    # e.g. a repeated-note melody). A genuinely played note either has an onset
+    # (staccato included) or fills its window (slurred/legato), so requiring
+    # half-voiced coverage here only reclassifies ghost notes.
+    if timing_off is None and len(points) >= 8:
+        span_ms = (end_ms - start_ms) * (1.0 - 2.0 * EDGE_TRIM)
+        frame_ms = float(np.median(np.diff(_timestamps(points))))
+        if span_ms > 0 and frame_ms > 0 and len(matched) * frame_ms / span_ms < 0.5:
+            return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None,
+                              "missing", timing_off, beat_start=note.beat_start,
+                              duration_beats=note.duration_beats, measure=note.measure)
 
     detected_hz = float(np.median([p.detected_hz for p in matched]))
     raw_detected = detected_hz  # pre-snap median — for octave-error detection
