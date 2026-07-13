@@ -873,3 +873,36 @@ def test_build_report_grades_a_chord_with_per_pitch_breakdown(tmp_path):
     assert grades["D4"] == "green"          # in tune
     assert grades["A4"] in ("yellow", "red")  # +40 cents
     assert r.grade == grades["A4"]          # parent = weakest pitch
+
+
+def test_skipped_note_with_ringing_neighbour_reads_missing():
+    """A skipped note's window often still contains a few voiced frames — the
+    previous note's ring-out and/or the next note's early entry (worst when the
+    neighbour has the SAME pitch: the median then grades as a clean hit).
+    Observed on a real recording (val_notes_skip, 2026-07-13): 540 ms of true
+    silence still graded green. With no matched onset (timing None) and less
+    than half the window voiced, the note must read "missing"; a slurred note
+    (no onset but fully voiced) and an onset-anchored staccato note must not."""
+    from app.scoring.scoring import score_note
+
+    def pts(spans):  # [(start_ms, end_ms)] -> 10 ms-grid A4 frames
+        return [PitchPoint(t, 440.0, 0.9)
+                for a, b in spans for t in range(int(a), int(b), 10)]
+
+    note = ExpectedNote(index=1, pitch_name="A4", target_hz=440.0,
+                        beat_start=1.0, duration_beats=1.0)
+
+    # Skipped: window 750..1500 voiced only by the previous note's ring-out
+    # (to 1000 ms) and an early next entry (from 1400 ms) -> ~25% coverage,
+    # and no onset anchored the window.
+    ghost = pts([(0, 1000), (1400, 2300)])
+    res = score_note(note, (750.0, 1500.0, None), ghost)
+    assert res.grade == "missing"
+
+    # Slurred: no onset matched either, but the window is fully voiced -> graded.
+    res = score_note(note, (750.0, 1500.0, None), pts([(0, 2300)]))
+    assert res.grade != "missing" and res.cents_off is not None
+
+    # Staccato: sparse voicing but an onset anchored the window -> graded.
+    res = score_note(note, (750.0, 1500.0, 5.0), pts([(750, 1000), (1500, 1750)]))
+    assert res.grade != "missing"
