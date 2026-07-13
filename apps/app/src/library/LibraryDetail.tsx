@@ -306,7 +306,6 @@ export function LibraryDetail({
                   tempoMap: tempo.tempoMap ?? undefined,
                 }}
                 onPlayAlong={() => onPractice(score, "live")}
-                onScore={() => onPractice(score, "upload")}
                 onClose={() => setFullscreen(false)}
               />
             </Suspense>

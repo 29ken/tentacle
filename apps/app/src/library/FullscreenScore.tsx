@@ -32,8 +32,8 @@ import { api, type AnalyzeTarget } from "../api/client.ts";
  *
  * A single tap toggles the chrome: ✕ (top-right) to exit, an A/AA/AAA button
  * (top-left) to resize the notation, a page counter, and the action bar
- * (play along · listen · download · score · record) along the bottom. Pressing
- * Listen plays the melody with a moving bar and turns pages as it goes.
+ * (play along · listen · download) along the bottom. Pressing Listen plays
+ * the melody with a moving bar and turns pages as it goes.
  */
 
 // Note-size presets: page width in OSMD units. Pages fill the screen, so a
@@ -139,7 +139,6 @@ export function FullscreenScore({
   listen,
   downloadUrl,
   onPlayAlong,
-  onScore,
   onClose,
 }: {
   musicXmlUrl: string;
@@ -148,8 +147,6 @@ export function FullscreenScore({
   downloadUrl: string;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
-  /** Leave the reader for the score-a-recording screen (upload or record a take). */
-  onScore: () => void;
   onClose: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -823,12 +820,12 @@ export function FullscreenScore({
         </div>
 
         <div style={actionRow}>
-          <button className="primary" onClick={onPlayAlong}>
+          <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
             <PlayIcon /> Play along
           </button>
           <a
             className="text-btn"
-            style={{ color: "#fff" }}
+            style={downloadStyle}
             href={downloadUrl}
             target="_blank"
             rel="noreferrer"
@@ -836,12 +833,6 @@ export function FullscreenScore({
           >
             Download
           </a>
-          <button className="tonal" onClick={onScore}>
-            Score
-          </button>
-          <button className="tonal" onClick={onScore}>
-            Record
-          </button>
         </div>
       </div>
     </div>,
@@ -965,12 +956,24 @@ const timeTextStyle: CSSProperties = {
   minWidth: 38,
   textAlign: "center",
 };
+// The two actions split the row evenly and share the primary button's height,
+// so the pill and the text link read as one aligned pair.
 const actionRow: CSSProperties = {
   display: "flex",
-  flexWrap: "wrap",
   gap: 8,
+  alignItems: "stretch",
+  justifyContent: "center",
+  width: "100%",
+  maxWidth: 420,
+};
+const actionItemStyle: CSSProperties = { flex: 1 };
+const downloadStyle: CSSProperties = {
+  ...actionItemStyle,
+  display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
+  minHeight: 44,
+  color: "#fff",
 };
 
 const barStyle: CSSProperties = {
