@@ -19,6 +19,10 @@ error on purpose), so detected vs. intended can be compared exactly.
   `apps/server/recording_protocol/real/`
 - Where a take needs a metronome, use the app's metronome (or any metronome)
   at the stated bpm, audible in the recording is fine.
+- **Engraved sheet music for every take** lives in `sheets/` (one
+  `val_*.musicxml` per take; deliberate errors marked in red). `val_notes_ref`
+  is the clean Twinkle reference the note-accuracy takes deviate from — the
+  analyzer scores against it; don't record it.
 
 ## The takes
 
@@ -45,8 +49,10 @@ error on purpose), so detected vs. intended can be compared exactly.
 ### D. Double stops (2 takes)
 - `val_ds_open` — slow open-string double stops: D+A together (4 s), then A+E
   together (4 s), twice each, in tune.
-- `val_ds_detune` — D+A double stop, but **finger the A slightly sharp on the
-  D-string** (play A on D string + open A, with the fingered A noticeably sharp).
+- `val_ds_detune` — open D + **1st-finger B on the A string**, with the B
+  deliberately **~40¢ sharp** (the open D stays pure). Hold 4 s, twice.
+  (A major sixth resolves per voice — the earlier "fingered A vs open A" idea
+  was a detuned *unison*, which just beats and smears into one voice.)
 
 ### E. Note steadiness (2 takes)
 - `val_steady_clean` — four long tones (D4, A4, D5, A5), 4 s each, **no vibrato**,
