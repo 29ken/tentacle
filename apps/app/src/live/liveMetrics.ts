@@ -76,9 +76,18 @@ export const MIN_NEIGHBOR_CENTS = 80;
 /** A carryover run must be at least this many frames — a lone stray frame is
  *  onset noise, and the trimmed median already absorbs it. */
 export const MIN_CARRY_FRAMES = 2;
-/** |timing| beyond this reads as off the beat (mirrors the feel of the server's
- *  timing tolerance; smaller offsets are attack/detector jitter). */
-export const TIMING_OFF_MS = 80;
+/** |timing| beyond this reads as off the beat in the SUMMARY line (distinct from
+ *  the grade, which uses timingCredit's server-locked 50/250 ramp). Set above the
+ *  onset detector's own jitter floor so the summary never claims a timing error it
+ *  can't actually resolve. Calibrated on the 2026-07-14 rhythm bundles: on-beat
+ *  playing scatters up to ~100 ms — a legato "on the click" take had p90 82 ms, and
+ *  staccato, whose every note is timed by the earlier-firing attack cue, sat a
+ *  systematic ~75 ms early even when placed dead on the click (confirmed by a second
+ *  deliberate take). Genuine errors were far larger (late ~266, rushed ~395, rest
+ *  entries ~300 ms), so 120 clears articulation/attack jitter while still catching
+ *  every real mistake with wide margin. (Systematic drift is caught separately by
+ *  the trend term, which reads the offsets before any note trips this.) */
+export const TIMING_OFF_MS = 120;
 
 /** Circular distance between two octave-folded cents values (the fold wraps at ±600). */
 function centsApart(a: number, b: number): number {
