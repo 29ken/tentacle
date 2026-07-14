@@ -93,6 +93,69 @@ function Sparkline({ points }: { points: SkillHistoryPoint[] }) {
   );
 }
 
+function fmtWhen(iso: string | null): string {
+  if (!iso) return "never";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return iso;
+  const days = Math.floor((Date.now() - t) / 86_400_000);
+  const rel = days <= 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
+  return `${rel} · ${new Date(iso).toLocaleDateString()}`;
+}
+
+function EvRow({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: "0.76rem" }}>
+      <span className="hint" style={{ margin: 0 }}>{label}</span>
+      <span className="mono" style={{ margin: 0, textAlign: "right", wordBreak: "break-word" }}>{value}</span>
+    </div>
+  );
+}
+
+/**
+ * Evidence — the raw inputs behind a skill's number, for testing: the actual
+ * per-take values that were averaged into the level, the observation count and
+ * where they came from, and how confident/consistent/fresh the estimate is.
+ * Everything here is already in GET /student/model; this just surfaces it.
+ */
+function Evidence({ s }: { s: StudentSkillEstimate }) {
+  const conf = s.confidence_now ?? s.confidence;
+  const sources = s.extras?.source_counts;
+  const recent = s.recent_observations ?? [];
+  return (
+    <div
+      style={{
+        display: "grid",
+        gap: 3,
+        margin: "6px 0 2px",
+        padding: "8px 10px",
+        background: "var(--surface-2, rgba(127,127,127,0.09))",
+        borderRadius: 8,
+      }}
+    >
+      <span className="hint" style={{ margin: "0 0 2px", fontWeight: 600 }}>Evidence (test view)</span>
+      <EvRow
+        label="Point · band"
+        value={s.level == null ? "—" : `${Math.round(s.level)} · ${Math.round(s.level_low ?? s.level)}–${Math.round(s.level_high ?? s.level)}`}
+      />
+      <EvRow
+        label="Confidence stored → now"
+        value={`${Math.round(s.confidence * 100)}% → ${Math.round(conf * 100)}%`}
+      />
+      <EvRow label="Observations" value={s.observations} />
+      {sources && Object.keys(sources).length > 0 && (
+        <EvRow label="Sources" value={Object.entries(sources).map(([k, n]) => `${k} ×${n}`).join(", ")} />
+      )}
+      {s.consistency != null && <EvRow label="Consistency" value={`${Math.round(s.consistency)} / 100`} />}
+      {s.trend != null && <EvRow label="Trend" value={`${s.trend >= 0 ? "+" : ""}${s.trend.toFixed(1)} /wk`} />}
+      <EvRow label="Last observed" value={fmtWhen(s.last_observed_at)} />
+      {s.engine && <EvRow label="Engine" value={s.engine} />}
+      {recent.length > 0 && (
+        <EvRow label={`Recent takes (${recent.length})`} value={recent.map((v) => Math.round(v)).join(", ")} />
+      )}
+    </div>
+  );
+}
+
 function SkillRow({ s }: { s: StudentSkillEstimate }) {
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState<SkillHistoryPoint[] | null | undefined>(undefined);
@@ -132,11 +195,16 @@ function SkillRow({ s }: { s: StudentSkillEstimate }) {
           {Math.round(s.level_low ?? s.level!)}–{Math.round(s.level_high ?? s.level!)}
         </span>
       </button>
-      {open && (history === undefined ? (
-        <p className="hint" style={{ margin: "4px 0 0" }}>Loading history…</p>
-      ) : (
-        <Sparkline points={history ?? []} />
-      ))}
+      {open && (
+        <>
+          <Evidence s={s} />
+          {history === undefined ? (
+            <p className="hint" style={{ margin: "4px 0 0" }}>Loading history…</p>
+          ) : (
+            <Sparkline points={history ?? []} />
+          )}
+        </>
+      )}
     </div>
   );
 }

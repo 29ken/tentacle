@@ -12,6 +12,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { useWakeLock } from "../live/useWakeLock.ts";
+import { canStore } from "./canStore.ts";
 import {
   beginAssessmentLock,
   endLock,
@@ -21,14 +22,6 @@ import {
 } from "./practiceLock.ts";
 
 const KEY = "tentacle.sessionlock";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function load(): boolean {
   if (!canStore()) return false;

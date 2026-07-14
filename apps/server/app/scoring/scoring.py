@@ -10,7 +10,9 @@ Adapted from https://github.com/29ken/main-tentacles (engine/scoring.py).
 
 from __future__ import annotations
 
+import bisect
 import math
+import threading
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -233,8 +235,20 @@ def fit_tempo_from_onsets(
         cap = 0.5 * spb
         # Try a few offsets (align the first note to each of the earliest onsets).
         for off in ons[:6] - exp[0]:
-            d = np.abs((exp + off)[:, None] - ons[None, :]).min(axis=1)
-            cost = float(np.mean(np.minimum(d, cap))) / spb
+            grid = exp + off
+            d_en = np.minimum(np.abs(grid[:, None] - ons[None, :]).min(axis=1), cap)
+            # Symmetric cost: onsets INSIDE the grid's span that no expected note
+            # explains vote AGAINST this tempo. One-directional cost lets a short
+            # expected grid (partial take, graded_notes) ride a slower grid onto
+            # metronome-tail clicks — classic tempo halving. Onsets beyond the
+            # span (the un-graded tail itself) stay free.
+            in_span = ons[(ons >= grid[0] - cap) & (ons <= grid[-1] + cap)]
+            if len(in_span):
+                d_ne = np.minimum(np.abs(in_span[:, None] - grid[None, :]).min(axis=1), cap)
+                mean_d = 0.5 * (float(np.mean(d_en)) + float(np.mean(d_ne)))
+            else:
+                mean_d = float(np.mean(d_en))
+            cost = mean_d / spb
             if cost < best_cost:
                 best_cost, best_bpm = cost, bpm
     # Only trust the fit if the onsets genuinely align to a tempo.
@@ -279,9 +293,59 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
 
 
 def points_in_window(start_ms: float, end_ms: float, points: list[PitchPoint]) -> list[PitchPoint]:
-    """Pitch points inside [start, end], trimming attack/bow-change edges."""
+    """Pitch points inside [start, end], trimming attack/bow-change edges.
+
+    Binary-searched, not scanned: this is called once per note while building a report, and
+    a full linear pass over the point list each time is O(notes x points) — a 400-note score
+    against a 3-minute take (~18k points at a 10 ms hop) is ~7M Python-level comparisons on
+    half a vCPU. The points are already timestamp-ordered, so bisect gives the same slice.
+    """
     pad = (end_ms - start_ms) * EDGE_TRIM
-    return [p for p in points if (start_ms + pad) <= p.timestamp_ms <= (end_ms - pad)]
+    lo, hi = start_ms + pad, end_ms - pad
+    if hi < lo or not points:
+        return []
+    ts = _timestamps(points)
+    i = bisect.bisect_left(ts, lo)
+    j = bisect.bisect_right(ts, hi)
+    return points[i:j]
+
+
+# Timestamp columns of the point lists we've been asked about, per THREAD.
+#
+# This was a single global slot, on the assumption that only one take is analysed at a
+# time. That was wrong twice: several /analyze requests run concurrently (each in its own
+# threadpool thread), and even within ONE report the metrics pass alternates between the
+# smoothed and the raw point lists per note. Either alternation made a one-slot cache miss
+# 100% of the time, quietly rebuilding an ~18k-element list on every call and undoing the
+# whole point of the bisect below. Thread-local + a few slots fixes both.
+_TS_CACHE_SLOTS = 4
+_ts_local = threading.local()
+
+
+def _timestamps(points: list[PitchPoint]) -> list[float]:
+    """The timestamp column for `points`, built once per list rather than once per note.
+    Keyed on list IDENTITY (`is`), so it can never return another list's timestamps."""
+    cache: list[tuple[list[PitchPoint], list[float]]] | None = getattr(_ts_local, "cache", None)
+    if cache is None:
+        cache = []
+        _ts_local.cache = cache
+    for pts, ts in cache:
+        if pts is points:
+            return ts
+    ts = [p.timestamp_ms for p in points]
+    cache.append((points, ts))
+    if len(cache) > _TS_CACHE_SLOTS:
+        cache.pop(0)
+    return ts
+
+
+def points_between(start_ms: float, end_ms: float, points: list[PitchPoint]) -> list[PitchPoint]:
+    """Points inside [start, end] with NO edge trim — the full note window. Same bisect as
+    points_in_window; exists so callers don't hand-roll another O(notes x points) scan."""
+    if end_ms < start_ms or not points:
+        return []
+    ts = _timestamps(points)
+    return points[bisect.bisect_left(ts, start_ms) : bisect.bisect_right(ts, end_ms)]
 
 
 _PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -350,6 +414,21 @@ def score_note(
         return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None, "missing",
                           timing_off, beat_start=note.beat_start, duration_beats=note.duration_beats,
                           measure=note.measure)
+    # A skipped note leaves a specific signature (seen on real recordings): no
+    # onset anchored the window (timing_off None) AND the window is mostly
+    # unvoiced — the few frames it does contain are the previous note's ring-out
+    # or the next note's early entry, and grading their median reports a note
+    # the player never played (worst when the neighbour has the SAME pitch,
+    # e.g. a repeated-note melody). A genuinely played note either has an onset
+    # (staccato included) or fills its window (slurred/legato), so requiring
+    # half-voiced coverage here only reclassifies ghost notes.
+    if timing_off is None and len(points) >= 8:
+        span_ms = (end_ms - start_ms) * (1.0 - 2.0 * EDGE_TRIM)
+        frame_ms = float(np.median(np.diff(_timestamps(points))))
+        if span_ms > 0 and frame_ms > 0 and len(matched) * frame_ms / span_ms < 0.5:
+            return NoteResult(note.index, note.pitch_name, round(target_hz, 2), None, None,
+                              "missing", timing_off, beat_start=note.beat_start,
+                              duration_beats=note.duration_beats, measure=note.measure)
 
     detected_hz = float(np.median([p.detected_hz for p in matched]))
     raw_detected = detected_hz  # pre-snap median — for octave-error detection

@@ -22,6 +22,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Receive audio/video shared from another app (Recorder, Files, etc.).
+                 The MainActivity must read Intent.EXTRA_STREAM and hand it to JS — see
+                 the useSharedImport hook + the on-device TODO in that file. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+
         </activity>
 
         <provider

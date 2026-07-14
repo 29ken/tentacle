@@ -8,18 +8,11 @@
  * Guarded localStorage, same pattern as useTheme (degrades to in-memory).
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 export type HomeLayout = "classic" | "spotlight";
 
 const KEY = "tentacle.homelayout";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 function load(): HomeLayout {
   if (!canStore()) return "classic";

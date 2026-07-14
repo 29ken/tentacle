@@ -32,6 +32,7 @@ from .contract import (
 )
 from .pitch_detectors import active_engine, selected_engine
 from .score_pipeline import (
+    clear_parsed_score_cache,
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
@@ -57,6 +58,7 @@ __all__ = [
     "audio_quality",
     "ChordAnalyzer",
     "clear_decoded_audio_cache",
+    "clear_parsed_score_cache",
     "detect_onsets",
     "leading_silence_ms",
     "write_lead_trimmed",

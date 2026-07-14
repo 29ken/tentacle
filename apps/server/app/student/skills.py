@@ -92,6 +92,13 @@ def _pre(*ids: str) -> tuple[SkillEdge, ...]:
 
 def _seed() -> None:
     for s in [
+        SkillDef("note_accuracy", "Note accuracy", "left_hand",
+                 "Playing the written notes — right pitches, nothing missed or wrong. "
+                 "The coarse layer beneath intonation (which grades how in-tune the "
+                 "right notes are).",
+                 edges=(SkillEdge("intonation", "prerequisite_of"),
+                        SkillEdge("sight_reading", "component_of")),
+                 observable_via=("graded_take", "audio")),
         SkillDef("intonation", "Intonation", "left_hand",
                  "Playing in tune — pitch accuracy against the score's targets.",
                  observable_via=("graded_take", "audio")),
@@ -118,17 +125,27 @@ def _seed() -> None:
                  "Realising the score's attack markings — staccato, legato, accents.",
                  edges=_pre("bow_control"),
                  observable_via=("teacher",)),  # no audio extractor yet — don't promise graded takes
-        SkillDef("tone", "Tone", "expression",
-                 "Steady, resonant sound quality within sustained notes.",
-                 edges=(SkillEdge("bow_control", "component_of"),),
-                 observable_via=("graded_take", "teacher")),
-        SkillDef("vibrato", "Vibrato", "expression",
-                 "Controlled oscillation on sustained notes — rate, width, coverage.",
-                 edges=_pre("tone"),
+        SkillDef("note_steadiness", "Note steadiness", "expression",
+                 "Holding a steady pitch centre within a sustained note — no wobble.",
+                 edges=(SkillEdge("intonation", "shared_mechanism"),),
                  observable_via=("graded_take", "audio")),
+        SkillDef("tone", "Tone quality", "expression",
+                 "Resonance, core and freedom from surface noise. Needs a teacher's "
+                 "ear — no spectral audio measure yet, so never scored from a take.",
+                 edges=(SkillEdge("bow_control", "component_of"),),
+                 observable_via=("teacher",)),
+        SkillDef("vibrato", "Vibrato", "expression",
+                 "Controlled vibrato — rate, width, evenness. Not scorable from pieces "
+                 "(the score doesn't mark where vibrato belongs, and styles legitimately "
+                 "differ), so it needs a controlled long-tone lab or a teacher's ear. "
+                 "Takes still report rate/width/coverage descriptively, unscored.",
+                 edges=_pre("note_steadiness"),
+                 observable_via=("teacher",)),  # + "lab" once the vibrato lab ships
         SkillDef("dynamics", "Dynamics", "expression",
-                 "Shaping loudness — range and contrast across a piece.",
-                 observable_via=("graded_take", "teacher")),
+                 "Shaping loudness to the score's markings. Needs those markings as a "
+                 "reference and a calibrated mic (phone gain flattens loudness) — a "
+                 "teacher's ear for now.",
+                 observable_via=("teacher",)),
         SkillDef("sight_reading", "Sight reading", "musicianship",
                  "Playing unfamiliar notation accurately on a first pass.",
                  edges=(SkillEdge("rhythm", "component_of"),

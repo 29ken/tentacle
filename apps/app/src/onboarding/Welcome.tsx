@@ -43,6 +43,7 @@ import {
 } from "../state/firebaseAuth.ts";
 import { ProfileSetup } from "./ProfileSetup.tsx";
 import { Logo } from "../ui/Logo.tsx";
+import { canStore } from "../state/canStore.ts";
 
 /* --- Seen flag (guarded localStorage, mirrors the tour's seen flag) --- */
 
@@ -60,14 +61,6 @@ const FIREBASE = isFirebaseAuthEnabled();
  *  authority and also runs the breach/common-password blocklist. Login is NOT
  *  gated, so a returning user with a pre-policy short password can still sign in. */
 const MIN_PASSWORD_LENGTH = 8;
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 export function isWelcomeSeen(): boolean {
   if (!canStore()) return true; // can't persist → don't trap them here every launch
@@ -177,6 +170,9 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // because the age gate is unanswered. Held across the "agegate" phase so the same
   // token can be re-exchanged with the answers — no second trip through Google.
   const [pendingProviderToken, setPendingProviderToken] = useState<string | null>(null);
+  // Student vs teacher, chosen on the first sign-up step. Teachers can create
+  // classes; students can only join one by code. null until they pick.
+  const [role, setRole] = useState<"student" | "teacher" | null>(null);
   // Sign-up is a small wizard (0 → 1 → 2); login stays a single screen and ignores this.
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -203,7 +199,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const confirmOk = confirm === password;
   const stepValid = (s: number): boolean =>
     s === 0
-      ? !!username.trim() && emailOk
+      ? role !== null && !!username.trim() && emailOk
       : s === 1
         ? birthYearOk
         : passwordOk && confirmOk && acceptedTerms;
@@ -276,6 +272,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     displayName: displayName.trim() || undefined,
     birthYear: birthYearOk ? Number(birthYear) : undefined,
     acceptedTerms,
+    role: role ?? undefined,
   });
 
   // Switch New-here / Returning: reset the wizard to its first step.
@@ -327,6 +324,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           displayName.trim() || undefined,
           Number(birthYear),
           acceptedTerms,
+          role ?? "student",
         );
         // A code was emailed; the account isn't usable (no session) until it's
         // entered — collect it before letting them in.
@@ -451,14 +449,18 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     }
   };
 
-  // Exchange a provider token for a session. `gate` is only consulted server-side
-  // when the identity has no account yet; a returning user never sends it.
+  // Exchange a provider token for a session. Both `role` and `gate` are only
+  // meaningful for a brand-new account — the server ignores them for a returning
+  // identity — so a returning user effectively sends nothing extra.
   const exchangeProviderToken = async (
     token: string,
     gate?: { birthYear: number; acceptedTerms: boolean },
   ) =>
     FIREBASE
-      ? await community.loginWithFirebase(token, gate)
+      ? await community.loginWithFirebase(token, {
+          ...(role ? { role } : {}),
+          ...(gate ?? {}),
+        })
       : await community.loginWithGoogle(token, gate);
 
   const afterProviderAuth = (res: AuthResponse) => {
@@ -625,6 +627,44 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             )}
 
             <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submit}>
+              {/* Step 0 (join): pick your role first — it decides what the class
+                  feature lets you do (teachers create classes; students join one). */}
+              {mode === "join" && step === 0 && (
+                <div className="auth-role">
+                  <span className="hint-inline" style={{ display: "block", marginBottom: 6 }}>
+                    I'm signing up as a…
+                  </span>
+                  <div className="segmented" role="tablist" aria-label="Account type">
+                    {(
+                      [
+                        ["student", "Student"],
+                        ["teacher", "Teacher"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={role === id}
+                        className={["segment", role === id ? "segment-active" : ""].join(" ")}
+                        onClick={() => {
+                          setRole(id);
+                          setError(null);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="hint-inline" style={{ marginTop: 6 }}>
+                    {role === "teacher"
+                      ? "Teachers create classes and approve who joins."
+                      : role === "student"
+                        ? "Students join a class with a code from their teacher."
+                        : "Teachers create classes; students join with a code."}
+                  </p>
+                </div>
+              )}
               {/* Step 0 (join) / login: identity. */}
               {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
                 <label>
@@ -833,7 +873,8 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     gap: 10,
                   }}
                   onClick={continueWithGoogle}
-                  disabled={busy}
+                  // Signing up? Pick a role first (login doesn't need one).
+                  disabled={busy || (mode === "join" && role === null)}
                 >
                   <GoogleGlyph />
                   <span>Continue with Google</span>

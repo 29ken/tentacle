@@ -7,7 +7,6 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
-import { ENGINE_OPTIONS, useAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification, normalizePersisted } from "../state/useGamification.ts";
@@ -19,27 +18,50 @@ import {
   type NotificationPrefs,
 } from "../state/useNotificationPrefs.ts";
 import { Select } from "../ui/Select.tsx";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
+import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
 
-const MODES: { id: ThemeMode; label: string }[] = [
-  { id: "system", label: "System" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
+const MODES: { id: ThemeMode; key: MsgKey }[] = [
+  { id: "system", key: "theme.system" },
+  { id: "light", key: "theme.light" },
+  { id: "dark", key: "theme.dark" },
 ];
 
-const HOME_LAYOUTS: { id: HomeLayout; label: string }[] = [
-  { id: "classic", label: "Classic" },
-  { id: "spotlight", label: "Spotlight" },
+const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
+  { id: "classic", key: "home.classic" },
+  { id: "spotlight", key: "home.spotlight" },
 ];
 
 // Discrete text-size steps (scales the root font size via useTheme.textScale).
-const TEXT_SIZES: { label: string; scale: number }[] = [
-  { label: "Small", scale: 0.9 },
-  { label: "Default", scale: 1 },
-  { label: "Large", scale: 1.2 },
-  { label: "Larger", scale: 1.4 },
+const TEXT_SIZES: { key: MsgKey; scale: number }[] = [
+  { key: "size.small", scale: 0.9 },
+  { key: "size.default", scale: 1 },
+  { key: "size.large", scale: 1.2 },
+  { key: "size.larger", scale: 1.4 },
 ];
+
+/** App display language — a device-local UI preference (see i18n.ts). */
+function LanguageRow() {
+  const locale = useLocale((s) => s.locale);
+  const setLocale = useLocale((s) => s.setLocale);
+  const t = useT();
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">{t("language.title")}</span>
+        <span className="settings-row-sub">{t("language.sub")}</span>
+      </div>
+      <Select
+        value={locale}
+        onChange={(v) => setLocale(v as (typeof LOCALES)[number]["code"])}
+        options={LOCALES.map((l) => ({ value: l.code, label: l.name }))}
+        title={t("language.title")}
+      />
+    </div>
+  );
+}
 
 // Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
 // client-side nudge only — the server is the authority on length + blocklist.
@@ -50,33 +72,6 @@ const MIN_PASSWORD_LENGTH = 15;
  * the device itself, so pointing at the computer running the server — e.g.
  * http://192.168.1.20:8000 — is what makes Library/Score/Import work at all.
  */
-/**
- * Picks the pitch detector used to grade UPLOADED recordings. Uploads run on the
- * server and can afford a heavier, more accurate engine than the on-device live
- * path — so this is a quality/speed trade the player chooses. SwiftF0 needs its
- * package on the server; if absent, the server falls back to YIN.
- */
-function AnalysisEngineRow() {
-  const engine = useAnalysisEngine((s) => s.engine);
-  const setEngine = useAnalysisEngine((s) => s.setEngine);
-  return (
-    <div className="settings-row">
-      <div className="settings-row-text">
-        <span className="settings-row-title">Analysis accuracy</span>
-        <span className="settings-row-sub">
-          Detector for graded recordings. More accurate = slower (SwiftF0 needs server support).
-        </span>
-      </div>
-      <Select
-        value={engine}
-        onChange={(v) => setEngine(v as typeof engine)}
-        options={ENGINE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-        title="Pitch detector for recording analysis"
-      />
-    </div>
-  );
-}
-
 /**
  * The player's instrument — one app-wide choice that tunes the scale section's
  * default scale + range, the practice drills (open-string scales in the right
@@ -98,6 +93,54 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/** Default sheet-music size — the note size the full-screen reader opens at (also
+ *  updated whenever you change it in the reader). Device-local. */
+function SheetSizeRow() {
+  const sizeIdx = useSheetPrefs((s) => s.sizeIdx);
+  const setSizeIdx = useSheetPrefs((s) => s.setSizeIdx);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Sheet music size</span>
+        <span className="settings-row-sub">Note size the full-screen reader opens at.</span>
+      </div>
+      <Select
+        value={String(sizeIdx)}
+        onChange={(v) => setSizeIdx(Number(v))}
+        options={[
+          { value: "0", label: "Small" },
+          { value: "1", label: "Medium" },
+          { value: "2", label: "Large" },
+        ]}
+        title="Default sheet-music size"
+      />
+    </div>
+  );
+}
+
+/** Page-turn direction in the full-screen reader — swipe ←→ or ↕ (applies next open). */
+function PageDirectionRow() {
+  const direction = useSheetPrefs((s) => s.direction);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Page turn</span>
+        <span className="settings-row-sub">How you flip pages in the full-screen reader.</span>
+      </div>
+      <Select
+        value={direction}
+        onChange={(v) => setDirection(v as "horizontal" | "vertical")}
+        options={[
+          { value: "horizontal", label: "Swipe ← →" },
+          { value: "vertical", label: "Swipe ↑ ↓" },
+        ]}
+        title="Page-turn direction"
       />
     </div>
   );
@@ -155,10 +198,11 @@ const NOTIFICATION_ROWS: { key: keyof NotificationPrefs; title: string; sub: str
 
 function NotificationsPanel() {
   const prefs = useNotificationPrefs();
+  const t = useT();
   return (
     <div className="panel">
       <div className="row">
-        <strong>Notifications</strong>
+        <strong>{t("settings.notifications")}</strong>
       </div>
       {NOTIFICATION_ROWS.map((r) => (
         <div className="settings-row" key={r.key}>
@@ -178,10 +222,11 @@ function NotificationsPanel() {
 
 function PrivacyPanel() {
   const analytics = useAnalyticsPrefs();
+  const t = useT();
   return (
     <div className="panel">
       <div className="row">
-        <strong>Privacy</strong>
+        <strong>{t("settings.privacy")}</strong>
       </div>
       <div className="settings-row">
         <div className="settings-row-text">
@@ -556,6 +601,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const user = useCommunityAuth((s) => s.user);
   const signOut = useCommunityAuth((s) => s.signOut);
   const [busy, setBusy] = useState(false);
+  const t = useT();
 
   if (token == null || user == null) return null;
 
@@ -574,7 +620,7 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   return (
     <div className="panel">
       <div className="row">
-        <strong>Account</strong>
+        <strong>{t("settings.account")}</strong>
       </div>
       <div className="settings-row">
         <div className="settings-row-text">
@@ -624,14 +670,22 @@ export function SettingsView({
   const activeSize = TEXT_SIZES.reduce((a, b) =>
     Math.abs(b.scale - textScale) < Math.abs(a.scale - textScale) ? b : a,
   );
+  const t = useT();
 
   return (
     <>
       <div className="panel">
         <div className="row">
-          <strong>Appearance</strong>
+          <strong>{t("language.title")}</strong>
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Theme" style={{ marginTop: 12 }}>
+        <LanguageRow />
+      </div>
+
+      <div className="panel">
+        <div className="row">
+          <strong>{t("settings.appearance")}</strong>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label={t("settings.appearance")} style={{ marginTop: 12 }}>
           {MODES.map((m) => (
             <button
               key={m.id}
@@ -640,17 +694,15 @@ export function SettingsView({
               className={`segment ${mode === m.id ? "segment-active" : ""}`}
               onClick={() => setMode(m.id)}
             >
-              {m.label}
+              {t(m.key)}
             </button>
           ))}
         </div>
-        <p className="hint">
-          System follows your device's appearance; Light and Dark pin the theme.
-        </p>
+        <p className="hint">{t("theme.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
-          <strong>Home layout</strong>
+          <strong>{t("home.title")}</strong>
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Home layout" style={{ marginTop: 12 }}>
+        <div className="segmented" role="radiogroup" aria-label={t("home.title")} style={{ marginTop: 12 }}>
           {HOME_LAYOUTS.map((l) => (
             <button
               key={l.id}
@@ -659,11 +711,11 @@ export function SettingsView({
               className={`segment ${homeLayout === l.id ? "segment-active" : ""}`}
               onClick={() => setHomeLayout(l.id)}
             >
-              {l.label}
+              {t(l.key)}
             </button>
           ))}
         </div>
-        <p className="hint">How the home feed below Daily practice is arranged.</p>
+        <p className="hint">{t("home.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>Streak (testing)</strong>
         </div>
@@ -694,30 +746,25 @@ export function SettingsView({
         </div>
         <div className="settings-row" style={{ marginTop: 12 }}>
           <div className="settings-row-text">
-            <span className="settings-row-title">Colorblind palette</span>
-            <span className="settings-row-sub">
-              Recolours the grade scale so in-tune notes read blue rather than green — clearer with
-              red/green colour vision. The shape glyphs (✓ ~ ✕) show either way.
-            </span>
+            <span className="settings-row-title">{t("colorblind.title")}</span>
+            <span className="settings-row-sub">{t("colorblind.sub")}</span>
           </div>
-          <Toggle checked={colorblind} onChange={setColorblind} label="Colorblind palette" />
+          <Toggle checked={colorblind} onChange={setColorblind} label={t("colorblind.title")} />
         </div>
         <div className="settings-row-text" style={{ marginTop: 12 }}>
-          <span className="settings-row-title">Text size</span>
-          <span className="settings-row-sub">
-            Make everything bigger or smaller — handy for reading notation and grades.
-          </span>
+          <span className="settings-row-title">{t("textsize.title")}</span>
+          <span className="settings-row-sub">{t("textsize.sub")}</span>
         </div>
-        <div className="segmented" role="radiogroup" aria-label="Text size" style={{ marginTop: 8 }}>
-          {TEXT_SIZES.map((t) => (
+        <div className="segmented" role="radiogroup" aria-label={t("textsize.title")} style={{ marginTop: 8 }}>
+          {TEXT_SIZES.map((sz) => (
             <button
-              key={t.label}
+              key={sz.key}
               role="radio"
-              aria-checked={t === activeSize}
-              className={`segment ${t === activeSize ? "segment-active" : ""}`}
-              onClick={() => setTextScale(t.scale)}
+              aria-checked={sz === activeSize}
+              className={`segment ${sz === activeSize ? "segment-active" : ""}`}
+              onClick={() => setTextScale(sz.scale)}
             >
-              {t.label}
+              {t(sz.key)}
             </button>
           ))}
         </div>
@@ -725,10 +772,12 @@ export function SettingsView({
 
       <div className="panel">
         <div className="row">
-          <strong>Practice</strong>
+          <strong>{t("settings.practice")}</strong>
         </div>
         <InstrumentRow />
         <LevelRow />
+        <SheetSizeRow />
+        <PageDirectionRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">
@@ -766,14 +815,13 @@ export function SettingsView({
             label="Lock into practice"
           />
         </div>
-        <AnalysisEngineRow />
         <ServerRow />
       </div>
 
       {onReplayTour && (
         <div className="panel">
           <div className="row">
-            <strong>Help</strong>
+            <strong>{t("settings.help")}</strong>
           </div>
           <div className="settings-row">
             <div className="settings-row-text">

@@ -4,6 +4,7 @@ so these run offline with no real network, keys, or database)."""
 
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -11,9 +12,11 @@ from app import main
 from app.community.api import current_user
 from app.lessons import api as lessons_api
 from app.lessons import summarize as summ
+from app.lessons import transcribe as transcribe_mod
 from app.lessons.model import LessonSummary, Transcript, TranscriptSegment
+from app.lessons.api import _parse_lang, _parse_languages
 from app.lessons.summarize import _extract_json, _to_summary
-from app.lessons.transcribe import TranscriptionUnavailable, _parse_gladia
+from app.lessons.transcribe import TranscriptionUnavailable, _language_config, _parse_gladia
 
 AUTH = {"Authorization": "Bearer test"}
 
@@ -33,21 +36,50 @@ def client():
 # --- unit: transcript parsing + LLM output handling --------------------------
 
 
-def test_parse_gladia_extracts_segments_and_languages():
-    result = {"transcription": {
-        "full_transcript": "Play sul G. もっとゆっくり.",
-        "languages": ["en", "ja"],
-        "utterances": [
-            {"start": 0.0, "end": 2.5, "text": "Play sul G.", "language": "en", "speaker": "teacher"},
-            {"start": 2.5, "end": 4.0, "text": "もっとゆっくり.", "language": "ja", "speaker": "teacher"},
-        ],
-    }}
+def test_parse_gladia_extracts_segments_languages_and_duration():
+    result = {
+        "metadata": {"audio_duration": 245.8},
+        "transcription": {
+            "full_transcript": "Play sul G. もっとゆっくり.",
+            "languages": ["en", "ja"],
+            "utterances": [
+                {"start": 0.0, "end": 2.5, "text": "Play sul G.", "language": "en", "speaker": "teacher"},
+                {"start": 2.5, "end": 4.0, "text": "もっとゆっくり.", "language": "ja", "speaker": "teacher"},
+            ],
+        },
+    }
     tr = _parse_gladia(result)
     assert tr.provider == "gladia@v2"
     assert tr.languages == ["en", "ja"]           # code-switching preserved
     assert len(tr.segments) == 2
     assert tr.segments[0].text == "Play sul G." and tr.segments[0].start_s == 0.0
     assert tr.segments[1].language == "ja"
+    # True audio length survives — the last utterance's end (4.0) understates a
+    # lesson that ends with playing.
+    assert tr.duration_s == 245.8
+    assert _parse_gladia({"transcription": {}}).duration_s == 0.0
+
+
+def test_language_config_shapes():
+    # Auto: detect freely, per utterance. One: forced. Several: constrained set.
+    assert _language_config(None) == {"languages": [], "code_switching": True}
+    assert _language_config(["en"]) == {"languages": ["en"], "code_switching": False}
+    assert _language_config(["en", "ko"]) == {"languages": ["en", "ko"], "code_switching": True}
+    assert _language_config(["en", "ko", "ja"])["code_switching"] is True
+
+
+def test_parse_languages_drops_junk_dedupes_and_caps():
+    assert _parse_languages(None) == []
+    assert _parse_languages("en, KO ,en") == ["en", "ko"]          # trimmed, lowered, deduped
+    assert _parse_languages("english,<script>,zh") == ["zh"]       # junk dropped, never rejected
+    assert _parse_languages("en,ko,ja,fr,de") == ["en", "ko", "ja"]  # capped at 3
+
+
+def test_parse_lang_takes_one_code_or_none():
+    assert _parse_lang(None) == None
+    assert _parse_lang("  ES ") == "es"          # trimmed + lowered
+    assert _parse_lang("english") == None        # junk dropped to None, never rejected
+    assert _parse_lang("en,ko") == None          # a single code only, not a list
 
 
 def test_extract_json_tolerates_fenced_or_noisy_output():
@@ -65,6 +97,32 @@ def test_to_summary_coerces_lists():
     assert s.headline == "Bow distribution"
     assert s.topics == ["détaché", "123"]         # stringified, blanks dropped
     assert s.practice_checklist == ["slow scales"]
+
+
+def test_summary_language_prefers_app_language_then_declared_then_detected():
+    tr = Transcript(text="x", languages=["ja", "en"])
+    # The student's app language wins over everything — the summary is theirs to
+    # read, whatever the teacher taught in or declared.
+    assert summ._summary_language(["ko"], tr, "es") == "es"
+    assert summ._summary_language(None, tr, "es") == "es"
+    # No app language (older client) → the first declared lesson language.
+    assert summ._summary_language(["ko"], tr) == "ko"
+    assert summ._summary_language(["ko", "en"], tr) == "ko"  # first declared
+    # Auto (nothing declared) falls back to the primary detected language.
+    assert summ._summary_language(None, tr) == "ja"
+    assert summ._summary_language([], tr) == "ja"
+    # Nothing at all → let the model decide.
+    assert summ._summary_language(None, Transcript(text="x", languages=[])) is None
+
+
+def test_user_prompt_adds_language_directive_only_when_a_language_is_set():
+    tr = Transcript(text="hello", languages=["en"])
+    plain = summ._user_prompt(tr, None)
+    assert "Write every summary field" not in plain
+    directed = summ._user_prompt(tr, "ko")
+    assert "Write every summary field" in directed
+    assert "Korean" in directed                    # ISO code named for the model
+    assert "untranslated" in directed              # transcript stays in the spoken language
 
 
 # --- API flow (async submit -> poll) ------------------------------------------
@@ -94,12 +152,25 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
         topics=["sul G", "shifting"], teacher_feedback=["keep the thumb loose"],
         practice_checklist=["slow shifts 1st->3rd on G"], pieces=[], terms=["sul G"],
         engine="lesson-summary:test")
-    monkeypatch.setattr(lessons_api, "transcribe",
-                        lambda data, name, on_progress=None: fake_tr)
-    monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda tr: fake_sum)
+    seen_languages: list = []
+    seen_summary_langs: list = []
+    seen_app_langs: list = []
+
+    def fake_transcribe(data, name, on_progress=None, languages=None):
+        seen_languages.append(languages)
+        return fake_tr
+
+    def fake_summarize(tr, output_languages=None, summary_lang=None):
+        seen_summary_langs.append(output_languages)
+        seen_app_langs.append(summary_lang)
+        return fake_sum
+
+    monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", fake_summarize)
 
     r = client.post("/lessons/process", headers=AUTH,
-                    files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")})
+                    files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")},
+                    data={"languages": "en, ko", "summary_lang": "es"})
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert job_id
@@ -112,10 +183,102 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["summary"]["headline"] == "Shifting on the G string"
     assert "sul G" in result["summary"]["terms"]
     assert result["duration_s"] == 3.0
+    # The declared lesson languages reached the transcriber, parsed + ordered.
+    assert seen_languages == [["en", "ko"]]
+    # …the lesson languages still reach the summarizer (transcription steer + fallback)…
+    assert seen_summary_langs == [["en", "ko"]]
+    # …but the student's app language is what the summary is actually written in.
+    assert seen_app_langs == ["es"]
+
+
+def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
+    tr = Transcript(text="hi",
+                    segments=[TranscriptSegment(0.0, 3.0, "hi", "en", "0")],
+                    languages=["en"], provider="gladia@v2",
+                    duration_s=600.0)  # ten minutes of audio, speech ends at 3s
+    monkeypatch.setattr(lessons_api, "transcribe",
+                        lambda data, name, on_progress=None, languages=None: tr)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize",
+                        lambda t, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "done"
+    assert done["result"]["duration_s"] == 600.0  # not 3.0
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200, body=None):
+        self.status_code = status_code
+        self._body = body or {}
+
+    @property
+    def is_client_error(self):
+        return 400 <= self.status_code < 500
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("boom", request=None, response=None)
+
+
+def test_gladia_falls_back_to_auto_when_language_hint_is_rejected(monkeypatch):
+    """A well-formed but unsupported code (e.g. ISO-639-2 'eng') must degrade to
+    unconstrained auto-detect, never fail the lesson after the upload."""
+    init_bodies = []
+
+    class FakeClient:
+        def __init__(self, *a, **k): ...
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def post(self, url, headers=None, files=None, json=None):
+            if url.endswith("/upload"):
+                return _FakeResponse(200, {"audio_url": "https://x/audio"})
+            init_bodies.append(json)
+            # Reject the constrained request, accept the unconstrained retry.
+            if json["language_config"]["languages"]:
+                return _FakeResponse(422, {"message": "unsupported language"})
+            return _FakeResponse(200, {"result_url": "https://x/result"})
+        def get(self, url, headers=None):
+            return _FakeResponse(200, {"status": "done", "result": {
+                "metadata": {"audio_duration": 5.0},
+                "transcription": {"full_transcript": "hi", "languages": ["en"], "utterances": []},
+            }})
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", FakeClient)
+    tr = transcribe_mod.transcribe(b"x", "l.m4a", languages=["eng"])
+    assert tr.text == "hi" and tr.duration_s == 5.0
+    assert [b["language_config"]["languages"] for b in init_bodies] == [["eng"], []]
+    assert init_bodies[1]["language_config"]["code_switching"] is True  # auto retry
+
+
+def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
+    seen: list = []
+
+    def fake_transcribe(data, name, on_progress=None, languages=None):
+        seen.append(languages)
+        return Transcript(text="hi", segments=[], languages=["en"], provider="gladia@v2")
+
+    monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
+    monkeypatch.setattr(
+        lessons_api, "correct_and_summarize",
+        lambda tr, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
+
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    assert r.status_code == 200
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "done"
+    assert seen == [None]  # no declared languages → provider auto-detects
 
 
 def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
-    def boom(data, name, on_progress=None):
+    def boom(data, name, on_progress=None, languages=None):
         raise TranscriptionUnavailable("set GLADIA_API_KEY")
     monkeypatch.setattr(lessons_api, "transcribe", boom)
 
@@ -146,7 +309,8 @@ def test_summarize_without_any_key_is_unavailable(monkeypatch):
 
 
 def test_summarizer_provider_auto_selects_by_key(monkeypatch):
-    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "TENTACLE_LESSON_SUMMARIZER"):
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY",
+              "TENTACLE_LESSON_SUMMARIZER", "TENTACLE_LESSON_MODEL"):
         monkeypatch.delenv(k, raising=False)
     assert summ._resolve_provider() == ""                       # nothing configured
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
@@ -156,6 +320,6 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     monkeypatch.setenv("TENTACLE_LESSON_SUMMARIZER", "claude")
     assert summ._resolve_provider() == "claude"                 # explicit override wins
     # Model defaults per provider; TENTACLE_LESSON_MODEL overrides.
-    assert summ._model_for("gemini") == "gemini-2.5-flash"
+    assert summ._model_for("gemini") == "gemini-flash-latest"
     monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
     assert summ._model_for("gemini") == "gemini-2.5-pro"

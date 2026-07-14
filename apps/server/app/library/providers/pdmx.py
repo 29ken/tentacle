@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import os
 import tempfile
+import threading
 import urllib.request
 from contextlib import closing
 from pathlib import Path
@@ -27,6 +28,17 @@ _FALLBACK_ROOT = Path(__file__).resolve().parents[3] / "_library" / "pdmx"
 # path-based parsers (notes/tempo/parts) keep working without the 4.2 GB corpus.
 _CDN_CACHE = Path(tempfile.gettempdir()) / "tentacle-mxl-cache"
 
+# One lock per ext_id so concurrent misses for the SAME score (opening a piece fires
+# /musicxml and /notes near-simultaneously; prefetch multiplies it) collapse into a
+# single CDN fetch + gunzip instead of a herd. Bounded by the catalog (~10k exts).
+_CDN_LOCKS: dict[str, threading.Lock] = {}
+_CDN_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(ext: str) -> threading.Lock:
+    with _CDN_LOCKS_GUARD:
+        return _CDN_LOCKS.setdefault(ext, threading.Lock())
+
 
 class PdmxProvider:
     name = "pdmx"
@@ -41,12 +53,15 @@ class PdmxProvider:
         return Path(env) if env else _FALLBACK_ROOT
 
     def search(self, q: str, page: int, per_page: int) -> tuple[list[dict], int]:
-        with closing(catalog.connect()) as conn:
-            return catalog.search(conn, q, page, per_page, source=self.name)
+        # reader() = the long-lived per-thread connection (do NOT close it). connect()
+        # opened a FRESH sqlite handle per call — re-running 5 PRAGMAs (incl. a 64 MB
+        # cache + 256 MB mmap) and init_db, then throwing the warmed page cache away.
+        # Opening one score fires /musicxml AND /notes, so that was 2-3 handles per open,
+        # and it defeated catalog's id(conn)-keyed row cache, forcing a full FTS scan.
+        return catalog.search(catalog.reader(), q, page, per_page, source=self.name)
 
     def get(self, uid: str) -> dict | None:
-        with closing(catalog.connect()) as conn:
-            return catalog.get(conn, uid)
+        return catalog.get(catalog.reader(), uid)
 
     def musicxml_path(self, uid: str) -> Path | None:
         row = self.get(uid)
@@ -67,20 +82,26 @@ class PdmxProvider:
         cached = _CDN_CACHE / f"{ext}.musicxml"
         if cached.exists():
             return cached
-        try:
-            req = urllib.request.Request(
-                f"{cdn}/pdmx/{ext}.musicxml", headers={"Accept-Encoding": "gzip"}
-            )
-            with urllib.request.urlopen(req, timeout=15, context=_ssl_context()) as r:  # noqa: S310
-                data = r.read()
-                if r.headers.get("Content-Encoding") == "gzip":
-                    data = gzip.decompress(data)  # objects are stored gzipped
-        except Exception:  # noqa: BLE001 — offline / 404 / bad object: treat as missing
-            return None
-        _CDN_CACHE.mkdir(parents=True, exist_ok=True)
-        tmp = cached.with_suffix(".part")
-        tmp.write_bytes(data)
-        tmp.replace(cached)  # atomic
+        with _lock_for(ext):
+            if cached.exists():  # another thread fetched it while we waited on the lock
+                return cached
+            try:
+                req = urllib.request.Request(
+                    f"{cdn}/pdmx/{ext}.musicxml", headers={"Accept-Encoding": "gzip"}
+                )
+                with urllib.request.urlopen(req, timeout=15, context=_ssl_context()) as r:  # noqa: S310
+                    data = r.read()
+                    if r.headers.get("Content-Encoding") == "gzip":
+                        data = gzip.decompress(data)  # objects are stored gzipped
+            except Exception:  # noqa: BLE001 — offline / 404 / bad object: treat as missing
+                return None
+            _CDN_CACHE.mkdir(parents=True, exist_ok=True)
+            # pid-unique temp so a second uvicorn worker can't clobber a half-written
+            # .part; tmp.replace is atomic, so concurrent workers just both land a
+            # complete file (last wins).
+            tmp = _CDN_CACHE / f"{ext}.{os.getpid()}.part"
+            tmp.write_bytes(data)
+            tmp.replace(cached)  # atomic
         return cached
 
     def musicxml(self, uid: str) -> str:

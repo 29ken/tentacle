@@ -29,6 +29,11 @@ CONFIDENCE_FLOOR = 0.5   # ignore measurements we are not at least this sure of
 # Anything quieter than this many dB below the loudest moment counts as silence
 # and gets trimmed off the front and back of the recording.
 SILENCE_TOP_DB = 30
+
+# Hard ceiling on how much audio we decode from ONE take. The upload cap is in bytes, but
+# bytes ≠ duration: 30 MB of AAC is ~31 minutes, which decodes to a ~360 MB float32 array
+# on a 2 GB box. 10 minutes is far longer than any real practice take.
+MAX_DECODE_SECONDS = int(os.environ.get("TENTACLE_MAX_DECODE_SECONDS", "600"))
 # How far from the local register a frame must be before we treat it as an
 # octave error. ~1.9x leaves real melodic leaps (even a major 7th, ~1.89x)
 # untouched but folds a true octave jump (2.0x) back into place.
@@ -48,6 +53,7 @@ OCTAVE_FOLD_RATIO = 1.9
 ONSET_HOP = 512               # librosa onset default (frames are in these units)
 ONSET_ENERGY_RATIO = 1.12     # attack peak must be >= this x the local energy floor
 ONSET_ATTACK_MS = 70          # window after the onset to look for the attack peak
+ONSET_PREROLL_MS = 100        # silent pad so the FIRST onset can backtrack (see detect_onsets)
 
 # --- Chord / double-stop analysis (adapted from 29ken/main-tentacles) ----------
 # Score-informed multi-pitch: instead of blind polyphonic detection, we measure
@@ -121,8 +127,13 @@ def _ffmpeg_decode(path: str):
     # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
     # (this is what made the phone's "get full report" always fail).
     sr = int(sr_str) if sr_str.isdigit() else 48000
+    # Bound the DECODED duration, not just the upload's byte size. The route caps bytes
+    # (MAX_AUDIO_MB), but 30 MB of AAC is ~31 minutes, which lands here as one mono
+    # float32 array of ~360 MB — and several can be resident at once (lru_cache) on a
+    # 2 GB task. `-t` makes a long take cost a bounded amount of RAM instead of an OOM.
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-v", "error", "-i", path, "-t", str(MAX_DECODE_SECONDS),
+         "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
@@ -150,27 +161,51 @@ def _read_audio(path: str):
 
     import soundfile as sf
 
+    def _capped(y, sr: int):
+        # Every tier must honour the duration cap, not just ffmpeg — soundfile/librosa
+        # would otherwise still materialise a 30-minute take as one huge float32 array.
+        limit = int(sr) * MAX_DECODE_SECONDS
+        return np.asarray(y[:limit], dtype=np.float32), int(sr)
+
     try:
         y, sr = sf.read(path, dtype="float32", always_2d=False)
         if getattr(y, "ndim", 1) > 1:
             y = y.mean(axis=1)
-        return np.asarray(y, dtype=np.float32), int(sr)
+        return _capped(y, sr)
     except Exception:
         pass
     try:
-        return _ffmpeg_decode(path)
+        y, sr = _ffmpeg_decode(path)
+        return _capped(y, sr)
     except Exception:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            y, sr = librosa.load(path, sr=None, mono=True)
-        return np.asarray(y, dtype=np.float32), int(sr)
+            y, sr = librosa.load(path, sr=None, mono=True, duration=MAX_DECODE_SECONDS)
+        return _capped(y, sr)
 
 
-@functools.lru_cache(maxsize=4)
-def _load_trimmed_cached(wav_path: str, _mtime: float):
-    y, sr = _read_audio(wav_path)
-    y, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
-    return y, sr
+# At most 2 decoded takes resident — one per analysis slot. (Was 4: each can be hundreds
+# of MB of float32, and the box only has 2 GB.)
+@functools.lru_cache(maxsize=2)
+def _decode_cached(wav_path: str, _mtime: float):
+    """One decode + one silence-trim per (path, mtime), shared by every stage.
+
+    Returns ``(raw, trimmed, sr, lead_samples)``. ``trimmed`` is a view into
+    ``raw`` (``librosa.effects.trim`` slices, not copies), so caching both pins a
+    SINGLE array — no more memory than caching the trim alone once did, while the
+    untrimmed readers (``leading_silence_ms``, ``audio_quality``,
+    ``write_lead_trimmed``) reuse this decode instead of each shelling out to
+    ffmpeg again. A phone ``.m4a`` previously cost three identical ~200 ms decodes
+    per analysis (the trim path plus those two untrimmed readers); now it costs
+    one. ``lead_samples`` is trim's front index, so ``leading_silence_ms`` reuses
+    this trim rather than recomputing an identical one. Callers must not mutate the
+    returned arrays; none do (same contract as before).
+    """
+    raw, sr = _read_audio(wav_path)
+    if raw.size == 0:
+        return raw, raw, sr, 0
+    trimmed, idx = librosa.effects.trim(raw, top_db=SILENCE_TOP_DB)
+    return raw, trimmed, sr, int(idx[0])
 
 
 def load_trimmed(wav_path: str):
@@ -182,7 +217,14 @@ def load_trimmed(wav_path: str):
     same file 2-3x, so the result is memoised (keyed by path + mtime, so an edited
     file re-decodes). Callers must not mutate the returned array; none do.
     """
-    return _load_trimmed_cached(wav_path, os.path.getmtime(wav_path))
+    _raw, trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+    return trimmed, sr
+
+
+def _load_raw_cached(wav_path: str):
+    """Decoded audio BEFORE silence-trim, sharing the cached decode above."""
+    raw, _trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+    return raw, sr
 
 
 def clear_decoded_audio_cache() -> None:
@@ -194,7 +236,7 @@ def clear_decoded_audio_cache() -> None:
     upload endpoints call this in their ``finally``. A concurrent request losing
     its entry mid-flight just re-decodes (slower, never wrong).
     """
-    _load_trimmed_cached.cache_clear()
+    _decode_cached.cache_clear()
 
 
 def audio_duration(wav_path: str) -> float:
@@ -212,11 +254,10 @@ def leading_silence_ms(wav_path: str) -> float:
     the take starts immediately or can't be read.
     """
     try:
-        y, sr = _read_audio(wav_path)
-        if y.size == 0 or not sr:
+        raw, _trimmed, sr, lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+        if raw.size == 0 or not sr:
             return 0.0
-        _, idx = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
-        return float(idx[0]) / sr * 1000.0
+        return float(lead) / sr * 1000.0
     except Exception:  # noqa: BLE001 - a cursor anchor must never fail the grade
         return 0.0
 
@@ -240,7 +281,7 @@ def write_lead_trimmed(wav_path: str, lead_ms: float) -> str:
 
     import soundfile as sf
 
-    y, sr = _read_audio(wav_path)
+    y, sr = _load_raw_cached(wav_path)
     n = int(round(max(0.0, lead_ms) / 1000.0 * sr))
     if 0 < n < len(y):
         y = y[n:]
@@ -414,7 +455,7 @@ def audio_quality(wav_path: str) -> list[str]:
     """Flag recordings that can't be graded reliably, so the app can ask for a
     re-record instead of trusting the result. Returns human-readable warnings.
     (Adapted from 29ken/main-tentacles.)"""
-    y, sr = _read_audio(wav_path)
+    y, trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
     if y.size == 0:
         return ["The recording is empty."]
     msgs: list[str] = []
@@ -423,7 +464,6 @@ def audio_quality(wav_path: str) -> list[str]:
         msgs.append("Recording is clipping (too loud / distorted) — move the mic back or play softer.")
     elif peak < QUIET_PEAK:
         msgs.append("Recording is very quiet — move the mic closer or play louder.")
-    trimmed, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
     if len(trimmed) / sr < MIN_SOUND_S:
         msgs.append("Almost no sound captured — did the recording pick up your playing?")
     return msgs
@@ -440,12 +480,25 @@ def detect_onsets(wav_path: str) -> list[float]:
     re-articulation, which sharpens both the per-note timing and the tempo fit.
     """
     y, sr = load_trimmed(wav_path)
+    # Silence-trim anchors the first attack at (or near) sample 0, so backtracking
+    # has no pre-attack frames to walk into and reads the FIRST onset ~2 frames
+    # (~23 ms) late on every take — a systematic bias that also anchors the tempo
+    # fit late. A silent pre-roll gives backtracking that room, but it must stay
+    # OUT of the peak-picking signal: onset_detect max-normalizes the flux
+    # envelope, and the hard silence→signal edge at the pad boundary becomes that
+    # max, drowning every real onset on noisy takes (recall 1.0 → 0.25). So pick
+    # peaks on the raw take, then backtrack them on the padded envelope — the pad
+    # is a whole number of hops, so frames align exactly between the two.
+    pad_frames = max(1, round(ONSET_PREROLL_MS / 1000.0 * sr / ONSET_HOP))
+    y_pad = np.concatenate([np.zeros(pad_frames * ONSET_HOP, dtype=y.dtype), y])
     onset_frames = librosa.onset.onset_detect(
-        y=y, sr=sr, hop_length=ONSET_HOP, backtrack=True
+        y=y, sr=sr, hop_length=ONSET_HOP, backtrack=False
     )
     if len(onset_frames) == 0:
         return []
-    rms = librosa.feature.rms(y=y, frame_length=2 * ONSET_HOP, hop_length=ONSET_HOP)[0]
+    env_pad = librosa.onset.onset_strength(y=y_pad, sr=sr, hop_length=ONSET_HOP)
+    onset_frames = librosa.onset.onset_backtrack(onset_frames + pad_frames, env_pad)
+    rms = librosa.feature.rms(y=y_pad, frame_length=2 * ONSET_HOP, hop_length=ONSET_HOP)[0]
     win = max(2, int(ONSET_ATTACK_MS / 1000.0 * sr / ONSET_HOP))
     kept = []
     for f in (int(f) for f in onset_frames):
@@ -455,7 +508,8 @@ def detect_onsets(wav_path: str) -> list[float]:
         if peak >= base * ONSET_ENERGY_RATIO:
             kept.append(f)
     onset_times = librosa.frames_to_time(np.asarray(kept), sr=sr, hop_length=ONSET_HOP)
-    return [float(t * 1000.0) for t in onset_times]
+    pad_ms = pad_frames * ONSET_HOP / sr * 1000.0
+    return [max(0.0, float(t * 1000.0) - pad_ms) for t in onset_times]
 
 
 @functools.lru_cache(maxsize=16)

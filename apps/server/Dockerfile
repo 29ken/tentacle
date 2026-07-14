@@ -29,6 +29,15 @@ COPY . .
 COPY seed_catalog.db /app/seed_catalog.db
 ENV TENTACLE_LIBRARY_DB=/app/seed_catalog.db
 
+# Pin the math libraries to ONE thread each. The task has 0.5 vCPU, but numpy/librosa's
+# BLAS/OpenMP backends size their pools from the HOST's core count — so a single /analyze
+# could fan out to dozens of threads and thrash a half-core, making every request slower.
+ENV OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    NUMBA_NUM_THREADS=1
+
 # All durable data lives in external Postgres (see DEPLOY.md). Set the connection
 # URLs at deploy time — DATABASE_URL, or the per-section overrides
 # TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is

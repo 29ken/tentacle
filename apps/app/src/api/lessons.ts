@@ -47,6 +47,13 @@ export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed"
  *  hang (dropped connection, stuck job) must not spin forever. */
 export const LESSON_TIMEOUT_MS = 8 * 60_000;
 
+/** Largest file the pipeline accepts, mirroring the server's default cap
+ *  (TENTACLE_MAX_LESSON_MB = 80 — raise both together). Checked before the
+ *  upload starts: an oversized body never yields the server's clean 413,
+ *  because Cloudflare rejects bodies over 100 MB mid-stream and WebKit
+ *  surfaces that abort as an opaque "TypeError: Load failed". */
+export const MAX_UPLOAD_MB = 80;
+
 export type ProcessOutcome =
   | { ok: true; result: LessonResultOut }
   | { ok: false; error: LessonError; detail?: string };
@@ -84,7 +91,15 @@ export async function processLesson(
   audio: Blob,
   filename = "lesson.m4a",
   onProgress?: (p: LessonProgress) => void,
+  languages?: string[],
+  summaryLang?: string,
 ): Promise<ProcessOutcome> {
+  // Before the token check — the size verdict is the actionable one, and it
+  // must not depend on a Keychain read.
+  if (audio.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    const mb = Math.round(audio.size / (1024 * 1024));
+    return { ok: false, error: "too-large", detail: `this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB` };
+  }
   const token = await getToken();
   if (!token) return { ok: false, error: "signed-out" };
   const auth = { Authorization: `Bearer ${token}` };
@@ -94,6 +109,14 @@ export async function processLesson(
   try {
     const form = new FormData();
     form.append("audio", audio, filename);
+    // The teacher's declared lesson language(s) — the server constrains the
+    // transcriber to them (lessons/api.py). An older server ignores the field.
+    if (languages && languages.length > 0) form.append("languages", languages.join(","));
+    // The student's Tentacle app language — the summary is WRITTEN in it, so a
+    // lesson taught in another language still reads back in the one they set.
+    // Independent of `languages` (which only steers transcription); an older
+    // server ignores the field.
+    if (summaryLang) form.append("summary_lang", summaryLang);
     submit = await fetch(`${apiBaseUrl()}/lessons/process`, { method: "POST", headers: auth, body: form });
   } catch (e) {
     return { ok: false, error: "failed", detail: String(e) };

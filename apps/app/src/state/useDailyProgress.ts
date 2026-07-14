@@ -11,6 +11,7 @@
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { canStore } from "./canStore.ts";
 
 // Base key — suffixed per signed-in account (see accountScope.ts).
 const KEY = "tentacle.dailyprogress.v1";
@@ -25,14 +26,6 @@ function today(): string {
 interface Stored {
   date: string;
   done: string[]; // completed step ids for `date`
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 function parseStored(raw: string | null): Stored {

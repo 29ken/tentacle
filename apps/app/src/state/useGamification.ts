@@ -34,6 +34,7 @@ import {
 import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./quests.ts";
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
 import { useHistory } from "./useHistory.ts";
+import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.gamify.v1";
 const MAX_AWARD_KEYS = 100; // only today's keys are ever re-checked
@@ -116,14 +117,6 @@ export function normalizePersisted(p: Partial<Persisted> | null | undefined): Pe
     ...(p ?? {}),
     totals: { ...emptyTotals(), ...(p?.totals ?? {}) },
   };
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 function parsePersisted(raw: string | null): Persisted {

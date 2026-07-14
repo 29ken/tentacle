@@ -8,8 +8,12 @@ import { playTimelineFromResponse, type PlayTimeline } from "./timeline.ts";
 
 /** Imperative control — lets a host seek ("drag the line, start where it landed"). */
 export interface ListenHandle {
-  /** (Re)start the preview from a beat position; starts playback if stopped. */
+  /** (Re)start the preview from a NOTATION beat ("play from this bar" — with repeats it
+   *  lands on the first pass through it); starts playback if stopped. */
   playFrom(beat: number): void;
+  /** (Re)start from an elapsed-seconds position on the PERFORMANCE clock ("jump to this
+   *  moment" — repeats expanded, so it can land in the second pass). For a time scrubber. */
+  playFromSeconds(sec: number): void;
   stop(): void;
 }
 
@@ -35,8 +39,13 @@ interface ListenButtonProps {
   disabled?: boolean;
   /** Fires with the sounding note's timeline index (-1 when stopped) — for a moving highlight. */
   onIndex?: (index: number) => void;
-  /** Fires with the sounding note's beat position (null when stopped) — drives a score cursor. */
+  /** Fires with the sounding note's beat position (null when stopped) — drives a score cursor.
+   *  This JUMPS BACK on a repeat (the cursor belongs at the repeated bar); for elapsed time,
+   *  which must not go back, use `onTime`. */
   onBeat?: (beat: number | null) => void;
+  /** Fires ~30×/s with elapsed seconds on the performance clock (repeats expanded) — drives
+   *  a transport's elapsed time / scrubber. Monotonic and smooth (read off the audio clock). */
+  onTime?: (sec: number) => void;
   /** Fires when playback starts/stops — lets the parent gate other controls. */
   onPlayingChange?: (playing: boolean) => void;
   /** Fires once when a `target` piece's timeline is fetched — e.g. to seed a tempo slider. */
@@ -50,7 +59,7 @@ interface ListenButtonProps {
  * `playFrom(beat)` so a notation cursor can seek playback.
  */
 export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
-  { timeline, target, title = "", bpm, tempoMap, a4, label = "Listen", disabled, onIndex, onBeat, onPlayingChange, onTimeline },
+  { timeline, target, title = "", bpm, tempoMap, a4, label = "Listen", disabled, onIndex, onBeat, onTime, onPlayingChange, onTimeline },
   ref,
 ) {
   const sharedA4 = useA4((s) => s.a4);
@@ -69,6 +78,8 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   onIndexRef.current = onIndex;
   const onBeatRef = useRef(onBeat);
   onBeatRef.current = onBeat;
+  const onTimeRef = useRef(onTime);
+  onTimeRef.current = onTime;
   const onPlayingRef = useRef(onPlayingChange);
   onPlayingRef.current = onPlayingChange;
   const onTimelineRef = useRef(onTimeline);
@@ -81,6 +92,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   // playMelody starts audio on a dead component that nothing can ever stop (it keeps
   // sounding after you leave the tab). Guarding on this after the await prevents it.
   const aliveRef = useRef(true);
+  const genRef = useRef(0); // newest play() wins (see play())
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -122,7 +134,14 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     };
   }, [pieceKey, timeline]);
 
-  const play = async (fromBeat = 0) => {
+  /** `from` is either a notation beat ("play from this bar") or an elapsed second on the
+   *  performance clock ("jump to this moment"); the player resolves whichever is given. */
+  const play = async (from: { beat?: number; sec?: number } = { beat: 0 }) => {
+    // Generation guard: playFrom() (the score cursor / transport scrubber) isn't gated by
+    // `loading`, so two quick seeks can both await a timeline fetch. Whichever resolves
+    // LAST used to win — discarding the user's most recent seek. Only the newest play()
+    // may start audio.
+    const gen = ++genRef.current;
     setError(null);
     // Resume the shared context NOW, synchronously inside the user's tap: mobile
     // browsers only let a context make sound when it was resumed during a gesture,
@@ -159,7 +178,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     // already run (handleRef still null), so starting now would leak unstoppable
     // audio. Bail. Past this point everything is synchronous, so the handle we set
     // below is always visible to a later unmount cleanup.
-    if (!aliveRef.current) return;
+    if (!aliveRef.current || gen !== genRef.current) return;
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
     setPlaying(true);
@@ -168,11 +187,13 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       a4: effectiveA4,
       bpm,
       tempoMap,
-      startBeat: fromBeat,
+      startBeat: from.beat,
+      startSec: from.sec,
       onIndex: (i) => {
         onIndexRef.current?.(i);
         onBeatRef.current?.(fixed.notes[i].beatStart);
       },
+      onTime: onTimeRef.current ? (sec) => onTimeRef.current?.(sec) : undefined,
       onEnd: () => {
         handleRef.current = null;
         setPlaying(false);
@@ -181,7 +202,8 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   };
 
   useImperativeHandle(ref, () => ({
-    playFrom: (beat: number) => void play(Math.max(0, beat)),
+    playFrom: (beat: number) => void play({ beat: Math.max(0, beat) }),
+    playFromSeconds: (sec: number) => void play({ sec: Math.max(0, sec) }),
     stop,
   }));
 
@@ -190,7 +212,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       <button
         className="tonal"
         disabled={disabled || loading || (!timeline && !target)}
-        onClick={playing ? stop : () => void play()}
+        onClick={playing ? stop : () => void play({ beat: 0 })}
         title="Hear the melody (no mic, no scoring)"
       >
         {playing ? "Stop" : loading ? "Loading…" : label}

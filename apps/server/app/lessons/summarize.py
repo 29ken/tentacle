@@ -22,8 +22,10 @@ from .glossary import GLOSSARY_HINT
 from .model import LessonSummary, Transcript
 
 _MAX_TOKENS = 4096
-# Per-provider default model; TENTACLE_LESSON_MODEL overrides either.
-_DEFAULT_MODEL = {"gemini": "gemini-2.5-flash", "claude": "claude-sonnet-5"}
+# Per-provider default model; TENTACLE_LESSON_MODEL overrides either. Use the Gemini
+# "-latest" alias so a retired pinned version (e.g. gemini-2.5-flash) can't break
+# summaries — it always resolves to the current flash model.
+_DEFAULT_MODEL = {"gemini": "gemini-flash-latest", "claude": "claude-sonnet-5"}
 
 _SYSTEM = (
     "You process transcripts of one-on-one music lessons (violin/strings). "
@@ -41,6 +43,39 @@ _SYSTEM = (
     "strings — works/composers named), terms (array of strings — musical terms used, "
     "normalized like 'sul G'). Use [] for anything absent. No prose outside the JSON."
 )
+
+# ISO-639 code -> English name, for the "write the summary in this language"
+# directive. Only the codes the client offers (LessonsView.LESSON_LANGS) need
+# naming; anything else falls back to the bare code, which the models still read.
+_LANG_NAMES = {
+    "en": "English", "ko": "Korean", "zh": "Chinese", "ja": "Japanese",
+    "es": "Spanish", "fr": "French", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "ru": "Russian",
+}
+
+
+def _lang_name(code: str) -> str:
+    return _LANG_NAMES.get(code.lower().strip(), code)
+
+
+def _summary_language(
+    output_languages: list[str] | None,
+    transcript: Transcript,
+    summary_lang: str | None = None,
+) -> str | None:
+    """Which language to WRITE the summary in. The student's app language wins —
+    the summary is theirs to read, so it follows the language they set in Tentacle
+    even when the teacher taught in another one. Falling back (an older client that
+    sends no app language): the first declared lesson language, then the transcript's
+    primary detected language, so an all-Korean lesson still gets a Korean summary.
+    None => let the model decide (the original behaviour)."""
+    if summary_lang:
+        return summary_lang
+    if output_languages:
+        return output_languages[0]
+    if transcript.languages:
+        return transcript.languages[0]
+    return None
 
 
 class SummaryUnavailable(RuntimeError):
@@ -66,22 +101,37 @@ def _model_for(provider: str) -> str:
     return os.environ.get("TENTACLE_LESSON_MODEL", "").strip() or _DEFAULT_MODEL[provider]
 
 
-def _user_prompt(transcript: Transcript) -> str:
+def _user_prompt(transcript: Transcript, summary_lang: str | None = None) -> str:
     langs = ", ".join(transcript.languages) or "unknown"
+    directive = ""
+    if summary_lang:
+        # The summary FIELDS follow the student's language; the transcript itself
+        # stays untranslated, and proper nouns / standard notation stay as written.
+        directive = (
+            f"\n\nWrite every summary field — headline, topics, teacher_feedback, and "
+            f"practice_checklist — in {_lang_name(summary_lang)}, whatever language the "
+            f"lesson was spoken in. Keep corrected_transcript in the ORIGINAL spoken "
+            f"language(s), untranslated. Leave pieces (work/composer names) and terms "
+            f"(musical terms like 'sul G') in their standard form."
+        )
     return (
-        f"{GLOSSARY_HINT}\n\nDetected language(s): {langs}.\n\n"
+        f"{GLOSSARY_HINT}\n\nDetected language(s): {langs}.{directive}\n\n"
         f"Raw transcript:\n\"\"\"\n{transcript.text}\n\"\"\""
     )
 
 
-def correct_and_summarize(transcript: Transcript) -> LessonSummary:
+def correct_and_summarize(
+    transcript: Transcript,
+    output_languages: list[str] | None = None,
+    summary_lang: str | None = None,
+) -> LessonSummary:
     provider = _resolve_provider()
     if not provider:
         raise SummaryUnavailable(
             "lesson summarization is not configured on this server "
             "(set GEMINI_API_KEY or ANTHROPIC_API_KEY)")
     model = _model_for(provider)
-    user = _user_prompt(transcript)
+    user = _user_prompt(transcript, _summary_language(output_languages, transcript, summary_lang))
     raw = (_gemini_summarize if provider == "gemini" else _claude_summarize)(user, model)
 
     data = _extract_json(raw)

@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  chordPitchAt,
   clientPointToWrapSpace,
+  colorNotes,
+  computeArrows,
   makeBeatLookup,
   PITCH_COLOR,
   PITCH_COLOR_CB,
   pitchColors,
   TIMING_TOL_MS,
 } from "./annotate.ts";
-import type { NoteResult } from "../api/client.ts";
+import type { NoteResult, PitchResult } from "../api/client.ts";
 
 function res(beat: number, name = "A4", grade = "green"): NoteResult {
   return {
@@ -81,6 +84,140 @@ describe("clientPointToWrapSpace (arrow anchoring under ancestor transforms)", (
     const rect = { left: 0, top: 0, width: 0, height: 0 };
     const unsized = { offsetWidth: 0, offsetHeight: 0, scrollLeft: 0, scrollTop: 0 };
     expect(clientPointToWrapSpace(25, 30, rect, unsized)).toEqual({ left: 25, top: 30 });
+  });
+});
+
+// --- Double stops: each notehead wears ITS OWN pitch's verdict ----------------
+
+/** A graded pitch within a chord (server PitchResult). */
+function pitch(name: string, hz: number, grade: string, cents: number | null): PitchResult {
+  return {
+    pitch_name: name,
+    target_hz: hz,
+    detected_hz: cents == null ? null : hz * Math.pow(2, cents / 1200),
+    cents_off: cents,
+    grade: grade as PitchResult["grade"],
+  };
+}
+
+/** A double-stop result: chord-level roll-up + per-pitch breakdown. */
+function chordRes(beat: number, pitches: PitchResult[]): NoteResult {
+  return {
+    ...res(beat, pitches.map((p) => p.pitch_name).join("+"), "red"),
+    cents_off: pitches.find((p) => p.cents_off != null)?.cents_off ?? null,
+    chord_notes: pitches,
+  };
+}
+
+// E4/B4 double stop: lower string 30¢ flat (red), upper in tune (green).
+const E4_HZ = 329.63;
+const B4_HZ = 493.88;
+const doubleStop = () =>
+  chordRes(0, [pitch("E4", E4_HZ, "red", -30), pitch("B4", B4_HZ, "green", 2)]);
+
+describe("chordPitchAt", () => {
+  it("returns null for single notes (no chord_notes)", () => {
+    expect(chordPitchAt(res(0), 440)).toBeNull();
+  });
+
+  it("matches each notehead to its own chord pitch by frequency", () => {
+    expect(chordPitchAt(doubleStop(), E4_HZ)?.pitch_name).toBe("E4");
+    expect(chordPitchAt(doubleStop(), B4_HZ)?.pitch_name).toBe("B4");
+  });
+
+  it("tolerates enharmonic-spelling drift but not a different pitch", () => {
+    expect(chordPitchAt(doubleStop(), E4_HZ * Math.pow(2, 10 / 1200))?.pitch_name).toBe("E4");
+    expect(chordPitchAt(doubleStop(), 392)).toBeNull(); // G4 — matches neither
+    expect(chordPitchAt(doubleStop(), null)).toBeNull();
+  });
+});
+
+/** A fake OSMD source note colorNotes can walk. */
+function fakeSrcNote(beat: number, hz: number) {
+  return {
+    isRest: () => false,
+    getAbsoluteTimestamp: () => ({ RealValue: beat / 4 }),
+    Pitch: { Frequency: hz },
+    NoteheadColor: undefined as string | undefined,
+  };
+}
+
+describe("colorNotes (per-pitch double-stop colours)", () => {
+  it("paints each head of a double stop with its own grade, not the roll-up", () => {
+    const lo = fakeSrcNote(0, E4_HZ);
+    const hi = fakeSrcNote(0, B4_HZ);
+    const osmd: any = {
+      Sheet: { Instruments: [{ Voices: [{ VoiceEntries: [{ Notes: [lo, hi] }] }] }] },
+    };
+    colorNotes(osmd, [doubleStop()]);
+    expect(lo.NoteheadColor).toBe(PITCH_COLOR.red);
+    expect(hi.NoteheadColor).toBe(PITCH_COLOR.green);
+  });
+
+  it("falls back to the chord-level grade when a head matches no chord pitch", () => {
+    const stray = fakeSrcNote(0, 392); // printed G4 — not in the graded chord
+    const osmd: any = {
+      Sheet: { Instruments: [{ Voices: [{ VoiceEntries: [{ Notes: [stray] }] }] }] },
+    };
+    colorNotes(osmd, [doubleStop()]);
+    expect(stray.NoteheadColor).toBe(PITCH_COLOR.red); // roll-up grade
+  });
+});
+
+describe("computeArrows (per-pitch double-stop arrows)", () => {
+  const host: any = {
+    offsetParent: null,
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    offsetLeft: 0,
+    offsetTop: 0,
+    offsetWidth: 800,
+    offsetHeight: 600,
+    scrollLeft: 0,
+    scrollTop: 0,
+  };
+  const gnote = (src: any) => ({
+    sourceNote: src,
+    PositionAndShape: { AbsolutePosition: { x: 1, y: 2 } },
+  });
+  const osmdFor = (...srcs: any[]): any => ({
+    GraphicSheet: {
+      MeasureList: [[{ staffEntries: [{ graphicalVoiceEntries: [{ notes: srcs.map(gnote) }] }] }]],
+    },
+    EngravingRules: { UnitInPixels: 10 },
+    zoom: 1,
+  });
+
+  it("arrows only the off pitch of a double stop, with its own direction", () => {
+    const arrows = computeArrows(
+      osmdFor(fakeSrcNote(0, E4_HZ), fakeSrcNote(0, B4_HZ)),
+      [doubleStop()],
+      host,
+    );
+    expect(arrows).toHaveLength(1); // the in-tune B4 gets no arrow
+    expect(arrows[0].dir).toBe("down");
+    expect(arrows[0].label).toBe("E4 -30¢ flat");
+    expect(arrows[0].color).toBe(PITCH_COLOR.red);
+  });
+
+  it("gives opposite heads opposite arrows and distinct keys", () => {
+    const both = chordRes(0, [pitch("E4", E4_HZ, "red", -30), pitch("B4", B4_HZ, "yellow", 20)]);
+    const arrows = computeArrows(
+      osmdFor(fakeSrcNote(0, E4_HZ), fakeSrcNote(0, B4_HZ)),
+      [both],
+      host,
+    );
+    expect(arrows.map((a) => a.dir)).toEqual(["down", "up"]);
+    expect(new Set(arrows.map((a) => a.key)).size).toBe(2);
+    expect(arrows[1].grade).toBe("yellow");
+  });
+
+  it("keeps the chord-level arrow for single notes", () => {
+    const single = { ...res(0, "A4", "yellow"), cents_off: 18 };
+    const arrows = computeArrows(osmdFor(fakeSrcNote(0, 440)), [single], host);
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0].dir).toBe("up");
+    expect(arrows[0].label).toBe("A4 +18¢ sharp");
   });
 });
 

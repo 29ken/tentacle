@@ -12,6 +12,7 @@
  * same pattern as state/useA4 and state/useAnalysisEngine.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 export type InstrumentId = "violin" | "viola" | "cello" | "bass";
 
@@ -105,14 +106,6 @@ const KEY = "tentacle.instrument";
 /** The instrument spec for an id (falls back to violin for an unknown id). */
 export function instrumentSpec(id: string): StringInstrument {
   return STRING_INSTRUMENTS.find((i) => i.id === id) ?? STRING_INSTRUMENTS[0];
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 /** The persisted instrument id (or the default) — also readable outside React. */

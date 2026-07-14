@@ -4,8 +4,9 @@ Description: >
   Compute pauses after idle (first request then waits ~15s to resume); the
   storage layer stays on (~$0.10/GB-mo). Expected ~$3-8/mo at current traffic.
   Auto-pause discipline: nothing may poll this DB while idle - keep /health
-  DB-free, no keepalive crons. Master password is managed by RDS in Secrets
-  Manager (never written down anywhere).
+  DB-free, no keepalive crons. Master password is a static SecureString in SSM
+  (/tentacle/db-password), not RDS-managed: RDS's automatic 7-day rotation broke
+  the server every week, because it reads a baked DSN that nothing re-wrote.
 
 Parameters:
   VpcId:
@@ -60,7 +61,13 @@ Resources:
       EngineVersion: !Ref EngineVersion
       DatabaseName: tentacle
       MasterUsername: tentacle
-      ManageMasterUserPassword: true    # RDS keeps the password in Secrets Manager (free for the master secret)
+      # Static password, held in SSM (SecureString) — NOT RDS-managed.
+      # ManageMasterUserPassword rotated it every 7 days, but the server reads a
+      # baked DSN from /tentacle/database-url that nothing updated, so each rotation
+      # broke community + profile with "password authentication failed".
+      # ponytail: rotation off, not app-side secret re-reading. Turn it back on only
+      # alongside code that re-reads the secret and rebuilds the pool on auth failure.
+      MasterUserPassword: '{{resolve:ssm-secure:/tentacle/db-password}}'
       StorageEncrypted: true
       ServerlessV2ScalingConfiguration:
         MinCapacity: 0                  # 0 = allowed to pause completely when idle
@@ -87,9 +94,10 @@ Outputs:
     Value: !GetAtt DbCluster.Endpoint.Address
   Port:
     Value: !GetAtt DbCluster.Endpoint.Port
-  MasterSecretArn:
-    Description: Secrets Manager entry holding the master password.
-    Value: !GetAtt DbCluster.MasterUserSecret.SecretArn
   DatabaseUrlShape:
-    Description: DATABASE_URL template (password comes from the secret above).
-    Value: !Sub 'postgresql://tentacle:<password-from-secret>@${DbCluster.Endpoint.Address}:5432/tentacle'
+    Description: >
+      DATABASE_URL template. The password lives in SSM at /tentacle/db-password;
+      the assembled DSN the server reads is /tentacle/database-url. Change the
+      password in BOTH, then force a new ECS deployment (secrets are injected at
+      task start, so a running task keeps the old one until it restarts).
+    Value: !Sub 'postgresql://tentacle:<password-from-ssm>@${DbCluster.Endpoint.Address}:5432/tentacle'

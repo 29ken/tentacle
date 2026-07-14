@@ -47,6 +47,11 @@ def get_service(conn: db_pg.Conn = Depends(get_db)) -> StudentModelService:
 # ---------------------------------------------------------------------------
 
 
+# A practice session carries at most this many analyses; each `payload` is a whole
+# /analyze report, so an unbounded list is an easy way to OOM the 2 GB task.
+MAX_ANALYSES = 20
+
+
 class AnalysisIn(BaseModel):
     kind: str = "performance_report"
     payload: dict = Field(default_factory=dict)   # e.g. the full /analyze response JSON
@@ -61,7 +66,10 @@ class SessionIn(BaseModel):
     source: str = "practice"
     piece: dict = Field(default_factory=dict)
     metadata: dict = Field(default_factory=dict)
-    analyses: list[AnalysisIn] = Field(default_factory=list)
+    # Bounded: an unbounded list of unbounded `payload` dicts (each one a whole /analyze
+    # report) meant a single request could ask a 2 GB box to parse a 100 MB JSON body.
+    # The community state blob is capped the same way (MAX_STATE_BYTES).
+    analyses: list[AnalysisIn] = Field(default_factory=list, max_length=MAX_ANALYSES)
 
 
 class LearningProfileIn(BaseModel):

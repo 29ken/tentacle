@@ -13,6 +13,7 @@
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { canStore } from "./canStore.ts";
 
 export type StepKind = "tuning" | "warmup" | "scales" | "piece";
 
@@ -52,14 +53,6 @@ export const STEP_PRESETS: { kind: StepKind; label: string }[] = [
   { kind: "scales", label: "Scales & arpeggios" },
   { kind: "piece", label: "Your piece" },
 ];
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 /** Parse a stored JSON blob into well-formed steps (or null if unusable). */
 function parseSteps(raw: string | null): PracticeStep[] | null {

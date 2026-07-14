@@ -3,7 +3,15 @@ import { detectAudioRoute } from "../audio/audioRoute.ts";
 import { usePitch, type PitchFrame } from "../pitch/usePitch.ts";
 import { type NoteReading } from "../pitch/notes.ts";
 import { detectOnsets, matchOnsetTimings, type RawFrame } from "./onsets.ts";
-import { centsCredit, centsToTarget, gradeCents, type Grade } from "../scoring/grade.ts";
+import {
+  centsCredit,
+  centsToTarget,
+  gradeCents,
+  overallScore,
+  round1,
+  timingCredit,
+  type Grade,
+} from "../scoring/grade.ts";
 import {
   startAccompaniment,
   DEFAULT_ACCOMPANIMENT,
@@ -11,7 +19,6 @@ import {
   type AccompanimentOptions,
 } from "./accompaniment.ts";
 import { useLatency } from "./useLatency.ts";
-import { setLiveCents } from "./liveCents.ts";
 import {
   rebaseCents,
   splitAtBoundaries,
@@ -153,12 +160,31 @@ export function liveOverall(
     .map((n, i) => ({ n, i }))
     .filter(({ n }) => !n.isRest && (!onlyGraded || n.grade !== null));
   if (playable.length === 0) return 0;
-  const sum = playable.reduce((s, { n, i }) => {
-    if (n.cents == null) return s; // missed → 0 credit
-    const note = tl.notes[i];
-    return s + centsCredit(n.cents, targetHzFor(note, a4), expressive, note.expressiveBonus ?? 0);
-  }, 0);
-  return Math.round((sum / playable.length) * 10) / 10;
+
+  // Mirrors the server's build_report step for step (scoring.py), including WHERE it
+  // rounds — pitch_score and rhythm are each rounded to 1dp BEFORE being combined.
+  //   pitch_score  = mean cents-credit over the notes we actually heard
+  //   completeness = heard / playable   (a missed note costs you here)
+  //   overall      = 0.8 * (pitch_score * completeness) + 0.2 * rhythm
+  const matched = playable.filter(({ n }) => n.cents != null);
+  const pitchScore = matched.length
+    ? round1(
+        matched.reduce((s, { n, i }) => {
+          const note = tl.notes[i];
+          return (
+            s + centsCredit(n.cents!, targetHzFor(note, a4), expressive, note.expressiveBonus ?? 0)
+          );
+        }, 0) / matched.length,
+      )
+    : 0;
+  const completeness = matched.length / playable.length;
+  const pitchPart = pitchScore * completeness;
+
+  const timings = playable.map(({ n }) => n.timingMs).filter((t): t is number => t != null);
+  const rhythm = timings.length
+    ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
+    : null;
+  return overallScore(pitchPart, rhythm);
 }
 
 /** The output route's latency in ms (Bluetooth can be 150-250 ms) — the piece
@@ -265,7 +291,6 @@ export function useLiveScore(): UseLiveScore {
       latencyMsRef.current -
       pipeMsRef.current;
     bufRef.current.push({ cents, beat: elapsedMs / beatMsRef.current });
-    setLiveCents(cents);
   }, []);
 
   // Every raw hop (even sub-gate scratch/silence) goes to the take-long frame
@@ -314,7 +339,6 @@ export function useLiveScore(): UseLiveScore {
       stopPitch();
       accRef.current?.dispose();
       accRef.current = null;
-      setLiveCents(null);
     };
   }, [stopPitch]);
 
@@ -457,7 +481,6 @@ export function useLiveScore(): UseLiveScore {
       stopPitch();
       accRef.current?.dispose();
       accRef.current = null;
-      setLiveCents(null);
       sync({
         phase: "done", overall, tone, rhythm, notes: [...notesRef.current], partial,
         recordingLeadMs: recordingLeadMsRef.current,
@@ -548,7 +571,6 @@ export function useLiveScore(): UseLiveScore {
       if (i >= 0 && !tl.notes[i].isRest) {
         notesRef.current[i] = { ...notesRef.current[i], grade: null };
       }
-      setLiveCents(null);
       sync({ notes: [...notesRef.current] });
     }
 
@@ -593,7 +615,6 @@ export function useLiveScore(): UseLiveScore {
         extentCents: null,
         timingMs: null,
       }));
-      setLiveCents(null);
       setState({
         phase: "countin",
         countdown: Math.ceil(countInBeats), // whole clicks (a pickup makes it fractional)
@@ -619,7 +640,8 @@ export function useLiveScore(): UseLiveScore {
       const ctx = new AudioContext();
       void ctx.resume();
 
-      await pitch.start();
+      try {
+        await pitch.start();
 
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
@@ -628,44 +650,54 @@ export function useLiveScore(): UseLiveScore {
       // gate. The melody guide must never play through the speaker during grading —
       // the mic would hear the in-tune guide and grade every note green. (iOS only;
       // detectAudioRoute resolves null elsewhere, leaving the chosen options as-is.)
-      let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
-      if (options.melody) {
-        const route = await detectAudioRoute();
-        if (route && !route.external) options = { ...options, melody: false };
-      }
+        let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
+        if (options.melody) {
+          const route = await detectAudioRoute();
+          if (route && !route.external) options = { ...options, melody: false };
+        }
 
       // The accompaniment owns the master clock: it schedules the count-in +
       // metronome (and any melody guide) on one AudioContext and hands back
       // the performance.now() time of beat 0, which the scorer anchors to.
-      const acc = await startAccompaniment(timeline, {
-        bpm: timeline.bpm,
-        a4: pitch.a4,
-        countInBeats,
-        options,
-        ctx,
-      });
-      // Stopped while we awaited (mic prompt, context resume)? Don't start a
-      // zombie metronome for a run that no longer exists — and release the mic
-      // pitch.start() opened above, which would otherwise stay live (recording
-      // indicator + battery drain) until a later run replaces it.
-      if (timelineRef.current !== timeline) {
-        acc.dispose();
-        stopPitch();
-        return;
-      }
-      accRef.current = acc;
-      pieceStartPerfRef.current = acc.beatZeroPerf;
-      // How far into the recording the piece's beat 0 lands: the count-in (one bar)
-      // plus the recorder's start lead. Sent to the server so the deep report skips
-      // it — without this it grades the score grid against the count-in (see
-      // useLiveScore docs / liveReport). null when the take wasn't recorded.
-      const recStart = pitch.getRecordStartPerf();
-      recordingLeadMsRef.current =
-        recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
+        const acc = await startAccompaniment(timeline, {
+          bpm: timeline.bpm,
+          a4: pitch.a4,
+          countInBeats,
+          options,
+          ctx,
+        });
+        // Stopped while we awaited (mic prompt, context resume)? Don't start a
+        // zombie metronome for a run that no longer exists — and release the mic
+        // pitch.start() opened above, which would otherwise stay live (recording
+        // indicator + battery drain) until a later run replaces it.
+        if (timelineRef.current !== timeline) {
+          acc.dispose();
+          stopPitch();
+          void ctx.close();
+          return;
+        }
+        accRef.current = acc;
+        pieceStartPerfRef.current = acc.beatZeroPerf;
+        // How far into the recording the piece's beat 0 lands: the count-in (one bar)
+        // plus the recorder's start lead. Sent to the server so the deep report skips
+        // it — without this it grades the score grid against the count-in (see
+        // useLiveScore docs / liveReport). null when the take wasn't recorded.
+        const recStart = pitch.getRecordStartPerf();
+        recordingLeadMsRef.current =
+          recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
 
-      rafRef.current = requestAnimationFrame(tick);
+        rafRef.current = requestAnimationFrame(tick);
+      } catch {
+        // Any of the awaits above can reject (mic denied, route probe, context resume).
+        // Callers do `void live.start(...)`, so without this the phase stayed on "countin"
+        // forever with the mic ALREADY OPEN and no rAF running — a frozen count-in that
+        // only Reset escaped. Release everything and go back to idle.
+        void ctx.close();
+        stopPitch();
+        sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
+      }
     },
-    [pitch, tick],
+    [pitch, tick, stopPitch, sync],
   );
 
   const stop = useCallback(() => {
@@ -679,7 +711,6 @@ export function useLiveScore(): UseLiveScore {
     pitch.stop();
     accRef.current?.dispose();
     accRef.current = null;
-    setLiveCents(null);
     sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
   }, [pitch, sync]);
 

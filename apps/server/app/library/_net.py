@@ -7,13 +7,17 @@ wired-in trust store, so a bare ``urlopen`` over HTTPS fails with
 
 from __future__ import annotations
 
+import functools
 import shutil
 import ssl
 import urllib.request
 from pathlib import Path
 
 
+@functools.lru_cache(maxsize=1)
 def _ssl_context() -> ssl.SSLContext | None:
+    # Memoized: the context is immutable and thread-safe to share, so we don't re-read
+    # certifi's ~200 KB CA bundle and re-parse hundreds of certs on every cold CDN fetch.
     try:
         import certifi
 

@@ -20,10 +20,6 @@ const ITEMS: NavItem[] = [
   { id: "account", label: "Account", icon: (f) => <PersonIcon filled={f} /> },
 ];
 
-/** Left-to-right bar order — the one source of truth for swipe-to-page (see
- *  useSwipeTabs) so paging always matches the visible nav. */
-export const ROOT_TAB_ORDER: RootTab[] = ITEMS.map((it) => it.id);
-
 /** Press-and-hold this long (ms) to enter slide-to-pick mode. */
 const HOLD_MS = 260;
 /** Cancel the hold if the finger wanders more than this before it fires. */

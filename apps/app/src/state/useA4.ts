@@ -10,19 +10,12 @@
  * pattern as live/useLatency.ts.
  */
 import { create } from "zustand";
+import { canStore } from "./canStore.ts";
 
 export const A4_OPTIONS = [438, 439, 440, 441, 442, 443];
 export const A4_DEFAULT = 442;
 
 const KEY = "tentacle.a4";
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
-}
 
 /** The persisted A4 (or the 442 default) — also used outside React. */
 export function loadA4(): number {

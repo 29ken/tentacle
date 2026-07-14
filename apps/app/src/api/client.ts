@@ -11,9 +11,9 @@
  * Backend Architecture.
  */
 
-import { loadAnalysisEngine } from "../state/useAnalysisEngine.ts";
 import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 
 // The app always talks to the production cloud API — no localhost fallback.
 const DEFAULT_BASE_URL = "https://api.jointentacle.com";
@@ -74,22 +74,25 @@ export function isCleartextBase(url: string = apiBaseUrl()): boolean {
   return u.protocol === "http:" && !isLocalHost(u.hostname);
 }
 
-export interface HealthResponse {
-  status: string;
-  service: string;
-  version: string;
-}
-
+// Consecutive fetch rejections. A single one is often a transient blip (a DNS
+// hiccup, one aborted request, a slow POST timing out), not a real disconnect —
+// so we only flip the whole app "offline" after two in a row, avoiding a flapping
+// OfflineBar. Any success resets it.
+let consecutiveFailures = 0;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, init);
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true); // the server answered — we're online
   } catch (e) {
     // Deliberate aborts (stale searches) must pass through untranslated.
     if (e instanceof DOMException && e.name === "AbortError") throw e;
-    // fetch rejects with an opaque TypeError when the server is unreachable —
-    // every section surfaces this message, so make it say what to actually do.
+    // fetch rejects with an opaque TypeError when the server is unreachable — flag
+    // offline (the OfflineBar shows) so every section can degrade gracefully, but
+    // only once a second request also fails, so one blip doesn't flash the banner.
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );
@@ -173,15 +176,6 @@ export const api = {
     return apiBaseUrl();
   },
 
-  health(): Promise<HealthResponse> {
-    return request<HealthResponse>("/health");
-  },
-
-  /** Built-in library pieces available for score-based scoring. */
-  listScores(): Promise<{ scores: ScoreInfo[] }> {
-    return request<{ scores: ScoreInfo[] }>("/scores");
-  },
-
   /**
    * Score a recording. `target` is either a built-in piece id (string) or a
    * library reference `{ source, id }` (e.g. a PDMX score).
@@ -215,7 +209,6 @@ export const api = {
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     // The player's chosen detector (Settings → Accuracy). Uploads can afford a
     // heavier engine than the live path; the server falls back if it's unavailable.
-    form.append("pitch_engine", loadAnalysisEngine());
     // Intonation strictness (Settings → level / useSkillLevel); omitted when unset,
     // so the deep report grades at the historical 15/35 bands, like the live scorer.
     const level = loadSkillLevel();
@@ -289,7 +282,6 @@ export const api = {
     if (leadMs && leadMs > 0) form.append("lead_ms", String(Math.round(leadMs)));
     // Grade only the notes reached on a partial take (see api.analyze). Omit otherwise.
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
-    form.append("pitch_engine", loadAnalysisEngine());
     const level = loadSkillLevel();
     if (level) form.append("level", level);
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
@@ -333,23 +325,6 @@ export const api = {
     return /^https?:\/\//.test(url) ? url : `${apiBaseUrl()}${url}`;
   },
 
-  /** Absolute URL to a built-in piece's MusicXML (for OSMD notation). */
-  scoreMusicXmlUrl(id: string): string {
-    return `${apiBaseUrl()}/scores/${encodeURIComponent(id)}/musicxml`;
-  },
-
-  /**
-   * "Play against a pro" (Phase 5): compare your take to a reference recording via
-   * chroma + DTW. Returns an overall similarity, a per-segment breakdown, and where
-   * you ran ahead of / behind the reference. No score needed — pure audio-to-audio.
-   */
-  compare(audio: File, reference: File, segments = 12): Promise<ComparisonReport> {
-    const form = new FormData();
-    form.append("audio", audio);
-    form.append("reference", reference);
-    form.append("segments", String(segments));
-    return request<ComparisonReport>("/compare", { method: "POST", body: form });
-  },
 };
 
 /** Either a built-in score id, or a library reference. */
@@ -397,13 +372,6 @@ export interface LibrarySearchResponse {
   page: number;
   per_page: number;
   sources: string[];
-}
-
-export interface ScoreInfo {
-  id: string;
-  title: string;
-  tempo_bpm: number;
-  note_count: number;
 }
 
 /** One note (or rest) from a score timeline — see the server's `ExpectedNote`. */
@@ -584,23 +552,3 @@ export interface PerformanceReport {
   audio_offset_ms?: number | null;
 }
 
-/** One slice of the reference timeline, scored against the user's take (Phase 5). */
-export interface SegmentScore {
-  index: number;
-  start_ref_s: number;
-  end_ref_s: number;
-  similarity: number;
-  timing_offset_s: number;
-  grade: "green" | "yellow" | "red";
-}
-
-/** Result of "play against a pro" — audio-to-audio DTW comparison. */
-export interface ComparisonReport {
-  overall_score: number;
-  duration_user_s: number;
-  duration_ref_s: number;
-  tempo_ratio: number;
-  mean_timing_offset_s: number;
-  segments: SegmentScore[];
-  recommendations: string[];
-}

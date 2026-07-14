@@ -20,22 +20,25 @@ def client(pg_db, monkeypatch):
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None):
+def register(
+    client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None, role=None
+):
     """Full sign-up the way the app does it: POST /register (which emails a code —
     echoed back in dev mode) then POST /verify-email, returning the session auth
-    header + profile of the now-verified account."""
+    header + profile of the now-verified account. `role` (student/teacher) is
+    omitted unless given, so the server default ('student') is exercised too."""
     email = email or f"{username}@example.com"
-    r = client.post(
-        "/community/register",
-        json={
-            "username": username,
-            "email": email,
-            "password": password,
-            "display_name": display_name,
-            "birth_year": birth_year,
-            "accepted_terms": True,
-        },
-    )
+    body = {
+        "username": username,
+        "email": email,
+        "password": password,
+        "display_name": display_name,
+        "birth_year": birth_year,
+        "accepted_terms": True,
+    }
+    if role is not None:
+        body["role"] = role
+    r = client.post("/community/register", json=body)
     assert r.status_code == 200, r.text
     code = r.json()["dev_code"]
     v = client.post("/community/verify-email", json={"username": username, "code": code})
@@ -1227,58 +1230,150 @@ def _make_class(client, auth, name="Strings 101"):
     return r.json()
 
 
+def _join(client, auth, code):
+    return client.post("/community/classrooms/join", json={"code": code}, headers=auth)
+
+
+def _approve(client, auth_t, cid, username):
+    return client.post(f"/community/classrooms/{cid}/members/{username}/approve", headers=auth_t)
+
+
+def _classes(client, auth):
+    return client.get("/community/classrooms", headers=auth).json()["classrooms"]
+
+
 def test_create_class_makes_you_teacher_with_code(client):
-    auth, _ = register(client, "teacher")
+    auth, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth)
     assert cls["name"] == "Strings 101"
     assert cls["role"] == "teacher"
     assert cls["is_owner"] is True
     assert len(cls["code"]) >= 6
-    # The teacher is the sole (teacher-role) member at creation.
+    # The teacher is the sole (teacher-role) member at creation, no requests yet.
     assert cls["member_count"] == 1
     assert cls["members"][0]["role"] == "teacher"
+    assert cls["pending"] == []
     # Codes avoid look-alike characters (no 0/O/1/I/L).
     assert not (set(cls["code"]) & set("01OIL"))
 
 
-def test_join_by_code_adds_student(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+def test_student_account_cannot_create_class(client):
+    # Only teacher accounts may open a class; a student (the sign-up default) is 403.
+    auth_s, _ = register(client, "pupil", role="student")
+    assert client.post("/community/classrooms", json={"name": "Mine"}, headers=auth_s).status_code == 403
+    # An account that omitted the role at sign-up defaults to student — same gate.
+    auth_d, _ = register(client, "defaulted")
+    assert client.post("/community/classrooms", json={"name": "Mine"}, headers=auth_d).status_code == 403
+
+
+def test_join_by_code_is_pending_until_teacher_approves(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
-    # Code is case-insensitive + tolerant of stray spaces.
-    joined = client.post(
-        "/community/classrooms/join",
-        json={"code": f"  {cls['code'].lower()} "},
-        headers=auth_s,
-    )
+    cid = cls["id"]
+    # Joining is a REQUEST (case-insensitive + tolerant of stray spaces) that lands
+    # 'pending' — the student is not in the class yet, so the roster hasn't grown.
+    joined = _join(client, auth_s, f"  {cls['code'].lower()} ")
     assert joined.status_code == 200, joined.text
     body = joined.json()
     assert body["role"] == "student"
-    assert body["is_owner"] is False
-    assert body["member_count"] == 2
-    # The student now sees the class in their list; the teacher sees it too.
-    mine = client.get("/community/classrooms", headers=auth_s).json()["classrooms"]
-    assert [c["id"] for c in mine] == [cls["id"]]
-    assert mine[0]["role"] == "student"
+    assert body["status"] == "pending"
+    assert body["member_count"] == 1  # active roster is still teacher-only
+
+    # The student sees the class in their list, marked pending, but can't open it yet.
+    mine = _classes(client, auth_s)
+    assert [c["id"] for c in mine] == [cid]
+    assert mine[0]["status"] == "pending"
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
+
+    # The teacher sees the request waiting: a pending_count on the card + the student
+    # in the class detail's `pending`, while the roster stays teacher-only.
+    assert _classes(client, auth_t)[0]["pending_count"] == 1
+    detail = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()
+    assert detail["member_count"] == 1
+    assert [p["user"]["username"] for p in detail["pending"]] == ["student"]
+
+    # Teacher approves → the student joins the roster and the request clears.
+    approved = _approve(client, auth_t, cid, "student")
+    assert approved.status_code == 200, approved.text
+    ad = approved.json()
+    assert ad["member_count"] == 2
+    assert ad["pending"] == []
+    assert {m["user"]["username"] for m in ad["members"]} == {"teacher", "student"}
+
+    # The student is active now: their card shows active and they can open the class.
+    assert _classes(client, auth_s)[0]["status"] == "active"
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 200
 
 
 def test_join_bad_code_404_and_rejoin_is_idempotent(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
-    assert client.post("/community/classrooms/join", json={"code": "NOPEXX"}, headers=auth_s).status_code == 404
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
-    again = client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
-    assert again.status_code == 200
-    assert again.json()["member_count"] == 2  # not 3 — re-joining doesn't duplicate
+    cid = cls["id"]
+    assert _join(client, auth_s, "NOPEXX").status_code == 404
+    # Re-requesting while pending doesn't stack duplicate requests.
+    _join(client, auth_s, cls["code"])
+    again = _join(client, auth_s, cls["code"])
+    assert again.status_code == 200 and again.json()["status"] == "pending"
+    assert len(client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["pending"]) == 1
+    # Once approved, re-joining is a no-op reporting the active membership (no dup).
+    _approve(client, auth_t, cid, "student")
+    settled = _join(client, auth_s, cls["code"])
+    assert settled.json()["status"] == "active"
+    assert settled.json()["member_count"] == 2  # not 3 — re-joining doesn't duplicate
+
+
+def test_teacher_denies_join_request(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    denied = client.post(f"/community/classrooms/{cid}/members/student/deny", headers=auth_t)
+    assert denied.status_code == 200, denied.text
+    assert denied.json()["pending"] == [] and denied.json()["member_count"] == 1
+    # The request is gone from the student's list; they can ask again later.
+    assert _classes(client, auth_s) == []
+    assert _join(client, auth_s, cls["code"]).json()["status"] == "pending"
+
+
+def test_pending_student_cannot_view_or_tick(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # A pending student can't read the class...
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
+    aid = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    # ...nor tick an assignment done until they're approved.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s
+    ).status_code == 403
+
+
+def test_pending_student_can_cancel_request(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # Leaving doubles as "withdraw request": a still-pending student can cancel it.
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
+    assert _classes(client, auth_s) == []
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["pending"] == []
 
 
 def test_teacher_posts_assignment_students_see_and_tick_it(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
 
     posted = client.post(
         f"/community/classrooms/{cid}/assignments",
@@ -1316,11 +1411,12 @@ def test_assignment_with_attached_library_piece(client):
     """A teacher can attach a Library piece; its title becomes piece_title and the
     reference comes back as a `piece` object students can open. The sheet-music URL
     is rebuilt server-side from the catalog id, never trusted from the client."""
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
 
     posted = client.post(
         f"/community/classrooms/{cid}/assignments",
@@ -1364,7 +1460,7 @@ def test_assignment_with_attached_library_piece(client):
 def test_attached_piece_needs_a_title(client):
     """A whitespace-only piece title is rejected, preserving the non-null contract
     of the returned piece.title."""
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
     bad = client.post(
@@ -1386,7 +1482,7 @@ def test_attached_piece_needs_a_title(client):
 
 def test_assignment_without_piece_has_null_piece(client):
     """A piece-less (or legacy free-text) assignment carries no `piece` reference."""
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
     plain = client.post(
@@ -1402,11 +1498,12 @@ def test_assignment_without_piece_has_null_piece(client):
 
 
 def test_only_teacher_can_post_or_delete_assignments(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")  # even an APPROVED student can't teach
     # A student can't post.
     assert client.post(
         f"/community/classrooms/{cid}/assignments", json={"title": "Sneaky"}, headers=auth_s
@@ -1423,7 +1520,7 @@ def test_only_teacher_can_post_or_delete_assignments(client):
 
 
 def test_non_member_cannot_view_class(client):
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     auth_x, _ = register(client, "stranger")
     cls = _make_class(client, auth_t)
     assert client.get(f"/community/classrooms/{cls['id']}", headers=auth_x).status_code == 403
@@ -1431,23 +1528,41 @@ def test_non_member_cannot_view_class(client):
 
 
 def test_leave_and_delete_class(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
     # The teacher can't "leave" — they delete instead.
     assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_t).status_code == 400
     # The student can leave, and then no longer sees the class.
     assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
-    assert client.get("/community/classrooms", headers=auth_s).json()["classrooms"] == []
+    assert _classes(client, auth_s) == []
     assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
     # The teacher deletes the class; it's gone for everyone.
     assert client.delete(f"/community/classrooms/{cid}", headers=auth_t).status_code == 200
-    assert client.get("/community/classrooms", headers=auth_t).json()["classrooms"] == []
+    assert _classes(client, auth_t) == []
+
+
+def test_only_teacher_can_approve_or_deny(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_o, _ = register(client, "other", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # A non-teacher can't approve or deny a request.
+    assert client.post(f"/community/classrooms/{cid}/members/student/approve", headers=auth_o).status_code == 403
+    assert client.post(f"/community/classrooms/{cid}/members/student/deny", headers=auth_o).status_code == 403
+    # Approving an unknown handle, or one that never requested, is a 404.
+    assert client.post(f"/community/classrooms/{cid}/members/ghost/approve", headers=auth_t).status_code == 404
+    assert client.post(f"/community/classrooms/{cid}/members/other/approve", headers=auth_t).status_code == 404
 
 
 def test_classroom_endpoints_require_auth(client):
     assert client.get("/community/classrooms").status_code == 401
     assert client.post("/community/classrooms", json={"name": "x"}).status_code == 401
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
+    assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
+    assert client.post("/community/classrooms/1/members/x/deny").status_code == 401

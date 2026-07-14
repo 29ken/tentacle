@@ -18,6 +18,7 @@
 import { create } from "zustand";
 import { recordStudioSession, type StudioTimelineEvent } from "../api/student.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { canStore } from "./canStore.ts";
 import {
   resetStudioListener,
   setStudioListenerActiveMs,
@@ -43,14 +44,6 @@ export interface StudioSession {
 interface Persisted {
   version: number;
   totals: StudioTotals;
-}
-
-function canStore(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && typeof localStorage.setItem === "function";
-  } catch {
-    return false;
-  }
 }
 
 function parseTotals(raw: string | null): StudioTotals {

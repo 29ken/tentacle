@@ -237,7 +237,7 @@ export function usePinchZoom(
  * through a macrotask (setTimeout) scheduled from inside the rAF resumes us only
  * AFTER this frame has painted and the browser has processed pending input — the
  * actual breather. setTimeout fallback for environments without rAF. */
-function nextFrame(): Promise<void> {
+export function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => setTimeout(resolve, 0));
@@ -269,6 +269,99 @@ const FILL_SCREENS = 2.5;
  * real score (2^24 measures), so this only ever fires on a degenerate layout. */
 const MAX_FILL_STEPS = 24;
 
+const nowMs = (): number =>
+  typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+
+/**
+ * Give a compact-mode page real top/bottom margin — `drawingParameters: "compact"` zeroes
+ * them, leaving the first staff flush against the page edge, so the tempo/expression text
+ * above it, the measure number, slurs and high ledger lines get shaved off the top.
+ *
+ * The catch, and why the top survived several attempts at this: in compact mode OSMD does
+ * not read PageTopMargin AT ALL. Its layout is
+ *
+ *     y = rules.CompactMode ? rules.PageTopMarginNarrow : rules.PageTopMargin
+ *
+ * and PageTopMarginNarrow defaults to 0 — so the value we kept carefully re-applying after
+ * every setOptions was never once consulted. BOTH have to be set. (Only the top has a
+ * "narrow" variant; the bottom margin is read straight.)
+ *
+ * Must be re-applied after every setOptions, which re-runs the compact preset.
+ */
+export const PAGE_MARGIN_UNITS = 6;
+
+export function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
+    if (!rules) return;
+    rules.PageTopMargin = PAGE_MARGIN_UNITS;
+    rules.PageTopMarginNarrow = PAGE_MARGIN_UNITS; // the one compact mode actually reads
+    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
+  } catch {
+    /* older OSMD without these rules — harmless */
+  }
+}
+
+/**
+ * The playback line: type 1 = CursorType.ThinLeft, a thin vertical LINE at the play
+ * position rather than a highlight box. follow:false — the caller turns the pages; OSMD's
+ * own follow calls scrollIntoView on every cursor update and fights that logic.
+ */
+export const CURSOR_OPTIONS = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
+
+/** Re-assert the cursor style. Like the margins, it must run after every `setOptions` —
+ * see the guarded setOptions inside renderProgressively for why. */
+export function applyCursorStyle(osmd: OpenSheetMusicDisplay): void {
+  (osmd as unknown as { cursorsOptions: unknown }).cursorsOptions = CURSOR_OPTIONS;
+}
+
+/**
+ * What a progress bar needs to animate through a render it cannot interrupt.
+ *
+ * `value` is the measured truth. But the whole-score pass is ONE synchronous OSMD call —
+ * no thread to report from, no paint until it returns — so a bar fed only truth freezes
+ * at ~20% and then jumps to 100%. `next`/`etaMs` say where the bar is headed and roughly
+ * how long it has to get there, which is what makes a smooth (compositor-side) animation
+ * possible across the blocking frame. See ui/SmoothBar.
+ */
+export interface RenderProgress {
+  /** Measured progress, 0..1. Monotonic; 1 only when the score is fully drawn. */
+  value: number;
+  /** Where the NEXT update is expected to land (omitted = nothing more is coming). */
+  next?: number;
+  /** Expected ms until that update. Estimate, deliberately biased to over-run. */
+  etaMs?: number;
+}
+
+/**
+ * Rolling ms-per-measure of OSMD layout, and ms-per-KB of MusicXML parse — the two costs a
+ * bar has to predict, since both are paid inside single blocking calls. Seeded with rough
+ * phone-class guesses and re-calibrated from every real pass, so they're module-level: the
+ * second score you open is estimated from the first, not from a constant.
+ *
+ * ponytail: crude EWMAs, deliberately. They only pace an animation — a bad estimate makes
+ * the bar early or slow, never wrong (SmoothBar refuses to paint 100% off an estimate).
+ */
+let msPerMeasure = 1.5;
+let msPerKb = 2.5;
+const ewma = (prev: number, sample: number) =>
+  Number.isFinite(sample) && sample > 0 ? prev * 0.6 + sample * 0.4 : prev;
+
+/** How long `osmd.load(xml)` is likely to block for. */
+export function estimateParseMs(xml: string): number {
+  return Math.max(250, (xml.length / 1024) * msPerKb);
+}
+
+/** Feed a real parse back in, so the next score's estimate is calibrated to this device. */
+export function recordParseMs(xml: string, ms: number): void {
+  msPerKb = ewma(msPerKb, ms / Math.max(1, xml.length / 1024));
+}
+
+/** The final whole-score pass lays out every measure again and does more cross-page work
+ * than a small window suggests; over-estimate it, so the bar crawls at the end (fine)
+ * rather than parking at CREEP_MAX on a still-frozen screen (the thing we're fixing). */
+const FULL_PASS_SLACK = 1.4;
+
 export interface ProgressiveRender {
   /** Resolves once enough of the score is drawn to fill the viewport — the caller
    * drops the "Rendering…" spinner here, so the sheet is interactive fast even on a
@@ -286,6 +379,14 @@ export interface ProgressiveOptions {
   /** Runs after every render pass — for decoration the caller keeps roughly in sync
    * as the score grows; the final, geometry-exact decoration belongs after `complete`. */
   onChunk?: () => void;
+  /** Render progress for a loading bar on a big score: the measured fraction, plus where
+   * the next update lands and how long it should take (the bar animates across the
+   * blocking passes on that estimate — see RenderProgress / ui/SmoothBar). */
+  onProgress?: (p: RenderProgress) => void;
+  /** Stop after the viewport-fill pass — skip the whole-score background finish. For a
+   * PREVIEW that only ever shows the first screen(s), so a huge piece never pays the
+   * one big O(score) frame. `complete` resolves together with `done`. */
+  previewOnly?: boolean;
   /** The scroll container (`.score-wrap`). Its visible height sizes the up-front
    * fill pass: we draw `FILL_SCREENS` of it, then finish the rest in the background.
    * Omitted (tests/SSR) → fall back to the window height, or 800px if headless. */
@@ -328,11 +429,30 @@ export function renderProgressively(
   // the second argument; keep accepting it so existing callers don't break.
   const opts: ProgressiveOptions =
     typeof options === "function" ? { onChunk: options } : options;
-  const { onChunk, viewportEl } = opts;
+  const { onChunk, onProgress, previewOnly, viewportEl } = opts;
   let cancelled = false;
+
+  /**
+   * setOptions, minus the booby trap. OSMD's setOptions ends with:
+   *
+   *     options.cursorsOptions ? this.cursorsOptions = options.cursorsOptions
+   *                            : this.cursorsOptions = [{ type: Standard, "#33e02f", … }]
+   *
+   * — so ANY call that omits cursorsOptions (ours only ever set drawUpToMeasureNumber)
+   * silently throws the caller's cursor away and restores OSMD's default green highlight
+   * box, with follow:true. `render()` rebuilds the cursor from cursorsOptions every time,
+   * so one windowed render was enough to undo whatever cursor the viewer configured. Carry
+   * it across. (The engraving rules survive these calls — only this one is clobbered.)
+   */
+  const setOptions = (o: Record<string, unknown>) => {
+    const cursors = (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions;
+    osmd.setOptions(o);
+    if (cursors) (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions = cursors;
+  };
+
   const drawAll = () => {
     try {
-      osmd.setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
+      setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
     } catch {
       /* options set during teardown — ignore */
     }
@@ -367,9 +487,20 @@ export function renderProgressively(
   const done = new Promise<void>((r) => (resolveDone = r));
   const complete = new Promise<void>((r) => (resolveComplete = r));
 
+  /** Measured fraction of the score drawn. Capped: only the final pass reports 1. */
+  const drawn = (measures: number) => Math.min(0.95, total > 0 ? measures / total : 0.95);
+
+  /** Time a render pass and fold its cost into the ms/measure estimate. */
+  const timedRender = (measures: number): void => {
+    const t0 = nowMs();
+    osmd.render();
+    msPerMeasure = ewma(msPerMeasure, (nowMs() - t0) / Math.max(1, measures));
+  };
+
   const run = async (): Promise<void> => {
     if (total <= PROGRESSIVE_MIN_MEASURES) {
-      osmd.render(); // one fast pass; no windowing, both phases land at once
+      timedRender(total); // one fast pass; no windowing, both phases land at once
+      onProgress?.({ value: 1 });
       resolveDone();
       resolveComplete();
       return;
@@ -378,18 +509,40 @@ export function renderProgressively(
     // serviced before we start seizing frames.
     await nextFrame();
     try {
-      // Phase 1 — fill the viewport (gates the spinner via `done`).
+      // Phase 1 — fill the viewport (gates the spinner via `done`). A preview fills
+      // ONE screen and stops; the reader fills FILL_SCREENS and finishes below.
+      const targetPx = previewOnly
+        ? viewportEl?.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 800
+        : fillTargetPx();
+      // Bound preview so a piece that can't be measured (0-height container) still can't
+      // walk the window all the way up to a thousand-measure whole-score render.
+      const maxSteps = previewOnly ? 5 : MAX_FILL_STEPS; // 5 doublings ⇒ ≤128 measures
       let upTo = PROGRESSIVE_FIRST_WINDOW;
-      for (let step = 0; upTo < total && step < MAX_FILL_STEPS; step++, upTo *= 2) {
+      for (let step = 0; upTo < total && step < maxSteps; step++, upTo *= 2) {
         if (cancelled) return;
-        osmd.setOptions({ drawUpToMeasureNumber: upTo });
-        osmd.render();
+        setOptions({ drawUpToMeasureNumber: upTo });
+        timedRender(upTo);
         onChunk?.();
-        if (drawnHeightPx() >= fillTargetPx()) break; // enough on screen — hand off
+        // Is this the last window before the whole-score pass? If so the next thing the
+        // bar will hear about is completion — an O(score) frame it must animate across,
+        // so hand it that target and the predicted duration now, while we still can.
+        const filled = drawnHeightPx() >= targetPx;
+        const last = filled || upTo * 2 >= total || step + 1 >= maxSteps;
+        const nextMeasures = last ? total : upTo * 2;
+        onProgress?.(
+          previewOnly && last
+            ? { value: drawn(upTo) } // a preview stops here — nothing more is coming
+            : {
+                value: drawn(upTo),
+                next: last ? 1 : drawn(nextMeasures),
+                etaMs: msPerMeasure * nextMeasures * (last ? FULL_PASS_SLACK : 1),
+              },
+        );
+        if (filled) break; // enough on screen — hand off
         await nextFrame();
       }
       resolveDone(); // viewport is up; the caller can drop the spinner now
-      if (cancelled) return;
+      if (previewOnly || cancelled) return; // preview stops at the first screen
 
       // Phase 2 — finish the whole score in the background, in one pass (no wasted
       // intermediate doublings; the viewport is already shown). Yield first so the
@@ -397,12 +550,15 @@ export function renderProgressively(
       await nextFrame();
       if (cancelled) return;
       drawAll();
-      osmd.render();
+      timedRender(total);
       onChunk?.();
+      onProgress?.({ value: 1 });
     } finally {
       // Never leave a partial window set for the next render (zoom/resize/reload),
       // and unblock anyone awaiting either phase even if we bailed early/cancelled.
-      drawAll();
+      // A preview deliberately stays clipped to its first screen, so it doesn't pay
+      // a whole-score render on the next zoom.
+      if (!previewOnly) drawAll();
       resolveDone();
       resolveComplete();
     }
@@ -429,7 +585,11 @@ export function renderProgressively(
     complete,
     cancel: () => {
       cancelled = true;
-      drawAll(); // synchronous, so a render right after this is full, not a window
+      // Mirror the `finally`: a PREVIEW must stay clipped to its first screen. Restoring
+      // draw-everything here meant the next render on that instance (a zoom tap, a pinch,
+      // a rotation) laid out the WHOLE score — the exact freeze previewOnly exists to
+      // avoid, for a result that's clipped out of view anyway.
+      if (!previewOnly) drawAll();
       resolveDone();
       resolveComplete();
     },
