@@ -58,11 +58,19 @@ def _lang_name(code: str) -> str:
     return _LANG_NAMES.get(code.lower().strip(), code)
 
 
-def _summary_language(output_languages: list[str] | None, transcript: Transcript) -> str | None:
-    """Which language to WRITE the summary in. The student's first declared lesson
-    language wins — that's the language they read. With no declaration (Auto), fall
-    back to the transcript's primary detected language, so an all-Korean lesson still
-    gets a Korean summary. None => let the model decide (the original behaviour)."""
+def _summary_language(
+    output_languages: list[str] | None,
+    transcript: Transcript,
+    summary_lang: str | None = None,
+) -> str | None:
+    """Which language to WRITE the summary in. The student's app language wins —
+    the summary is theirs to read, so it follows the language they set in Tentacle
+    even when the teacher taught in another one. Falling back (an older client that
+    sends no app language): the first declared lesson language, then the transcript's
+    primary detected language, so an all-Korean lesson still gets a Korean summary.
+    None => let the model decide (the original behaviour)."""
+    if summary_lang:
+        return summary_lang
     if output_languages:
         return output_languages[0]
     if transcript.languages:
@@ -113,7 +121,9 @@ def _user_prompt(transcript: Transcript, summary_lang: str | None = None) -> str
 
 
 def correct_and_summarize(
-    transcript: Transcript, output_languages: list[str] | None = None
+    transcript: Transcript,
+    output_languages: list[str] | None = None,
+    summary_lang: str | None = None,
 ) -> LessonSummary:
     provider = _resolve_provider()
     if not provider:
@@ -121,7 +131,7 @@ def correct_and_summarize(
             "lesson summarization is not configured on this server "
             "(set GEMINI_API_KEY or ANTHROPIC_API_KEY)")
     model = _model_for(provider)
-    user = _user_prompt(transcript, _summary_language(output_languages, transcript))
+    user = _user_prompt(transcript, _summary_language(output_languages, transcript, summary_lang))
     raw = (_gemini_summarize if provider == "gemini" else _claude_summarize)(user, model)
 
     data = _extract_json(raw)

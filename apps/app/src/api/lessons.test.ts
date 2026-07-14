@@ -120,6 +120,23 @@ describe("processLesson", () => {
     expect(withoutLangs.get("languages")).toBeNull();
   });
 
+  it("sends the app language as summary_lang so the summary reads in the user's language", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => RESULT });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // A Korean-taught lesson (languages=["ko"]) but the user reads Spanish.
+    await processLesson(new Blob(["x"]), "lesson.m4a", undefined, ["ko"], "es");
+    const body = fetchMock.mock.calls[0][1].body as FormData;
+    expect(body.get("summary_lang")).toBe("es");
+    expect(body.get("languages")).toBe("ko"); // transcription still follows the spoken language
+
+    // Omitted when the caller passes no app language (older callers).
+    await processLesson(new Blob(["x"]), "lesson.m4a", undefined, ["ko"]);
+    const noLang = fetchMock.mock.calls[1][1].body as FormData;
+    expect(noLang.get("summary_lang")).toBeNull();
+  });
+
   describe("pre-flight size cap", () => {
     const MB = 1024 * 1024;
     // Only .size is read before the pre-flight verdict, so a stub stands in
