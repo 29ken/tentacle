@@ -325,7 +325,16 @@ export function LessonsView() {
           // far over the upload cap), so the file picker is audio-only there.
           // Elsewhere, still accept video and let the size pre-flight give an
           // honest verdict.
-          accept={nativeVideo ? "audio/*" : "audio/*,video/*"}
+          // The explicit extensions matter on iOS: a bare "audio/*" resolves to an
+          // incomplete UTType set in the Files picker and GREYS OUT valid .m4a /
+          // .m4b files (the format Voice Memos and our own recorder produce), so
+          // listing the extensions is what keeps them selectable. (Same iOS UTI
+          // gap the score importer works around by dropping its filter entirely.)
+          accept={
+            nativeVideo
+              ? "audio/*,.m4a,.m4b,.mp3,.aac,.wav,.aif,.aiff,.caf"
+              : "audio/*,video/*,.m4a,.m4b,.mp3,.aac,.wav,.mp4,.mov,.m4v"
+          }
           style={{ display: "none" }}
           onChange={(e) => {
             const f = e.target.files?.[0];
