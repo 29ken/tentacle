@@ -53,6 +53,13 @@ export interface TimelineNote {
    * volume. The live scorer grades pitch and timing, not loudness, and ignores this.
    */
   velocity?: number;
+  /**
+   * Which sampled instrument should sound this note ("piano" / "violin"), from the part it
+   * came from. Set only on the listen path, where several parts are merged into one timeline
+   * and a violin sonata's two parts must NOT come out as the same timbre. Absent = the
+   * player's default.
+   */
+  instrument?: "piano" | "violin";
 }
 
 /** A tempo change: `[notationBeat, quarterBPM]` — the bpm in force from that beat

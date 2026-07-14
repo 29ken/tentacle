@@ -4,7 +4,8 @@ import { useOnSilent } from "../audio/silentModeNote.tsx";
 import { useA4 } from "../state/useA4.ts";
 import { resumeSharedAudio } from "./audioContext.ts";
 import { fetchListenTimeline } from "./listenParts.ts";
-import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
+import { playMelody, type MelodyHandle, type SampleBank } from "./melodyPlayer.ts";
+import { loadSamples, type SampleInstrument } from "./sampler.ts";
 import { type PlayTimeline } from "./timeline.ts";
 
 /** Imperative control — lets a host seek ("drag the line, start where it landed"). */
@@ -193,6 +194,27 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     // already run (handleRef still null), so starting now would leak unstoppable
     // audio. Bail. Past this point everything is synchronous, so the handle we set
     // below is always visible to a later unmount cleanup.
+    // Real recordings for whatever instruments this piece uses. Awaited BEFORE playback so
+    // the opening notes aren't synth while the samples are still arriving (they're cached
+    // after the first load, so this is only ever slow once). Best-effort: a null grid just
+    // means those notes fall back to the synth, which is what happens offline.
+    const bank: SampleBank = {};
+    const needed = new Set<SampleInstrument>();
+    for (const n of tl.notes) if (!n.isRest) needed.add(n.instrument ?? "piano");
+    if (needed.size) {
+      setLoading(true);
+      try {
+        await Promise.all(
+          [...needed].map(async (inst) => {
+            bank[inst] = await loadSamples(ctx, inst);
+          }),
+        );
+      } finally {
+        setLoading(false);
+      }
+      if (!aliveRef.current || gen !== genRef.current) return;
+    }
+
     if (!aliveRef.current || gen !== genRef.current) return;
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
@@ -200,6 +222,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     handleRef.current = playMelody(fixed, {
       ctx,
       a4: effectiveA4,
+      samples: bank,
       bpm,
       tempoMap,
       startBeat: from.beat,

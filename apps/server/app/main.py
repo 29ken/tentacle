@@ -35,6 +35,7 @@ from . import __version__
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .compare import compare_recordings
@@ -234,6 +235,9 @@ app.include_router(student_router)
 
 # Lessons: record a lesson, transcribe (multilingual) + summarize (Claude).
 app.include_router(lessons_router)
+
+# Instrument samples for the Listen preview (real recordings, not the oscillator synth).
+app.include_router(audio_router)
 
 
 class HealthResponse(BaseModel):

@@ -16,6 +16,11 @@
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
 import { gatedDestination } from "../audio/silentGate.ts";
+import {
+  playSample,
+  type SampleGrid,
+  type SampleInstrument,
+} from "./sampler.ts";
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
 import {
   buildPlayPlan,
@@ -66,7 +71,16 @@ export interface MelodyOptions {
   onTime?: (sec: number) => void;
   /** Called once when the whole melody has finished. */
   onEnd?: () => void;
+  /**
+   * Decoded instrument samples to sound the notes with, by instrument (see sampler.ts).
+   * Notes whose instrument isn't here — or whose pitch no sample covers — fall back to the
+   * oscillator synth, so playback still happens offline; it just sounds synthetic.
+   */
+  samples?: SampleBank;
 }
+
+/** Decoded sample grids, by instrument. A null entry means "tried, and couldn't". */
+export type SampleBank = Partial<Record<SampleInstrument, SampleGrid | null>>;
 
 export interface ScheduledNote {
   /** Index into timeline.notes. */
@@ -262,6 +276,26 @@ export function scheduleVoice(
  * gentle limiter so multi-voice chords don't clip. Returns the bus voices
  * connect to.
  */
+/**
+ * The bus RECORDED notes play into: a limiter and the silent-switch gate, and nothing else.
+ *
+ * Deliberately skips `buildBody`'s violin resonances. Those exist to give the oscillators a
+ * body they don't have; a recorded piano already came with one, and stacking a violin's air
+ * mode and bridge hill on top of it just makes it sound like a piano in a violin.
+ */
+export function buildSampleBus(ctx: AudioContext): GainNode {
+  const bus = ctx.createGain();
+  bus.gain.value = 0.9;
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -12;
+  limiter.knee.value = 18;
+  limiter.ratio.value = 8;
+  limiter.attack.value = 0.003;
+  limiter.release.value = 0.2;
+  bus.connect(limiter).connect(gatedDestination(ctx));
+  return bus;
+}
+
 export function buildBody(ctx: AudioContext): GainNode {
   const bus = ctx.createGain();
   bus.gain.value = 0.9;
@@ -302,6 +336,11 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   let lookahead: ReturnType<typeof setInterval> | null = null;
   let raf: number | null = null;
   let bus: GainNode | null = null;
+  // The recorded-note bus. Lives out here, NOT inside schedule(), so teardown can disconnect
+  // it — a sampled note is an AudioBufferSource with its own stop time, and if Stop only cut
+  // the synth bus the samples would keep ringing into the speakers with nothing left to stop
+  // them.
+  let sampleBus: GainNode | null = null;
   let stopped = false;
 
   // Silence and release everything this playback owns. On a shared context,
@@ -318,14 +357,16 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       cancelAnimationFrame(raf);
       raf = null;
     }
-    if (bus) {
+    for (const node of [bus, sampleBus]) {
+      if (!node) continue;
       try {
-        bus.disconnect();
+        node.disconnect();
       } catch {
         /* already torn down */
       }
-      bus = null;
     }
+    bus = null;
+    sampleBus = null;
     if (ownsCtx) void ctx.close();
   };
 
@@ -410,7 +451,18 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
           // an unmarked piece keeps the old fixed level, so nothing changes for the many
           // library scores that carry no marks at all.
           const level = (BASE_LEVEL * dynamicGain(n.velocity)) / Math.sqrt(hzs.length);
-          for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
+
+          // A real recording if we have one that covers this pitch; the oscillator synth if
+          // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
+          // the end of the sample grid doesn't cost the whole chord its sampled sound.
+          const grid = opts.samples?.[n.instrument ?? "piano"] ?? null;
+          for (const hz of hzs) {
+            if (grid) {
+              sampleBus ??= buildSampleBus(ctx);
+              if (playSample(ctx, sampleBus, grid, hz, startAt, dur, level)) continue;
+            }
+            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
+          }
         }
         next++;
       }

@@ -11,6 +11,7 @@
  * directly testable).
  */
 import { api, type AnalyzeTarget, type ScorePart, type ScoreTimeline } from "../api/client.ts";
+import { instrumentFor } from "./sampler.ts";
 import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "./timeline.ts";
 
 export interface ListenTimeline {
@@ -46,17 +47,20 @@ export async function fetchListenTimeline(
     ? first.parts
     : [{ index: defaultIndex, name: title || "Part 1" }];
   const picked = only?.length ? all.filter((p) => only.includes(p.index)) : all;
+  const wanted = picked.length ? picked : all;
   const fetched: ScoreTimeline[] = await Promise.all(
     // Reuse the part we already hold rather than re-requesting it.
-    (picked.length ? picked : all).map((p) =>
-      p.index === defaultIndex ? first : api.getTimeline(target, p.index, true),
-    ),
+    wanted.map((p) => (p.index === defaultIndex ? first : api.getTimeline(target, p.index, true))),
   );
-  return {
-    timeline: mergeTimelines(
-      fetched.map((d) => playTimelineFromResponse(title, d)),
-      title,
-    ),
-    parts: all,
-  };
+
+  // Tag each part's notes with the instrument to sound them with, BEFORE merging — once the
+  // parts are interleaved into one beat-ordered stream there's no way back to which part a
+  // note came from, and a violin sonata would come out as all piano (or all violin).
+  const perPart = fetched.map((d, i) => {
+    const inst = instrumentFor(wanted[i]?.name);
+    const tl = playTimelineFromResponse(title, d);
+    return { ...tl, notes: tl.notes.map((n) => ({ ...n, instrument: inst })) };
+  });
+
+  return { timeline: mergeTimelines(perPart, title), parts: all };
 }
