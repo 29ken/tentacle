@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
+  applyCursorStyle,
+  applyPageMargins,
+  CURSOR_OPTIONS,
   estimateParseMs,
   nextFrame,
   placeCursorAtBeat,
@@ -12,8 +15,16 @@ import {
 } from "../ui/osmdView.ts";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
-import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
+import {
+  makePerfClock,
+  performanceBeats,
+  playTimelineFromResponse,
+  resolveTempoMap,
+  type PlayTimeline,
+} from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { impactMedium, selectionChanged } from "../ui/haptics.ts";
+import { edgeDirection } from "./edgeTurn.ts";
 import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -50,6 +61,31 @@ const UNIT_PX = 10;
 /** Slice of the progress bar owned by the MusicXML parse on a fresh open (the layout
  * owns the rest). Roughly what the two cost relative to each other on a big score. */
 const PARSE_SHARE = 0.3;
+
+// --- Grabbing the playback line ------------------------------------------------------
+/** Grab anywhere NEAR the line, not just the few px of the line itself — a 3px cursor is
+ * impossible to hit with a fingertip. */
+const GRAB_PX = 26;
+/** Hold the line still this long to grab it. Below it, the gesture belongs to the page
+ * scroller (a swipe), which is why dragging used to turn the page instead of the line. */
+const HOLD_MS = 320;
+/** Move further than this before the hold lands and it was a swipe, not a grab. */
+const HOLD_SLOP_PX = 10;
+/** Drag into this band at the edge of the screen to arm the auto page turn. */
+const EDGE_PX = 64;
+/** …and linger there this long for each turn (it repeats while you stay). */
+const EDGE_DWELL_MS = 550;
+/** A smooth page turn is still animating for about this long, and the notation under the
+ * finger is mid-flight — don't read a beat off it until it settles. */
+const TURN_SETTLE_MS = 450;
+
+// --- Handing the screen over to the sheet ---------------------------------------------
+/** Let the finished bar be seen for a beat before the cover starts to leave — a bar that
+ * vanishes at 90% reads as "it gave up", not "it's done". */
+const COVER_HOLD_MS = 220;
+/** …then the cover lifts off the notation over this long, instead of blinking out of
+ * existence and dumping a wall of staves on the eye in one frame. */
+const COVER_FADE_MS = 340;
 
 /**
  * Reopened scores keep their LIVE ENGINE, not a picture of it.
@@ -94,38 +130,20 @@ function keepLive(url: string, entry: LiveScore): void {
   }
 }
 
+
 /**
- * Give the page real top/bottom margin back. `drawingParameters: "compact"` zeroes them,
- * which leaves the top staff line flush against the page edge — so the measure number and
- * anything reaching above the staff (slurs, ledger lines, high notes) is clipped. Must be
- * re-applied after every `setOptions`, which re-runs the compact preset. OSMD units.
+ * Where to (re)start playback. The two gestures mean different things on a piece with
+ * repeats: grabbing the line on the SCORE says "play from this bar" (a notation beat —
+ * the first pass through it), while dragging the TRANSPORT says "jump to this moment"
+ * (an elapsed second — which may be the second pass).
  */
-const PAGE_MARGIN_UNITS = 6;
+type Seek = { kind: "beat" | "sec"; value: number };
 
-function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
-  try {
-    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
-    if (!rules) return;
-    rules.PageTopMargin = PAGE_MARGIN_UNITS;
-    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
-  } catch {
-    /* older OSMD without these rules — harmless */
-  }
-}
-
-/** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
-function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
-  const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
-  let secs = 0;
-  for (let i = 0; i < map.length; i++) {
-    const [b0, tempo] = map[i];
-    if (beat <= b0) break;
-    const next = i + 1 < map.length ? map[i + 1][0] : Infinity;
-    const b1 = Math.min(next, beat);
-    secs += ((b1 - b0) * 60) / (tempo || bpm || 100);
-    if (b1 >= beat) break;
-  }
-  return secs;
+/** How long the piece actually PLAYS, in seconds — repeats expanded and every section
+ *  timed at its own tempo. (The written length would under-report a piece with repeats.) */
+function performanceSeconds(tl: PlayTimeline, tempoMap?: [number, number][]): number {
+  const map = resolveTempoMap(tl, tempoMap);
+  return makePerfClock(tl, map)(performanceBeats(tl));
 }
 
 /** m:ss, the way a player expects to read a duration. */
@@ -162,20 +180,43 @@ export function FullscreenScore({
   const mountedRef = useRef(true);
   const listenRef = useRef<ListenHandle>(null);
   const pendingListenRef = useRef(false);
-  const pendingSeekRef = useRef(0); // beat to start at once the on-demand render lands
+  // Where to start once the on-demand render lands: a notation beat (the score line) or an
+  // elapsed second on the performance clock (the transport scrubber).
+  const pendingSeekRef = useRef<Seek>({ kind: "beat", value: 0 });
   const [osmdReady, setOsmdReady] = useState(false);
   // OSMD's OWN vertical-stack page offsets, captured right after each render (before
   // fitPages repositions them for horizontal). followBeat maps a cursor y — which OSMD
   // computes in that space — to a page. Assuming "page height == viewport height" was
   // wrong (page margins change it), which is why the auto page-turn never fired.
   const pageTopsRef = useRef<number[]>([]);
-  const seekDragRef = useRef(false);
+  const pagesRef = useRef(0); // page count, readable from the edge-turn timer (state is stale there)
+  // Dragging the playback line. The line lives INSIDE the page scroller, so a plain
+  // pointerdown-to-drag fought the scroller for the gesture and the page moved instead.
+  // It's now a press-and-hold: hold the line still → it pops out (+ haptic) and only then
+  // do we own the gesture; move first and it's an ordinary page swipe, untouched.
+  const seekDragRef = useRef(false); // the line is GRABBED — we own the gesture
+  const holdTimerRef = useRef(0); // press-and-hold in progress (not yet grabbed)
+  const holdFromRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  // A touch drop still synthesizes a click, which would toggle the chrome every time you
+  // let go of the line. Set on drop, cleared by the next press — so a missing click can't
+  // leave it armed and swallow a later tap.
+  const eatClickRef = useRef(false);
+  const edgeTimerRef = useRef(0); // dwelling in an edge zone → auto page turn, repeating
+  const edgeDirRef = useRef(0); // -1 = back, +1 = forward, 0 = not at an edge
+  const turnUntilRef = useRef(0); // while a page-turn animates, the sheet under the finger lies
   // Playback transport (play/pause + scrubber + duration), driven through listenRef.
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [beat, setBeat] = useState(0);
-  const [scrub, setScrub] = useState<number | null>(null); // non-null while dragging
+  // Elapsed seconds on the PERFORMANCE clock, straight off the audio clock (ListenButton's
+  // onTime). Deliberately NOT derived from the sounding note: that position is where you are
+  // in the SCORE, so it only moves at note onsets and it jumps back on a repeat — as the
+  // cursor should, and the clock should not.
+  const [playSec, setPlaySec] = useState(0);
+  const [scrub, setScrub] = useState<number | null>(null); // seconds; non-null while dragging
   const scrubbingRef = useRef(false); // finger is down on the scrubber
+  // The score cursor's beat. A ref, not state: nothing RENDERS from it (the cursor is placed
+  // imperatively on the OSMD canvas), so keeping it in state re-rendered the whole overlay on
+  // every note onset for nothing. The transport reads the clock (playSec), not this.
   const beatRef = useRef(0); // latest position, readable from non-reactive code (renderAt)
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
@@ -186,6 +227,9 @@ export function FullscreenScore({
   // (which would restart the smooth-scroll every note and stutter). -1 = stopped.
   const lastFollowPageRef = useRef(-1);
   const [loading, setLoading] = useState(true);
+  // The cover outlives `loading`: when the render lands it holds a beat (so the bar is seen
+  // reaching the end rather than being yanked away mid-fill), then lifts off the sheet.
+  const [covered, setCovered] = useState(true);
   // Progress behind the cover, which stays up until the score is fully drawn — the user
   // watches a bar, not the notation flickering in. Both costs it reports (the MusicXML
   // parse and the whole-score layout pass) are single blocking calls that can't report
@@ -252,6 +296,7 @@ export function FullscreenScore({
         Object.assign(w.style, { scrollSnapAlign: "start", scrollSnapStop: "always", margin: "0 auto" });
       }
     });
+    pagesRef.current = wraps.length; // the edge-turn timer needs this without a re-render
     setPages(wraps.length);
   };
 
@@ -305,6 +350,7 @@ export function FullscreenScore({
     setPreparing(needsParse);
     setProgress({ value: 0, next: base, etaMs: needsParse ? estimateParseMs(xml) : 0 });
     setLoading(true);
+    setCovered(true); // hide the layout being rebuilt (a note-size change re-covers too)
     try {
       if (needsParse) {
         // Let the cover + bar actually PAINT before we seize the thread: osmd.load is
@@ -322,11 +368,12 @@ export function FullscreenScore({
       }
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
-      // MUST come AFTER setOptions: setOptions re-applies the `compact` drawing preset,
-      // which zeroes the page margins — so setting these once at construction was being
-      // undone before every render, and the top staff line (plus slurs/ledger lines above
-      // it, and the measure number) kept getting clipped.
+      // BOTH must come AFTER setOptions, which quietly resets them to OSMD's defaults:
+      // the `compact` preset zeroes the page margins (clipping the top staff line), and an
+      // absent `cursorsOptions` restores the green highlight-box cursor. Setting either at
+      // construction is pointless — every render undoes it first.
       applyPageMargins(osmd);
+      applyCursorStyle(osmd);
       osmd.zoom = zoom;
       const prog = renderProgressively(osmd, {
         onChunk: fitPages,
@@ -404,6 +451,8 @@ export function FullscreenScore({
         fitPages();
         setOsmdReady(true);
         setLoading(false);
+        setCovered(false); // nothing was rendered — don't fade a cover in front of a sheet
+        //                    that's already there; this path must stay instant.
       } else {
         // Rotated, or a different note size: re-lay-out only. No re-parse.
         setOsmdReady(false);
@@ -433,9 +482,7 @@ export function FullscreenScore({
       drawingParameters: "compact",
       drawTitle: false,
       pageFormat: layoutFor(SCALES[initIdx].units).pageFormat,
-      // type 1 = CursorType.ThinLeft — a thin vertical LINE at the play position, not
-      // the default translucent highlight box. follow:false — we page-turn ourselves.
-      cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
+      cursorsOptions: CURSOR_OPTIONS, // …and re-asserted before every render; see applyCursorStyle
     });
     applyPageMargins(osmd); // re-applied in renderAt too — setOptions resets these
     osmdRef.current = osmd;
@@ -484,9 +531,10 @@ export function FullscreenScore({
     if (!osmdReady || !pendingListenRef.current) return;
     pendingListenRef.current = false;
     const from = pendingSeekRef.current;
-    pendingSeekRef.current = 0;
-    const id = window.setTimeout(() => listenRef.current?.playFrom(Math.max(0, from)), 0);
+    pendingSeekRef.current = { kind: "beat", value: 0 };
+    const id = window.setTimeout(() => seekNow(from), 0);
     return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [osmdReady]);
 
   // Safety net: if a drag ends off the thumb, the input's own pointerup may never fire —
@@ -525,23 +573,28 @@ export function FullscreenScore({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
 
-  const totalBeats = timeline?.totalBeats ?? 0;
-  const bpm = timeline?.bpm ?? 100;
-  const effTempoMap = listen.tempoMap ?? timeline?.tempoMap;
-  const shownBeat = Math.min(scrub ?? beat, totalBeats || Infinity);
-  const durationS = timeline ? secondsAt(totalBeats, bpm, effTempoMap) : 0;
-  const currentS = timeline ? secondsAt(shownBeat, bpm, effTempoMap) : 0;
+  // The transport runs on the PERFORMANCE clock (repeats expanded), not the written score:
+  // a piece that repeats plays longer than it is written, and its elapsed time keeps climbing
+  // through the repeat while the cursor jumps back to the repeated bar.
+  const durationS = timeline ? performanceSeconds(timeline, listen.tempoMap) : 0;
+  const currentS = Math.min(scrub ?? playSec, durationS || Infinity);
 
-  /** Start (or restart) playback at a beat. Renders OSMD first if we're showing a
-   *  cached image, so the playback line has a laid-out score to move over. */
-  const startFrom = async (b: number): Promise<void> => {
+  const seekNow = (s: Seek) => {
+    const v = Math.max(0, s.value);
+    if (s.kind === "sec") listenRef.current?.playFromSeconds(v);
+    else listenRef.current?.playFrom(v);
+  };
+
+  /** Start (or restart) playback. Renders OSMD first if we're showing a cached image, so
+   *  the playback line has a laid-out score to move over. */
+  const startFrom = async (s: Seek): Promise<void> => {
     if (!osmdReady) {
-      pendingSeekRef.current = Math.max(0, b);
+      pendingSeekRef.current = s;
       pendingListenRef.current = true;
       await ensureRendered();
       return; // the effect above starts playback once OSMD is ready
     }
-    listenRef.current?.playFrom(Math.max(0, b));
+    seekNow(s);
   };
 
   const togglePlay = () => {
@@ -549,13 +602,11 @@ export function FullscreenScore({
       listenRef.current?.stop();
       return;
     }
-    // Replay from the top when we're parked at the end. Compare against the LAST NOTE'S
-    // START, not totalBeats: `beat` is fed from each note's beatStart, so after the final
-    // note it sits one note-duration short of totalBeats and never satisfied `>= total`.
-    const lastNoteBeat = timeline?.notes.length
-      ? timeline.notes[timeline.notes.length - 1].beatStart
-      : 0;
-    void startFrom(lastNoteBeat > 0 && beat >= lastNoteBeat - 1e-6 ? 0 : beat);
+    // Parked at the end → replay from the top; otherwise resume where the clock stopped.
+    // Both are performance-clock seconds, so resuming inside a repeat resumes in the pass
+    // you were actually hearing (a notation beat could only ever restart the first pass).
+    const atEnd = durationS > 0 && playSec >= durationS - 0.05;
+    void startFrom({ kind: "sec", value: atEnd ? 0 : playSec });
   };
 
   const commitScrub = () => {
@@ -563,56 +614,191 @@ export function FullscreenScore({
     scrubbingRef.current = false;
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the
-    // old beat while startFrom() (which may need a render first) gets going.
-    if (b != null) {
-      setBeat(b);
-      beatRef.current = b;
-    }
+    // old time while startFrom() (which may need a render first) gets going.
+    if (b != null) setPlaySec(b);
     setScrub(null);
-    if (b != null) void startFrom(b);
+    if (b != null) void startFrom({ kind: "sec", value: b });
   };
 
-  // Drag the playback LINE itself to scrub, and play from where you drop it.
+  const cursorEl = (): HTMLElement | undefined =>
+    (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })?.cursor
+      ?.cursorElement;
+
+  /** The grabbed line pops out — thicker and a touch taller — so it's obvious the hold
+   * landed and the finger now owns the line rather than the page.
+   *
+   * Scale ONLY. A `drop-shadow` here painted a blue glow OUTSIDE the img's box, and WebKit
+   * invalidates the box, not the spill — so dragging the line smeared a trail of glowing
+   * bars down the score that never washed out. `will-change` puts it on its own layer for
+   * the drag, so moving it can't dirty the notation underneath either. */
+  const showGrabbed = (on: boolean) => {
+    const el = cursorEl();
+    if (!el) return;
+    el.style.transition = "transform 120ms ease-out";
+    el.style.transformOrigin = "center center";
+    el.style.transform = on ? "scaleX(3) scaleY(1.05)" : "";
+    el.style.willChange = on ? "transform" : "";
+  };
+
+  /** Which page is actually under the viewport right now. Read from the scroller, not from
+   * `page` state, because the edge-turn timer's closure would hold a stale one. */
+  const pageIdxNow = (host: HTMLDivElement): number => {
+    if (horizontal) return Math.round(host.scrollLeft / (host.clientWidth || 1));
+    const tops = pageTopsRef.current;
+    if (!tops.length) return Math.round(host.scrollTop / (host.clientHeight || 1));
+    return tops.reduce(
+      (best, t, i) =>
+        Math.abs(t - host.scrollTop) < Math.abs(tops[best] - host.scrollTop) ? i : best,
+      0,
+    );
+  };
+
+  const stopEdgeTurn = () => {
+    window.clearInterval(edgeTimerRef.current);
+    edgeTimerRef.current = 0;
+    edgeDirRef.current = 0;
+  };
+
+  const cancelHold = () => {
+    window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = 0;
+    holdFromRef.current = null;
+  };
+
+  /** Turn one page while the line is being dragged — the reader follows the finger to the
+   * edge and keeps going, so you can drag the line onto a page that isn't on screen yet. */
+  const turnPage = (dir: number) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const idx = pageIdxNow(host);
+    const next = Math.min(Math.max(idx + dir, 0), Math.max(0, pagesRef.current - 1));
+    if (next === idx) return; // already at the first/last page
+    turnUntilRef.current = performance.now() + TURN_SETTLE_MS;
+    if (horizontal) host.scrollTo({ left: next * (host.clientWidth || 1), behavior: "smooth" });
+    else host.scrollTo({ top: pageTopsRef.current[next] ?? 0, behavior: "smooth" });
+    selectionChanged(); // a tick per page, so turns are felt without looking
+  };
+
+  /** Press and HOLD the line to grab it; a plain drag stays a page swipe. */
   const onPointerDown = (e: React.PointerEvent) => {
-    const cursorEl = (osmdRef.current as unknown as { cursor?: { cursorElement?: HTMLElement } })
-      ?.cursor?.cursorElement;
-    if (!osmdReady || !cursorEl) return;
-    // Grab anywhere NEAR the line, not just the few pixels of the line itself — a thin
-    // cursor is almost impossible to hit with a fingertip.
-    const r = cursorEl.getBoundingClientRect();
-    const GRAB_PX = 24;
+    eatClickRef.current = false;
+    const el = cursorEl();
+    if (!osmdReady || !el) return;
+    const r = el.getBoundingClientRect();
     const near =
       e.clientX >= r.left - GRAB_PX &&
       e.clientX <= r.right + GRAB_PX &&
       e.clientY >= r.top - GRAB_PX &&
       e.clientY <= r.bottom + GRAB_PX;
-    if (!near) return; // let the tap fall through to the chrome toggle / page swipe
-    seekDragRef.current = true;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    e.stopPropagation();
+    if (!near) return; // let it fall through to the chrome toggle / page swipe
+    const host = e.currentTarget;
+    const grab = () => {
+      holdTimerRef.current = 0;
+      holdFromRef.current = null;
+      seekDragRef.current = true;
+      host.setPointerCapture?.(e.pointerId);
+      impactMedium(); // the hold landed — you have the line
+      showGrabbed(true);
+      // Picking the line up while it's playing pauses: the music would otherwise carry on
+      // dragging the line out from under the finger. Dropping it plays from where it lands.
+      listenRef.current?.stop();
+    };
+    // A mouse can't fight a touch-scroller for the gesture, so it grabs on press.
+    if (e.pointerType === "mouse") return grab();
+    holdFromRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    holdTimerRef.current = window.setTimeout(grab, HOLD_MS);
   };
+
   const onPointerMove = (e: React.PointerEvent) => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
-    if (!seekDragRef.current || !osmd || !host) return;
-    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
+    if (!osmd || !host) return;
+
+    // Still deciding: moving this early means they meant to swipe the page, not grab.
+    const from = holdFromRef.current;
+    if (from && !seekDragRef.current) {
+      if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > HOLD_SLOP_PX) cancelHold();
+      return;
+    }
+    if (!seekDragRef.current) return;
+
+    // Hold near an edge and the pages keep turning under the line (repeating, so you can
+    // carry it several pages). Re-arm only when the zone CHANGES, or the dwell restarts
+    // on every frame and it never fires.
+    const dir = edgeDirection(
+      e.clientX,
+      e.clientY,
+      host.getBoundingClientRect(),
+      horizontal,
+      EDGE_PX,
+    );
+    if (dir !== edgeDirRef.current) {
+      stopEdgeTurn();
+      edgeDirRef.current = dir;
+      if (dir !== 0) edgeTimerRef.current = window.setInterval(() => turnPage(dir), EDGE_DWELL_MS);
+    }
+
+    // Mid-turn the notation is sliding past the finger, so the note "under" it is whatever
+    // happens to be flying by — leave the line where it is until the page settles.
+    if (performance.now() < turnUntilRef.current) return;
+    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
     if (b != null) {
-      setBeat(b);
       beatRef.current = b;
       placeCursorAtBeat(osmd, b, false);
     }
-    e.preventDefault();
   };
+
   const onPointerUp = (e: React.PointerEvent) => {
-    const osmd = osmdRef.current;
-    const host = hostRef.current;
+    cancelHold();
+    stopEdgeTurn();
     if (!seekDragRef.current) return;
     seekDragRef.current = false;
-    e.stopPropagation(); // don't let the drop toggle the chrome
+    showGrabbed(false);
+    eatClickRef.current = true; // the drop is not a tap — don't toggle the chrome
+    const osmd = osmdRef.current;
+    const host = hostRef.current;
     if (!osmd || !host) return;
-    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, page - 1);
-    if (b != null) void startFrom(b);
+    const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
+    // Dropped on the SCORE — "play from this bar" (a notation beat), not a moment in time.
+    void startFrom({ kind: "beat", value: b ?? beatRef.current }); // play from where it was dropped
   };
+
+  const onPointerCancel = () => {
+    cancelHold();
+    stopEdgeTurn();
+    if (!seekDragRef.current) return;
+    seekDragRef.current = false;
+    showGrabbed(false);
+  };
+
+  // While the line is grabbed the page must NOT scroll under it. touch-action can't do
+  // this — WebKit decides scrollability when the touch starts, long before the hold has
+  // landed — so we veto the scroll per-move instead. It has to be a native, NON-passive
+  // listener: React attaches its own touchmove passively, where preventDefault is a no-op.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const veto = (e: TouchEvent) => {
+      if (seekDragRef.current) e.preventDefault();
+    };
+    host.addEventListener("touchmove", veto, { passive: false });
+    return () => {
+      host.removeEventListener("touchmove", veto);
+      window.clearTimeout(holdTimerRef.current);
+      window.clearInterval(edgeTimerRef.current);
+    };
+  }, []);
+
+  // Hand the screen over to the sheet: hold on the full bar, fade the cover off, THEN drop
+  // it. (Unmounting on `loading` alone is the hard cut — the sheet just appears.) Raising
+  // the cover is the renders' job, not this effect's: a reopen off the live cache lowers it
+  // during the very first commit, and re-raising it here would fade a cover in front of a
+  // sheet that was already on screen.
+  useEffect(() => {
+    if (loading || !covered) return;
+    const t = window.setTimeout(() => setCovered(false), COVER_HOLD_MS + COVER_FADE_MS);
+    return () => window.clearTimeout(t);
+  }, [loading, covered]);
 
   // Esc to exit; lock background scroll while the overlay is up.
   useEffect(() => {
@@ -643,7 +829,6 @@ export function FullscreenScore({
     // While the user is dragging the scrubber, don't let playback write the position —
     // it would fight the finger and snap the thumb back to the sounding note.
     if (!scrubbingRef.current) {
-      setBeat(b);
       beatRef.current = b;
     }
     const cursor = (osmd as unknown as {
@@ -689,7 +874,16 @@ export function FullscreenScore({
 
   return createPortal(
     // Tapping anywhere (that isn't a swipe, a control, or the bar) toggles chrome.
-    <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
+    <div
+      style={overlayStyle}
+      onClick={() => {
+        if (eatClickRef.current) {
+          eatClickRef.current = false;
+          return; // that "tap" was letting go of the line
+        }
+        setChrome((c) => !c);
+      }}
+    >
       <div
         ref={hostRef}
         style={horizontal ? pagesStyleH : pagesStyle}
@@ -697,13 +891,16 @@ export function FullscreenScore({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => (seekDragRef.current = false)}
+        onPointerCancel={onPointerCancel}
       />
-      {loading && !error && (
+      {covered && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
-        // "Rendering… 42%" instead of the notation flickering in. Cancel is the escape
+        // "Rendering…" instead of the notation flickering in. Cancel is the escape
         // hatch (aborts the render on unmount).
-        <div style={coverStyle} onClick={(e) => e.stopPropagation()}>
+        <div
+          style={loading ? coverStyle : coverLeavingStyle}
+          onClick={(e) => e.stopPropagation()}
+        >
           <span className="spinner" />
           {/* No numeric %: the passes that dominate the wait block the main thread, so a
               React-rendered number physically cannot tick during them — it would sit at a
@@ -770,6 +967,11 @@ export function FullscreenScore({
             title={listen.title}
             tempoMap={listen.tempoMap}
             onBeat={followBeat}
+            // The score cursor follows the NOTES (onBeat — it jumps back on a repeat);
+            // the transport follows the CLOCK (onTime — it never does).
+            onTime={(sec) => {
+              if (!scrubbingRef.current) setPlaySec(sec);
+            }}
             onPlayingChange={setPlaying}
             onTimeline={setTimeline}
           />
@@ -792,13 +994,15 @@ export function FullscreenScore({
           <input
             type="range"
             min={0}
-            max={Math.max(totalBeats, 0.01)}
+            // Seconds, matching the m:ss labels either side — and the performance clock, so
+            // the thumb crosses the bar once even when the music repeats a section.
+            max={Math.max(durationS, 0.01)}
             step={0.01}
-            value={shownBeat}
+            value={currentS}
             // Enabled as soon as we know how long the piece is — from EITHER our own
             // fetch or ListenButton's (onTimeline). It used to hang off our fetch alone,
             // so the bar sat disabled (undraggable) while Listen happily played.
-            disabled={totalBeats <= 0}
+            disabled={durationS <= 0}
             aria-label="Seek"
             // Flag the drag so playback stops yanking the thumb (see followBeat). We do
             // NOT setPointerCapture or force touch-action here: a native range already
@@ -855,6 +1059,14 @@ const overlayStyle: CSSProperties = {
   paddingRight: "env(safe-area-inset-right, 0px)",
 };
 
+// Holding a finger still on the sheet must grab the playback line — NOT raise iOS's
+// text-selection magnifier / callout over the notation, which steals the gesture.
+const noLongPressUI: CSSProperties = {
+  userSelect: "none",
+  WebkitUserSelect: "none",
+  WebkitTouchCallout: "none",
+};
+
 const pagesStyle: CSSProperties = {
   position: "relative",
   width: "100%",
@@ -863,6 +1075,7 @@ const pagesStyle: CSSProperties = {
   overflowY: "auto",
   scrollSnapType: "y mandatory",
   WebkitOverflowScrolling: "touch",
+  ...noLongPressUI,
 };
 
 // Horizontal (←→ swipe) variant: pages are laid side by side (see fitPages) and the
@@ -876,6 +1089,7 @@ const pagesStyleH: CSSProperties = {
   overflowY: "hidden",
   scrollSnapType: "x mandatory",
   WebkitOverflowScrolling: "touch",
+  ...noLongPressUI,
 };
 
 const centerStyle: CSSProperties = {
@@ -903,6 +1117,19 @@ const coverStyle: CSSProperties = {
   justifyContent: "center",
   gap: 12,
   padding: 24,
+  opacity: 1,
+  // Only transform/opacity — both compositor-side, so the reveal stays smooth even if the
+  // main thread is still busy settling the freshly-rendered sheet.
+  transition: `opacity ${COVER_FADE_MS}ms ease-out ${COVER_HOLD_MS}ms, transform ${COVER_FADE_MS}ms ease-out ${COVER_HOLD_MS}ms`,
+};
+
+/** The render landed: the cover lifts away — fading out while easing up a touch — and the
+ * sheet is revealed under it, rather than replacing it between one frame and the next. */
+const coverLeavingStyle: CSSProperties = {
+  ...coverStyle,
+  opacity: 0,
+  transform: "scale(1.04)",
+  pointerEvents: "none", // the sheet is live the moment the fade starts
 };
 const roundBtn: CSSProperties = {
   position: "absolute",
