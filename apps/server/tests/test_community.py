@@ -1,6 +1,7 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
@@ -435,6 +436,16 @@ def _identity(sub, email="anna@gmail.com", verified=True, name="Anna K"):
     )
 
 
+def _adult_gate(body: dict, birth_year: int = 1990) -> dict:
+    """Add a passing age-gate answer to a provider sign-UP body.
+
+    Creating an account always runs the age gate now (it used to be skippable by
+    simply omitting these fields — that was the bypass). Sign-*in* by a returning
+    user needs none of this.
+    """
+    return {**body, "birth_year": birth_year, "accepted_terms": True}
+
+
 def test_google_sign_in_not_configured(client):
     # No TENTACLE_GOOGLE_CLIENT_IDS set → the endpoint reports it's unavailable.
     r = client.post("/community/oauth/google", json={"id_token": "anything"})
@@ -443,7 +454,8 @@ def test_google_sign_in_not_configured(client):
 
 def test_google_sign_in_creates_then_reuses_account(client, google):
     google["tok-a"] = _identity("google-sub-1", email="anna@gmail.com", name="Anna K")
-    r = client.post("/community/oauth/google", json={"id_token": "tok-a"})
+    # Creating the account runs the age gate, so the sign-up call carries it.
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-a"}))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["user"]["display_name"] == "Anna K"
@@ -452,9 +464,10 @@ def test_google_sign_in_creates_then_reuses_account(client, google):
     first_token = body["token"]
 
     # Signing in again with the same Google account reuses it (matched by sub) —
-    # a fresh session token, but the same user, not a duplicate.
+    # a fresh session token, but the same user, not a duplicate. A *returning*
+    # user is never re-asked for their birth year: no gate fields on this call.
     r2 = client.post("/community/oauth/google", json={"id_token": "tok-a"})
-    assert r2.status_code == 200
+    assert r2.status_code == 200, r2.text
     assert r2.json()["user"]["username"] == "anna"
     assert r2.json()["token"] != first_token
     assert client.get("/community/users/anna/repertoire").status_code == 200
@@ -469,7 +482,7 @@ def test_google_sign_in_unverified_email_rejected(client, google):
 def test_google_username_avoids_collision(client, google):
     register(client, "anna")  # take the obvious handle with a password account
     google["tok"] = _identity("google-sub-2", email="anna@gmail.com", name="Anna")
-    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok"}))
     assert r.status_code == 200, r.text
     # A different person (no matching email link) gets a distinct, free handle.
     assert r.json()["user"]["username"] != "anna"
@@ -567,7 +580,21 @@ def test_firebase_unverified_email_rejected(client, firebase):
 
 
 def test_firebase_taken_username_rejected(client, firebase):
-    register(client, "anna")
+    # Mint the incumbent through Firebase, not register(): configuring Firebase
+    # closes /register ("Sign-in has moved"), so the old register() call here could
+    # only ever 403. The suite skips without TENTACLE_TEST_PG, so CI never saw it.
+    firebase["tok-anna"] = _fb_identity("fb-uid-anna", email="anna@example.com")
+    first = client.post(
+        "/community/oauth/firebase",
+        json={
+            "id_token": "tok-anna",
+            "username": "anna",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert first.status_code == 200, first.text
+
     firebase["tok"] = _fb_identity("fb-uid-2", email="other@example.com")
     r = client.post(
         "/community/oauth/firebase",
@@ -587,12 +614,134 @@ def test_firebase_signup_requires_terms_with_age(client, firebase):
 
 
 def test_firebase_provider_signin_derives_username(client, firebase):
-    # A bare provider sign-in (e.g. Google-through-Firebase) sends no sign-up
-    # fields and still gets an account, handle derived from the email local part.
+    # A provider sign-in (e.g. Google-through-Firebase) still derives the handle
+    # from the email local part — but it must now clear the age gate to create the
+    # account. (This test used to assert the opposite: that a *bare* provider
+    # sign-in with no sign-up fields got an account anyway. That was the bypass.)
     firebase["tok"] = _fb_identity("fb-uid-4", email="carla@gmail.com", provider="google.com")
-    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    r = client.post("/community/oauth/firebase", json=_adult_gate({"id_token": "tok"}))
     assert r.status_code == 200, r.text
     assert r.json()["user"]["username"] == "carla"
+
+
+# --- The age gate: it must not be skippable ----------------------------------
+#
+# The bypass these cover: the gate used to run only when the client *volunteered*
+# birth_year/accepted_terms. A bare "Continue with Google" sent neither, so the
+# account was created with consent_status='none' — and 'none' was then treated as
+# consented. A child could walk straight through the COPPA screen by picking the
+# provider button. Since /register is closed whenever Firebase is configured,
+# /oauth/firebase was the *only* live signup path in production.
+
+def test_google_signup_without_age_gate_is_rejected(client, google):
+    google["tok"] = _identity("google-sub-nogate", email="kid@gmail.com", name="Kid")
+    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    assert r.status_code == 400, r.text
+    assert "born" in r.text or "Terms" in r.text
+    # And no account was created as a side effect.
+    assert client.get("/community/users/kid").status_code == 404
+
+
+def test_firebase_signup_without_age_gate_is_rejected(client, firebase):
+    firebase["tok"] = _fb_identity("fb-nogate", email="kid@gmail.com", provider="google.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 400, r.text
+    assert client.get("/community/users/kid").status_code == 404
+
+
+def test_no_signup_path_can_mint_a_none_account(client, firebase, google):
+    """The invariant behind the fix: consent_status='none' is unreachable."""
+    firebase["fb"] = _fb_identity("fb-a", email="a@gmail.com", provider="google.com")
+    google["g"] = _identity("g-a", email="b@gmail.com", name="B")
+    tok_fb = client.post("/community/oauth/firebase", json=_adult_gate({"id_token": "fb"}))
+    tok_g = client.post("/community/oauth/google", json=_adult_gate({"id_token": "g"}))
+    assert tok_fb.status_code == 200 and tok_g.status_code == 200
+
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    rows = conn.execute("SELECT consent_status FROM users").fetchall()
+    conn.close()
+    assert rows, "expected the accounts we just made"
+    assert all(r["consent_status"] in ("granted", "pending") for r in rows), rows
+
+
+def test_under_13_provider_signup_is_pending_and_cannot_post(client, firebase):
+    firebase["tok"] = _fb_identity("fb-child", email="child@gmail.com", provider="google.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok"}, birth_year=2019),  # ~6 years old
+    )
+    assert r.status_code == 200, r.text
+    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+
+    post = client.post("/community/posts", json={"caption": "hi"}, headers=auth)
+    assert post.status_code == 403
+    assert post.headers["X-Consent-Required"] == "parental_consent_required"
+
+
+def test_legacy_none_account_is_blocked_then_can_resolve_the_gate(client):
+    """Every account created before this fix sits on 'none'. It must (a) stop being
+    treated as consented, and (b) have a way out — not a permanent lockout."""
+    auth, _ = register(client, "legacy")
+
+    from app.community import db as cdb
+
+    conn = cdb.connect()  # forge the pre-fix state
+    conn.execute("UPDATE users SET consent_status = 'none' WHERE username = 'legacy'")
+    conn.commit()  # close() rolls back anything uncommitted (db_pg.py:139)
+    conn.close()
+
+    # (a) 'none' no longer passes — this used to succeed, which was the bug.
+    blocked = client.put("/community/me/state", json={"state": {}}, headers=auth)
+    assert blocked.status_code == 403
+    assert blocked.headers["X-Consent-Required"] == "age_unknown"
+
+    # (b) answering the gate once clears it.
+    fix = client.post(
+        "/community/me/age-gate",
+        json={"birth_year": 1990, "accepted_terms": True},
+        headers=auth,
+    )
+    assert fix.status_code == 200, fix.text
+    assert fix.json() == {"consent_status": "granted", "changed": True}
+    assert client.put("/community/me/state", json={"state": {}}, headers=auth).status_code == 200
+
+    # Idempotent: a retried call doesn't re-stamp or downgrade.
+    again = client.post(
+        "/community/me/age-gate",
+        json={"birth_year": 2019, "accepted_terms": True},  # can't talk your way down
+        headers=auth,
+    )
+    assert again.json() == {"consent_status": "granted", "changed": False}
+
+
+def test_consent_gate_covers_the_previously_unguarded_writes(client):
+    """Only 3 of ~35 writes used to check consent. These are ones that did not."""
+    auth, _ = register(client, "kiddo", birth_year=2019)  # under-13 → 'pending'
+
+    for method, path, body in [
+        ("put", "/community/me/state", {"state": {}}),
+        ("put", "/community/me/stats", {"minutes": 5}),
+        ("post", "/community/me/repertoire", {"source": "builtin", "ext_id": "twinkle"}),
+        ("patch", "/community/me", {"bio": "hello"}),
+        ("post", "/community/classrooms", {"name": "Class"}),
+    ]:
+        r = getattr(client, method)(path, json=body, headers=auth)
+        assert r.status_code == 403, f"{method.upper()} {path} was not consent-gated: {r.text}"
+        assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
+def test_removal_and_safety_actions_stay_open_to_a_blocked_account(client):
+    """Fail-closed on *collection*, never on getting out. A child awaiting consent
+    must still be able to leave, unfollow, delete, and block a harasser."""
+    auth, _ = register(client, "kiddo2", birth_year=2019)  # 'pending'
+    other_auth, _ = register(client, "grown", birth_year=1990)
+
+    # Blocking someone is a safety action — it must not require consent.
+    assert client.put("/community/users/grown/block", headers=auth).status_code in (200, 204)
+    # Deleting your own account must always work.
+    assert client.delete("/community/me", headers=auth).status_code in (200, 204)
 
 
 def test_firebase_links_existing_email_account(client, firebase):
@@ -1566,3 +1715,32 @@ def test_classroom_endpoints_require_auth(client):
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
     assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
     assert client.post("/community/classrooms/1/members/x/deny").status_code == 401
+
+
+def test_rate_limiter_table_stays_bounded(monkeypatch):
+    """The limiter table must not grow without bound.
+
+    _rl_prune only prunes the key it's given, so keys nobody touches again used to
+    linger forever. That matters now that an UNAUTHENTICATED, IP-keyed endpoint
+    (/analytics/events) shares this limiter: a spray of distinct source IPs would
+    otherwise be a memory leak anyone could pull.
+    """
+    from app.community import api as capi
+
+    monkeypatch.setattr(capi, "_RL_MAX_KEYS", 50)
+    capi._reset_rate_limits()
+
+    # The case that actually bites: a spray of distinct IPs inside a LONG window,
+    # so nothing has expired and expiry-based reclaim finds nothing to free. The
+    # table must still be capped — otherwise this is an OOM anyone can trigger.
+    for i in range(500):
+        capi._rate_record(f"ip:{i}", window_s=3600)
+    assert len(capi._rl_hits) <= 50, len(capi._rl_hits)
+
+    # …and it still actually limits: the same key, inside a live window, trips.
+    capi._reset_rate_limits()
+    for _ in range(3):
+        capi._rate_record("ip:hot", window_s=60)
+    with pytest.raises(HTTPException) as exc:
+        capi._rate_check("ip:hot", max_hits=3, window_s=60)
+    assert exc.value.status_code == 429

@@ -307,9 +307,40 @@ async function request<T>(
     }
     if (typeof detail !== "string") detail = "request failed";
     if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
-    throw new Error(detail || `API ${res.status} ${res.statusText}`);
+    throw new ApiError(detail || `API ${res.status} ${res.statusText}`, res);
   }
   return res.json() as Promise<T>;
+}
+
+/** What the server wants before it will accept this account's data.
+ *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
+ *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
+export type ConsentRequirement = "age_unknown" | "parental_consent_required";
+
+/** An Error that keeps the bits of the response callers need to branch on.
+ *  Still a plain Error to anyone who only reads `.message`, so existing
+ *  `catch (err) { setError((err as Error).message) }` sites are unaffected. */
+export class ApiError extends Error {
+  readonly status: number;
+  /** The X-Consent-Required header, when the server sent one. */
+  readonly consentRequired: ConsentRequirement | null;
+
+  constructor(message: string, res: Response) {
+    super(message);
+    this.name = "ApiError";
+    this.status = res.status;
+    const h = res.headers.get("X-Consent-Required");
+    this.consentRequired =
+      h === "age_unknown" || h === "parental_consent_required" ? h : null;
+  }
+}
+
+/** True when the server is saying "we never established this account's age".
+ *  It comes back two ways — 400 on a provider sign-up that skipped the gate, and
+ *  403 on a write from a legacy account that never answered it — and the client
+ *  answers both the same way: ask for a birth year, then retry. */
+export function needsAgeGate(err: unknown): boolean {
+  return err instanceof ApiError && err.consentRequired === "age_unknown";
 }
 
 export const community = {
@@ -366,11 +397,37 @@ export const community = {
 
   /** Sign in (or sign up) with a Google ID token from the native Google SDK; the
    *  server verifies it and find-or-creates the account. Same shape as login. */
-  loginWithGoogle(idToken: string): Promise<AuthResponse> {
+  /** Exchange a Google ID token for a session. `gate` is only read when the
+   *  identity has no account yet — creating one always runs the age gate, and the
+   *  server 400s (X-Consent-Required: age_unknown) without it. A returning user
+   *  passes nothing and is never re-asked. */
+  loginWithGoogle(
+    idToken: string,
+    gate?: { birthYear?: number; acceptedTerms?: boolean },
+  ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/google", null, {
       method: "POST",
-      body: { id_token: idToken },
+      body: {
+        id_token: idToken,
+        birth_year: gate?.birthYear ?? null,
+        accepted_terms: gate?.acceptedTerms ?? false,
+      },
     });
+  },
+
+  /** Answer the age gate for an existing account that was never asked — i.e. any
+   *  account created before the gate became mandatory (every Google/Apple one).
+   *  Those now fail writes with 403 age_unknown until this is called once. */
+  resolveAgeGate(
+    token: string,
+    birthYear: number,
+    acceptedTerms: boolean,
+  ): Promise<{ consent_status: string; changed: boolean }> {
+    return request<{ consent_status: string; changed: boolean }>(
+      "/community/me/age-gate",
+      token,
+      { method: "POST", body: { birth_year: birthYear, accepted_terms: acceptedTerms } },
+    );
   },
 
   /** Exchange a Firebase ID token (any provider) for a Tentacle session; the

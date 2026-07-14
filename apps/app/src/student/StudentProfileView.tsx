@@ -26,6 +26,7 @@ import {
   type StudentSkillEstimate,
 } from "../api/student.ts";
 import { scoreBand } from "../community/share.ts";
+import { canLaunchRef } from "./launchRef.ts";
 
 const KIND_TITLES: Record<string, string> = {
   habit: "Practice habits",
@@ -209,7 +210,12 @@ function SkillRow({ s }: { s: StudentSkillEstimate }) {
   );
 }
 
-export function StudentProfileView() {
+export function StudentProfileView({
+  onLaunchRef,
+}: {
+  /** Open what a recommendation recommends (its server-minted `ref`). */
+  onLaunchRef?: (ref: string, title?: string) => void;
+} = {}) {
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
@@ -322,6 +328,18 @@ export function StudentProfileView() {
                 <span style={{ fontSize: "0.9rem", fontWeight: 600 }}>{r.title}</span>
                 <span className="hint">{r.reason}</span>
                 <div style={{ display: "flex", gap: 8 }}>
+                  {/* The whole point of a recommendation: being able to start it.
+                      Only offered when the ref actually resolves to a screen — a
+                      button that did nothing would be worse than no button. */}
+                  {onLaunchRef && canLaunchRef(r.ref) && (
+                    <button
+                      className="chip"
+                      disabled={busy}
+                      onClick={() => onLaunchRef(r.ref, r.title)}
+                    >
+                      Start
+                    </button>
+                  )}
                   <button className="chip" disabled={busy} onClick={() => void actOnRec(r.id, "done")}>
                     Done
                   </button>

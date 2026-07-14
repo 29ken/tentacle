@@ -1,6 +1,12 @@
 """Lessons pipeline: parsing, LLM-output handling, and the /lessons/process API
 (external providers mocked, and the shared community-auth dependency overridden —
-so these run offline with no real network, keys, or database)."""
+so these run offline with no real network or keys).
+
+The API tests DO need Postgres now: lesson jobs are persisted (a restart used to
+lose in-flight jobs after the paid providers had already been billed), and the
+per-user quota is a query over that history. They skip without TENTACLE_TEST_PG,
+like every other DB-backed suite. The pure parsing/LLM units below need nothing.
+"""
 
 import time
 
@@ -22,9 +28,11 @@ AUTH = {"Authorization": "Bearer test"}
 
 
 @pytest.fixture()
-def client():
-    # Bypass community auth (its own tests cover it; it needs the real DB) so the
-    # lesson pipeline is tested in isolation.
+def client(pg_db, monkeypatch):
+    # Bypass community auth (its own tests cover it) so the lesson pipeline is
+    # tested in isolation — but the job store is real Postgres now (pg_db gives a
+    # clean schema; see conftest).
+    monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
     main.app.dependency_overrides[current_user] = lambda: {"id": 1, "username": "t"}
     try:
         with TestClient(main.app) as c:
@@ -323,3 +331,116 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-flash-latest"
     monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
     assert summ._model_for("gemini") == "gemini-2.5-pro"
+
+
+# --- Durability, cost, and the per-user spend ceiling -------------------------
+#
+# /lessons/process calls two PAID providers and, before this, had no per-user
+# limit at all and no memory: a restart lost every in-flight job *after* the
+# money was spent, and one account could loop uploads forever.
+
+def _stub_pipeline(monkeypatch, seconds=180.0):
+    """Mock both paid providers; the transcript claims `seconds` of audio."""
+    tr = Transcript(
+        text="hello", duration_s=seconds, languages=["en"],
+        segments=[TranscriptSegment(start_s=0.0, end_s=seconds, text="hello", speaker="teacher")],
+    )
+    summary = LessonSummary(headline="H", teacher_feedback=["f"], practice_checklist=["h"])
+    monkeypatch.setattr(lessons_api, "transcribe", lambda *a, **k: tr)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda *a, **k: summary)
+
+
+def _submit(client):
+    return client.post(
+        "/lessons/process", headers=AUTH,
+        files={"audio": ("l.m4a", b"fake-audio-bytes", "audio/m4a")},
+    )
+
+
+def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
+    """The bug: jobs lived in a process-local dict, so a redeploy vaporised them
+    AFTER Gladia/Gemini had billed us. The client then polled a 404 forever."""
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch, seconds=300.0)  # 5 minutes of audio
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "done"
+
+    # Read it back through a FRESH store call — i.e. what a restarted process sees.
+    job = jobs.get(job_id)
+    assert job is not None, "job did not survive the store round-trip"
+    assert job.status == "done"
+    # Cost telemetry: audio length is what both providers actually bill against.
+    assert job.audio_seconds == pytest.approx(300.0)
+    assert job.provider == "gladia"
+
+
+def test_reclaim_turns_interrupted_jobs_into_an_honest_error(client, monkeypatch):
+    """A job left 'running' belongs to a process that no longer exists. It must
+    not sit there forever — the user gets told, and can retry."""
+    from app.lessons import jobs
+
+    job = jobs.create(user_id=1)
+    jobs.update(job.id, status=jobs.RUNNING, stage="transcribing", progress=40)
+
+    reclaimed = jobs.reclaim_orphans()  # what boot does
+    assert reclaimed == 1
+
+    body = client.get(f"/lessons/process/{job.id}", headers=AUTH).json()
+    assert body["status"] == "error"
+    assert body["error_kind"] == "interrupted"
+    assert "restarted" in body["error"]
+
+
+def test_daily_job_quota_is_enforced(client, monkeypatch):
+    _stub_pipeline(monkeypatch, seconds=10.0)
+    monkeypatch.setattr(lessons_api, "LESSON_DAILY_MAX", 3)
+    monkeypatch.setattr(lessons_api, "LESSON_MONTHLY_MINUTES", 0)  # isolate this limit
+
+    for i in range(3):
+        r = _submit(client)
+        assert r.status_code == 200, f"submit {i}: {r.text}"
+        _poll(client, r.json()["job_id"])
+
+    blocked = _submit(client)
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+
+
+def test_monthly_minutes_cap_is_enforced(client, monkeypatch):
+    """Denominated in audio MINUTES, not dollars: minutes are what the providers
+    bill against, and it needs no hardcoded price to be correct."""
+    _stub_pipeline(monkeypatch, seconds=600.0)  # 10 minutes per lesson
+    monkeypatch.setattr(lessons_api, "LESSON_DAILY_MAX", 0)  # isolate this limit
+    monkeypatch.setattr(lessons_api, "LESSON_MONTHLY_MINUTES", 25.0)
+
+    for i in range(3):  # 10 + 10 + 10 = 30 min, crossing 25 on the third
+        r = _submit(client)
+        assert r.status_code == 200, f"submit {i}: {r.text}"
+        _poll(client, r.json()["job_id"])
+
+    blocked = _submit(client)
+    assert blocked.status_code == 429
+
+
+def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
+    """Gladia bills for a lesson it transcribed even when summarising then fails.
+    Cost is recorded at transcript time, so failures still count against quota —
+    otherwise anyone who can make the summary step fail gets unmetered spend."""
+    from app.lessons import jobs
+
+    tr = Transcript(text="hi", duration_s=120.0, languages=["en"], segments=[])
+    monkeypatch.setattr(lessons_api, "transcribe", lambda *a, **k: tr)
+
+    def boom(*a, **k):
+        raise lessons_api.SummaryError("summariser exploded")
+
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", boom)
+
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "error"
+
+    job = jobs.get(job_id)
+    assert job.audio_seconds == pytest.approx(120.0), "we paid for it; it must be counted"
+    submitted, minutes = jobs.usage_since(1, jobs.iso_days_ago(1))
+    assert submitted == 1 and minutes == pytest.approx(2.0)

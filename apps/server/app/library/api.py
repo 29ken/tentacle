@@ -7,11 +7,13 @@ encoded) so the frontend uses it directly.
 from __future__ import annotations
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -24,9 +26,12 @@ from ..scoring.score_pipeline import (
     parse_score,
     solo_part_index,
 )
-from . import catalog
+from .. import scorefile
+from ..community.api import current_user  # imports are owner-scoped; community owns auth
+from . import catalog, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
+from .providers.user import _row as user_provider_row  # one row-shaper, not two
 from .sources import SOURCES
 from .titles import normalize_title
 
@@ -233,6 +238,134 @@ def work_movements(work_uid: str = Query(..., description="uid shared by a work'
     """
     rows = catalog.movements_of_work(catalog.reader(), work_uid)
     return WorkMovementsResponse(work_uid=work_uid, movements=[_to_score(r) for r in rows])
+
+
+# --- User imports ------------------------------------------------------------
+#
+# The library's supply path. Everything above is read-only over a baked-in catalog;
+# a user could upload MusicXML to /score/notes but it went to a tempfile that was
+# deleted, so the score lived only on that device and could not be added to
+# repertoire or assigned to a class. These three routes give it somewhere to go.
+#
+# Declared BEFORE the /{source}/{ext_id} catch-all so "imports" is matched as a
+# literal, not captured as a source name.
+#
+# An imported score is addressed as source="user" (providers/user.py), so the GET
+# routes below, repertoire, and assignments all work on it with no changes.
+
+MAX_TITLE = 200
+
+
+def _title_from_xml(xml: str) -> str:
+    """The score's own title, without paying for a full music21 parse.
+
+    <work-title> is where MusicXML puts it; <movement-title> is the fallback real
+    engravers use for single-movement pieces. A regex is enough — we're reading one
+    element for a display string, not interpreting the score.
+    """
+    for tag in ("work-title", "movement-title"):
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", xml, re.S | re.I)
+        if m:
+            title = re.sub(r"\s+", " ", m.group(1)).strip()
+            if title:
+                return title[:MAX_TITLE]
+    return ""
+
+
+@router.post("/import", response_model=LibraryScore)
+def import_score(
+    score: UploadFile = File(...),
+    title: str | None = Form(None),
+    composer: str | None = Form(None),
+    instrument: str | None = Form(None),
+    user=Depends(current_user),
+) -> LibraryScore:
+    """Store an uploaded MusicXML/.mxl as a library score owned by this user."""
+    if not userdb.configured():
+        raise HTTPException(503, "score import isn't available on this server")
+
+    data = scorefile.read_upload(score, scorefile.MAX_SCORE_MB, "score")
+    if not data:
+        raise HTTPException(400, "empty score upload")
+    # Guard BEFORE anything decompresses or parses: entity/XXE tricks and zip bombs.
+    scorefile.check_score_payload(data, "score")
+    xml = scorefile.to_musicxml_text(data, "score")  # .mxl unpacked once, here
+
+    conn = userdb.connect()
+    try:
+        n, used = userdb.usage(conn, int(user["id"]))
+        if userdb.MAX_SCORES_PER_USER and n >= userdb.MAX_SCORES_PER_USER:
+            raise HTTPException(
+                413, f"that's {userdb.MAX_SCORES_PER_USER} imported scores — delete one first"
+            )
+        if userdb.MAX_BYTES_PER_USER and used + len(xml) > userdb.MAX_BYTES_PER_USER:
+            raise HTTPException(413, "your imported scores are using too much space")
+
+        # Prefer what the user typed, then what the score says about itself, then the
+        # filename. "Untitled" only when all three are empty.
+        name = Path(score.filename or "").stem
+        final_title = (
+            (title or "").strip()
+            or _title_from_xml(xml)
+            or normalize_title(name)
+            or "Untitled"
+        )[:MAX_TITLE]
+
+        row = conn.execute(
+            "INSERT INTO user_scores (ext_id, user_id, title, composer, instrument, xml, bytes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+            (
+                userdb.new_ext_id(),
+                int(user["id"]),
+                final_title,
+                (composer or "").strip()[:MAX_TITLE] or None,
+                (instrument or "").strip()[:80] or None,
+                xml,
+                len(xml),
+            ),
+        ).fetchone()
+        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+    finally:
+        conn.close()
+
+    return _to_score(user_provider_row(row))
+
+
+@router.get("/imports", response_model=list[LibraryScore])
+def list_imports(user=Depends(current_user)) -> list[LibraryScore]:
+    """This user's imported scores, newest first. Owner-scoped — unlike the score
+    itself, which is reachable by anyone holding its (unguessable) id."""
+    if not userdb.configured():
+        return []
+    conn = userdb.connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM user_scores WHERE user_id = ? ORDER BY created_at DESC",
+            (int(user["id"]),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_to_score(user_provider_row(r)) for r in rows]
+
+
+@router.delete("/imports/{ext_id}")
+def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
+    """Delete one of your own imports. Scoped by user_id in the WHERE clause, so
+    knowing someone else's id doesn't let you delete their score — only read it."""
+    if not userdb.configured():
+        raise HTTPException(503, "score import isn't available on this server")
+    conn = userdb.connect()
+    try:
+        rows = conn.execute(
+            "DELETE FROM user_scores WHERE ext_id = ? AND user_id = ? RETURNING id",
+            (ext_id, int(user["id"])),
+        ).fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    if not rows:
+        raise HTTPException(404, "score not found")
+    return {"deleted": True}
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)

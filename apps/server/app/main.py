@@ -14,13 +14,11 @@ practice, and playback all run on-device.
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import tempfile
 import threading
 import time
-import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -31,10 +29,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import __version__
+from . import __version__, scorefile
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .compare import compare_recordings
 from .library.api import router as library_router
@@ -78,7 +77,12 @@ SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
 # entity tricks (music21 sits on stdlib parsers, which the Python docs say are
 # not hardened against malicious input).
 MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
-MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
+# The score guards moved to app/scorefile.py so the library's import endpoint can
+# share them (library/api.py can't import main — main imports the library router).
+# One copy of a security control, not two that drift.
+MAX_SCORE_MB = scorefile.MAX_SCORE_MB
+_read_upload = scorefile.read_upload
+_check_score_payload = scorefile.check_score_payload
 
 # Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
 # unauthenticated until real auth (Firebase) lands, so bound what any single
@@ -114,42 +118,8 @@ def _check_rate_limit(request: Request) -> None:
                 del _rate_hits[k]
 
 
-def _read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
-    """Read an upload into memory, refusing anything over ``max_mb``."""
-    data = up.file.read(max_mb * 1024 * 1024 + 1)
-    if len(data) > max_mb * 1024 * 1024:
-        raise HTTPException(status_code=413, detail=f"{what} too large (max {max_mb} MB)")
-    return data
 
 
-def _check_score_payload(data: bytes, what: str = "score") -> None:
-    """Reject hostile MusicXML before it reaches any XML parser.
-
-    Entity definitions enable billion-laughs / XXE; no real-world MusicXML
-    defines entities, so their presence is grounds for rejection. For .mxl
-    (zip) containers, also bound the decompressed size (zip bombs) and scan
-    the XML members.
-    """
-    entity_msg = f"{what} contains XML entity definitions, which aren't accepted"
-    # Scan the WHOLE payload, not a prefix: a leading comment can push the
-    # <!ENTITY past any bounded scan and still expand (billion-laughs). A bare
-    # <!DOCTYPE (which legitimate MusicXML carries, pointing at partwise.dtd) is
-    # harmless without entity definitions, so we reject only <!ENTITY.
-    if data.startswith(b"PK"):
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                infos = zf.infolist()
-                if sum(i.file_size for i in infos) > MAX_SCORE_MB * 1024 * 1024 * 8:
-                    raise HTTPException(status_code=413, detail=f"{what} decompresses too large")
-                for info in infos:
-                    if info.filename.lower().endswith((".xml", ".musicxml")):
-                        if b"<!ENTITY" in zf.read(info.filename):
-                            raise HTTPException(status_code=400, detail=entity_msg)
-        except zipfile.BadZipFile:
-            raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl?")
-        return
-    if b"<!ENTITY" in data:
-        raise HTTPException(status_code=400, detail=entity_msg)
 
 
 def _setup_logging() -> None:
@@ -174,6 +144,26 @@ async def lifespan(_app: FastAPI):
     import threading
 
     from .scoring.audio_pipeline import warmup
+
+    # Any lesson job still marked queued/running belongs to a process that no
+    # longer exists — its worker thread died with the last container. Left alone
+    # the client polls it forever. Reconcile them into an honest "interrupted"
+    # so the app can say so and offer a retry. A nonzero count here is paid
+    # provider work that a restart threw away, so it's worth seeing in the log.
+    #
+    # Runs BEFORE the warmup thread starts, and imports nothing: warmup JIT-
+    # compiles through numba, which holds the import machinery while it does, so
+    # a deferred `import` here would block the main thread on the import lock
+    # until numba finished — a startup deadlock. lesson_jobs is imported at the
+    # top of this module (via the lessons router), so there is nothing to defer.
+    try:
+        reclaimed = lesson_jobs.reclaim_orphans()
+        if reclaimed:
+            logging.getLogger("tentacle").warning(
+                "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
+            )
+    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+        logging.getLogger("tentacle").exception("lesson job reclaim failed")
 
     threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield

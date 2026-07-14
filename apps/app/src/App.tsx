@@ -12,7 +12,8 @@ import { LibrarySearch } from "./library/LibrarySearch.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
 import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
-import type { LibraryScore } from "./api/client.ts";
+import { api, type LibraryScore } from "./api/client.ts";
+import { parseRef } from "./student/launchRef.ts";
 import {
   ArrowLeftIcon,
   BellIcon,
@@ -306,6 +307,35 @@ export function App() {
     push("play");
   };
 
+  // Open what a recommendation actually recommends.
+  //
+  // The student model has always put a `ref` on every recommendation and plan
+  // segment, and the client has never read it: we told someone to practise the
+  // octave hand-frame drill and gave them one button meaning "I did it". This is
+  // the missing half — the same shape as startStep below, but keyed off the
+  // server's ref instead of a local step kind. See student/launchRef.ts for what
+  // each ref resolves to (and why an exercise opens the nearest real activity —
+  // there is no exercise engine yet).
+  const launchRef = async (ref: string, title?: string) => {
+    const parsed = parseRef(ref);
+    if (!parsed) return; // not launchable — the UI won't have offered it
+    if (parsed.kind === "tool" || parsed.kind === "exercise") {
+      track("feature_opened", { feature: parsed.target, from: "recommendation" });
+      push(parsed.target);
+      return;
+    }
+    // builtin:<id> — fetch the piece's MusicXML and hand it to the player through
+    // the same door an own-upload uses.
+    try {
+      const xml = await api.getScoreMusicXml(parsed.scoreId);
+      resumePiece(xml, title || parsed.scoreId);
+    } catch {
+      // Offline or the piece is gone. Say nothing loudly — the recommendation is
+      // still there to tap again; failing silently beats a scary modal on a
+      // suggestion the user only glanced at.
+    }
+  };
+
   // Start a step of the home practice set: tuning → Tuner, warm-up → bow control,
   // scales → Scales, piece → open the player's own MusicXML in the graded play
   // view. We remember which step launched the activity so it can be checked off
@@ -443,6 +473,7 @@ export function App() {
         pop();
       },
       onStartStep: startStep,
+      onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
     });
@@ -487,6 +518,7 @@ export function App() {
             onOpenNotifications={() => push("notifications")}
             onOpenSettings={() => push("settings")}
             onOpenScales={() => push("scales")}
+            onLaunchRef={(ref, title) => void launchRef(ref, title)}
             onOpenAccount={() => selectTab("account")}
             onSignIn={openWelcome}
             onOpenCommunity={() => selectTab("community")}
@@ -563,6 +595,8 @@ function pushedNode(
     onReplayTour: () => void;
     onSoundCheckDone: () => void;
     onStartStep: (step: PracticeStep) => void;
+    // Open what a recommendation recommends (its server-minted `ref`).
+    onLaunchRef: (ref: string, title?: string) => void;
     // Fired by an activity when it genuinely starts; checks off the practice
     // step that launched it, or — when reached directly — the first not-yet-done
     // step of the given kind, so any route to the activity ticks today's set.
@@ -596,7 +630,7 @@ function pushedNode(
     case "soundcheck":
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
     case "skills":
-      return <StudentProfileView />;
+      return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
     case "lessons":
       return <LessonsView />;
   }
