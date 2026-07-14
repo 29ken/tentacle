@@ -136,9 +136,6 @@ export function LibraryDetail({
           <button className="primary download-link" onClick={() => setExternalOpen(true)}>
             📄 Read on {score.source.toUpperCase()}
           </button>
-          <a className="text-btn" href={url} target="_blank" rel="noreferrer">
-            Open in browser ↗
-          </a>
           <p className="hint">
             {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
             one can be read, but not played or scored.

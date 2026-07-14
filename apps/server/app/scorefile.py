@@ -39,8 +39,7 @@ def check_score_payload(data: bytes, what: str = "score") -> None:
 
     Entity definitions enable billion-laughs / XXE; no real-world MusicXML
     defines entities, so their presence is grounds for rejection. For .mxl
-    (zip) containers, also bound the decompressed size (zip bombs) and scan
-    the XML members.
+    (zip) containers, also bound the decompressed size (zip bombs).
     """
     entity_msg = f"{what} contains XML entity definitions, which aren't accepted"
     # Scan the WHOLE payload, not a prefix: a leading comment can push the
@@ -53,10 +52,14 @@ def check_score_payload(data: bytes, what: str = "score") -> None:
                 infos = zf.infolist()
                 if sum(i.file_size for i in infos) > MAX_SCORE_MB * 1024 * 1024 * 8:
                     raise HTTPException(status_code=413, detail=f"{what} decompresses too large")
+                # Scan EVERY member, not just .xml-named ones. read_mxl extracts
+                # whatever META-INF/container.xml points its `full-path` at — which
+                # can be a member with any name (e.g. score.dat) — so filtering by
+                # extension here let a payload smuggle <!ENTITY past the guard in a
+                # member that the parser would then read.
                 for info in infos:
-                    if info.filename.lower().endswith((".xml", ".musicxml")):
-                        if b"<!ENTITY" in zf.read(info.filename):
-                            raise HTTPException(status_code=400, detail=entity_msg)
+                    if b"<!ENTITY" in zf.read(info.filename):
+                        raise HTTPException(status_code=400, detail=entity_msg)
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl?")
         return
@@ -77,16 +80,18 @@ def to_musicxml_text(data: bytes, what: str = "score") -> str:
             # end, so it needs the seekable buffer, not a stream.
             from .library.mxl import read_mxl
 
-            return read_mxl(io.BytesIO(data))
+            text = read_mxl(io.BytesIO(data))
         except (zipfile.BadZipFile, ValueError, KeyError, UnicodeDecodeError) as e:
             raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl? ({e})")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail=f"{what} isn't UTF-8 text or a .mxl archive")
-    # Cheap shape check so a .pdf/.jpg renamed .musicxml fails here with a clear
-    # message, rather than deep inside a parser (or worse, stored and failing later
-    # on someone else's device).
+    else:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=400, detail=f"{what} isn't UTF-8 text or a .mxl archive")
+    # Cheap shape check so a .pdf/.jpg renamed .musicxml — or a .mxl whose rootfile
+    # is junk — fails here with a clear message, rather than deep inside a parser
+    # (or worse, stored and failing later on someone else's device). Applies to the
+    # .mxl path too: a valid zip can still hold a non-score member.
     if not re.search(r"<\s*score-(partwise|timewise)", text, re.IGNORECASE):
         raise HTTPException(
             status_code=400,
