@@ -235,9 +235,24 @@ class UsernameChange(BaseModel):
     username: str = Field(max_length=80)
 
 
+class AgeGate(BaseModel):
+    """The age screen's answer, on its own — for POST /me/age-gate.
+
+    ``_check_age_and_terms`` reads exactly these two attributes, so this is all the
+    shape it needs (Credentials / FirebaseAuth / GoogleAuth each carry them too).
+    """
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+
+
 class GoogleAuth(BaseModel):
     # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
     id_token: str = Field(min_length=1, max_length=8192)
+    # The age gate + Terms, required only when this identity has no account yet.
+    # A *returning* Google user signs in without them (the account already has a
+    # consent_status); a *new* one cannot — see the age gate in oauth_google().
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class FirebaseAuth(BaseModel):
@@ -245,9 +260,11 @@ class FirebaseAuth(BaseModel):
     id_token: str = Field(min_length=1, max_length=8192)
     # Everything below is only read when this Firebase identity has no account yet
     # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
-    # + Terms acceptance a password registration collects. All optional — a provider
-    # sign-in (e.g. Google-through-Firebase) may create an account without them,
-    # exactly like /oauth/google does today.
+    # + Terms acceptance a password registration collects. Optional at the *schema*
+    # level because a returning user sends none of them — but creating an account
+    # requires birth_year + accepted_terms, enforced in the handler. (They used to
+    # be genuinely optional on create, which let a provider sign-in skip the COPPA
+    # age screen and land on consent_status='none'.)
     username: str | None = Field(default=None, max_length=80)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
@@ -663,18 +680,56 @@ def _check_age_and_terms(creds: Credentials) -> str:
 
 
 def _require_consent(user: sqlite3.Row) -> None:
-    """Block social writes for an under-13 account awaiting verifiable parental
-    consent (consent_status='pending'). COPPA: don't collect a child's content
-    until consent is verified. 'none' (legacy/Google) and 'granted' pass."""
+    """Gate any write that collects personal data attributable to the account.
+
+    COPPA: don't collect a child's data until consent is verified. The tri-state:
+
+    * ``granted``  — 13+ and Terms accepted. Passes.
+    * ``pending``  — under-13, awaiting verifiable parental consent. Blocked.
+    * ``none``     — **we never asked.** Blocked.
+
+    ``none`` used to pass, which was the whole bug: a bare provider sign-in never
+    ran the age gate (it was conditional on the client volunteering birth_year),
+    so every Google/Apple account landed on ``none`` — and ``none`` was treated as
+    consent. A child could bypass the age screen simply by tapping "Continue with
+    Google". Fail closed instead: ``none`` means unknown age, and the answer to an
+    unknown age is to *ask*, not to assume adult.
+
+    The 403s carry an ``X-Consent-Required`` header so the client can tell the two
+    cases apart (prompt for a birth year vs. show the parent-approval screen).
+    ``detail`` stays a plain string — the client coerces non-string details to
+    "request failed" (api/community.ts:308), so a structured body would be lost.
+    """
     try:
         status = user["consent_status"]
     except (KeyError, IndexError):
-        status = "none"
+        status = None  # column predates the migration → unknown, not consented
+    if status == "granted":
+        return
     if status == "pending":
         raise HTTPException(
             status_code=403,
             detail="a parent needs to approve this account before you can post, comment or follow",
+            headers={"X-Consent-Required": "parental_consent_required"},
         )
+    # 'none', NULL, or anything unrecognised: we never established an age.
+    raise HTTPException(
+        status_code=403,
+        detail="tell us the year you were born to continue",
+        headers={"X-Consent-Required": "age_unknown"},
+    )
+
+
+def consented_user(user: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    """``current_user``, but only if the account has cleared the age gate.
+
+    Use this instead of ``current_user`` on *every* endpoint that persists data
+    attributable to the user. Depending on it is what makes the check impossible
+    to forget — the previous inline ``_require_consent(user)`` calls guarded only
+    3 of ~35 write endpoints, and every new endpoint was unguarded by default.
+    """
+    _require_consent(user)
+    return user
 
 
 def _require_verified_email(user: sqlite3.Row) -> None:
@@ -1002,11 +1057,18 @@ def oauth_google(
     # 3) New player — provision an account from the Google profile. Google already
     #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
+        # The age gate runs on every account creation. This INSERT used to omit
+        # consent_status entirely, so it took the column default ('none') — and
+        # 'none' was treated as consented, which let a child skip the age screen
+        # by signing in with Google. 400s when the fields are absent; the client
+        # answers by showing the age screen and retrying.
+        consent_status = _check_age_and_terms(body)
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
-            "created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING *",
+            "created_at, email_verified, birth_year, tos_accepted_at, tos_version, consent_status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) RETURNING *",
             (
                 username,
                 (identity.name or "").strip() or username,
@@ -1015,6 +1077,10 @@ def oauth_google(
                 salt,
                 cdb.random_password_hash(),  # no password — Google is the credential
                 cdb.utcnow_iso(),
+                body.birth_year,
+                cdb.utcnow_iso(),
+                TOS_VERSION,
+                consent_status,
             ),
         )
         user = cur.fetchone()
@@ -1089,13 +1155,17 @@ def oauth_firebase(
                 raise HTTPException(status_code=409, detail="that username is taken")
         else:
             username = _unique_username(conn, email, identity.name)
-        # The age gate + Terms run whenever the form sent them (raising on a half
-        # answer); a bare provider sign-in stays 'none', like /oauth/google.
-        if body.birth_year is not None or body.accepted_terms:
-            consent_status = _check_age_and_terms(body)
-            tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
-        else:
-            consent_status, tos_at, tos_ver = "none", None, None
+        # Creating an account ALWAYS runs the age gate + Terms — no exceptions.
+        # This used to be conditional on the client having volunteered the fields,
+        # which meant a bare "Continue with Google" minted a 'none' account that
+        # skipped the COPPA screen entirely. Since /register is closed whenever
+        # Firebase is configured, this was the only live signup path in prod.
+        # Raises 400 when birth_year/accepted_terms are missing; the client answers
+        # by showing the age screen and retrying. Note this runs only in the
+        # `user is None` (new account) branch — a returning user signing in is
+        # never re-prompted.
+        consent_status = _check_age_and_terms(body)
+        tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         display = (body.display_name or identity.name or "").strip() or username
         role = _normalize_role(body.role)
         cur = conn.execute(
@@ -1309,10 +1379,44 @@ def me(
     return _profile(conn, user, user)
 
 
+@router.post("/me/age-gate")
+def resolve_age_gate(
+    body: AgeGate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Answer the age gate for an account that never got asked (consent_status='none').
+
+    Every account created before the gate was made mandatory — i.e. every Google /
+    Apple sign-in — sits on 'none'. Those accounts now fail the consent check with
+    ``X-Consent-Required: age_unknown``; this is how the client clears it, once.
+
+    Deliberately one-way: it only resolves 'none'. A 'pending' (under-13) account
+    cannot re-answer to talk its way up to 'granted', and a 'granted' account can't
+    be silently downgraded by a replayed call.
+    """
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = None
+    if status in ("granted", "pending"):
+        # Already answered. Idempotent rather than an error — a client that retries
+        # after a dropped response shouldn't see a failure.
+        return {"consent_status": status, "changed": False}
+
+    consent_status = _check_age_and_terms(body)  # 400s on a missing/absurd year
+    conn.execute(
+        "UPDATE users SET birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
+        "consent_status = ? WHERE id = ?",
+        (body.birth_year, cdb.utcnow_iso(), TOS_VERSION, consent_status, user["id"]),
+    )
+    return {"consent_status": consent_status, "changed": True}
+
+
 @router.patch("/me")
 def edit_me(
     edit: ProfileEdit,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     fields = {k: v for k, v in edit.model_dump().items() if v is not None}
@@ -1341,7 +1445,7 @@ def edit_me(
 @router.put("/me/stats")
 def update_stats(
     stats: StatsUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Mirror the device's XP + unlocked badge ids so the public profile can show
@@ -1362,7 +1466,7 @@ def update_stats(
 @router.put("/me/practice-minutes")
 def update_practice_minutes(
     update: PracticeMinutesUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Upsert the device's recent per-day practised minutes (keep the MAX per day).
@@ -1551,7 +1655,7 @@ def my_studio(
 @router.post("/me/studio/open")
 def open_studio(
     body: StudioOpen,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Open (or re-open) your studio at the chosen visibility and go live."""
@@ -1578,7 +1682,7 @@ def open_studio(
 @router.post("/me/studio/heartbeat")
 def owner_heartbeat(
     body: StudioHeartbeat,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Keep your studio live + report what you're doing; returns the room state."""
@@ -1603,7 +1707,7 @@ def owner_heartbeat(
 
 @router.post("/me/studio/close")
 def close_studio(
-    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+    user: sqlite3.Row = Depends(consented_user), conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
     """Leave your studio — removes your presence so the room is no longer live."""
     studio = _studio_for_owner(conn, user["id"])
@@ -1660,7 +1764,7 @@ def live_studios(
 @router.post("/studios/{username}/join")
 def join_studio(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     owner, studio = _require_studio_access(conn, username, user)
@@ -1679,7 +1783,7 @@ def join_studio(
 @router.post("/studios/{username}/heartbeat")
 def visitor_heartbeat(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     owner, studio = _require_studio_access(conn, username, user)
@@ -1711,7 +1815,7 @@ def leave_studio(
 def add_studio_comment(
     username: str,
     body: StudioCommentNew,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _owner, studio = _require_studio_access(conn, username, user)
@@ -1954,7 +2058,7 @@ def my_classrooms(
 @router.post("/classrooms")
 def create_classroom(
     body: ClassroomCreate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Create a class — you become its teacher — and get a shareable join code.
@@ -1991,7 +2095,7 @@ def create_classroom(
 @router.post("/classrooms/join")
 def join_classroom(
     body: ClassroomJoin,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Request to join a class by its code. A new request is created as 'pending' —
@@ -2126,7 +2230,7 @@ def deny_member(
 def add_assignment(
     class_id: int,
     body: AssignmentNew,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Post an assignment to the class (teacher only)."""
@@ -2206,7 +2310,7 @@ def delete_assignment(
 def mark_assignment_done(
     class_id: int,
     assignment_id: int,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Tick an assignment done (any member). Re-ticking is a no-op."""
@@ -2269,7 +2373,7 @@ def get_state(
 @router.put("/me/state")
 def put_state(
     state: StateUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Replace the player's practice backup with the device's merged snapshot."""
@@ -2318,7 +2422,7 @@ def get_repertoire(
 @router.post("/me/repertoire")
 def add_repertoire(
     item: NewRepertoireItem,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     count = conn.execute(
@@ -2434,7 +2538,7 @@ def _block_exclude(col: str, viewer_id: int | None) -> tuple[str, tuple]:
 @router.put("/users/{username}/follow")
 def follow(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
@@ -2442,7 +2546,6 @@ def follow(
         raise HTTPException(status_code=400, detail="you can't follow yourself")
     if _is_blocked(conn, user["id"], target["id"]):
         raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
-    _require_consent(user)
     _require_verified_email(user)
     conn.execute(
         "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?) "
@@ -2566,13 +2669,12 @@ def following(
 @router.post("/posts")
 def create_post(
     post: NewPost,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
-    _require_consent(user)
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
@@ -2671,7 +2773,7 @@ def delete_post(
 @router.put("/posts/{post_id}/like")
 def like_post(
     post_id: int,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _post_or_404(conn, post_id)  # 404 before we touch anything
@@ -2727,12 +2829,11 @@ def list_comments(
 def add_comment(
     post_id: int,
     comment: NewComment,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
-    _require_consent(user)
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id",
