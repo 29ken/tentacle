@@ -72,6 +72,42 @@ def _normalize_email(raw: str | None) -> str:
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = {}
 
+# _rl_prune only prunes the key it's handed, so a key nobody touches again lingers
+# forever. That was survivable while every limited endpoint was an auth route
+# (bounded, and an attacker keying it must at least reach a real handler) — but
+# /analytics/events is unauthenticated and keyed by client IP, so a spray of
+# spoofed-looking sources would grow this table without bound: a memory leak
+# reachable by anyone. Sweep the fully-expired keys once the table gets big.
+# ponytail: O(n) sweep at the ceiling, amortised over 10k inserts. Fine at one
+# instance; an edge/WAF rule is the real answer if this ever gets hot.
+_RL_MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
+
+
+def _rl_sweep(now: float, window_s: float) -> None:
+    """Hold the table to _RL_MAX_KEYS. Caller must hold _rl_lock.
+
+    Reclaiming only *expired* keys is not a bound: inside a 1h window nothing is
+    expired, so a spray of distinct source IPs would still grow the table without
+    limit — an OOM reachable by anyone, now that an unauthenticated endpoint keys
+    this by IP. So: drop the expired keys first, and if that isn't enough, evict
+    the coldest (oldest last-hit) until we're under the ceiling.
+
+    The trade-off eviction buys: a flooder can push a legitimate IP's counter out
+    and hand it a fresh allowance. That's strictly better than falling over, and
+    it costs the attacker far more traffic than it saves them. A real edge/WAF
+    rule is the answer if this ever gets hot.
+    """
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    for k in [k for k, v in _rl_hits.items() if not v or now - v[-1] >= window_s]:
+        del _rl_hits[k]
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    # ponytail: O(n log n) at the ceiling only — not per-request.
+    coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
+    for k in coldest[: len(_rl_hits) - _RL_MAX_KEYS]:
+        del _rl_hits[k]
+
 
 def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
     hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
@@ -102,6 +138,7 @@ def _rate_record(key: str, window_s: float) -> None:
         hits = _rl_prune(key, window_s, now)
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
 def _rate_clear(key: str) -> None:

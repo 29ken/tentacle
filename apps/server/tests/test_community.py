@@ -1,6 +1,7 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
@@ -1714,3 +1715,32 @@ def test_classroom_endpoints_require_auth(client):
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
     assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
     assert client.post("/community/classrooms/1/members/x/deny").status_code == 401
+
+
+def test_rate_limiter_table_stays_bounded(monkeypatch):
+    """The limiter table must not grow without bound.
+
+    _rl_prune only prunes the key it's given, so keys nobody touches again used to
+    linger forever. That matters now that an UNAUTHENTICATED, IP-keyed endpoint
+    (/analytics/events) shares this limiter: a spray of distinct source IPs would
+    otherwise be a memory leak anyone could pull.
+    """
+    from app.community import api as capi
+
+    monkeypatch.setattr(capi, "_RL_MAX_KEYS", 50)
+    capi._reset_rate_limits()
+
+    # The case that actually bites: a spray of distinct IPs inside a LONG window,
+    # so nothing has expired and expiry-based reclaim finds nothing to free. The
+    # table must still be capped — otherwise this is an OOM anyone can trigger.
+    for i in range(500):
+        capi._rate_record(f"ip:{i}", window_s=3600)
+    assert len(capi._rl_hits) <= 50, len(capi._rl_hits)
+
+    # …and it still actually limits: the same key, inside a live window, trips.
+    capi._reset_rate_limits()
+    for _ in range(3):
+        capi._rate_record("ip:hot", window_s=60)
+    with pytest.raises(HTTPException) as exc:
+        capi._rate_check("ip:hot", max_hits=3, window_s=60)
+    assert exc.value.status_code == 429
