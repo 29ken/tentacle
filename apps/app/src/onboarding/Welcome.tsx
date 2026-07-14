@@ -517,7 +517,14 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         }),
       );
     } catch (err) {
-      setError((err as Error).message);
+      // The held provider token can expire (Google/Firebase ID tokens last ~1h),
+      // so a user who lingered on this screen fails here with no way forward but
+      // the token is dead. Don't strand them on a screen whose one button replays
+      // the same stale token — drop it and send them back to sign in again. Their
+      // birth year stays in state, so it's pre-filled when they land back here.
+      setPendingProviderToken(null);
+      setPhase("account");
+      setError(`${(err as Error).message} — tap Continue with Google to try again.`);
       setBusy(false);
     }
   };
