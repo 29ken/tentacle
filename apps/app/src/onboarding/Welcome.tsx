@@ -157,6 +157,9 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  // Student vs teacher, chosen on the first sign-up step. Teachers can create
+  // classes; students can only join one by code. null until they pick.
+  const [role, setRole] = useState<"student" | "teacher" | null>(null);
   // Sign-up is a small wizard (0 → 1 → 2); login stays a single screen and ignores this.
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -183,7 +186,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const confirmOk = confirm === password;
   const stepValid = (s: number): boolean =>
     s === 0
-      ? !!username.trim() && emailOk
+      ? role !== null && !!username.trim() && emailOk
       : s === 1
         ? birthYearOk
         : passwordOk && confirmOk && acceptedTerms;
@@ -256,6 +259,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     displayName: displayName.trim() || undefined,
     birthYear: birthYearOk ? Number(birthYear) : undefined,
     acceptedTerms,
+    role: role ?? undefined,
   });
 
   // Switch New-here / Returning: reset the wizard to its first step.
@@ -307,6 +311,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           displayName.trim() || undefined,
           Number(birthYear),
           acceptedTerms,
+          role ?? "student",
         );
         // A code was emailed; the account isn't usable (no session) until it's
         // entered — collect it before letting them in.
@@ -443,7 +448,12 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
       // With Firebase on, the Google identity lives inside Firebase too (one
       // identity system); either way the server answers with the same session.
       const res = FIREBASE
-        ? await community.loginWithFirebase(await firebaseSignInWithGoogleIdToken(idToken))
+        ? await community.loginWithFirebase(
+            await firebaseSignInWithGoogleIdToken(idToken),
+            // Only meaningful for a brand-new account (the server ignores it for a
+            // returning identity); pass the picked role when signing up.
+            role ? { role } : undefined,
+          )
         : await community.loginWithGoogle(idToken);
       signIn(res.token, res.user);
       track(looksNewAccount(res.user) ? "signup" : "signin", { method: "google" });
@@ -560,6 +570,44 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             )}
 
             <form className="auth-form reveal" style={{ ["--i" as string]: 10 }} onSubmit={submit}>
+              {/* Step 0 (join): pick your role first — it decides what the class
+                  feature lets you do (teachers create classes; students join one). */}
+              {mode === "join" && step === 0 && (
+                <div className="auth-role">
+                  <span className="hint-inline" style={{ display: "block", marginBottom: 6 }}>
+                    I'm signing up as a…
+                  </span>
+                  <div className="segmented" role="tablist" aria-label="Account type">
+                    {(
+                      [
+                        ["student", "Student"],
+                        ["teacher", "Teacher"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={role === id}
+                        className={["segment", role === id ? "segment-active" : ""].join(" ")}
+                        onClick={() => {
+                          setRole(id);
+                          setError(null);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="hint-inline" style={{ marginTop: 6 }}>
+                    {role === "teacher"
+                      ? "Teachers create classes and approve who joins."
+                      : role === "student"
+                        ? "Students join a class with a code from their teacher."
+                        : "Teachers create classes; students join with a code."}
+                  </p>
+                </div>
+              )}
               {/* Step 0 (join) / login: identity. */}
               {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
                 <label>
@@ -768,7 +816,8 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     gap: 10,
                   }}
                   onClick={continueWithGoogle}
-                  disabled={busy}
+                  // Signing up? Pick a role first (login doesn't need one).
+                  disabled={busy || (mode === "join" && role === null)}
                 >
                   <GoogleGlyph />
                   <span>Continue with Google</span>
