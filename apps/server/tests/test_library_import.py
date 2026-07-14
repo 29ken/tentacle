@@ -31,7 +31,7 @@ XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 @pytest.fixture()
 def client(pg_db, monkeypatch):
-    monkeypatch.setenv("TENTACLE_LIBRARY_DB", pg_db)
+    monkeypatch.setenv("TENTACLE_LIBRARY_USER_DB", pg_db)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
@@ -188,3 +188,26 @@ def test_byte_quota_caps_total_size(client, monkeypatch):
     monkeypatch.setattr(userdb, "MAX_BYTES_PER_USER", len(XML) + 10)
     assert _upload(client, auth).status_code == 200
     assert _upload(client, auth).status_code == 413
+
+
+def test_user_store_does_not_hijack_the_catalog_db_var(monkeypatch):
+    """TENTACLE_LIBRARY_DB is the SQLite CATALOG path (Dockerfile sets it to
+    /app/seed_catalog.db). The user-score store must NOT read it.
+
+    It did, briefly. In prod that meant handing "/app/seed_catalog.db" to psycopg as
+    a DSN on every import; in tests it meant handing a postgres:// URL to sqlite3,
+    which cheerfully created a directory called `postgresql:` on disk. Two different
+    databases, one env var.
+    """
+    from app.library import catalog
+
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", "/tmp/seed_catalog.db")
+    monkeypatch.delenv("TENTACLE_LIBRARY_USER_DB", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    # The catalog still owns its var...
+    assert str(catalog._resolve_db_path(None)) == "/tmp/seed_catalog.db"
+    # ...and the user store does not see it: no var of its own = not configured,
+    # rather than silently pointing psycopg at a SQLite file.
+    assert userdb.dsn() == ""
+    assert userdb.configured() is False

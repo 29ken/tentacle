@@ -23,7 +23,7 @@ be: sharing a piece with your class is the point.
 What IS owner-scoped: listing and deleting your imports (/library/imports), and the
 quota. User scores never appear in public search (providers/user.py returns nothing).
 
-Its own DSN (``TENTACLE_LIBRARY_DB``, else ``DATABASE_URL``), like every other
+Its own DSN (``TENTACLE_LIBRARY_USER_DB``, else ``DATABASE_URL``), like every other
 section. No FK to users — that's a different database.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ def new_ext_id() -> str:
 
 
 def dsn() -> str:
-    return db_pg.resolve_dsn(None, "TENTACLE_LIBRARY_DB")
+    return db_pg.resolve_dsn(None, "TENTACLE_LIBRARY_USER_DB")
 
 
 def configured() -> bool:
@@ -58,7 +58,7 @@ def configured() -> bool:
 
 
 def connect(dsn_: str | None = None) -> db_pg.Conn:
-    return db_pg.connect(db_pg.resolve_dsn(dsn_, "TENTACLE_LIBRARY_DB"), init_db)
+    return db_pg.connect(db_pg.resolve_dsn(dsn_, "TENTACLE_LIBRARY_USER_DB"), init_db)
 
 
 def init_db(conn: db_pg.Conn) -> None:
