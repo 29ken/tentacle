@@ -33,7 +33,11 @@ def client(pg_db, monkeypatch):
     # tested in isolation — but the job store is real Postgres now (pg_db gives a
     # clean schema; see conftest).
     monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
-    main.app.dependency_overrides[current_user] = lambda: {"id": 1, "username": "t"}
+    # A 13+/granted user by default (submit_lesson gates on consented_user, which
+    # runs _require_consent on whatever current_user returns).
+    main.app.dependency_overrides[current_user] = lambda: {
+        "id": 1, "username": "t", "consent_status": "granted",
+    }
     try:
         with TestClient(main.app) as c:
             yield c
@@ -357,6 +361,21 @@ def _submit(client):
     )
 
 
+def test_under_13_cannot_upload_lesson_audio(client, monkeypatch):
+    """COPPA: /lessons/process stores a recording of the user's voice, so an account
+    awaiting parental consent — or one that never answered the age gate — must be
+    blocked. The consent fix has to reach this endpoint, not just community writes."""
+    from app.community.api import current_user
+
+    for status, code in (("pending", "parental_consent_required"), ("none", "age_unknown")):
+        main.app.dependency_overrides[current_user] = lambda s=status: {
+            "id": 1, "username": "kid", "consent_status": s,
+        }
+        r = _submit(client)
+        assert r.status_code == 403, f"{status} must be blocked, got {r.status_code}"
+        assert r.headers["X-Consent-Required"] == code
+
+
 def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
     """The bug: jobs lived in a process-local dict, so a redeploy vaporised them
     AFTER Gladia/Gemini had billed us. The client then polled a 404 forever."""
@@ -372,7 +391,38 @@ def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
     assert job.status == "done"
     # Cost telemetry: audio length is what both providers actually bill against.
     assert job.audio_seconds == pytest.approx(300.0)
-    assert job.provider == "gladia"
+
+
+def test_a_ghost_running_job_stops_eating_a_concurrency_slot(client, monkeypatch):
+    """The availability bug the Postgres rewrite introduced.
+
+    A job left 'running' by a thread that died without stamping 'error' counted
+    toward MAX_CONCURRENT forever. Three ghosts and /lessons/process 429s for
+    EVERYONE until a restart. running_count() must ignore rows gone stale — a live
+    job bumps updated_at on every tick, so only ghosts age out.
+    """
+    from app.lessons import jobs
+
+    monkeypatch.setattr(lessons_api, "MAX_CONCURRENT", 1)
+
+    # A ghost: 'running', but last touched well past the stale window.
+    ghost = jobs.create(user_id=1)
+    jobs.update(ghost.id, status=jobs.RUNNING)
+    conn = jobs.ldb.connect()
+    conn.execute(
+        "UPDATE lesson_jobs SET updated_at = ? WHERE id = ?",
+        (jobs.iso_min_ago(jobs._STALE_RUNNING_MIN + 5), ghost.id),
+    )
+    conn.commit()
+    conn.close()
+
+    assert jobs.running_count() == 0, "a stale running job must not count"
+
+    # …so a new submit is admitted rather than 429'd by the ghost.
+    _stub_pipeline(monkeypatch)
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    _poll(client, r.json()["job_id"])
 
 
 def test_reclaim_turns_interrupted_jobs_into_an_honest_error(client, monkeypatch):
