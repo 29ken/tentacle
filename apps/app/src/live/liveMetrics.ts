@@ -200,3 +200,28 @@ export function summarizeTiming(
     trendMsPerBeat: beatStarts ? timingTrend(timings, beatStarts) : null,
   };
 }
+
+/** Below this fraction of the played notes actually getting a detected onset,
+ *  the take is too sparsely tracked to judge rhythm — so withhold a verdict
+ *  instead of inferring "rushing/dragging" from the handful that were caught.
+ *  Calibrated on the 2026-07-14 rhythm bundles: a pianissimo take whose attacks
+ *  fall under the onset detector's rms floor tracked only 1/15 notes (and forcing
+ *  detection lower produced meaningless timing), while every other take — on-time,
+ *  late, rushed, staccato, rests, repeated — tracked ≥86%. So this gates ONLY the
+ *  untrustworthy pp case; it never changes a take the detector actually followed. */
+export const MIN_RHYTHM_COVERAGE = 0.5;
+
+/** {@link summarizeTiming}, but null when fewer than {@link MIN_RHYTHM_COVERAGE}
+ *  of the `played` (non-rest, graded) notes were timed — an honest "can't tell"
+ *  beats a confident verdict built from a too-small sample. `timings` is the full
+ *  per-note track (null for rests and undetected notes); `played` is how many
+ *  notes were actually expected to be graded for timing. */
+export function summarizeTimingCovered(
+  timings: readonly (number | null | undefined)[],
+  beatStarts: readonly number[] | undefined,
+  played: number,
+): RhythmSummary | null {
+  const timed = timings.filter((t) => t != null).length;
+  if (played > 0 && timed / played < MIN_RHYTHM_COVERAGE) return null;
+  return summarizeTiming(timings, beatStarts);
+}

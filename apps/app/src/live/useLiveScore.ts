@@ -23,7 +23,7 @@ import {
   rebaseCents,
   splitAtBoundaries,
   summarizeCents,
-  summarizeTiming,
+  summarizeTimingCovered,
   type RhythmSummary,
   type TimedCents,
 } from "./liveMetrics.ts";
@@ -470,9 +470,16 @@ export function useLiveScore(): UseLiveScore {
         ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
         : 0;
       const tone = computeTone(notesRef.current, steadyRef.current);
-      const rhythm = summarizeTiming(
+      // Withhold the rhythm verdict when too few played notes were tracked to
+      // trust it — a pianissimo take whose attacks fall under the onset floor
+      // shouldn't be told it "rushed" from the one note that happened to register.
+      const playedCount = notesRef.current.filter(
+        (n) => !n.isRest && n.grade !== null && n.grade !== "missing" && n.grade !== "rest",
+      ).length;
+      const rhythm = summarizeTimingCovered(
         notesRef.current.map((n) => n.timingMs),
         tl?.notes.map((n) => n.beatStart),
+        playedCount,
       );
       // Keep the frame log + timeline: the done screen's "Save rhythm data"
       // export reads them. Both reset on the next start()/stop().
