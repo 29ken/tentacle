@@ -320,7 +320,10 @@ export const community = {
     displayName: string | undefined,
     birthYear: number,
     acceptedTerms: boolean,
-    role: ClassRole,
+    // Optional so an older caller (before the sign-up role picker) still compiles;
+    // the sign-up form always passes it, and the server defaults a missing value to
+    // 'student' anyway.
+    role: ClassRole = "student",
   ): Promise<RegisterResponse> {
     return request<RegisterResponse>("/community/register", null, {
       method: "POST",
