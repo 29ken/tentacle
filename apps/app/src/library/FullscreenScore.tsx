@@ -657,6 +657,10 @@ export function FullscreenScore({
   // The transport runs on the PERFORMANCE clock (repeats expanded), not the written score:
   // a piece that repeats plays longer than it is written, and its elapsed time keeps climbing
   // through the repeat while the cursor jumps back to the repeated bar.
+  // The right-hand page of the spread you're on (== `page` when only one page is showing,
+  // and clamped at the end of the piece — the last leaf can be a single page).
+  const spreadEnd = Math.min(page + perScreen - 1, pages);
+
   const durationS = timeline ? performanceSeconds(timeline, listen.tempoMap) : 0;
   const currentS = Math.min(scrub ?? playSec, durationS || Infinity);
 
@@ -1037,7 +1041,9 @@ export function FullscreenScore({
 
       {pages > 1 && (
         <span style={hidden(pageCountStyle)}>
-          {page} / {pages}
+          {/* A spread shows two pages at once, so name both — "1 / 6" while you are looking
+              at pages 1 AND 2 reads like the reader has lost its place. */}
+          {spreadEnd > page ? `${page}–${spreadEnd}` : page} / {pages}
         </span>
       )}
 
