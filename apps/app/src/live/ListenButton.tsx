@@ -1,10 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { api, type AnalyzeTarget } from "../api/client.ts";
+import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { useOnSilent } from "../audio/silentModeNote.tsx";
 import { useA4 } from "../state/useA4.ts";
 import { resumeSharedAudio } from "./audioContext.ts";
+import { fetchListenTimeline } from "./listenParts.ts";
 import { playMelody, type MelodyHandle } from "./melodyPlayer.ts";
-import { playTimelineFromResponse, type PlayTimeline } from "./timeline.ts";
+import { type PlayTimeline } from "./timeline.ts";
 
 /** Imperative control — lets a host seek ("drag the line, start where it landed"). */
 export interface ListenHandle {
@@ -50,6 +51,13 @@ interface ListenButtonProps {
   onPlayingChange?: (playing: boolean) => void;
   /** Fires once when a `target` piece's timeline is fetched — e.g. to seed a tempo slider. */
   onTimeline?: (tl: PlayTimeline) => void;
+  /** Which instrument parts to sound, by index. Omit (the default) to play the WHOLE
+   *  score — every part at once. Pass a subset to isolate instruments (e.g. just the
+   *  left hand, or just the violin). An empty array is treated as "all". */
+  parts?: number[];
+  /** Fires once per piece with its selectable parts — lets a host render a part picker
+   *  without fetching the score itself. Single-part pieces report one entry. */
+  onParts?: (parts: ScorePart[]) => void;
 }
 
 /**
@@ -59,7 +67,7 @@ interface ListenButtonProps {
  * `playFrom(beat)` so a notation cursor can seek playback.
  */
 export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function ListenButton(
-  { timeline, target, title = "", bpm, tempoMap, a4, label = "Listen", disabled, onIndex, onBeat, onTime, onPlayingChange, onTimeline },
+  { timeline, target, title = "", bpm, tempoMap, a4, label = "Listen", disabled, onIndex, onBeat, onTime, onPlayingChange, onTimeline, parts, onParts },
   ref,
 ) {
   const sharedA4 = useA4((s) => s.a4);
@@ -84,6 +92,8 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
   onPlayingRef.current = onPlayingChange;
   const onTimelineRef = useRef(onTimeline);
   onTimelineRef.current = onTimeline;
+  const onPartsRef = useRef(onParts);
+  onPartsRef.current = onParts;
 
   // True while mounted. play() is async: a seek-tap (or first Listen press) awaits
   // a timeline fetch before it can start audio. If the view unmounts during that
@@ -121,7 +131,11 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       : `${target.source}:${target.id}`
     : "";
 
-  // Stop playback and drop the cache when the piece changes or we unmount.
+  // Which parts we're sounding — a stable key so re-renders don't churn the cache.
+  const partsKey = parts?.length ? [...parts].sort((a, b) => a - b).join(",") : "all";
+
+  // Stop playback and drop the cache when the piece (or the chosen parts) changes, or we
+  // unmount — the merged timeline is only valid for one selection.
   useEffect(() => {
     cacheRef.current = null;
     return () => {
@@ -132,7 +146,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       onIndexRef.current?.(-1);
       onBeatRef.current?.(null);
     };
-  }, [pieceKey, timeline]);
+  }, [pieceKey, timeline, partsKey]);
 
   /** `from` is either a notation beat ("play from this bar") or an elapsed second on the
    *  performance clock ("jump to this moment"); the player resolves whichever is given. */
@@ -156,9 +170,10 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
     if (!tl && target) {
       setLoading(true);
       try {
-        const data = await api.getTimeline(target);
-        tl = playTimelineFromResponse(title, data);
+        const got = await fetchListenTimeline(target, title, parts);
+        tl = got.timeline;
         cacheRef.current = tl;
+        onPartsRef.current?.(got.parts);
         onTimelineRef.current?.(tl);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
