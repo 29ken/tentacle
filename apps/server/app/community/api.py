@@ -669,13 +669,27 @@ def _check_age_and_terms(creds: Credentials) -> str:
     """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
     to store. Apple 1.2 requires an agreed EULA; COPPA requires a neutral age screen
     that identifies under-13s, whose data then needs verifiable parental consent (the
-    VPC mechanism is owner-supplied — here we just flag the account 'pending')."""
+    VPC mechanism is owner-supplied — here we just flag the account 'pending').
+
+    The 400s carry the same ``X-Consent-Required: age_unknown`` header the consent
+    check uses, so the client has ONE signal to react to: "ask for a birth year and
+    retry". It fires here when a provider sign-up hasn't answered the gate, and in
+    ``_require_consent`` when a legacy account never did.
+    """
     if not creds.accepted_terms:
-        raise HTTPException(status_code=400, detail="please accept the Terms to create an account")
+        raise HTTPException(
+            status_code=400,
+            detail="please accept the Terms to create an account",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
     year_now = int(cdb.utcnow_iso()[:4])
     by = creds.birth_year
     if by is None or not (1900 <= by <= year_now):
-        raise HTTPException(status_code=400, detail="enter the year you were born")
+        raise HTTPException(
+            status_code=400,
+            detail="enter the year you were born",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
     return "pending" if (year_now - by) < 13 else "granted"
 
 
