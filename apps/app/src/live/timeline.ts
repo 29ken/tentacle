@@ -191,18 +191,43 @@ export function notationBeatToSeconds(map: TempoChange[], beat: number): number 
 }
 
 /**
- * A clock mapping a PERFORMANCE-clock beat (post-repeat-expansion) to elapsed
- * seconds, honoring both per-section tempo (``map``, in notation beats) and
- * repeats/endings (``segments``). Without segments the performance beat *is* the
- * notation beat; with them, each span's notation beats are laid end-to-end on the
- * performance clock and timed at the tempo in force at those notation beats — so a
- * repeated slow bar replays slow. Pure (returns a closure over precomputed spans).
+ * Inverse of `notationBeatToSeconds`: the notation beat reached after ``sec`` seconds,
+ * integrating the same piecewise-constant tempo map. Pure. Assumes a normalized map.
  */
-export function makePerfClock(tl: PlayTimeline, map: TempoChange[]): (perfBeat: number) => number {
-  const segs = tl.segments && tl.segments.length ? tl.segments : null;
-  if (!segs) return (perfBeat) => notationBeatToSeconds(map, perfBeat);
+export function notationBeatAtSeconds(map: TempoChange[], sec: number): number {
+  if (map.length === 0 || sec <= 0) return 0;
+  let acc = 0;
+  for (let i = 0; i < map.length; i++) {
+    const from = map[i][0];
+    const to = i + 1 < map.length ? map[i + 1][0] : Number.POSITIVE_INFINITY;
+    const secPerBeat = 60 / map[i][1];
+    const spanSec = (to - from) * secPerBeat;
+    if (sec <= acc + spanSec || !Number.isFinite(spanSec)) {
+      return from + (sec - acc) / secPerBeat;
+    }
+    acc += spanSec;
+  }
+  return map[map.length - 1][0];
+}
 
-  // Per span: its start on the performance clock and the elapsed seconds before it.
+/**
+ * How long the PERFORMANCE actually runs, in beats: repeats expanded (every `segments`
+ * span laid end-to-end) when the piece has them, else the written length. A piece with a
+ * repeat plays longer than it is written — that difference is what the transport's
+ * duration must show.
+ */
+export function performanceBeats(tl: PlayTimeline): number {
+  const segs = tl.segments;
+  if (!segs || segs.length === 0) return tl.totalBeats;
+  return segs.reduce((sum, [from, to]) => sum + (to - from), 0);
+}
+
+/** Per span: where it starts on the performance clock and the elapsed seconds before it.
+ *  Shared by the perf clock and its inverse; null when the piece has no repeats (the
+ *  performance beat is then just the notation beat). */
+function perfSpans(tl: PlayTimeline, map: TempoChange[]) {
+  const segs = tl.segments && tl.segments.length ? tl.segments : null;
+  if (!segs) return null;
   const perfStarts: number[] = [];
   const secBefore: number[] = [];
   let perf = 0;
@@ -213,12 +238,50 @@ export function makePerfClock(tl: PlayTimeline, map: TempoChange[]): (perfBeat: 
     perf += to - from;
     sec += notationBeatToSeconds(map, to) - notationBeatToSeconds(map, from);
   }
+  return { segs, perfStarts, secBefore };
+}
+
+/**
+ * A clock mapping a PERFORMANCE-clock beat (post-repeat-expansion) to elapsed
+ * seconds, honoring both per-section tempo (``map``, in notation beats) and
+ * repeats/endings (``segments``). Without segments the performance beat *is* the
+ * notation beat; with them, each span's notation beats are laid end-to-end on the
+ * performance clock and timed at the tempo in force at those notation beats — so a
+ * repeated slow bar replays slow. Pure (returns a closure over precomputed spans).
+ */
+export function makePerfClock(tl: PlayTimeline, map: TempoChange[]): (perfBeat: number) => number {
+  const spans = perfSpans(tl, map);
+  if (!spans) return (perfBeat) => notationBeatToSeconds(map, perfBeat);
+  const { segs, perfStarts, secBefore } = spans;
   return (perfBeat) => {
     let k = 0;
     while (k + 1 < segs.length && perfStarts[k + 1] <= perfBeat + 1e-6) k++;
     const [from] = segs[k];
     const notationBeat = from + (perfBeat - perfStarts[k]);
     return secBefore[k] + notationBeatToSeconds(map, notationBeat) - notationBeatToSeconds(map, from);
+  };
+}
+
+/**
+ * Inverse of `makePerfClock`: elapsed seconds → the beat on the PERFORMANCE clock.
+ *
+ * What a *time* scrubber needs. Seeking by notation beat can only ever land on the first
+ * pass through a bar, so dropping the thumb at 1:20 of a piece with repeats would jump
+ * back to the first time through — and the elapsed time would lurch backwards. Resolving
+ * the seconds against the performance clock lands inside the pass that actually sounds then.
+ */
+export function makePerfSeek(tl: PlayTimeline, map: TempoChange[]): (sec: number) => number {
+  const spans = perfSpans(tl, map);
+  if (!spans) return (sec) => notationBeatAtSeconds(map, Math.max(0, sec));
+  const { segs, perfStarts, secBefore } = spans;
+  return (sec) => {
+    const s = Math.max(0, sec);
+    let k = 0;
+    while (k + 1 < segs.length && secBefore[k + 1] <= s + 1e-6) k++;
+    const [from] = segs[k];
+    // Seconds into this span → its notation beat (at the tempo in force there) → perf beat.
+    const notationBeat = notationBeatAtSeconds(map, notationBeatToSeconds(map, from) + (s - secBefore[k]));
+    return perfStarts[k] + (notationBeat - from);
   };
 }
 
