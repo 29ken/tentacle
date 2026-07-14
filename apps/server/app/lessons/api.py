@@ -25,7 +25,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
-from ..community.api import current_user
+from ..community.api import consented_user, current_user
 from . import jobs
 from .model import LessonResult
 from .summarize import SummaryError, SummaryUnavailable, correct_and_summarize
@@ -49,14 +49,12 @@ MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
 # The cap is denominated in AUDIO MINUTES, not dollars, on purpose: minutes are
 # what both providers actually bill against, and a minutes cap is enforceable
 # without hardcoding a price that would silently govern real money and go stale.
-# Set TENTACLE_LESSON_COST_PER_MIN_CENTS to light up the cost_cents telemetry.
 #
 # Defaults are generous — a real student uploads one lesson a week, a busy
 # teacher a handful a day — so this is an anti-runaway brake, not a product quota.
 # 0 disables either limit.
 LESSON_DAILY_MAX = int(os.environ.get("TENTACLE_LESSON_DAILY_MAX", "12"))
 LESSON_MONTHLY_MINUTES = float(os.environ.get("TENTACLE_LESSON_MONTHLY_MINUTES", "600"))
-LESSON_COST_PER_MIN_CENTS = float(os.environ.get("TENTACLE_LESSON_COST_PER_MIN_CENTS", "0"))
 
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
@@ -161,17 +159,11 @@ def _audio_seconds(transcript) -> float:
 
 
 def _record_cost(job_id: str, transcript) -> None:
-    """Stamp what this job consumed. Audio length is the cost driver for BOTH
-    providers (Gladia bills per audio-minute; Gemini's token count scales with
-    transcript length), which is why the quota is denominated in minutes and
-    works without anyone having to configure a price."""
-    seconds = _audio_seconds(transcript)
-    jobs.update(
-        job_id,
-        audio_seconds=seconds,
-        cost_cents=(seconds / 60.0) * LESSON_COST_PER_MIN_CENTS,
-        provider="gladia",  # the metered one; the summariser is priced per token
-    )
+    """Stamp what this job consumed: audio length, the cost driver for both
+    providers (Gladia bills per audio-minute; Gemini's tokens scale with transcript
+    length), and the quota's unit. Recorded here at transcript time — see the call
+    site — because the provider has already billed us even if summarising then fails."""
+    jobs.update(job_id, audio_seconds=_audio_seconds(transcript))
 
 
 def _run_pipeline(
@@ -224,7 +216,12 @@ def submit_lesson(
     audio: UploadFile = File(...),
     languages: str | None = Form(None),
     summary_lang: str | None = Form(None),
-    user=Depends(current_user),
+    # consented_user, not current_user: this uploads and stores a recording of the
+    # user's voice, which is personal data under COPPA. An under-13 account awaiting
+    # parental consent (or one that never answered the age gate) must NOT be able to
+    # send audio here — the consent fix has to reach this endpoint, not just the
+    # community writes. Polling the result (GET below) stays on current_user.
+    user=Depends(consented_user),
 ):
     if jobs.running_count() >= MAX_CONCURRENT:
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
