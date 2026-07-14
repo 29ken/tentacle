@@ -1,0 +1,117 @@
+import { useEffect, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+
+/**
+ * An external score (an IMSLP scan) read INSIDE the app.
+ *
+ * IMSLP is ~700K public-domain works, but they're PDF scans rather than notation, so there's
+ * nothing to render on a staff, nothing to play and nothing to grade. Until now that meant a
+ * dead end: a link that threw you out of the app into Safari.
+ *
+ * So we host IMSLP's own page in a full-screen frame instead. Deliberately THEIR page, not a
+ * PDF we fetched ourselves: IMSLP puts every download behind a disclaimer page, and the direct
+ * file URL just returns that page. Reaching around it to grab the PDF would mean scraping past
+ * a gate they put up on purpose and serving their bandwidth as our own — so we don't. You get
+ * the score in the app; they get the visit they asked for.
+ *
+ * The "open in browser" escape hatch stays, because a scan is still just a picture: if the
+ * frame won't show it, nothing here should trap you.
+ */
+interface ExternalScoreViewProps {
+  url: string;
+  title: string;
+  /** Where the score came from, for the labels ("IMSLP"). */
+  source: string;
+  onClose: () => void;
+}
+
+export function ExternalScoreView({ url, title, source, onClose }: ExternalScoreViewProps) {
+  const [loading, setLoading] = useState(true);
+  const label = source.toUpperCase();
+
+  // Escape closes it, like every other full-screen surface in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return createPortal(
+    <div style={overlayStyle}>
+      <div style={barStyle}>
+        <button className="text-btn" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+        <span style={titleStyle}>{title}</span>
+        <a className="text-btn" href={url} target="_blank" rel="noreferrer">
+          Open ↗
+        </a>
+      </div>
+
+      {loading && (
+        <div className="omr-status" style={statusStyle}>
+          <span className="spinner" /> Loading {label}…
+        </div>
+      )}
+
+      <iframe
+        src={url}
+        title={title}
+        style={frameStyle}
+        onLoad={() => setLoading(false)}
+        // A third-party page: give it no more of the app than it needs to render.
+        sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+        referrerPolicy="no-referrer-when-downgrade"
+      />
+    </div>,
+    document.body,
+  );
+}
+
+const overlayStyle: CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 1000,
+  background: "#fff",
+  display: "flex",
+  flexDirection: "column",
+  paddingTop: "env(safe-area-inset-top, 0px)",
+  paddingBottom: "env(safe-area-inset-bottom, 0px)",
+};
+
+const barStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "6px 10px",
+  borderBottom: "1px solid #0002",
+  background: "#fff",
+  color: "#111",
+};
+
+const titleStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  fontWeight: 600,
+  fontSize: "0.9rem",
+  color: "#111",
+};
+
+const statusStyle: CSSProperties = {
+  position: "absolute",
+  top: "50%",
+  left: "50%",
+  transform: "translate(-50%, -50%)",
+};
+
+const frameStyle: CSSProperties = {
+  flex: 1,
+  width: "100%",
+  border: "none",
+  background: "#fff",
+};
