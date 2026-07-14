@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { dynamicGain, scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import { dynamicGain, gridFor, scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import type { SampleGrid } from "./sampler.ts";
 import { buildPlayPlan, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 
 function note(beatStart: number, durationBeats: number, isRest = false): TimelineNote {
@@ -130,5 +131,26 @@ describe("dynamicGain", () => {
 
   it("keeps a fortissimo from blowing out the mix", () => {
     expect(dynamicGain(0.85)).toBeLessThan(1.5);
+  });
+});
+
+describe("gridFor", () => {
+  const piano = { hz: [440], buffers: [] } as unknown as SampleGrid;
+  const bank = { piano };
+
+  it("does NOT sample a note that names no instrument", () => {
+    // The regression this guards: a generated scale/drill carries no instrument, and
+    // defaulting it to piano turned violin scale practice into a piano.
+    expect(gridFor(bank, undefined)).toBeNull();
+  });
+
+  it("samples a note that does name one", () => {
+    expect(gridFor(bank, "piano")).toBe(piano);
+  });
+
+  it("falls back to the synth when that instrument's samples never loaded", () => {
+    expect(gridFor({ piano: null }, "piano")).toBeNull();
+    expect(gridFor(bank, "violin")).toBeNull();
+    expect(gridFor(undefined, "piano")).toBeNull();
   });
 });

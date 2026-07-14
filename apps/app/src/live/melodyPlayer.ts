@@ -82,6 +82,21 @@ export interface MelodyOptions {
 /** Decoded sample grids, by instrument. A null entry means "tried, and couldn't". */
 export type SampleBank = Partial<Record<SampleInstrument, SampleGrid | null>>;
 
+/**
+ * The recordings to sound a note with — or null, meaning "use the synth".
+ *
+ * A note only gets sampled if it NAMES an instrument. That's the load-bearing part: a
+ * generated timeline (a scale, a practice drill) carries no instrument, and must keep
+ * sounding exactly as it always has. Defaulting those to a piano would quietly turn violin
+ * scale practice into a piano.
+ */
+export function gridFor(
+  bank: SampleBank | undefined,
+  instrument: SampleInstrument | undefined,
+): SampleGrid | null {
+  return instrument ? (bank?.[instrument] ?? null) : null;
+}
+
 export interface ScheduledNote {
   /** Index into timeline.notes. */
   index: number;
@@ -271,31 +286,40 @@ export function scheduleVoice(
 }
 
 /**
- * The shared "instrument body" every voice plays into: two fixed resonance peaks
- * roughly where a violin's are (air mode ~280 Hz, bridge hill ~2.5 kHz) and a
- * gentle limiter so multi-voice chords don't clip. Returns the bus voices
- * connect to.
+ * A gentle limiter so multi-voice chords don't clip, feeding the silent-switch gate rather
+ * than the speakers directly — so previews and accompaniment fall silent on the ring/silent
+ * switch like the rest of the app (see audio/silentGate.ts). Both buses end this way.
  */
-/**
- * The bus RECORDED notes play into: a limiter and the silent-switch gate, and nothing else.
- *
- * Deliberately skips `buildBody`'s violin resonances. Those exist to give the oscillators a
- * body they don't have; a recorded piano already came with one, and stacking a violin's air
- * mode and bridge hill on top of it just makes it sound like a piano in a violin.
- */
-export function buildSampleBus(ctx: AudioContext): GainNode {
-  const bus = ctx.createGain();
-  bus.gain.value = 0.9;
+function buildOutput(ctx: AudioContext): DynamicsCompressorNode {
   const limiter = ctx.createDynamicsCompressor();
   limiter.threshold.value = -12;
   limiter.knee.value = 18;
   limiter.ratio.value = 8;
   limiter.attack.value = 0.003;
   limiter.release.value = 0.2;
-  bus.connect(limiter).connect(gatedDestination(ctx));
+  limiter.connect(gatedDestination(ctx));
+  return limiter;
+}
+
+/**
+ * The bus RECORDED notes play into: the limiter and the gate, and nothing else.
+ *
+ * Deliberately skips `buildBody`'s violin resonances. Those exist to give the oscillators a
+ * body they don't have; a recorded piano already came with one, and stacking a violin's air
+ * mode and bridge hill on top of it just makes it sound like a piano inside a violin.
+ */
+export function buildSampleBus(ctx: AudioContext): GainNode {
+  const bus = ctx.createGain();
+  bus.gain.value = 0.9;
+  bus.connect(buildOutput(ctx));
   return bus;
 }
 
+/**
+ * The shared "instrument body" every SYNTHESISED voice plays into: two fixed resonance peaks
+ * roughly where a violin's are (air mode ~280 Hz, bridge hill ~2.5 kHz). Returns the bus the
+ * voices connect to.
+ */
 export function buildBody(ctx: AudioContext): GainNode {
   const bus = ctx.createGain();
   bus.gain.value = 0.9;
@@ -309,16 +333,7 @@ export function buildBody(ctx: AudioContext): GainNode {
   hill.frequency.value = 2500;
   hill.Q.value = 0.9;
   hill.gain.value = 4;
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -12;
-  limiter.knee.value = 18;
-  limiter.ratio.value = 8;
-  limiter.attack.value = 0.003;
-  limiter.release.value = 0.2;
-  // Route through the silent-switch gate, not straight to the speakers, so the
-  // melody preview and play-along accompaniment fall silent on the ring/silent
-  // switch like the rest of the app (see audio/silentGate.ts).
-  bus.connect(air).connect(hill).connect(limiter).connect(gatedDestination(ctx));
+  bus.connect(air).connect(hill).connect(buildOutput(ctx));
   return bus;
 }
 
@@ -455,7 +470,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
           // A real recording if we have one that covers this pitch; the oscillator synth if
           // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
           // the end of the sample grid doesn't cost the whole chord its sampled sound.
-          const grid = opts.samples?.[n.instrument ?? "piano"] ?? null;
+          const grid = gridFor(opts.samples, n.instrument);
           for (const hz of hzs) {
             if (grid) {
               sampleBus ??= buildSampleBus(ctx);

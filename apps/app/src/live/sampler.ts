@@ -105,11 +105,18 @@ export function loadSamples(
   ctx: AudioContext,
   instrument: SampleInstrument,
 ): Promise<Grid | null> {
-  const key = instrument;
-  let p = loads.get(key);
+  let p = loads.get(instrument);
   if (!p) {
-    p = fetchGrid(ctx, instrument).catch(() => null);
-    loads.set(key, p);
+    p = fetchGrid(ctx, instrument)
+      .catch(() => null)
+      .then((grid) => {
+        // Remember a SUCCESS forever; forget a failure. Listening once on a train used to
+        // cache the null and leave you on the synth for the rest of the session, long after
+        // the network came back.
+        if (!grid) loads.delete(instrument);
+        return grid;
+      });
+    loads.set(instrument, p);
   }
   return p;
 }

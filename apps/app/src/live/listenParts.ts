@@ -47,6 +47,10 @@ export async function fetchListenTimeline(
     ? first.parts
     : [{ index: defaultIndex, name: title || "Part 1" }];
   const picked = only?.length ? all.filter((p) => only.includes(p.index)) : all;
+  // ponytail: every part at once, one request each. Fine for the corpus we actually have —
+  // solo and piano scores, a handful of parts — but a full orchestral score would fire a
+  // request per stave and then sound them all at once. If that ever turns up, cap the
+  // default selection here (the picker can still opt into the rest).
   const wanted = picked.length ? picked : all;
   const fetched: ScoreTimeline[] = await Promise.all(
     // Reuse the part we already hold rather than re-requesting it.

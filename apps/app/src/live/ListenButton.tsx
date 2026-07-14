@@ -167,54 +167,51 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       setError("Audio isn't available on this device.");
       return;
     }
+    // Everything that has to be in hand before a note can sound: the timeline, and the
+    // recordings to sound it with. Both under ONE loading flag — flipping it per step made
+    // the button flicker "Loading…" → "Listen" → "Loading…" on a first press.
     let tl = timeline ?? cacheRef.current;
-    if (!tl && target) {
-      setLoading(true);
-      try {
+    const bank: SampleBank = {};
+    setLoading(true);
+    try {
+      if (!tl && target) {
         const got = await fetchListenTimeline(target, title, parts);
         tl = got.timeline;
         cacheRef.current = tl;
         onPartsRef.current?.(got.parts);
         onTimelineRef.current?.(tl);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-        return;
-      } finally {
-        setLoading(false);
       }
-    }
-    if (!tl) {
+      if (!tl) return;
+
+      // Real recordings for whatever instruments this piece uses, fetched BEFORE playback so
+      // the opening notes aren't synth while the samples are still arriving (they're cached
+      // after the first load, so this is only ever slow once). Best-effort: a grid that can't
+      // be had just means those notes fall back to the synth, which is what happens offline.
+      //
+      // Only notes that NAME an instrument are sampled — see gridFor(). A generated scale or
+      // drill names none and must keep the sound it has always had.
+      const needed = new Set<SampleInstrument>();
+      for (const n of tl.notes) if (!n.isRest && n.instrument) needed.add(n.instrument);
+      await Promise.all(
+        [...needed].map(async (inst) => {
+          bank[inst] = await loadSamples(ctx, inst);
+        }),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       return;
+    } finally {
+      setLoading(false);
     }
+
     if (!tl.notes.some((n) => !n.isRest)) {
       setError("No playable notes in this score.");
       return;
     }
-    // The view may have unmounted while the timeline was fetching — its cleanup has
-    // already run (handleRef still null), so starting now would leak unstoppable
-    // audio. Bail. Past this point everything is synchronous, so the handle we set
-    // below is always visible to a later unmount cleanup.
-    // Real recordings for whatever instruments this piece uses. Awaited BEFORE playback so
-    // the opening notes aren't synth while the samples are still arriving (they're cached
-    // after the first load, so this is only ever slow once). Best-effort: a null grid just
-    // means those notes fall back to the synth, which is what happens offline.
-    const bank: SampleBank = {};
-    const needed = new Set<SampleInstrument>();
-    for (const n of tl.notes) if (!n.isRest) needed.add(n.instrument ?? "piano");
-    if (needed.size) {
-      setLoading(true);
-      try {
-        await Promise.all(
-          [...needed].map(async (inst) => {
-            bank[inst] = await loadSamples(ctx, inst);
-          }),
-        );
-      } finally {
-        setLoading(false);
-      }
-      if (!aliveRef.current || gen !== genRef.current) return;
-    }
-
+    // The view may have unmounted while we were fetching — its cleanup has already run
+    // (handleRef still null), so starting now would leak audio nothing can ever stop. Bail.
+    // Past this point everything is synchronous, so the handle we set below is always visible
+    // to a later unmount cleanup.
     if (!aliveRef.current || gen !== genRef.current) return;
     handleRef.current?.stop(); // seek while already playing = clean restart
     const fixed = tl;
