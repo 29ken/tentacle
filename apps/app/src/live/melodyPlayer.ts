@@ -107,6 +107,24 @@ export function scheduleEventsFrom(plan: PlayEvent[], startPlayBeat: number): Sc
  */
 export type Articulation = "staccato" | "legato" | "normal";
 
+/** Loudness of an unmarked note — the level every note used to play at, unconditionally. */
+const BASE_LEVEL = 0.16;
+/** The dynamic an unmarked note is assumed to be (music21's scalar for mf). */
+const DEFAULT_VELOCITY = 0.55;
+
+/**
+ * Gain multiplier for a note's marked dynamic, relative to an unmarked (mf) note.
+ *
+ * The score's scalar is linear in "loudness" (pp .15 … ff .85), but loudness is perceived
+ * roughly logarithmically, so using it as a raw gain makes a pp inaudible and an ff barely
+ * louder than mf. Take a square root to compress the range into something musical: the
+ * spread stays clearly audible without any note vanishing or clipping.
+ */
+export function dynamicGain(velocity?: number): number {
+  if (velocity == null || !(velocity > 0)) return 1; // unmarked — the old fixed level
+  return Math.sqrt(velocity / DEFAULT_VELOCITY);
+}
+
 export interface VoiceEnvelope {
   /** Seconds to reach speaking level — this bounds the perceived onset delay. */
   speak: number;
@@ -387,7 +405,11 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
           dur = Math.max(0.06, dur);
           // A double stop shares the bow: scale each pitch down so chords sit at
           // single-note loudness instead of stacking up.
-          const level = 0.16 / Math.sqrt(hzs.length);
+          //
+          // Loudness follows the score's dynamics when it has any (p is quieter than f);
+          // an unmarked piece keeps the old fixed level, so nothing changes for the many
+          // library scores that carry no marks at all.
+          const level = (BASE_LEVEL * dynamicGain(n.velocity)) / Math.sqrt(hzs.length);
           for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
         }
         next++;

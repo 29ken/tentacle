@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import { dynamicGain, scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
 import { buildPlayPlan, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 
 function note(beatStart: number, durationBeats: number, isRest = false): TimelineNote {
@@ -105,5 +105,30 @@ describe("voiceEnvelope (on-the-beat attack)", () => {
       const env = voiceEnvelope(dur, a);
       expect(env.bloom + env.release).toBeLessThanOrEqual(dur);
     }
+  });
+});
+
+describe("dynamicGain", () => {
+  it("leaves an unmarked note at the level it always played at", () => {
+    expect(dynamicGain(undefined)).toBe(1);
+    expect(dynamicGain(0)).toBe(1);
+  });
+
+  it("makes piano quieter and forte louder than an unmarked note", () => {
+    const p = dynamicGain(0.35); // music21's scalar for "p"
+    const f = dynamicGain(0.7); //  … and for "f"
+    expect(p).toBeLessThan(1);
+    expect(f).toBeGreaterThan(1);
+    expect(p).toBeLessThan(f);
+  });
+
+  it("keeps even a pianissimo audible rather than silent", () => {
+    // A raw scalar would drop pp to .15 of the level — effectively inaudible under the
+    // limiter. The curve has to compress that.
+    expect(dynamicGain(0.15)).toBeGreaterThan(0.4);
+  });
+
+  it("keeps a fortissimo from blowing out the mix", () => {
+    expect(dynamicGain(0.85)).toBeLessThan(1.5);
   });
 });

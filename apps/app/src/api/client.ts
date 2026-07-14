@@ -121,19 +121,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const timelineCache = new Map<string, Promise<ScoreTimeline>>();
 const TIMELINE_CACHE_MAX = 20;
 
-/** `?part=N` for a chosen instrument part, or "" for the default soloist. */
-function partQuery(part?: number): string {
-  return part == null ? "" : `?part=${part}`;
+/** `?part=N` for a chosen instrument part, `?ornaments=true` to spell trills out. */
+function notesQuery(part?: number, ornaments?: boolean): string {
+  const q = new URLSearchParams();
+  if (part != null) q.set("part", String(part));
+  if (ornaments) q.set("ornaments", "true");
+  const s = q.toString();
+  return s ? `?${s}` : "";
 }
 
 /**
  * Stable per-piece cache key (in-memory + durable tiers share it). A piece's
  * timeline never changes for a given part, so the same key identifies it across
  * the session cache, the durable Cache Storage tier, and the repertoire prefetch.
+ *
+ * `ornaments` is part of the key: the realized stream has MORE notes than the graded
+ * one, so the two must never share a cache entry.
  */
-export function timelineKey(target: AnalyzeTarget, part?: number): string {
+export function timelineKey(target: AnalyzeTarget, part?: number, ornaments?: boolean): string {
   const base = typeof target === "string" ? `builtin:${target}` : `${target.source}:${target.id}`;
-  return `${base}:${part ?? ""}`;
+  return `${base}:${part ?? ""}${ornaments ? ":orn" : ""}`;
 }
 
 /**
@@ -221,9 +228,11 @@ export const api = {
    * play-along (SmartMusic-style real-time scoring), not the upload-and-grade path.
    * `part` picks an instrument part for the Listen preview (omit for the soloist).
    */
-  getScoreNotes(id: string, part?: number): Promise<ScoreTimeline> {
-    return cachedTimeline(timelineKey(id, part), () =>
-      request<ScoreTimeline>(`/scores/${encodeURIComponent(id)}/notes${partQuery(part)}`),
+  getScoreNotes(id: string, part?: number, ornaments?: boolean): Promise<ScoreTimeline> {
+    return cachedTimeline(timelineKey(id, part, ornaments), () =>
+      request<ScoreTimeline>(
+        `/scores/${encodeURIComponent(id)}/notes${notesQuery(part, ornaments)}`,
+      ),
     );
   },
 
@@ -238,21 +247,28 @@ export const api = {
   },
 
   /** The note timeline + tempo for a library score (PDMX etc.) — for live play-along. */
-  getLibraryNotes(source: string, id: string, part?: number): Promise<ScoreTimeline> {
-    return cachedTimeline(timelineKey({ source, id }, part), () =>
+  getLibraryNotes(
+    source: string,
+    id: string,
+    part?: number,
+    ornaments?: boolean,
+  ): Promise<ScoreTimeline> {
+    return cachedTimeline(timelineKey({ source, id }, part, ornaments), () =>
       request<ScoreTimeline>(
-        `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes${partQuery(part)}`,
+        `/library/${encodeURIComponent(source)}/${encodeURIComponent(id)}/notes${notesQuery(part, ornaments)}`,
       ),
     );
   },
 
   /** Fetch the timeline for either a built-in id or a library reference. `part`
    *  selects an instrument part (the Listen preview's part picker); omit for the
-   *  default soloist. */
-  getTimeline(target: AnalyzeTarget, part?: number): Promise<ScoreTimeline> {
+   *  default soloist. `ornaments` spells trills/mordents/turns out into the notes
+   *  they sound — for LISTENING only. Never pass it on a grading path: the player
+   *  would then be expected to play every note of the ornament. */
+  getTimeline(target: AnalyzeTarget, part?: number, ornaments?: boolean): Promise<ScoreTimeline> {
     return typeof target === "string"
-      ? api.getScoreNotes(target, part)
-      : api.getLibraryNotes(target.source, target.id, part);
+      ? api.getScoreNotes(target, part, ornaments)
+      : api.getLibraryNotes(target.source, target.id, part, ornaments);
   },
 
   /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
@@ -407,6 +423,9 @@ export interface ExpectedNote {
   /** Score articulation: "staccato", "legato" (slurred/tenuto), or "" (none).
    *  The listen-only melody preview uses it to shape note length/attack. */
   articulation?: string;
+  /** How loud the score marks this note (pp .15 … mf .55 … ff .85), or absent when the
+   *  piece carries no dynamics. Listen-only — scoring grades pitch and timing, not volume. */
+  velocity?: number | null;
 }
 
 /** One selectable instrument part of a score (the Listen preview's part picker). */

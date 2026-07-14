@@ -36,7 +36,10 @@ export async function fetchListenTimeline(
   title: string,
   only?: number[],
 ): Promise<ListenTimeline> {
-  const first = await api.getTimeline(target);
+  // `true` = spell trills/mordents/turns out into the notes they sound. Safe here and ONLY
+  // here: this is the listen path. The grading path fetches without it, so a player is never
+  // marked down for not playing every note of an ornament.
+  const first = await api.getTimeline(target, undefined, true);
   const defaultIndex = first.part_index ?? 0;
   // Older servers report neither `parts` nor `part_index` — treat that as a lone part.
   const all: ScorePart[] = first.parts?.length
@@ -46,7 +49,7 @@ export async function fetchListenTimeline(
   const fetched: ScoreTimeline[] = await Promise.all(
     // Reuse the part we already hold rather than re-requesting it.
     (picked.length ? picked : all).map((p) =>
-      p.index === defaultIndex ? first : api.getTimeline(target, p.index),
+      p.index === defaultIndex ? first : api.getTimeline(target, p.index, true),
     ),
   );
   return {

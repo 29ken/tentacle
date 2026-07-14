@@ -48,6 +48,11 @@ class ExpectedNote:
     # (no marking — play normally). Used only by the listen-only melody preview to
     # shape note length/attack; scoring ignores it.
     articulation: str = ""
+    # How LOUD the score says to play this note: the dynamic in force at its onset
+    # (pp .15 … mf .55 … ff .85), carried straight from music21's volumeScalar. None
+    # when the piece is unmarked. Like `articulation`, this is for the listen-only
+    # preview — scoring grades pitch and timing, not loudness.
+    velocity: float | None = None
 
     @property
     def is_chord(self) -> bool:
