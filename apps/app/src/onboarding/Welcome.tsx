@@ -24,7 +24,12 @@
 import { track } from "../analytics/track.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { community, type Profile } from "../api/community.ts";
+import {
+  community,
+  needsAgeGate,
+  type AuthResponse,
+  type Profile,
+} from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { signInWithGoogle } from "../state/googleSignIn.ts";
 import {
@@ -99,7 +104,11 @@ const TERMINAL_LINES = [
  *  are fixed here so the layout is deterministic (CSS does the floating). */
 const NOTES = ["♪", "♫", "♩", "♬", "𝄞", "♪", "♫", "♩"];
 
-type Phase = "hello" | "account" | "verify" | "setup";
+// "agegate": a provider sign-up (Google) that hasn't answered the age screen. The
+// server refuses to create the account without it — a child used to be able to skip
+// the whole COPPA gate by tapping the provider button — so we ask, then retry the
+// same ID token. Only reachable from continueWithGoogle().
+type Phase = "hello" | "account" | "verify" | "setup" | "agegate";
 
 /** A freshly find-or-created account (e.g. first Google sign-in) — nothing has
  *  been filled in or done yet — so it gets the profile-setup walkthrough too. A
@@ -164,6 +173,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  // A verified provider (Google/Firebase) ID token whose account couldn't be created
+  // because the age gate is unanswered. Held across the "agegate" phase so the same
+  // token can be re-exchanged with the answers — no second trip through Google.
+  const [pendingProviderToken, setPendingProviderToken] = useState<string | null>(null);
   // Sign-up is a small wizard (0 → 1 → 2); login stays a single screen and ignores this.
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -438,24 +451,69 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     }
   };
 
+  // Exchange a provider token for a session. `gate` is only consulted server-side
+  // when the identity has no account yet; a returning user never sends it.
+  const exchangeProviderToken = async (
+    token: string,
+    gate?: { birthYear: number; acceptedTerms: boolean },
+  ) =>
+    FIREBASE
+      ? await community.loginWithFirebase(token, gate)
+      : await community.loginWithGoogle(token, gate);
+
+  const afterProviderAuth = (res: AuthResponse) => {
+    signIn(res.token, res.user);
+    track(looksNewAccount(res.user) ? "signup" : "signin", { method: "google" });
+    if (looksNewAccount(res.user)) startSetup(res.token, res.user);
+    else finish();
+  };
+
   // One-tap Google path — same for "New here" and "Returning"; the server
   // find-or-creates the account from the verified Google identity. A first-time
   // (find-or-*created*) account gets the setup walkthrough; a returning one goes
   // straight in.
+  //
+  // Creating an account now requires the age gate. Rather than guess up front
+  // whether this identity is new, just try: the server tells us (400 +
+  // X-Consent-Required: age_unknown) when it needs an answer, and we ask then.
+  // That keeps the one-tap path one tap for the common case — a returning user.
   const continueWithGoogle = async () => {
     setBusy(true);
     setError(null);
     try {
-      const idToken = await signInWithGoogle();
+      const raw = await signInWithGoogle();
       // With Firebase on, the Google identity lives inside Firebase too (one
       // identity system); either way the server answers with the same session.
-      const res = FIREBASE
-        ? await community.loginWithFirebase(await firebaseSignInWithGoogleIdToken(idToken))
-        : await community.loginWithGoogle(idToken);
-      signIn(res.token, res.user);
-      track(looksNewAccount(res.user) ? "signup" : "signin", { method: "google" });
-      if (looksNewAccount(res.user)) startSetup(res.token, res.user);
-      else finish();
+      const token = FIREBASE ? await firebaseSignInWithGoogleIdToken(raw) : raw;
+      try {
+        afterProviderAuth(await exchangeProviderToken(token));
+      } catch (err) {
+        if (!needsAgeGate(err)) throw err;
+        // New account, gate unanswered. Hold the verified token and ask.
+        setPendingProviderToken(token);
+        setPhase("agegate");
+        setBusy(false);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  // The age screen shown after a provider sign-up was refused for want of one.
+  // Retries the very same (already-verified) provider token, now with the answers.
+  const submitAgeGate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pendingProviderToken || !birthYearOk || !acceptedTerms) return;
+    setBusy(true);
+    setError(null);
+    try {
+      afterProviderAuth(
+        await exchangeProviderToken(pendingProviderToken, {
+          birthYear: Number(birthYear),
+          acceptedTerms,
+        }),
+      );
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -802,6 +860,77 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 Skip for now
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Google got us a verified identity but not an age. COPPA needs a neutral
+            age screen before we create the account, so ask here and re-exchange the
+            same token — no second trip through Google. */}
+        {phase === "agegate" && (
+          <div className="welcome-body">
+            <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
+              <span className="welcome-formhead-text">One thing before we start.</span>
+              <span className="welcome-stamp">Form 1 of 1</span>
+            </div>
+            <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
+              We ask everyone their birth year — it decides what we're allowed to keep
+              about your practice.
+            </p>
+            <form
+              className="auth-form reveal"
+              style={{ ["--i" as string]: 10 }}
+              onSubmit={submitAgeGate}
+            >
+              {error && <p className="form-error">{error}</p>}
+              <label>
+                Birth year <span className="hint-inline">(required)</span>
+                <input
+                  type="number"
+                  name="birth-year"
+                  inputMode="numeric"
+                  value={birthYear}
+                  onChange={(e) => setBirthYear(e.target.value)}
+                  placeholder="e.g. 2010"
+                  min={1900}
+                  max={yearNow}
+                  autoFocus
+                />
+              </label>
+              <label
+                className="hint"
+                style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  style={{ marginTop: 3, flex: "0 0 auto" }}
+                />
+                <span>
+                  I agree to the Terms of Use and Privacy Policy, and to post nothing
+                  objectionable or abusive.
+                </span>
+              </label>
+              <button
+                type="submit"
+                className="primary welcome-cta"
+                disabled={busy || !birthYearOk || !acceptedTerms}
+              >
+                <span>{busy ? "One moment…" : "Continue →"}</span>
+              </button>
+              <button
+                type="button"
+                className="text-btn"
+                style={{ alignSelf: "flex-start" }}
+                onClick={() => {
+                  setPendingProviderToken(null);
+                  setError(null);
+                  setPhase("account");
+                }}
+              >
+                Back
+              </button>
+            </form>
           </div>
         )}
 
