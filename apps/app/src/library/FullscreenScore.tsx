@@ -15,10 +15,10 @@ import {
 } from "../ui/osmdView.ts";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
+import { fetchListenTimeline } from "../live/listenParts.ts";
 import {
   makePerfClock,
   performanceBeats,
-  playTimelineFromResponse,
   resolveTempoMap,
   type PlayTimeline,
 } from "../live/timeline.ts";
@@ -29,7 +29,7 @@ import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
-import { api, type AnalyzeTarget } from "../api/client.ts";
+import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 
 /**
  * Full-screen, page-flipping sheet-music reader for a library piece.
@@ -207,6 +207,10 @@ export function FullscreenScore({
   // Playback transport (play/pause + scrubber + duration), driven through listenRef.
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
   const [playing, setPlaying] = useState(false);
+  // The score's instrument parts, and which of them to sound. Listening plays the WHOLE
+  // score by default (empty = all) — the picker below narrows it to one instrument/hand.
+  const [scoreParts, setScoreParts] = useState<ScorePart[]>([]);
+  const [chosenParts, setChosenParts] = useState<number[]>([]);
   // Elapsed seconds on the PERFORMANCE clock, straight off the audio clock (ListenButton's
   // onTime). Deliberately NOT derived from the sounding note: that position is where you are
   // in the SCORE, so it only moves at note onsets and it jumps back on a repeat — as the
@@ -557,12 +561,18 @@ export function FullscreenScore({
     typeof listen.target === "string"
       ? listen.target
       : `${listen.target.source}:${listen.target.id}`;
+  // Merge every part (or just the chosen ones), exactly as ListenButton will when it plays —
+  // otherwise the transport would show the length of the graded part alone while the reader
+  // sounds the whole score.
+  const chosenKey = chosenParts.length ? [...chosenParts].sort((a, b) => a - b).join(",") : "all";
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
-        const data = await api.getTimeline(listen.target);
-        if (alive) setTimeline(playTimelineFromResponse(listen.title, data));
+        const got = await fetchListenTimeline(listen.target, listen.title, chosenParts);
+        if (!alive) return;
+        setTimeline(got.timeline);
+        setScoreParts(got.parts);
       } catch {
         /* no timeline → the transport just can't show a duration */
       }
@@ -571,7 +581,7 @@ export function FullscreenScore({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pieceKey]);
+  }, [pieceKey, chosenKey]);
 
   // The transport runs on the PERFORMANCE clock (repeats expanded), not the written score:
   // a piece that repeats plays longer than it is written, and its elapsed time keeps climbing
@@ -966,6 +976,8 @@ export function FullscreenScore({
             target={listen.target}
             title={listen.title}
             tempoMap={listen.tempoMap}
+            parts={chosenParts}
+            onParts={setScoreParts}
             onBeat={followBeat}
             // The score cursor follows the NOTES (onBeat — it jumps back on a repeat);
             // the transport follows the CLOCK (onTime — it never does).
@@ -1022,6 +1034,43 @@ export function FullscreenScore({
             {fmtTime(durationS)}
           </span>
         </div>
+
+        {/* Which instruments to hear. A grand staff arrives as two parts (right hand, left
+            hand) and a duet as soloist + accompaniment; by default we sound them ALL. Tap a
+            part to isolate it — tapping the last one off falls back to "all", so the reader
+            can never be left silently playing nothing. */}
+        {scoreParts.length > 1 && (
+          <div style={partsRow}>
+            <button
+              className={chosenParts.length === 0 ? "tonal" : "text-btn"}
+              style={partChipStyle}
+              aria-pressed={chosenParts.length === 0}
+              onClick={() => setChosenParts([])}
+            >
+              All parts
+            </button>
+            {scoreParts.map((p) => {
+              const on = chosenParts.includes(p.index);
+              return (
+                <button
+                  key={p.index}
+                  className={on ? "tonal" : "text-btn"}
+                  style={partChipStyle}
+                  aria-pressed={on}
+                  onClick={() =>
+                    setChosenParts((prev) =>
+                      prev.includes(p.index)
+                        ? prev.filter((i) => i !== p.index)
+                        : [...prev, p.index],
+                    )
+                  }
+                >
+                  {p.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div style={actionRow}>
           <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
@@ -1182,6 +1231,22 @@ const timeTextStyle: CSSProperties = {
   opacity: 0.85,
   minWidth: 38,
   textAlign: "center",
+};
+// Part chips: one line, scrolled sideways rather than wrapped — an orchestral score has
+// far too many parts to stack, and the bar must not grow taller than the music.
+const partsRow: CSSProperties = {
+  display: "flex",
+  gap: 6,
+  alignItems: "center",
+  overflowX: "auto",
+  WebkitOverflowScrolling: "touch",
+  paddingBottom: 2,
+};
+const partChipStyle: CSSProperties = {
+  flex: "0 0 auto",
+  fontSize: "0.78rem",
+  padding: "4px 10px",
+  whiteSpace: "nowrap",
 };
 // The two actions split the row evenly and share the primary button's height,
 // so the pill and the text link read as one aligned pair.
