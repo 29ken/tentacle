@@ -15,10 +15,11 @@ import {
 } from "../ui/osmdView.ts";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
+import { fetchListenTimeline } from "../live/listenParts.ts";
+import { partLabels } from "./partLabels.ts";
 import {
   makePerfClock,
   performanceBeats,
-  playTimelineFromResponse,
   resolveTempoMap,
   type PlayTimeline,
 } from "../live/timeline.ts";
@@ -29,7 +30,7 @@ import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
-import { api, type AnalyzeTarget } from "../api/client.ts";
+import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 
 /**
  * Full-screen, page-flipping sheet-music reader for a library piece.
@@ -207,6 +208,12 @@ export function FullscreenScore({
   // Playback transport (play/pause + scrubber + duration), driven through listenRef.
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
   const [playing, setPlaying] = useState(false);
+  // The score's instrument parts, and which of them to sound. Listening plays the WHOLE
+  // score by default (empty = all) — the picker below narrows it to one instrument/hand.
+  const [scoreParts, setScoreParts] = useState<ScorePart[]>([]);
+  const [chosenParts, setChosenParts] = useState<number[]>([]);
+  // "Piano, Piano" tells you nothing about which hand — number the repeats.
+  const partNames = partLabels(scoreParts);
   // Elapsed seconds on the PERFORMANCE clock, straight off the audio clock (ListenButton's
   // onTime). Deliberately NOT derived from the sounding note: that position is where you are
   // in the SCORE, so it only moves at note onsets and it jumps back on a repeat — as the
@@ -243,16 +250,39 @@ export function FullscreenScore({
   const [chrome, setChrome] = useState(true);
   // Seed from the saved default so the size the player last picked opens by default.
   const [scaleIdx, setScaleIdx] = useState(() => useSheetPrefs.getState().sizeIdx);
-  // Page-turn axis, fixed for this reader session (changing it in Settings applies on
-  // next open). Horizontal = swipe ←→; vertical = OSMD's native ↕ stacking.
+  // Page-turn axis preference (changing it in Settings applies on next open).
+  // Horizontal = swipe ←→; vertical = OSMD's native ↕ stacking.
   // ⚠️ Horizontal lays OSMD's vertical pages sideways + remaps the cursor — needs
   //    on-device tuning (scroll-snap on absolute pages, cursor left/top remap).
-  const [horizontal] = useState(() => useSheetPrefs.getState().direction === "horizontal");
+  const [prefHorizontal] = useState(() => useSheetPrefs.getState().direction === "horizontal");
+  // Turning the phone sideways re-lays the score out for the new shape. Landscape also
+  // pages sideways: a wide, short screen turns like a book, whatever the axis preference.
+  const [landscape, setLandscape] = useState(
+    () => window.matchMedia?.("(orientation: landscape)").matches ?? false,
+  );
+  const horizontal = landscape || prefHorizontal;
+  // ponytail: one page per screen. A true two-page SPREAD is the obvious next step, but OSMD
+  // will not lay out a page it thinks is too short — hand it a half-width landscape page and
+  // it silently draws one twice as tall, spilling the music over the page below. Needs
+  // on-device iteration against the engine, not a guess here.
+  const perScreen = 1;
+
+  useEffect(() => {
+    const mq = window.matchMedia?.("(orientation: landscape)");
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => setLandscape(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   // Page format + zoom for a note-size preset: a page takes the *visible* area's
   // aspect ratio (the host, already inset by the safe-area padding below), and
   // zoom maps that page to exactly that many pixels — so nothing is clipped by
   // the notch/status bar at the top or the home indicator at the bottom.
+  //
+  // In book mode a page only gets HALF the width, so it's laid out against that half —
+  // which is what makes a spread's pages portrait-shaped instead of two squashed
+  // letterboxes.
   const layoutFor = (units: number) => {
     const host = hostRef.current;
     const vw = host?.clientWidth || window.innerWidth || 1;
@@ -277,19 +307,24 @@ export function FullscreenScore({
     wraps.forEach((w, i) => {
       if (horizontal) {
         // Lay OSMD's vertically-stacked pages side by side so a ←→ swipe turns pages.
+        // In book mode each page takes half the screen and only the LEFT page of a spread
+        // is a snap point, so a swipe turns the leaf (two pages) rather than sliding the
+        // right-hand page over to the left.
+        const width = 100 / perScreen;
+        const leftPage = i % perScreen === 0;
         Object.assign(w.style, {
           position: "absolute",
           top: "0",
-          left: `${i * 100}%`,
-          width: "100%",
+          left: `${i * width}%`,
+          width: `${width}%`,
           height: "100%",
           display: "flex",
           // Top-align (not center): if OSMD draws a page marginally taller than the
           // viewport, centering clips the TOP of the staff — top-align keeps it visible.
           alignItems: "flex-start",
           justifyContent: "center",
-          scrollSnapAlign: "start",
-          scrollSnapStop: "always",
+          scrollSnapAlign: leftPage ? "start" : "none",
+          scrollSnapStop: leftPage ? "always" : "normal",
           margin: "0",
         });
       } else {
@@ -428,6 +463,21 @@ export function FullscreenScore({
     await renderAt(scaleIdx);
   };
 
+  // Rotating changes the page aspect, the zoom AND the number of pages on screen, so the
+  // score has to be laid out again — the same work a note-size change does. Skipped on the
+  // first pass: the open path below is already rendering at the current orientation.
+  const laidOutRef = useRef(false);
+  useEffect(() => {
+    if (!laidOutRef.current) {
+      laidOutRef.current = true;
+      return;
+    }
+    if (!loadedRef.current) return; // still parsing — the open path will use the new layout
+    listenRef.current?.stop(); // the cursor's page geometry moves under a re-layout
+    void renderAt(scaleIdx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landscape]);
+
   useEffect(() => {
     let cancelled = false;
     const host = hostRef.current;
@@ -557,12 +607,18 @@ export function FullscreenScore({
     typeof listen.target === "string"
       ? listen.target
       : `${listen.target.source}:${listen.target.id}`;
+  // Merge every part (or just the chosen ones), exactly as ListenButton will when it plays —
+  // otherwise the transport would show the length of the graded part alone while the reader
+  // sounds the whole score.
+  const chosenKey = chosenParts.length ? [...chosenParts].sort((a, b) => a - b).join(",") : "all";
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
-        const data = await api.getTimeline(listen.target);
-        if (alive) setTimeline(playTimelineFromResponse(listen.title, data));
+        const got = await fetchListenTimeline(listen.target, listen.title, chosenParts);
+        if (!alive) return;
+        setTimeline(got.timeline);
+        setScoreParts(got.parts);
       } catch {
         /* no timeline → the transport just can't show a duration */
       }
@@ -571,7 +627,7 @@ export function FullscreenScore({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pieceKey]);
+  }, [pieceKey, chosenKey]);
 
   // The transport runs on the PERFORMANCE clock (repeats expanded), not the written score:
   // a piece that repeats plays longer than it is written, and its elapsed time keeps climbing
@@ -643,7 +699,11 @@ export function FullscreenScore({
   /** Which page is actually under the viewport right now. Read from the scroller, not from
    * `page` state, because the edge-turn timer's closure would hold a stale one. */
   const pageIdxNow = (host: HTMLDivElement): number => {
-    if (horizontal) return Math.round(host.scrollLeft / (host.clientWidth || 1));
+    // Horizontal scrolls by SPREAD, so a screenful is `perScreen` pages; this reports the
+    // left-hand page of the spread you're looking at.
+    if (horizontal) {
+      return Math.round(host.scrollLeft / (host.clientWidth || 1)) * perScreen;
+    }
     const tops = pageTopsRef.current;
     if (!tops.length) return Math.round(host.scrollTop / (host.clientHeight || 1));
     return tops.reduce(
@@ -671,11 +731,17 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!host) return;
     const idx = pageIdxNow(host);
-    const next = Math.min(Math.max(idx + dir, 0), Math.max(0, pagesRef.current - 1));
+    // One "turn" is one screenful — a whole leaf in book mode, not half a spread.
+    const next = Math.min(
+      Math.max(idx + dir * perScreen, 0),
+      Math.max(0, pagesRef.current - 1),
+    );
     if (next === idx) return; // already at the first/last page
     turnUntilRef.current = performance.now() + TURN_SETTLE_MS;
-    if (horizontal) host.scrollTo({ left: next * (host.clientWidth || 1), behavior: "smooth" });
-    else host.scrollTo({ top: pageTopsRef.current[next] ?? 0, behavior: "smooth" });
+    if (horizontal) {
+      const spread = Math.floor(next / perScreen);
+      host.scrollTo({ left: spread * (host.clientWidth || 1), behavior: "smooth" });
+    } else host.scrollTo({ top: pageTopsRef.current[next] ?? 0, behavior: "smooth" });
     selectionChanged(); // a tick per page, so turns are felt without looking
   };
 
@@ -853,7 +919,11 @@ export function FullscreenScore({
     // No coordinate remap: the cursor already lives inside the page div, so in horizontal
     // mode fitPages' `left: i*100%` carries it along automatically.
     if (horizontal) {
-      host.scrollTo({ left: pageIdx * (host.clientWidth || 1), behavior: "smooth" });
+      // The page the cursor moved to may be the RIGHT half of the spread already on screen —
+      // scroll to the spread that contains it, so playback doesn't jog the view sideways
+      // every time the line crosses a leaf's centre fold.
+      const spread = Math.floor(pageIdx / perScreen);
+      host.scrollTo({ left: spread * (host.clientWidth || 1), behavior: "smooth" });
     } else {
       host.scrollTo({ top: pageTopsRef.current[pageIdx] ?? 0, behavior: "smooth" });
     }
@@ -865,7 +935,11 @@ export function FullscreenScore({
     const span = horizontal ? el.clientWidth : el.clientHeight;
     const pos = horizontal ? el.scrollLeft : el.scrollTop;
     if (!span) return;
-    const p = Math.round(pos / span) + 1;
+    // Horizontal counts SPREADS, so scale back up to pages — the counter names the
+    // left-hand page of the spread you're on.
+    const p = horizontal
+      ? Math.round(pos / span) * perScreen + 1
+      : Math.round(pos / span) + 1;
     setPage((cur) => (cur === p ? cur : p));
   };
 
@@ -966,6 +1040,8 @@ export function FullscreenScore({
             target={listen.target}
             title={listen.title}
             tempoMap={listen.tempoMap}
+            parts={chosenParts}
+            onParts={setScoreParts}
             onBeat={followBeat}
             // The score cursor follows the NOTES (onBeat — it jumps back on a repeat);
             // the transport follows the CLOCK (onTime — it never does).
@@ -1022,6 +1098,43 @@ export function FullscreenScore({
             {fmtTime(durationS)}
           </span>
         </div>
+
+        {/* Which instruments to hear. A grand staff arrives as two parts (right hand, left
+            hand) and a duet as soloist + accompaniment; by default we sound them ALL. Tap a
+            part to isolate it — tapping the last one off falls back to "all", so the reader
+            can never be left silently playing nothing. */}
+        {scoreParts.length > 1 && (
+          <div style={partsRow}>
+            <button
+              className={chosenParts.length === 0 ? "tonal" : "text-btn"}
+              style={partChipStyle}
+              aria-pressed={chosenParts.length === 0}
+              onClick={() => setChosenParts([])}
+            >
+              All parts
+            </button>
+            {scoreParts.map((p, i) => {
+              const on = chosenParts.includes(p.index);
+              return (
+                <button
+                  key={p.index}
+                  className={on ? "tonal" : "text-btn"}
+                  style={partChipStyle}
+                  aria-pressed={on}
+                  onClick={() =>
+                    setChosenParts((prev) =>
+                      prev.includes(p.index)
+                        ? prev.filter((i) => i !== p.index)
+                        : [...prev, p.index],
+                    )
+                  }
+                >
+                  {partNames[i]}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div style={actionRow}>
           <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
@@ -1182,6 +1295,22 @@ const timeTextStyle: CSSProperties = {
   opacity: 0.85,
   minWidth: 38,
   textAlign: "center",
+};
+// Part chips: one line, scrolled sideways rather than wrapped — an orchestral score has
+// far too many parts to stack, and the bar must not grow taller than the music.
+const partsRow: CSSProperties = {
+  display: "flex",
+  gap: 6,
+  alignItems: "center",
+  overflowX: "auto",
+  WebkitOverflowScrolling: "touch",
+  paddingBottom: 2,
+};
+const partChipStyle: CSSProperties = {
+  flex: "0 0 auto",
+  fontSize: "0.78rem",
+  padding: "4px 10px",
+  whiteSpace: "nowrap",
 };
 // The two actions split the row evenly and share the primary button's height,
 // so the pill and the text link read as one aligned pair.
