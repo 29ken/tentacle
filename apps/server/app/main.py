@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__, scorefile
-from .community.api import router as community_router
+from .community.api import _client_ip, router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
 from .audio.api import router as audio_router
@@ -101,7 +101,7 @@ def _check_rate_limit(request: Request) -> None:
     """429 when one client IP exceeds the hourly analysis budget."""
     if ANALYZE_MAX_PER_HOUR <= 0:
         return
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)  # trusts CF-Connecting-IP, not the spoofable XFF
     now = time.monotonic()
     with _rate_lock:
         hits = [t for t in _rate_hits.get(ip, []) if now - t < _RATE_WINDOW_S]
