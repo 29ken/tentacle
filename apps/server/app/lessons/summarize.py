@@ -44,6 +44,31 @@ _SYSTEM = (
     "normalized like 'sul G'). Use [] for anything absent. No prose outside the JSON."
 )
 
+# ISO-639 code -> English name, for the "write the summary in this language"
+# directive. Only the codes the client offers (LessonsView.LESSON_LANGS) need
+# naming; anything else falls back to the bare code, which the models still read.
+_LANG_NAMES = {
+    "en": "English", "ko": "Korean", "zh": "Chinese", "ja": "Japanese",
+    "es": "Spanish", "fr": "French", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "ru": "Russian",
+}
+
+
+def _lang_name(code: str) -> str:
+    return _LANG_NAMES.get(code.lower().strip(), code)
+
+
+def _summary_language(output_languages: list[str] | None, transcript: Transcript) -> str | None:
+    """Which language to WRITE the summary in. The student's first declared lesson
+    language wins — that's the language they read. With no declaration (Auto), fall
+    back to the transcript's primary detected language, so an all-Korean lesson still
+    gets a Korean summary. None => let the model decide (the original behaviour)."""
+    if output_languages:
+        return output_languages[0]
+    if transcript.languages:
+        return transcript.languages[0]
+    return None
+
 
 class SummaryUnavailable(RuntimeError):
     """No LLM is configured (missing API key)."""
@@ -68,22 +93,35 @@ def _model_for(provider: str) -> str:
     return os.environ.get("TENTACLE_LESSON_MODEL", "").strip() or _DEFAULT_MODEL[provider]
 
 
-def _user_prompt(transcript: Transcript) -> str:
+def _user_prompt(transcript: Transcript, summary_lang: str | None = None) -> str:
     langs = ", ".join(transcript.languages) or "unknown"
+    directive = ""
+    if summary_lang:
+        # The summary FIELDS follow the student's language; the transcript itself
+        # stays untranslated, and proper nouns / standard notation stay as written.
+        directive = (
+            f"\n\nWrite every summary field — headline, topics, teacher_feedback, and "
+            f"practice_checklist — in {_lang_name(summary_lang)}, whatever language the "
+            f"lesson was spoken in. Keep corrected_transcript in the ORIGINAL spoken "
+            f"language(s), untranslated. Leave pieces (work/composer names) and terms "
+            f"(musical terms like 'sul G') in their standard form."
+        )
     return (
-        f"{GLOSSARY_HINT}\n\nDetected language(s): {langs}.\n\n"
+        f"{GLOSSARY_HINT}\n\nDetected language(s): {langs}.{directive}\n\n"
         f"Raw transcript:\n\"\"\"\n{transcript.text}\n\"\"\""
     )
 
 
-def correct_and_summarize(transcript: Transcript) -> LessonSummary:
+def correct_and_summarize(
+    transcript: Transcript, output_languages: list[str] | None = None
+) -> LessonSummary:
     provider = _resolve_provider()
     if not provider:
         raise SummaryUnavailable(
             "lesson summarization is not configured on this server "
             "(set GEMINI_API_KEY or ANTHROPIC_API_KEY)")
     model = _model_for(provider)
-    user = _user_prompt(transcript)
+    user = _user_prompt(transcript, _summary_language(output_languages, transcript))
     raw = (_gemini_summarize if provider == "gemini" else _claude_summarize)(user, model)
 
     data = _extract_json(raw)
