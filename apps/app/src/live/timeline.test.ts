@@ -4,9 +4,12 @@ import {
   drillToTimeline,
   effectiveTempoMap,
   makePerfClock,
+  makePerfSeek,
   mergeTimelines,
   normalizeTempoMap,
+  notationBeatAtSeconds,
   notationBeatToSeconds,
+  performanceBeats,
   resolveTempoMap,
   sliceTimeline,
   snapToMeasures,
@@ -325,6 +328,61 @@ describe("makePerfClock", () => {
     expect(clock(0)).toBe(0);
     expect(clock(2)).toBeCloseTo(2, 6); // slow span done
     expect(clock(6)).toBeCloseTo(4, 6); // + fast span
+  });
+});
+
+describe("performanceBeats", () => {
+  it("without repeats it's the written length", () => {
+    expect(performanceBeats(tlWith({ totalBeats: 8 }))).toBe(8);
+  });
+
+  it("with a repeat the performance is LONGER than the written score", () => {
+    // 8 written beats, the first 4 played twice → 12 beats of music.
+    expect(performanceBeats(tlWith({ totalBeats: 8, segments: [[0, 4], [0, 8]] }))).toBe(12);
+  });
+});
+
+describe("notationBeatAtSeconds (inverse of notationBeatToSeconds)", () => {
+  it("round-trips through a mid-piece tempo change", () => {
+    const map: TempoChange[] = [[0, 120], [4, 60]];
+    for (const beat of [0, 1.5, 4, 5, 6]) {
+      expect(notationBeatAtSeconds(map, notationBeatToSeconds(map, beat))).toBeCloseTo(beat, 6);
+    }
+  });
+
+  it("clamps a negative time to the top", () => {
+    expect(notationBeatAtSeconds([[0, 120]], -3)).toBe(0);
+  });
+});
+
+describe("makePerfSeek (a TIME scrubber seeking into a repeat)", () => {
+  // The bug this exists for: seeking by NOTATION beat can only ever land on the first pass
+  // through a bar, so dropping the thumb late in a repeated piece jumped back to the first
+  // time through — and the elapsed clock lurched backwards. Seeking on the PERFORMANCE clock
+  // must land in the pass that actually sounds at that moment.
+  const tl = tlWith({ totalBeats: 4, segments: [[0, 4], [0, 4]] }); // play bars 1-4 twice
+  const map: TempoChange[] = [[0, 60]]; // 1 s/beat → 8 s of music from 4 written beats
+  const seek = makePerfSeek(tl, map);
+  const clock = makePerfClock(tl, map);
+
+  it("resolves a second-pass time to a SECOND-pass performance beat", () => {
+    expect(seek(1)).toBeCloseTo(1, 6); // first pass, beat 1
+    expect(seek(5)).toBeCloseTo(5, 6); // same written bar, but the REPEAT (perf beat 5, not 1)
+  });
+
+  it("is the inverse of the perf clock across both passes", () => {
+    for (const sec of [0, 1, 3.5, 4, 6, 8]) {
+      expect(clock(seek(sec))).toBeCloseTo(sec, 6);
+    }
+  });
+
+  it("honors per-section tempo when inverting (a slow span takes longer to scrub through)", () => {
+    // Head [0,4) at 120 (2 s), tail [4,6) at 60 (2 s), then the head repeats (2 s) = 6 s.
+    const t = tlWith({ totalBeats: 6, segments: [[0, 6], [0, 4]] });
+    const m: TempoChange[] = [[0, 120], [4, 60]];
+    const s = makePerfSeek(t, m);
+    expect(makePerfClock(t, m)(s(5))).toBeCloseTo(5, 6); // 1 s into the repeated head
+    expect(s(5)).toBeCloseTo(8, 6); // perf beat: 6 written + 2 beats (1 s at 120 bpm)
   });
 });
 

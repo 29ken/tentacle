@@ -17,7 +17,14 @@
  */
 import { gatedDestination } from "../audio/silentGate.ts";
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
-import { buildPlayPlan, makePerfClock, resolveTempoMap, soundingHzsFor } from "./timeline.ts";
+import {
+  buildPlayPlan,
+  makePerfClock,
+  makePerfSeek,
+  performanceBeats,
+  resolveTempoMap,
+  soundingHzsFor,
+} from "./timeline.ts";
 
 export interface MelodyHandle {
   /** Stop playback immediately and release audio resources. */
@@ -43,10 +50,20 @@ export interface MelodyOptions {
    * timeline's `tempoMap` (or single `bpm`) is used, so playback still varies tempo.
    */
   tempoMap?: TempoChange[];
-  /** Start playing from this beat (a seek); notes already past are skipped. */
+  /** Start playing from this NOTATION beat (a seek); notes already past are skipped.
+   *  With repeats this resolves to the FIRST pass through that beat — it's the "play
+   *  from this bar" gesture (a tap on the score). Ignored when `startSec` is given. */
   startBeat?: number;
+  /** Start playing from this elapsed second on the PERFORMANCE clock (repeats expanded)
+   *  — the "jump to this moment" gesture (a time scrubber). Unlike `startBeat` it can
+   *  land inside the second pass of a repeat. Takes precedence over `startBeat`. */
+  startSec?: number;
   /** Called as each non-rest note begins, with its timeline index (for UI highlight). */
   onIndex?: (index: number) => void;
+  /** Called continuously (~30 Hz) with elapsed seconds on the PERFORMANCE clock, read
+   *  off the audio clock. Monotonic: it keeps climbing through a repeat even as the
+   *  cursor jumps back. Drives the transport's elapsed time and scrubber. */
+  onTime?: (sec: number) => void;
   /** Called once when the whole melody has finished. */
   onEnd?: () => void;
 }
@@ -265,6 +282,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   const ctx = opts.ctx ?? new AudioContext();
   const timers: ReturnType<typeof setTimeout>[] = [];
   let lookahead: ReturnType<typeof setInterval> | null = null;
+  let raf: number | null = null;
   let bus: GainNode | null = null;
   let stopped = false;
 
@@ -277,6 +295,10 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     if (lookahead != null) {
       clearInterval(lookahead);
       lookahead = null;
+    }
+    if (raf != null) {
+      cancelAnimationFrame(raf);
+      raf = null;
     }
     if (bus) {
       try {
@@ -305,26 +327,29 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     const body = buildBody(ctx);
     bus = body;
 
-    // Performance order honoring repeats/endings. `opts.startBeat` is a NOTATION
-    // beat (e.g. a tap on the score); map it to the first matching point on the
-    // performance clock. Without repeats this is a 1:1 passthrough.
+    // Performance order honoring repeats/endings. A `startSec` seek is already ON the
+    // performance clock (it can land in the second pass of a repeat); a `startBeat` seek
+    // is a NOTATION beat (e.g. a tap on the score), mapped to the first matching point on
+    // the performance clock. Without repeats both are a 1:1 passthrough.
     const events = buildPlayPlan(timeline);
     const segmented = !!(timeline.segments && timeline.segments.length);
+    const performanceTotal = performanceBeats(timeline);
     const startNotationBeat = Math.max(0, opts.startBeat ?? 0);
-    const startPlayBeat = !segmented
-      ? startNotationBeat
-      : startNotationBeat <= 0
-        ? 0
-        : events.find((e) => e.notationBeat >= startNotationBeat - 1e-6)?.playBeat ??
-          Number.POSITIVE_INFINITY;
-    const performanceTotal = segmented
-      ? timeline.segments!.reduce((sum, [a, b]) => sum + (b - a), 0)
-      : timeline.totalBeats;
+    const startPlayBeat =
+      opts.startSec != null
+        ? Math.min(Math.max(0, makePerfSeek(timeline, map)(opts.startSec)), performanceTotal)
+        : !segmented
+          ? startNotationBeat
+          : startNotationBeat <= 0
+            ? 0
+            : events.find((e) => e.notationBeat >= startNotationBeat - 1e-6)?.playBeat ??
+              Number.POSITIVE_INFINITY;
     const plan = scheduleEventsFrom(events, startPlayBeat);
 
     // Seconds from the seek point (startPlayBeat) to a performance-clock beat.
-    const startSec = clock(startPlayBeat);
-    const secFrom = (perfBeat: number) => clock(perfBeat) - startSec;
+    const originSec = clock(startPlayBeat);
+    const totalSec = clock(performanceTotal);
+    const secFrom = (perfBeat: number) => clock(perfBeat) - originSec;
 
     // Rolling look-ahead: only build each note's voice (2 oscillators + noise +
     // filters, ×each chord pitch) shortly before it sounds, rather than every
@@ -383,6 +408,28 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       }
     }
 
+    // The transport clock. The notes sound on `ctx.currentTime`, so read the position off
+    // THAT rather than inferring it from which note last fired. Inferring it was wrong twice
+    // over: the time only moved at note onsets (so it stepped in note-sized jerks, and froze
+    // through a held note), and on a repeat it followed the cursor BACKWARDS — the cursor
+    // belongs at the repeated bar, but the elapsed time does not go back. This is monotonic
+    // and continuous, on the performance clock, and self-correcting (it reads the audio clock
+    // every frame rather than accumulating, so a stalled tab can't drift it).
+    if (opts.onTime) {
+      const TICK = 0.03; // ~30 Hz — smooth for a moving thumb, half the renders of every frame
+      let sent = -1;
+      const tick = () => {
+        if (stopped || !bus) return;
+        const sec = Math.min(originSec + Math.max(0, ctx.currentTime - t0), totalSec);
+        if (Math.abs(sec - sent) >= TICK) {
+          sent = sec;
+          opts.onTime!(sec);
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }
+
     pump(); // fill the first window now; the rest streams in
     if (next < plan.length) lookahead = setInterval(pump, 100);
 
@@ -391,6 +438,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       setTimeout(() => {
         if (stopped) return;
         stopped = true;
+        opts.onTime?.(totalSec); // land exactly on the duration, not a frame short of it
         opts.onEnd?.();
         teardown();
       }, endMs),
