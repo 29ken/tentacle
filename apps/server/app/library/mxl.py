@@ -11,10 +11,17 @@ from __future__ import annotations
 import re
 import zipfile
 from pathlib import Path
+from typing import IO
 
 
-def read_mxl(path: str | Path) -> str:
-    """Extract the root MusicXML document text from a compressed .mxl zip."""
+def read_mxl(path: str | Path | IO[bytes]) -> str:
+    """Extract the root MusicXML document text from a compressed .mxl zip.
+
+    Takes a path (the corpus case) or any seekable binary file-like — an uploaded
+    .mxl arrives as bytes and never touches disk, so the import endpoint hands us an
+    io.BytesIO. A zip's central directory is at the END of the file, so it must be
+    seekable; a plain stream won't do.
+    """
     with zipfile.ZipFile(path) as zf:
         root = "score.xml"
         try:
