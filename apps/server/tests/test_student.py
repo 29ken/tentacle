@@ -52,11 +52,11 @@ def client(monkeypatch):
         yield c
 
 
-def register(client, username="misha"):
+def register(client, username="misha", birth_year=1995):
     r = client.post(
         "/community/register",
         json={"username": username, "email": f"{username}@example.com",
-              "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True},
+              "password": GOOD_PW, "birth_year": birth_year, "accepted_terms": True},
     )
     assert r.status_code == 200, r.text
     v = client.post("/community/verify-email",
@@ -517,6 +517,24 @@ def test_sight_read_take_is_ingested_not_a_500(client):
     skills = client.get("/student/model", headers=auth).json()["technical"]["skills"]
     # Blended from the cents-derived intonation (93.33) and rhythm_score (60.0).
     assert skills["sight_reading"]["level"] == pytest.approx(76.67, abs=0.01)
+
+
+def test_under_13_cannot_ingest_a_session(client):
+    """COPPA: a practice session embeds an /analyze report — audio-derived data
+    about the child. An account awaiting parental consent must be blocked from the
+    collecting writes, same as the community ones."""
+    auth = register(client, "kid", birth_year=2019)  # → 'pending'
+    for method, path, body in [
+        ("post", "/student/sessions", session_body()),
+        ("put", "/student/learning-profile", {"instrument": "violin", "level": "beginner"}),
+        ("post", "/student/goals", {"title": "vibrato", "kind": "skill"}),
+        ("post", "/student/notes", {"text": "worked on shifting"}),
+    ]:
+        r = getattr(client, method)(path, json=body, headers=auth)
+        assert r.status_code == 403, f"{method.upper()} {path} not consent-gated: {r.status_code}"
+        assert r.headers["X-Consent-Required"] == "parental_consent_required"
+    # A read is still fine — it collects nothing.
+    assert client.get("/student/model", headers=auth).status_code == 200
 
 
 def test_ingest_updates_model_and_recommends(client):

@@ -17,7 +17,7 @@ from typing import Iterator
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from ..community.api import current_user
+from ..community.api import consented_user, current_user
 from .. import db_pg
 from . import store
 from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
@@ -215,7 +215,7 @@ def get_progress(
 @router.post("/sessions", status_code=201)
 def post_session(
     body: SessionIn,
-    user=Depends(current_user),
+    user=Depends(consented_user),
     svc: StudentModelService = Depends(get_service),
 ):
     result = svc.ingest_session(
@@ -239,7 +239,7 @@ def post_session(
 @router.put("/learning-profile")
 def put_learning_profile(
     body: LearningProfileIn,
-    user=Depends(current_user),
+    user=Depends(consented_user),
     svc: StudentModelService = Depends(get_service),
 ):
     profile = LearningProfile(**body.model_dump())
@@ -250,7 +250,7 @@ def put_learning_profile(
 @router.post("/goals", status_code=201)
 def post_goal(
     body: GoalIn,
-    user=Depends(current_user),
+    user=Depends(consented_user),
     svc: StudentModelService = Depends(get_service),
 ):
     goal = Goal(id="", title=body.title, kind=body.kind, description=body.description,
@@ -285,7 +285,7 @@ def patch_goal(
 @router.post("/notes", status_code=201)
 def post_note(
     body: NoteIn,
-    user=Depends(current_user),
+    user=Depends(consented_user),
     svc: StudentModelService = Depends(get_service),
 ):
     """A note on the caller's own model (self-notes today; teachers post via a
