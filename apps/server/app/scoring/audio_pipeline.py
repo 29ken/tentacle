@@ -187,10 +187,25 @@ def _read_audio(path: str):
 # At most 2 decoded takes resident — one per analysis slot. (Was 4: each can be hundreds
 # of MB of float32, and the box only has 2 GB.)
 @functools.lru_cache(maxsize=2)
-def _load_trimmed_cached(wav_path: str, _mtime: float):
-    y, sr = _read_audio(wav_path)
-    y, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
-    return y, sr
+def _decode_cached(wav_path: str, _mtime: float):
+    """One decode + one silence-trim per (path, mtime), shared by every stage.
+
+    Returns ``(raw, trimmed, sr, lead_samples)``. ``trimmed`` is a view into
+    ``raw`` (``librosa.effects.trim`` slices, not copies), so caching both pins a
+    SINGLE array — no more memory than caching the trim alone once did, while the
+    untrimmed readers (``leading_silence_ms``, ``audio_quality``,
+    ``write_lead_trimmed``) reuse this decode instead of each shelling out to
+    ffmpeg again. A phone ``.m4a`` previously cost three identical ~200 ms decodes
+    per analysis (the trim path plus those two untrimmed readers); now it costs
+    one. ``lead_samples`` is trim's front index, so ``leading_silence_ms`` reuses
+    this trim rather than recomputing an identical one. Callers must not mutate the
+    returned arrays; none do (same contract as before).
+    """
+    raw, sr = _read_audio(wav_path)
+    if raw.size == 0:
+        return raw, raw, sr, 0
+    trimmed, idx = librosa.effects.trim(raw, top_db=SILENCE_TOP_DB)
+    return raw, trimmed, sr, int(idx[0])
 
 
 def load_trimmed(wav_path: str):
@@ -202,7 +217,14 @@ def load_trimmed(wav_path: str):
     same file 2-3x, so the result is memoised (keyed by path + mtime, so an edited
     file re-decodes). Callers must not mutate the returned array; none do.
     """
-    return _load_trimmed_cached(wav_path, os.path.getmtime(wav_path))
+    _raw, trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+    return trimmed, sr
+
+
+def _load_raw_cached(wav_path: str):
+    """Decoded audio BEFORE silence-trim, sharing the cached decode above."""
+    raw, _trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+    return raw, sr
 
 
 def clear_decoded_audio_cache() -> None:
@@ -214,7 +236,7 @@ def clear_decoded_audio_cache() -> None:
     upload endpoints call this in their ``finally``. A concurrent request losing
     its entry mid-flight just re-decodes (slower, never wrong).
     """
-    _load_trimmed_cached.cache_clear()
+    _decode_cached.cache_clear()
 
 
 def audio_duration(wav_path: str) -> float:
@@ -232,11 +254,10 @@ def leading_silence_ms(wav_path: str) -> float:
     the take starts immediately or can't be read.
     """
     try:
-        y, sr = _read_audio(wav_path)
-        if y.size == 0 or not sr:
+        raw, _trimmed, sr, lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
+        if raw.size == 0 or not sr:
             return 0.0
-        _, idx = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
-        return float(idx[0]) / sr * 1000.0
+        return float(lead) / sr * 1000.0
     except Exception:  # noqa: BLE001 - a cursor anchor must never fail the grade
         return 0.0
 
@@ -260,7 +281,7 @@ def write_lead_trimmed(wav_path: str, lead_ms: float) -> str:
 
     import soundfile as sf
 
-    y, sr = _read_audio(wav_path)
+    y, sr = _load_raw_cached(wav_path)
     n = int(round(max(0.0, lead_ms) / 1000.0 * sr))
     if 0 < n < len(y):
         y = y[n:]
@@ -434,7 +455,7 @@ def audio_quality(wav_path: str) -> list[str]:
     """Flag recordings that can't be graded reliably, so the app can ask for a
     re-record instead of trusting the result. Returns human-readable warnings.
     (Adapted from 29ken/main-tentacles.)"""
-    y, sr = _read_audio(wav_path)
+    y, trimmed, sr, _lead = _decode_cached(wav_path, os.path.getmtime(wav_path))
     if y.size == 0:
         return ["The recording is empty."]
     msgs: list[str] = []
@@ -443,7 +464,6 @@ def audio_quality(wav_path: str) -> list[str]:
         msgs.append("Recording is clipping (too loud / distorted) — move the mic back or play softer.")
     elif peak < QUIET_PEAK:
         msgs.append("Recording is very quiet — move the mic closer or play louder.")
-    trimmed, _ = librosa.effects.trim(y, top_db=SILENCE_TOP_DB)
     if len(trimmed) / sr < MIN_SOUND_S:
         msgs.append("Almost no sound captured — did the recording pick up your playing?")
     return msgs
