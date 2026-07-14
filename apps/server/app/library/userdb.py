@@ -81,7 +81,6 @@ def init_db(conn: db_pg.Conn) -> None:
             -- Size of `xml`, denormalised so the per-user quota is one SUM and not
             -- a scan that drags every score's full text through the DB.
             bytes       INTEGER NOT NULL DEFAULT 0,
-            n_notes     INTEGER,
             created_at  TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         );
         CREATE INDEX IF NOT EXISTS idx_user_scores_owner ON user_scores(user_id, created_at);

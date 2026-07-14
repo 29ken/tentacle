@@ -163,11 +163,33 @@ def test_hostile_and_junk_uploads_are_refused(client):
     evil = b'<?xml version="1.0"?><!DOCTYPE s [<!ENTITY a "x">]><score-partwise/>'
     assert _upload(client, auth, data=evil).status_code == 400
 
+    # The bypass: hide the <!ENTITY in a .mxl member the rootfile points at but
+    # whose name doesn't end .xml. The guard used to scan only .xml-named members,
+    # so this sailed through and was stored+served verbatim. It must be scanned.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="score.dat"/></rootfiles></container>',
+        )
+        zf.writestr("score.dat", '<!DOCTYPE s [<!ENTITY a "x">]><score-partwise/>')
+    assert _upload(client, auth, data=buf.getvalue(), name="evil.mxl").status_code == 400
+
     # A .pdf/.jpg renamed .musicxml must fail here with a clear message, not deep
     # inside a parser — or worse, get stored and blow up on someone else's device.
     assert _upload(client, auth, data=b"%PDF-1.7 not a score at all").status_code == 400
     assert _upload(client, auth, data=b"").status_code == 400
     assert _upload(client, auth, data=b"PK\x03\x04 corrupt zip").status_code == 400
+
+    # A valid zip whose rootfile isn't a score at all — caught by the shape check.
+    junk = io.BytesIO()
+    with zipfile.ZipFile(junk, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>',
+        )
+        zf.writestr("score.xml", "<html>not music at all</html>")
+    assert _upload(client, auth, data=junk.getvalue(), name="nope.mxl").status_code == 400
 
     assert client.get("/library/imports", headers=auth).json() == []  # nothing stored
 

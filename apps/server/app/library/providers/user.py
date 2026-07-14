@@ -31,7 +31,7 @@ def _row(r) -> dict:
         "composer": r["composer"],
         "instrument": r["instrument"],
         "genre": None,
-        "n_notes": r["n_notes"],
+        "n_notes": None,  # not computed on import (no parse); _to_score tolerates None
         "tempo_bpm": None,
         "rel_path": None,
         "license": "user-uploaded",
