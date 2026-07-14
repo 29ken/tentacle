@@ -130,15 +130,16 @@ describe("summarizeTiming", () => {
   it("is null when nothing was measured or everything was near the beat", () => {
     expect(summarizeTiming([])).toBeNull();
     expect(summarizeTiming([null, null])).toBeNull();
-    expect(summarizeTiming([40, -60, null])).toBeNull(); // inside the tolerance
+    // Within TIMING_OFF_MS (120): attack/articulation jitter, not a real error.
+    expect(summarizeTiming([40, -60, 110, null])).toBeNull();
   });
 
   it("summarises the off-the-beat notes", () => {
-    const r = summarizeTiming([null, 150, -120, 40, 200])!;
-    expect(r.offCount).toBe(3);
+    const r = summarizeTiming([null, 150, -200, 40, 300])!;
+    expect(r.offCount).toBe(3); // 150, -200, 300 exceed 120; 40 does not
     expect(r.lateCount).toBe(2);
     expect(r.earlyCount).toBe(1);
-    expect(r.medianAbsMs).toBe(150);
+    expect(r.medianAbsMs).toBe(200);
   });
 });
 

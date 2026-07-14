@@ -33,6 +33,7 @@ from . import __version__, scorefile
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .compare import compare_recordings
@@ -204,6 +205,9 @@ app.include_router(student_router)
 # Lessons: record a lesson, transcribe (multilingual) + summarize (Claude).
 app.include_router(lessons_router)
 
+# Instrument samples for the Listen preview (real recordings, not the oscillator synth).
+app.include_router(audio_router)
+
 
 class HealthResponse(BaseModel):
     status: str
@@ -266,13 +270,14 @@ def score_musicxml(score_id: str) -> FileResponse:
 
 
 @app.get("/scores/{score_id}/notes")
-def score_notes(score_id: str, part: int | None = None) -> dict:
+def score_notes(score_id: str, part: int | None = None, ornaments: bool = False) -> dict:
     """A built-in piece's note timeline (ExpectedNote[]) + tempo.
 
     Parallels ``/library/{source}/{id}/notes`` so the on-device live play-along
     (Phase 4, SmartMusic-style real-time scoring) can run against the built-in
     library too, not just searchable library scores. ``part`` selects an instrument
-    part for the Listen preview (default: the soloist).
+    part for the Listen preview (default: the soloist); ``ornaments`` spells trills
+    out for listening (off for grading — see :func:`parse_score`).
     """
     path = _score_path_for_id(score_id)
     parts = list_parts(str(path))
@@ -290,7 +295,15 @@ def score_notes(score_id: str, part: int | None = None) -> dict:
         "parts": parts,
         "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
+        "notes": [
+            asdict(n)
+            for n in parse_score(
+                str(path),
+                annotate_expressive=True,
+                part_index=part_index,
+                ornaments=ornaments,
+            )
+        ],
     }
 
 

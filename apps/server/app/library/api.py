@@ -405,12 +405,18 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
 
 
 @router.get("/{source}/{ext_id}/notes")
-def get_notes(source: str, ext_id: str, part: int | None = None) -> dict:
+def get_notes(
+    source: str, ext_id: str, part: int | None = None, ornaments: bool = False
+) -> dict:
     """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along.
 
     ``part`` picks which instrument part to read (the Listen preview's part picker);
     out-of-range/omitted falls back to the default soloist. The response lists every
     part and echoes the one used so the client can populate + reflect the picker.
+
+    ``ornaments=true`` spells trills / mordents / turns out into the notes they sound —
+    for LISTENING. It's off by default because this stream is also what the player is
+    graded against, and a realized trill would demand every note of it be played.
     """
     provider = _provider_or_404(source)
     path = provider.musicxml_path(f"{source}:{ext_id}")
@@ -431,5 +437,13 @@ def get_notes(source: str, ext_id: str, part: int | None = None) -> dict:
         "parts": parts,
         "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
+        "notes": [
+            asdict(n)
+            for n in parse_score(
+                str(path),
+                annotate_expressive=True,
+                part_index=part_index,
+                ornaments=ornaments,
+            )
+        ],
     }

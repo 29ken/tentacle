@@ -46,6 +46,20 @@ export interface TimelineNote {
    * note length and attack; the live scorer ignores it.
    */
   articulation?: "staccato" | "legato";
+  /**
+   * How loud the score says to play this note (pp .15 … mf .55 … ff .85), absent when the
+   * piece is unmarked. Only the listen-only melody preview reads it — a forte passage now
+   * actually sounds louder than a piano one, where before every note came out at one fixed
+   * volume. The live scorer grades pitch and timing, not loudness, and ignores this.
+   */
+  velocity?: number;
+  /**
+   * Which sampled instrument should sound this note ("piano" / "violin"), from the part it
+   * came from. Set only on the listen path, where several parts are merged into one timeline
+   * and a violin sonata's two parts must NOT come out as the same timbre. Absent = the
+   * player's default.
+   */
+  instrument?: "piano" | "violin";
 }
 
 /** A tempo change: `[notationBeat, quarterBPM]` — the bpm in force from that beat
@@ -512,6 +526,7 @@ export function timelineFromNotes(
       targetHz440: n.is_rest ? undefined : n.target_hz,
       chordHzs440: chordHzs,
       expressiveBonus: n.expressive_bonus,
+      velocity: n.velocity ?? undefined,
       articulation:
         n.articulation === "staccato" || n.articulation === "legato"
           ? n.articulation

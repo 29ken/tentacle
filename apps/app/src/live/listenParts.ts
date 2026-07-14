@@ -11,6 +11,7 @@
  * directly testable).
  */
 import { api, type AnalyzeTarget, type ScorePart, type ScoreTimeline } from "../api/client.ts";
+import { instrumentFor } from "./sampler.ts";
 import { mergeTimelines, playTimelineFromResponse, type PlayTimeline } from "./timeline.ts";
 
 export interface ListenTimeline {
@@ -36,24 +37,30 @@ export async function fetchListenTimeline(
   title: string,
   only?: number[],
 ): Promise<ListenTimeline> {
-  const first = await api.getTimeline(target);
+  // `true` = spell trills/mordents/turns out into the notes they sound. Safe here and ONLY
+  // here: this is the listen path. The grading path fetches without it, so a player is never
+  // marked down for not playing every note of an ornament.
+  const first = await api.getTimeline(target, undefined, true);
   const defaultIndex = first.part_index ?? 0;
   // Older servers report neither `parts` nor `part_index` — treat that as a lone part.
   const all: ScorePart[] = first.parts?.length
     ? first.parts
     : [{ index: defaultIndex, name: title || "Part 1" }];
   const picked = only?.length ? all.filter((p) => only.includes(p.index)) : all;
+  const wanted = picked.length ? picked : all;
   const fetched: ScoreTimeline[] = await Promise.all(
     // Reuse the part we already hold rather than re-requesting it.
-    (picked.length ? picked : all).map((p) =>
-      p.index === defaultIndex ? first : api.getTimeline(target, p.index),
-    ),
+    wanted.map((p) => (p.index === defaultIndex ? first : api.getTimeline(target, p.index, true))),
   );
-  return {
-    timeline: mergeTimelines(
-      fetched.map((d) => playTimelineFromResponse(title, d)),
-      title,
-    ),
-    parts: all,
-  };
+
+  // Tag each part's notes with the instrument to sound them with, BEFORE merging — once the
+  // parts are interleaved into one beat-ordered stream there's no way back to which part a
+  // note came from, and a violin sonata would come out as all piano (or all violin).
+  const perPart = fetched.map((d, i) => {
+    const inst = instrumentFor(wanted[i]?.name);
+    const tl = playTimelineFromResponse(title, d);
+    return { ...tl, notes: tl.notes.map((n) => ({ ...n, instrument: inst })) };
+  });
+
+  return { timeline: mergeTimelines(perPart, title), parts: all };
 }
