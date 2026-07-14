@@ -4,6 +4,11 @@
  * The server's transcript is speech-only (Gladia utterances with a raw
  * diarization id per segment). This derives the Tonic-style view from it:
  *
+ *  - consecutive utterances from the SAME speaker are clumped into one
+ *    paragraph, so a single turn reads as a block instead of breaking to a new
+ *    line every few words. A paragraph ends only when someone ELSE speaks or an
+ *    instrument-playing row interrupts it (the two things that genuinely start a
+ *    new beat of the lesson);
  *  - speakers become stable human labels ("Person A", "Person B", …) in order
  *    of first appearance, each with a hue for its avatar dot;
  *  - the silences BETWEEN utterances are the lesson's playing — in a music
@@ -51,9 +56,21 @@ export function buildRows(segments: LessonSegment[], durationS: number): Transcr
   const rows: TranscriptRow[] = [];
   const speakerIndexOf = new Map<string, number>();
   let cursor = 0; // end of the last thing we've accounted for
+  // The paragraph currently being built up, plus the raw diarization id it
+  // belongs to. Consecutive same-speaker utterances extend it; a different
+  // speaker or a playing row flushes it and starts the next one.
+  let pending: { row: SpeechRow; raw: string } | null = null;
+
+  const flush = () => {
+    if (pending) {
+      rows.push(pending.row);
+      pending = null;
+    }
+  };
 
   const pushPlayingUpTo = (start: number) => {
     if (start - cursor >= PLAYING_GAP_S) {
+      flush(); // a demonstration ends the current spoken paragraph
       rows.push({ kind: "playing", start_s: cursor, end_s: start });
     }
   };
@@ -67,16 +84,28 @@ export function buildRows(segments: LessonSegment[], durationS: number): Transcr
       index = known ?? speakerIndexOf.size;
       if (known === undefined) speakerIndexOf.set(raw, index);
     }
-    rows.push({
-      kind: "speech",
-      start_s: seg.start_s,
-      end_s: seg.end_s,
-      text: seg.text,
-      speakerLabel: index >= 0 ? speakerLabel(index) : "",
-      speakerIndex: index,
-    });
+    const text = seg.text.trim();
+    if (pending && pending.raw === raw) {
+      // Same speaker, no playing break since — keep appending to the paragraph.
+      pending.row.text = pending.row.text && text ? `${pending.row.text} ${text}` : pending.row.text || text;
+      pending.row.end_s = Math.max(pending.row.end_s, seg.end_s);
+    } else {
+      flush();
+      pending = {
+        raw,
+        row: {
+          kind: "speech",
+          start_s: seg.start_s,
+          end_s: seg.end_s,
+          text,
+          speakerLabel: index >= 0 ? speakerLabel(index) : "",
+          speakerIndex: index,
+        },
+      };
+    }
     cursor = Math.max(cursor, seg.end_s);
   }
-  if (durationS > 0) pushPlayingUpTo(durationS);
+  if (durationS > 0) pushPlayingUpTo(durationS); // trailing playing row (flushes first)
+  flush(); // …and the last paragraph, when there was no trailing demonstration
   return rows;
 }

@@ -39,10 +39,36 @@ describe("buildRows", () => {
     expect(trailing.kind === "playing" && trailing.end_s).toBe(PLAYING_GAP_S * 5);
   });
 
-  it("ignores gaps shorter than the threshold and unknown duration", () => {
-    // 4s gap < threshold; durationS = 0 means "unknown" so no trailing row.
-    const rows = buildRows([seg(0, 2, "0"), seg(6, 8, "0")], 0);
-    expect(rows.map((r) => r.kind)).toEqual(["speech", "speech"]);
+  it("clumps consecutive same-speaker utterances into one paragraph", () => {
+    // 4s gap < threshold, same speaker → one paragraph, texts joined by a space.
+    const rows = buildRows([seg(0, 2, "0", "Let's start"), seg(6, 8, "0", "with the scale")], 0);
+    expect(rows).toEqual([
+      { kind: "speech", start_s: 0, end_s: 8, text: "Let's start with the scale", speakerLabel: "Person A", speakerIndex: 0 },
+    ]);
+  });
+
+  it("breaks the paragraph when a different speaker takes over", () => {
+    const rows = buildRows(
+      [seg(0, 2, "0", "Play it again"), seg(2, 4, "0", "from the top"), seg(4, 6, "1", "Okay")],
+      6,
+    );
+    expect(rows).toEqual([
+      { kind: "speech", start_s: 0, end_s: 4, text: "Play it again from the top", speakerLabel: "Person A", speakerIndex: 0 },
+      { kind: "speech", start_s: 4, end_s: 6, text: "Okay", speakerLabel: "Person B", speakerIndex: 1 },
+    ]);
+  });
+
+  it("breaks the paragraph when an instrument-playing row interrupts", () => {
+    // Same speaker, but a >=PLAYING_GAP_S demonstration between the two turns.
+    const rows = buildRows(
+      [seg(0, 2, "0", "Listen"), seg(PLAYING_GAP_S + 2, PLAYING_GAP_S + 4, "0", "Now you")],
+      0,
+    );
+    expect(rows.map((r) => r.kind)).toEqual(["speech", "playing", "speech"]);
+    const first = rows[0];
+    const second = rows[2];
+    expect(first.kind === "speech" && first.text).toBe("Listen");
+    expect(second.kind === "speech" && second.text).toBe("Now you");
   });
 
   it("survives out-of-order end times without a negative-length playing row", () => {
