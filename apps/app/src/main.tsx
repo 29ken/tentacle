@@ -6,7 +6,7 @@ import { QuestToaster } from "./quests/widgets.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { apiBaseUrl } from "./api/client.ts";
 import { initTheme } from "./state/useTheme.ts";
-import { initLocale } from "./i18n.ts";
+import { initLocale, startI18n } from "./i18n.ts";
 import { initSentry } from "./boot/sentry.ts";
 import "./styles.css";
 
@@ -56,5 +56,9 @@ createRoot(rootEl).render(
     </ErrorBoundary>
   </StrictMode>,
 );
+
+// Localize the rendered UI into the active language and keep it in step as React
+// renders new views (no-op while the language is English).
+startI18n();
 
 void setupNative();

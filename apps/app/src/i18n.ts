@@ -1,13 +1,25 @@
 /**
- * App language — a device-local UI preference, same guarded-localStorage + Zustand
- * pattern as useTheme. Ships the plumbing (`useT`/`t`) plus the Settings surface
- * translated across all nine locales; other sections adopt `useT()` incrementally.
+ * App language — a device-local UI preference (same guarded-localStorage + Zustand
+ * pattern as useTheme).
  *
- * ponytail: hand-rolled `t()` (a flat dict + English fallback) instead of pulling in
- * i18next — nine languages × a couple dozen keys doesn't need a framework. Swap in a
- * real i18n lib only if we grow plurals/interpolation/lazy locale chunks.
+ * Two layers, one store:
+ *  1. `useT()`/`t()` — a keyed dictionary the Settings screen renders with directly
+ *     (flicker-free, since it never shows English first).
+ *  2. A live DOM translator (`startI18n`) that localizes the rest of the app — whose
+ *     ~66 files are all hardcoded English JSX — without touching every file: it
+ *     swaps rendered text nodes / text attributes against an exact-match source
+ *     dictionary (i18n-dict.ts), and a MutationObserver keeps new renders in step.
+ *     Exact-match is the safety net: usernames, piece titles, note names (A4, C♯),
+ *     BPM/Hz readouts are never keys, so dynamic content passes through untouched.
+ *
+ * ponytail: DOM translation over wrapping every string in t() across every section
+ * (a diff spanning the whole app + the one-section-per-branch rule). Known ceiling:
+ * a sentence broken by {interpolation} renders as separate text nodes, so only its
+ * whole-text fragments translate. Reach for full string-wrapping only if we need
+ * plural/interpolation correctness everywhere.
  */
 import { create } from "zustand";
+import DICT from "./i18n-dict.ts";
 
 /** localStorage may be unavailable (private mode, embedded webview) — degrade to in-memory. */
 function canStore(): boolean {
@@ -333,6 +345,7 @@ export const useLocale = create<LocaleState>((set) => ({
     }
     apply(locale);
     set({ locale });
+    translateNow(locale); // repaint the rest of the app's DOM in the new language
   },
 }));
 
@@ -351,4 +364,120 @@ export function t(key: MsgKey): string {
 export function useT(): (key: MsgKey) => string {
   const locale = useLocale((s) => s.locale);
   return (key) => messages[locale][key] ?? messages.en[key] ?? key;
+}
+
+// ─── Live DOM translator (everything outside the keyed Settings screen) ──────
+// Look one rendered string up by its exact English text. English (and anything
+// not in the dictionary — dynamic/user content) passes straight through.
+function translateText(text: string, locale: Locale): string {
+  if (locale === "en") return text;
+  return DICT[locale]?.[text] ?? text;
+}
+
+// We only mutate existing text-node values and a few text-bearing attributes —
+// never add/remove nodes, which would fight React's reconciler. Originals are
+// cached so switching languages (and back to English) restores exactly. Writes
+// are check-before-write, so the observer never loops on its own mutations.
+const ATTRS = ["placeholder", "title", "aria-label", "alt"];
+const origText = new WeakMap<Text, string>();
+const origAttr = new WeakMap<Element, Record<string, string>>();
+
+/** Skip code, fields the user types into, opted-out subtrees, and SVG (sheet music). */
+function skip(el: Element | null): boolean {
+  for (let n = el; n; n = n.parentElement) {
+    if (n instanceof SVGElement) return true;
+    const tag = n.tagName.toUpperCase();
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA" || tag === "NOSCRIPT") return true;
+    if ((n as HTMLElement).isContentEditable) return true;
+    if (n.getAttribute("translate") === "no" || n.classList.contains("notranslate")) return true;
+  }
+  return false;
+}
+
+function doText(node: Text, locale: Locale): void {
+  const raw = origText.get(node) ?? node.nodeValue ?? "";
+  const core = raw.replace(/\s+/g, " ").trim();
+  if (!core || !/[A-Za-z]/.test(core)) return; // English source has ASCII letters; skip pure punctuation
+  const tr = translateText(core, locale);
+  if (tr === core) {
+    if (node.nodeValue !== raw) node.nodeValue = raw; // English/unknown → keep/restore original
+    return;
+  }
+  origText.set(node, raw);
+  const next = raw.match(/^\s*/)![0] + tr + raw.match(/\s*$/)![0]; // preserve surrounding whitespace
+  if (node.nodeValue !== next) node.nodeValue = next;
+}
+
+function doAttrs(el: Element, locale: Locale): void {
+  let store = origAttr.get(el);
+  for (const a of ATTRS) {
+    if (!el.hasAttribute(a)) continue;
+    const saved = store?.[a];
+    const raw = saved ?? el.getAttribute(a) ?? "";
+    const core = raw.trim();
+    if (!core) continue;
+    const tr = translateText(core, locale);
+    if (tr === core) {
+      if (saved !== undefined && el.getAttribute(a) !== raw) el.setAttribute(a, raw);
+      continue;
+    }
+    if (!store) origAttr.set(el, (store = {}));
+    store[a] = raw;
+    if (el.getAttribute(a) !== tr) el.setAttribute(a, tr);
+  }
+}
+
+function walk(root: Node, locale: Locale): void {
+  if (root.nodeType === Node.TEXT_NODE) {
+    if (!skip((root as Text).parentElement)) doText(root as Text, locale);
+    return;
+  }
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  const el = root as Element;
+  if (skip(el)) return;
+  doAttrs(el, locale);
+  const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) texts.push(n as Text);
+  for (const txt of texts) if (!skip(txt.parentElement)) doText(txt, locale);
+  el.querySelectorAll<HTMLElement>("[placeholder],[title],[aria-label],[alt]").forEach((d) => {
+    if (!skip(d)) doAttrs(d, locale);
+  });
+}
+
+let observer: MutationObserver | null = null;
+
+/** Re-translate the whole document into `locale` (idempotent; safe to call often). */
+function translateNow(locale: Locale): void {
+  if (typeof document === "undefined" || !document.body) return;
+  walk(document.body, locale);
+}
+
+/**
+ * Start the live translator: an initial pass plus a MutationObserver that catches
+ * whatever React renders later. Call once, after first render.
+ */
+export function startI18n(): void {
+  if (typeof document === "undefined" || observer) return;
+  const now = () => useLocale.getState().locale;
+  translateNow(now());
+  observer = new MutationObserver((muts) => {
+    const l = now();
+    for (const m of muts) {
+      if (m.type === "characterData" && m.target.nodeType === Node.TEXT_NODE) {
+        if (!skip((m.target as Text).parentElement)) doText(m.target as Text, l);
+      } else if (m.type === "attributes" && m.target instanceof Element) {
+        if (!skip(m.target)) doAttrs(m.target, l);
+      } else {
+        m.addedNodes.forEach((n) => walk(n, l));
+      }
+    }
+  });
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ATTRS,
+  });
 }
