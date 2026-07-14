@@ -394,12 +394,15 @@ def test_trend_per_week_velocity():
 def test_source_counts_and_trend_persist_through_ingest(client):
     auth = register(client, "prov")
     # Two graded days a week apart, intonation climbing -> a positive trend and
-    # graded-take provenance recorded on the estimate.
-    for day, pitch in ((1, 50.0), (8, 66.0)):
+    # graded-take provenance recorded on the estimate. The climb has to come from
+    # `cents` (24c off -> 4c off): intonation is the cents ramp now, so varying
+    # pitch_score — as this test used to — moved nothing, and the only thing that
+    # DID move was the passive studio point, downward. The trend came out negative.
+    for day, cents in ((1, 24.0), (8, 4.0)):
         client.post("/student/sessions", headers=auth, json={
             "started_at": f"2026-06-{day:02d}T10:00:00.000Z",
             "source": "karaoke", "duration_minutes": 15.0,
-            "analyses": [{"kind": "performance_report", "payload": report(pitch=pitch)}],
+            "analyses": [{"kind": "performance_report", "payload": report(cents=cents)}],
         })
     # A passive studio session also observes intonation (different source).
     client.post("/student/sessions", headers=auth, json={
@@ -415,7 +418,7 @@ def test_source_counts_and_trend_persist_through_ingest(client):
 
     hist = client.get("/student/skills/intonation/history", headers=auth).json()["points"]
     assert [p["source"] for p in hist] == ["graded_take", "graded_take", "passive_studio"]
-    assert hist[0]["obs_value"] == 50.0                         # raw value preserved
+    assert hist[0]["obs_value"] == 60.0   # raw value preserved: 100*(1 - 24/60)
 
 
 def test_flagged_takes_do_not_move_estimates():
@@ -492,6 +495,30 @@ def test_requires_auth(client):
     assert client.post("/student/sessions", json=session_body()).status_code == 401
 
 
+def test_sight_read_take_is_ingested_not_a_500(client):
+    """A take flagged as a first read must ingest, and observe sight_reading.
+
+    This path referenced `pitch` — a name left dangling when intonation moved to
+    the cents ramp and the `pitch = report["pitch_score"]` binding was deleted. It
+    was a NameError waiting for the first client to set metadata.sight_read, and
+    there is no try/except on the ingest path: the 500 would have taken the whole
+    session with it, not just this one skill. Nothing sets the flag today, which
+    is the only reason nobody has hit it.
+    """
+    auth = register(client, "reader")
+    r = client.post(
+        "/student/sessions",
+        headers=auth,
+        json=session_body(metadata={"sight_read": True}),
+    )
+    assert r.status_code == 201, r.text
+    assert "sight_reading" in r.json()["updated_skills"]
+
+    skills = client.get("/student/model", headers=auth).json()["technical"]["skills"]
+    # Blended from the cents-derived intonation (93.33) and rhythm_score (60.0).
+    assert skills["sight_reading"]["level"] == pytest.approx(76.67, abs=0.01)
+
+
 def test_ingest_updates_model_and_recommends(client):
     auth = register(client)
 
@@ -503,7 +530,9 @@ def test_ingest_updates_model_and_recommends(client):
 
     model = client.get("/student/model", headers=auth).json()
     assert model["stats"]["sessions_count"] == 1
-    assert model["technical"]["skills"]["intonation"]["level"] == 55.0
+    # report()'s default cents=4.0 -> 100*(1 - 4/60) = 93.33. (Was 55.0, i.e.
+    # report()'s pitch_score — which intonation no longer reads.)
+    assert model["technical"]["skills"]["intonation"]["level"] == 93.33
     assert model["technical"]["skills"]["intonation"]["observations"] == 1
 
     # One observation -> low confidence -> no findings yet (the engine must not
