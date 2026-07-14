@@ -38,6 +38,26 @@ MAX_LESSON_MB = int(os.environ.get("TENTACLE_MAX_LESSON_MB", "80"))
 # so an unbounded burst could OOM the 2 GB task. Extra submits get a retriable 429.
 MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
 
+# --- Per-user spend ceiling --------------------------------------------------
+#
+# /lessons/process calls two PAID APIs (Gladia transcription, then Gemini/Claude
+# summarisation) and had no per-user limit of any kind. The only brakes were
+# MAX_CONCURRENT — which is process-wide, so it throttles everyone equally rather
+# than stopping anyone — and the 80 MB size cap. One signed-in account could sit
+# in a loop submitting 80 MB lessons and run up the bill without limit.
+#
+# The cap is denominated in AUDIO MINUTES, not dollars, on purpose: minutes are
+# what both providers actually bill against, and a minutes cap is enforceable
+# without hardcoding a price that would silently govern real money and go stale.
+# Set TENTACLE_LESSON_COST_PER_MIN_CENTS to light up the cost_cents telemetry.
+#
+# Defaults are generous — a real student uploads one lesson a week, a busy
+# teacher a handful a day — so this is an anti-runaway brake, not a product quota.
+# 0 disables either limit.
+LESSON_DAILY_MAX = int(os.environ.get("TENTACLE_LESSON_DAILY_MAX", "12"))
+LESSON_MONTHLY_MINUTES = float(os.environ.get("TENTACLE_LESSON_MONTHLY_MINUTES", "600"))
+LESSON_COST_PER_MIN_CENTS = float(os.environ.get("TENTACLE_LESSON_COST_PER_MIN_CENTS", "0"))
+
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
 
@@ -106,6 +126,54 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
                 pass
 
 
+def _check_quota(user_id: int) -> None:
+    """429 when this user has already burned their share of the paid providers.
+
+    Both windows count FAILED jobs too. A lesson Gladia transcribed still costs us
+    when the summariser then errors, so excusing failures would hand a free retry
+    loop to anyone who can make the summary step fail.
+    """
+    if LESSON_DAILY_MAX > 0:
+        submitted, _ = jobs.usage_since(user_id, jobs.iso_days_ago(1))
+        if submitted >= LESSON_DAILY_MAX:
+            raise HTTPException(
+                429,
+                f"that's {LESSON_DAILY_MAX} lessons today — try again tomorrow",
+                headers={"Retry-After": "3600"},
+            )
+    if LESSON_MONTHLY_MINUTES > 0:
+        _, minutes = jobs.usage_since(user_id, jobs.iso_days_ago(30))
+        if minutes >= LESSON_MONTHLY_MINUTES:
+            raise HTTPException(
+                429,
+                "you've reached this month's lesson-processing limit",
+                headers={"Retry-After": "86400"},
+            )
+
+
+def _audio_seconds(transcript) -> float:
+    """The provider's true audio length. The last utterance's end understates a
+    lesson that ends with playing (no speech after it), so prefer duration_s."""
+    return float(
+        transcript.duration_s
+        or (transcript.segments[-1].end_s if transcript.segments else 0.0)
+    )
+
+
+def _record_cost(job_id: str, transcript) -> None:
+    """Stamp what this job consumed. Audio length is the cost driver for BOTH
+    providers (Gladia bills per audio-minute; Gemini's token count scales with
+    transcript length), which is why the quota is denominated in minutes and
+    works without anyone having to configure a price."""
+    seconds = _audio_seconds(transcript)
+    jobs.update(
+        job_id,
+        audio_seconds=seconds,
+        cost_cents=(seconds / 60.0) * LESSON_COST_PER_MIN_CENTS,
+        provider="gladia",  # the metered one; the summariser is priced per token
+    )
+
+
 def _run_pipeline(
     job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
 ) -> None:
@@ -119,6 +187,13 @@ def _run_pipeline(
             jobs.update(job_id, stage="transcribing", progress=15 + int(frac * 60))
 
         transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
+
+        # Bill here, not at DONE. Gladia has charged for this lesson the moment it
+        # hands back a transcript — whether or not summarising then falls over. If
+        # cost were only recorded on success, a user whose summaries reliably fail
+        # would get an unmetered retry loop against a paid API.
+        _record_cost(job_id, transcript)
+
         jobs.update(job_id, stage="summarizing", progress=80)
         # The spoken lesson language(s) constrain transcription; the summary's OUTPUT
         # language follows the student's Tentacle app language, so the headline/feedback/
@@ -153,6 +228,9 @@ def submit_lesson(
 ):
     if jobs.running_count() >= MAX_CONCURRENT:
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
+
+    _check_quota(int(user["id"]))
+
     data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
     if len(data) > MAX_LESSON_MB * 1024 * 1024:
         raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")

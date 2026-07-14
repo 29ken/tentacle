@@ -35,6 +35,7 @@ from . import __version__
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
+from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .compare import compare_recordings
 from .library.api import router as library_router
@@ -174,6 +175,26 @@ async def lifespan(_app: FastAPI):
     import threading
 
     from .scoring.audio_pipeline import warmup
+
+    # Any lesson job still marked queued/running belongs to a process that no
+    # longer exists — its worker thread died with the last container. Left alone
+    # the client polls it forever. Reconcile them into an honest "interrupted"
+    # so the app can say so and offer a retry. A nonzero count here is paid
+    # provider work that a restart threw away, so it's worth seeing in the log.
+    #
+    # Runs BEFORE the warmup thread starts, and imports nothing: warmup JIT-
+    # compiles through numba, which holds the import machinery while it does, so
+    # a deferred `import` here would block the main thread on the import lock
+    # until numba finished — a startup deadlock. lesson_jobs is imported at the
+    # top of this module (via the lessons router), so there is nothing to defer.
+    try:
+        reclaimed = lesson_jobs.reclaim_orphans()
+        if reclaimed:
+            logging.getLogger("tentacle").warning(
+                "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
+            )
+    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+        logging.getLogger("tentacle").exception("lesson job reclaim failed")
 
     threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
