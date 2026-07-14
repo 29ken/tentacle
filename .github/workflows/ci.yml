@@ -44,18 +44,41 @@ jobs:
     defaults:
       run:
         working-directory: apps/server
+    # The community / analytics / student suites run against a real Postgres and
+    # skip themselves when TENTACLE_TEST_PG is unset — which, until now, was
+    # always. A throwaway service container costs ~5s and lights them up.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tentacle_test
+        ports:
+          - 5432:5432
+        # Don't start the job until the DB actually answers.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: ap
+          cache-dependency-path: apps/server/requirements.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      # Suite is hermetic (conftest blocks network/API); engine-only tests
-      # (verovio/resvg, swift_f0, Ar extra isn't installed.
+      # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
+      # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
+      # installed, and those tests self-disable.
       - name: Run tests
+        env:
+          # Each pg_db-using test drops and recreates the `public` schema on this
+          # DSN, so it must point at a scratch database — never a real one.
+          TENTACLE_TEST_PG: postgresql://postgres:postgres@localhost:5432/tentacle_test
         run: pytest
