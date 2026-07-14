@@ -14,7 +14,7 @@ from app.lessons import api as lessons_api
 from app.lessons import summarize as summ
 from app.lessons import transcribe as transcribe_mod
 from app.lessons.model import LessonSummary, Transcript, TranscriptSegment
-from app.lessons.api import _parse_languages
+from app.lessons.api import _parse_lang, _parse_languages
 from app.lessons.summarize import _extract_json, _to_summary
 from app.lessons.transcribe import TranscriptionUnavailable, _language_config, _parse_gladia
 
@@ -75,6 +75,13 @@ def test_parse_languages_drops_junk_dedupes_and_caps():
     assert _parse_languages("en,ko,ja,fr,de") == ["en", "ko", "ja"]  # capped at 3
 
 
+def test_parse_lang_takes_one_code_or_none():
+    assert _parse_lang(None) == None
+    assert _parse_lang("  ES ") == "es"          # trimmed + lowered
+    assert _parse_lang("english") == None        # junk dropped to None, never rejected
+    assert _parse_lang("en,ko") == None          # a single code only, not a list
+
+
 def test_extract_json_tolerates_fenced_or_noisy_output():
     assert _extract_json('{"a": 1}') == {"a": 1}
     assert _extract_json('here you go:\n```json\n{"a": 2}\n```')["a"] == 2
@@ -92,15 +99,19 @@ def test_to_summary_coerces_lists():
     assert s.practice_checklist == ["slow scales"]
 
 
-def test_summary_language_prefers_declared_then_detected():
+def test_summary_language_prefers_app_language_then_declared_then_detected():
     tr = Transcript(text="x", languages=["ja", "en"])
-    # A declared language always wins — that's what the student reads.
+    # The student's app language wins over everything — the summary is theirs to
+    # read, whatever the teacher taught in or declared.
+    assert summ._summary_language(["ko"], tr, "es") == "es"
+    assert summ._summary_language(None, tr, "es") == "es"
+    # No app language (older client) → the first declared lesson language.
     assert summ._summary_language(["ko"], tr) == "ko"
     assert summ._summary_language(["ko", "en"], tr) == "ko"  # first declared
     # Auto (nothing declared) falls back to the primary detected language.
     assert summ._summary_language(None, tr) == "ja"
     assert summ._summary_language([], tr) == "ja"
-    # Nothing declared, nothing detected → let the model decide.
+    # Nothing at all → let the model decide.
     assert summ._summary_language(None, Transcript(text="x", languages=[])) is None
 
 
@@ -143,13 +154,15 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
         engine="lesson-summary:test")
     seen_languages: list = []
     seen_summary_langs: list = []
+    seen_app_langs: list = []
 
     def fake_transcribe(data, name, on_progress=None, languages=None):
         seen_languages.append(languages)
         return fake_tr
 
-    def fake_summarize(tr, output_languages=None):
+    def fake_summarize(tr, output_languages=None, summary_lang=None):
         seen_summary_langs.append(output_languages)
+        seen_app_langs.append(summary_lang)
         return fake_sum
 
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
@@ -157,7 +170,7 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")},
-                    data={"languages": "en, ko"})
+                    data={"languages": "en, ko", "summary_lang": "es"})
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert job_id
@@ -172,8 +185,10 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["duration_s"] == 3.0
     # The declared lesson languages reached the transcriber, parsed + ordered.
     assert seen_languages == [["en", "ko"]]
-    # …and the SAME declared languages drive the summary's output language.
+    # …the lesson languages still reach the summarizer (transcription steer + fallback)…
     assert seen_summary_langs == [["en", "ko"]]
+    # …but the student's app language is what the summary is actually written in.
+    assert seen_app_langs == ["es"]
 
 
 def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
@@ -184,7 +199,7 @@ def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe",
                         lambda data, name, on_progress=None, languages=None: tr)
     monkeypatch.setattr(lessons_api, "correct_and_summarize",
-                        lambda t, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
+                        lambda t, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
     done = _poll(client, r.json()["job_id"])
@@ -252,7 +267,7 @@ def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
     monkeypatch.setattr(
         lessons_api, "correct_and_summarize",
-        lambda tr, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
+        lambda tr, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})

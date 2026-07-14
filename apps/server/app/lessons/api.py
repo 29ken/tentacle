@@ -63,6 +63,15 @@ def _parse_languages(raw: str | None) -> list[str]:
     return out
 
 
+def _parse_lang(raw: str | None) -> str | None:
+    """A single ISO-639 code — the student's Tentacle app language, which the
+    summary is WRITTEN in (independent of the spoken lesson language above). Junk
+    is dropped to None rather than rejected, so a bad hint can't block a lesson;
+    None simply lets the summarizer fall back to the lesson language(s)."""
+    tok = (raw or "").strip().lower()
+    return tok if _LANG_RE.match(tok) else None
+
+
 def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
     """If the upload is a video, strip it to compact mono AAC so ONLY the audio is
     transcribed (and the provider upload stays small). Non-video — or if ffmpeg is
@@ -97,7 +106,9 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
                 pass
 
 
-def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str]) -> None:
+def _run_pipeline(
+    job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
+) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
     jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
@@ -109,9 +120,13 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
 
         transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
         jobs.update(job_id, stage="summarizing", progress=80)
-        # The declared lesson language(s) also drive the summary's OUTPUT language, so
-        # the headline/feedback/homework come back in the language the student reads.
-        summary = correct_and_summarize(transcript, output_languages=languages or None)
+        # The spoken lesson language(s) constrain transcription; the summary's OUTPUT
+        # language follows the student's Tentacle app language, so the headline/feedback/
+        # homework come back in the language they read even if the teacher taught in
+        # another. No app language (older client) → fall back to the lesson language(s).
+        summary = correct_and_summarize(
+            transcript, output_languages=languages or None, summary_lang=summary_lang
+        )
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
         jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="unconfigured")
         return
@@ -133,6 +148,7 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
 def submit_lesson(
     audio: UploadFile = File(...),
     languages: str | None = Form(None),
+    summary_lang: str | None = Form(None),
     user=Depends(current_user),
 ):
     if jobs.running_count() >= MAX_CONCURRENT:
@@ -146,7 +162,10 @@ def submit_lesson(
     job = jobs.create(user_id=user["id"])
     threading.Thread(
         target=_run_pipeline,
-        args=(job.id, data, audio.filename or "lesson.m4a", _parse_languages(languages)),
+        args=(
+            job.id, data, audio.filename or "lesson.m4a",
+            _parse_languages(languages), _parse_lang(summary_lang),
+        ),
         daemon=True,
     ).start()
     return {"job_id": job.id, "status": job.status, "stage": job.stage, "progress": job.progress}
