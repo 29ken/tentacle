@@ -109,7 +109,9 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
 
         transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
         jobs.update(job_id, stage="summarizing", progress=80)
-        summary = correct_and_summarize(transcript)
+        # The declared lesson language(s) also drive the summary's OUTPUT language, so
+        # the headline/feedback/homework come back in the language the student reads.
+        summary = correct_and_summarize(transcript, output_languages=languages or None)
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
         jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="unconfigured")
         return

@@ -92,6 +92,28 @@ def test_to_summary_coerces_lists():
     assert s.practice_checklist == ["slow scales"]
 
 
+def test_summary_language_prefers_declared_then_detected():
+    tr = Transcript(text="x", languages=["ja", "en"])
+    # A declared language always wins — that's what the student reads.
+    assert summ._summary_language(["ko"], tr) == "ko"
+    assert summ._summary_language(["ko", "en"], tr) == "ko"  # first declared
+    # Auto (nothing declared) falls back to the primary detected language.
+    assert summ._summary_language(None, tr) == "ja"
+    assert summ._summary_language([], tr) == "ja"
+    # Nothing declared, nothing detected → let the model decide.
+    assert summ._summary_language(None, Transcript(text="x", languages=[])) is None
+
+
+def test_user_prompt_adds_language_directive_only_when_a_language_is_set():
+    tr = Transcript(text="hello", languages=["en"])
+    plain = summ._user_prompt(tr, None)
+    assert "Write every summary field" not in plain
+    directed = summ._user_prompt(tr, "ko")
+    assert "Write every summary field" in directed
+    assert "Korean" in directed                    # ISO code named for the model
+    assert "untranslated" in directed              # transcript stays in the spoken language
+
+
 # --- API flow (async submit -> poll) ------------------------------------------
 
 
@@ -120,13 +142,18 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
         practice_checklist=["slow shifts 1st->3rd on G"], pieces=[], terms=["sul G"],
         engine="lesson-summary:test")
     seen_languages: list = []
+    seen_summary_langs: list = []
 
     def fake_transcribe(data, name, on_progress=None, languages=None):
         seen_languages.append(languages)
         return fake_tr
 
+    def fake_summarize(tr, output_languages=None):
+        seen_summary_langs.append(output_languages)
+        return fake_sum
+
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
-    monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda tr: fake_sum)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", fake_summarize)
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")},
@@ -145,6 +172,8 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["duration_s"] == 3.0
     # The declared lesson languages reached the transcriber, parsed + ordered.
     assert seen_languages == [["en", "ko"]]
+    # …and the SAME declared languages drive the summary's output language.
+    assert seen_summary_langs == [["en", "ko"]]
 
 
 def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
@@ -155,7 +184,7 @@ def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe",
                         lambda data, name, on_progress=None, languages=None: tr)
     monkeypatch.setattr(lessons_api, "correct_and_summarize",
-                        lambda t: LessonSummary(corrected_transcript="hi", headline="h"))
+                        lambda t, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
     done = _poll(client, r.json()["job_id"])
@@ -223,7 +252,7 @@ def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
     monkeypatch.setattr(
         lessons_api, "correct_and_summarize",
-        lambda tr: LessonSummary(corrected_transcript="hi", headline="h"))
+        lambda tr, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
