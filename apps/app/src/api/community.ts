@@ -40,6 +40,10 @@ export interface Profile extends CommunityUser {
   /** Whether the owner has confirmed their email. Only present on your own profile;
    *  false means the app should route you through the code-entry step. */
   email_verified?: boolean;
+  /** Account-wide role chosen at sign-up. 'teacher' accounts can create classes;
+   *  'student' accounts can only join by code. Optional so a profile cached by an
+   *  older client (before roles existed) degrades gracefully. */
+  role?: ClassRole;
 }
 
 /** One row of the practice-time leaderboard. */
@@ -90,6 +94,10 @@ export interface StudioRoomState {
 
 export type ClassRole = "teacher" | "student";
 
+/** Your standing in a class: an approved member, or a join request still awaiting
+ *  the teacher's decision. */
+export type MembershipStatus = "active" | "pending";
+
 /** A class in your list — the summary shown before you open it. */
 export interface ClassroomSummary {
   id: number;
@@ -98,14 +106,27 @@ export interface ClassroomSummary {
   code: string;
   /** Your role in this class. */
   role: ClassRole;
+  /** Your own membership status — 'pending' while you wait for the teacher to
+   *  approve your join request, then 'active'. (Older servers omit it → treat as
+   *  active.) */
+  status?: MembershipStatus;
   owner: CommunityUser;
   member_count: number;
   assignment_count: number;
+  /** For a teacher's own class card: how many join requests are waiting. */
+  pending_count?: number;
 }
 
 export interface ClassroomMember {
   user: CommunityUser;
   role: ClassRole;
+}
+
+/** A pending join request the teacher can accept or deny (teacher-only data). */
+export interface PendingRequest {
+  user: CommunityUser;
+  /** When the student asked to join (ISO-UTC). */
+  requested_at: string;
 }
 
 /** A Library piece attached to an assignment — enough to rebuild a LibraryScore
@@ -152,6 +173,9 @@ export interface ClassroomDetail {
   is_owner: boolean;
   member_count: number;
   members: ClassroomMember[];
+  /** Join requests awaiting the teacher's decision. Always [] for a student
+   *  (it's teacher-only data). */
+  pending: PendingRequest[];
   assignments: Assignment[];
 }
 
@@ -296,6 +320,7 @@ export const community = {
     displayName: string | undefined,
     birthYear: number,
     acceptedTerms: boolean,
+    role: ClassRole,
   ): Promise<RegisterResponse> {
     return request<RegisterResponse>("/community/register", null, {
       method: "POST",
@@ -306,6 +331,7 @@ export const community = {
         display_name: displayName || null,
         birth_year: birthYear,
         accepted_terms: acceptedTerms,
+        role,
       },
     });
   },
@@ -356,6 +382,9 @@ export const community = {
       displayName?: string;
       birthYear?: number;
       acceptedTerms?: boolean;
+      /** Student vs teacher, for a brand-new account (ignored when the identity
+       *  already has one). */
+      role?: ClassRole;
     },
   ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/firebase", null, {
@@ -366,6 +395,7 @@ export const community = {
         display_name: opts?.displayName || null,
         birth_year: opts?.birthYear ?? null,
         accepted_terms: opts?.acceptedTerms ?? false,
+        role: opts?.role ?? null,
       },
     });
   },
@@ -581,7 +611,8 @@ export const community = {
     return request<{ classrooms: ClassroomSummary[] }>("/community/classrooms", token);
   },
 
-  /** Create a class (you become its teacher); returns the class + its join code. */
+  /** Create a class (you become its teacher); returns the class + its join code.
+   *  Teacher accounts only — a student account gets a 403. */
   createClassroom(token: string, name: string): Promise<ClassroomDetail> {
     return request<ClassroomDetail>("/community/classrooms", token, {
       method: "POST",
@@ -589,12 +620,34 @@ export const community = {
     });
   },
 
-  /** Join a class by its code; returns the class (re-joining is a no-op). */
-  joinClassroom(token: string, code: string): Promise<ClassroomDetail> {
-    return request<ClassroomDetail>("/community/classrooms/join", token, {
+  /** Request to join a class by its code. Returns the class summary with your
+   *  `status`: a new request is 'pending' until the teacher approves it (you're not
+   *  in the class yet), an already-approved re-join comes back 'active'. */
+  joinClassroom(token: string, code: string): Promise<ClassroomSummary> {
+    return request<ClassroomSummary>("/community/classrooms/join", token, {
       method: "POST",
       body: { code },
     });
+  },
+
+  /** Approve a student's pending join request (teacher only); returns the fresh
+   *  class view. `username` is the student's handle from the `pending` list. */
+  approveMember(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/members/${encodeURIComponent(username)}/approve`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Deny a pending request, or remove a member (teacher only); returns the fresh
+   *  class view. */
+  denyMember(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/members/${encodeURIComponent(username)}/deny`,
+      token,
+      { method: "POST" },
+    );
   },
 
   /** Full class view — roster + assignments (members only). */

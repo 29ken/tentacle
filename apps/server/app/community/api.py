@@ -217,6 +217,10 @@ class Credentials(BaseModel):
     # this model). Enforced in the register endpoint, not here.
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
     accepted_terms: bool = Field(default=False)
+    # Account-wide role chosen at sign-up (student vs teacher). Only teachers can
+    # create classes. Anything else (incl. an old client that omits it) normalizes
+    # to 'student' in the endpoint — never trusted verbatim.
+    role: str | None = Field(default=None, max_length=20)
 
 
 class PasswordChange(BaseModel):
@@ -248,6 +252,9 @@ class FirebaseAuth(BaseModel):
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
     accepted_terms: bool = Field(default=False)
+    # Student vs teacher, read only when this identity has no account yet (mirrors
+    # the other sign-up fields above). Normalized in the endpoint.
+    role: str | None = Field(default=None, max_length=20)
 
 
 class EmailVerify(BaseModel):
@@ -510,6 +517,9 @@ def _profile(
         # Lifetime Studio practice time (minutes), summed from practice_minutes —
         # shown as "hours practised" on the profile and ranked on the leaderboard.
         "total_minutes": total_minutes,
+        # Account role (student/teacher) — the app uses it to show teachers the
+        # "create a class" surface. Older rows that predate the column read student.
+        "role": user["role"] if "role" in keys else "student",
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
@@ -628,6 +638,15 @@ def _page(page: int, per_page: int) -> tuple[int, int]:
 # Bump when the Terms/EULA text materially changes, so you can require re-acceptance.
 TOS_VERSION = "2026-06-30"
 
+# The only two account roles. Anything else (or a missing value from an old client)
+# is treated as a student — the safe default, since a student can't create classes.
+ACCOUNT_ROLES = ("student", "teacher")
+
+
+def _normalize_role(raw: str | None) -> str:
+    role = (raw or "").strip().lower()
+    return role if role in ACCOUNT_ROLES else "student"
+
 
 def _check_age_and_terms(creds: Credentials) -> str:
     """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
@@ -726,6 +745,7 @@ def register(
     ).fetchone():
         raise HTTPException(status_code=409, detail="an account already uses that email")
     consent_status = _check_age_and_terms(creds)
+    role = _normalize_role(creds.role)
     now = cdb.utcnow_iso()
     salt = cdb.new_salt()
     pass_hash = cdb.hash_password(creds.password, salt)
@@ -733,10 +753,10 @@ def register(
     try:
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
-            "birth_year, tos_accepted_at, tos_version, consent_status, email_verified) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
+            "birth_year, tos_accepted_at, tos_version, consent_status, role, email_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
             (username, display, email, salt, pass_hash, now,
-             creds.birth_year, now, TOS_VERSION, consent_status),
+             creds.birth_year, now, TOS_VERSION, consent_status, role),
         )
         user_id = cur.fetchone()["id"]
     except db_pg.IntegrityError:
@@ -757,9 +777,9 @@ def register(
         conn.execute(
             "UPDATE users SET display_name = ?, email = ?, pass_salt = ?, pass_hash = ?, "
             "created_at = ?, birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
-            "consent_status = ? WHERE id = ?",
+            "consent_status = ?, role = ? WHERE id = ?",
             (display, email, salt, pass_hash, now, creds.birth_year, now, TOS_VERSION,
-             consent_status, existing["id"]),
+             consent_status, role, existing["id"]),
         )
         user_id = existing["id"]
     # No session yet: the account is unverified until the emailed code is entered
@@ -1077,10 +1097,11 @@ def oauth_firebase(
         else:
             consent_status, tos_at, tos_ver = "none", None, None
         display = (body.display_name or identity.name or "").strip() or username
+        role = _normalize_role(body.role)
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, "
             "pass_hash, created_at, email_verified, birth_year, tos_accepted_at, "
-            "tos_version, consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) "
+            "tos_version, consent_status, role) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) "
             "RETURNING *",
             (
                 username,
@@ -1094,6 +1115,7 @@ def oauth_firebase(
                 tos_at,
                 tos_ver,
                 consent_status,
+                role,
             ),
         )
         user = cur.fetchone()
@@ -1723,15 +1745,30 @@ def _membership(conn: sqlite3.Connection, class_id: int, user_id: int) -> sqlite
     ).fetchone()
 
 
+def _member_status(member: sqlite3.Row) -> str:
+    """A membership's status ('active' | 'pending'), defaulting to 'active' for rows
+    from a DB that predates the column (they were all approved-on-join back then)."""
+    try:
+        return member["status"] or "active"
+    except (KeyError, IndexError):
+        return "active"
+
+
 def _require_member(
     conn: sqlite3.Connection, class_id: int, user: sqlite3.Row
 ) -> tuple[sqlite3.Row, sqlite3.Row]:
-    """Resolve a class you belong to, or raise (404 if missing, 403 if not yours).
-    Returns (classroom_row, your_membership_row)."""
+    """Resolve a class you're an ACTIVE member of, or raise: 404 if the class is
+    missing, 403 if you're not in it, and a distinct 403 if your join request is
+    still pending the teacher's approval. Returns (classroom_row, membership_row)."""
     classroom = _classroom_or_404(conn, class_id)
     member = _membership(conn, class_id, user["id"])
     if member is None:
         raise HTTPException(status_code=403, detail="you're not in this class")
+    if _member_status(member) != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="your request to join this class is waiting for the teacher's approval",
+        )
     return classroom, member
 
 
@@ -1820,14 +1857,31 @@ def _assignments_payload(
 def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sqlite3.Row) -> dict:
     member = _membership(conn, classroom["id"], user["id"])
     role = member["role"] if member is not None else "student"
+    is_teacher = role == "teacher"
     owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
     member_rows = conn.execute(
-        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.joined_at "
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.status, m.joined_at "
         "FROM classroom_members m JOIN users u ON u.id = m.user_id "
         "WHERE m.classroom_id = ? ORDER BY (m.role = 'teacher') DESC, m.joined_at ASC",
         (classroom["id"],),
     ).fetchall()
-    members = [{"user": _mini_user(r), "role": r["role"]} for r in member_rows]
+    # The roster is only the ACTIVE members; join requests wait in `pending`.
+    members = [
+        {"user": _mini_user(r), "role": r["role"]}
+        for r in member_rows
+        if _member_status(r) == "active"
+    ]
+    # Pending join requests are teacher-only management data — a student never sees
+    # who else is waiting (and the field stays present, just empty, for them).
+    pending = (
+        [
+            {"user": _mini_user(r), "requested_at": r["joined_at"]}
+            for r in member_rows
+            if _member_status(r) == "pending"
+        ]
+        if is_teacher
+        else []
+    )
     return {
         "id": classroom["id"],
         "name": classroom["name"],
@@ -1838,41 +1892,63 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
         "is_owner": classroom["owner_id"] == user["id"],
         "member_count": len(members),
         "members": members,
+        "pending": pending,
         "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
     }
 
 
-def _classroom_summary(conn: sqlite3.Connection, classroom: sqlite3.Row, role: str) -> dict:
+def _classroom_summary(
+    conn: sqlite3.Connection, classroom: sqlite3.Row, role: str, status: str = "active"
+) -> dict:
     owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    # Count only approved members — a pending request isn't in the class yet.
     member_count = conn.execute(
-        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ?", (classroom["id"],)
+        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'active'",
+        (classroom["id"],),
     ).fetchone()[0]
     assignment_count = conn.execute(
         "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (classroom["id"],)
     ).fetchone()[0]
-    return {
+    summary = {
         "id": classroom["id"],
         "name": classroom["name"],
         "code": classroom["code"],
         "role": role,
+        # Your OWN membership status in this class ('active', or 'pending' while you
+        # wait for the teacher to approve your join request).
+        "status": status,
         "owner": _mini_user(owner),
         "member_count": member_count,
         "assignment_count": assignment_count,
     }
+    # A teacher's class card shows how many join requests are waiting.
+    if role == "teacher":
+        summary["pending_count"] = conn.execute(
+            "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'pending'",
+            (classroom["id"],),
+        ).fetchone()[0]
+    return summary
 
 
 @router.get("/classrooms")
 def my_classrooms(
     user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
-    """Classes you're in (as teacher or student), most-recently-joined first."""
+    """Classes you're in (as teacher or student), most-recently-joined first —
+    including any whose join request is still pending (marked status='pending')."""
     rows = conn.execute(
-        "SELECT c.*, m.role AS my_role FROM classroom_members m "
+        "SELECT c.*, m.role AS my_role, m.status AS my_status FROM classroom_members m "
         "JOIN classrooms c ON c.id = m.classroom_id "
         "WHERE m.user_id = ? ORDER BY m.joined_at DESC, c.id DESC",
         (user["id"],),
     ).fetchall()
-    return {"classrooms": [_classroom_summary(conn, r, r["my_role"]) for r in rows]}
+    # my_status is the SELECT alias for m.status (c.* has no status column of its
+    # own), so read it directly rather than via _member_status(r).
+    return {
+        "classrooms": [
+            _classroom_summary(conn, r, r["my_role"], r["my_status"] or "active") for r in rows
+        ]
+    }
 
 
 @router.post("/classrooms")
@@ -1881,7 +1957,13 @@ def create_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Create a class — you become its teacher — and get a shareable join code."""
+    """Create a class — you become its teacher — and get a shareable join code.
+    Only teacher accounts may create a class; a student account is 403."""
+    if _normalize_role(user["role"] if "role" in user.keys() else None) != "teacher":
+        raise HTTPException(
+            status_code=403,
+            detail="only teacher accounts can create a class — students join with a code",
+        )
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="give the class a name")
@@ -1899,8 +1981,8 @@ def create_classroom(
     )
     class_id = cur.fetchone()["id"]
     conn.execute(
-        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
-        "VALUES (?, ?, 'teacher', ?)",
+        "INSERT INTO classroom_members (classroom_id, user_id, role, status, joined_at) "
+        "VALUES (?, ?, 'teacher', 'active', ?)",
         (class_id, user["id"], now),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
@@ -1912,20 +1994,29 @@ def join_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Join a class by its code. Already a member? Returns the class either way."""
+    """Request to join a class by its code. A new request is created as 'pending' —
+    the student is NOT in the class until the teacher approves it — so this returns
+    the class SUMMARY (with your status), not the full roster/assignments. Already
+    requested or already a member? Returns your current standing (idempotent)."""
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
         raise HTTPException(status_code=404, detail="no class has that code")
-    # ON CONFLICT keeps re-joining a no-op (and never demotes the teacher's row).
+    existing = _membership(conn, classroom["id"], user["id"])
+    if existing is not None:
+        # Re-joining is a no-op: return your current role + status unchanged (never
+        # demotes a teacher or re-opens an already-approved membership).
+        return _classroom_summary(
+            conn, classroom, existing["role"], _member_status(existing)
+        )
     conn.execute(
-        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
-        "VALUES (?, ?, 'student', ?) ON CONFLICT(classroom_id, user_id) DO NOTHING",
+        "INSERT INTO classroom_members (classroom_id, user_id, role, status, joined_at) "
+        "VALUES (?, ?, 'student', 'pending', ?)",
         (classroom["id"], user["id"], cdb.utcnow_iso()),
     )
-    return _classroom_detail(conn, classroom, user)
+    return _classroom_summary(conn, classroom, "student", "pending")
 
 
 @router.get("/classrooms/{class_id}")
@@ -1957,8 +2048,14 @@ def leave_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Leave a class. The teacher can't leave their own class — delete it instead."""
-    _classroom, member = _require_member(conn, class_id, user)
+    """Leave a class — or withdraw a still-pending join request. The teacher can't
+    leave their own class (delete it instead). Works for a pending member too, so a
+    student can cancel a request they're waiting on (hence not _require_member,
+    which rejects pending)."""
+    _classroom_or_404(conn, class_id)
+    member = _membership(conn, class_id, user["id"])
+    if member is None:
+        raise HTTPException(status_code=403, detail="you're not in this class")
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
     conn.execute(
@@ -1966,6 +2063,63 @@ def leave_classroom(
         (class_id, user["id"]),
     )
     return {"ok": True}
+
+
+def _member_for_username(
+    conn: sqlite3.Connection, class_id: int, username: str
+) -> sqlite3.Row:
+    """The membership row for a given @username in a class, or 404. Used by the
+    teacher approve/deny endpoints, which identify students by their public handle
+    (the roster/pending payloads carry username, never a raw user id)."""
+    target = conn.execute(
+        "SELECT id FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    member = _membership(conn, class_id, target["id"]) if target is not None else None
+    if member is None:
+        raise HTTPException(status_code=404, detail="that student isn't in this class")
+    return member
+
+
+@router.post("/classrooms/{class_id}/members/{username}/approve")
+def approve_member(
+    class_id: int,
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Approve a student's pending join request (teacher only) — moves them into the
+    class. Re-approving an already-active member is a harmless no-op."""
+    _require_teacher(conn, class_id, user)
+    member = _member_for_username(conn, class_id, username)
+    if member["role"] == "teacher":
+        raise HTTPException(status_code=400, detail="the teacher is already in the class")
+    conn.execute(
+        "UPDATE classroom_members SET status = 'active' "
+        "WHERE classroom_id = ? AND user_id = ?",
+        (class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/members/{username}/deny")
+def deny_member(
+    class_id: int,
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Deny a student's join request — or remove an already-approved student
+    (teacher only). Either way their membership row is dropped; they can request
+    again later with the code."""
+    _require_teacher(conn, class_id, user)
+    member = _member_for_username(conn, class_id, username)
+    if member["role"] == "teacher":
+        raise HTTPException(status_code=400, detail="you can't remove yourself — delete the class")
+    conn.execute(
+        "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
+        (class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
 
 @router.post("/classrooms/{class_id}/assignments")
