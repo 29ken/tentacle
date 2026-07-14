@@ -27,6 +27,9 @@ interface ExternalScoreViewProps {
 
 export function ExternalScoreView({ url, title, source, onClose }: ExternalScoreViewProps) {
   const [loading, setLoading] = useState(true);
+  // Bumping this re-mounts the frame, which is the only way back to the work page: the frame
+  // is cross-origin, so we can't reach into its history to go back a step.
+  const [visit, setVisit] = useState(0);
   const label = source.toUpperCase();
 
   // Escape closes it, like every other full-screen surface in the app.
@@ -45,9 +48,16 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
           ✕
         </button>
         <span style={titleStyle}>{title}</span>
-        <a className="text-btn" href={url} target="_blank" rel="noreferrer">
-          Open ↗
-        </a>
+        <button
+          className="text-btn"
+          onClick={() => {
+            setLoading(true);
+            setVisit((v) => v + 1);
+          }}
+          aria-label={`Back to the ${label} page`}
+        >
+          ↺
+        </button>
       </div>
 
       {loading && (
@@ -57,12 +67,16 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
       )}
 
       <iframe
+        key={visit}
         src={url}
         title={title}
         style={frameStyle}
         onLoad={() => setLoading(false)}
-        // A third-party page: give it no more of the app than it needs to render.
-        sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+        // A third-party page, given no more of the app than it needs to render itself.
+        // Note what is NOT here: `allow-popups`. A popup is a new window, and on iOS a new
+        // window is Safari — which is the one thing this screen exists to avoid. Downloads
+        // stay allowed so the scan itself can open in the frame.
+        sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
         referrerPolicy="no-referrer-when-downgrade"
       />
     </div>,

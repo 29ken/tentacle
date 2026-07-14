@@ -261,11 +261,8 @@ export function FullscreenScore({
     () => window.matchMedia?.("(orientation: landscape)").matches ?? false,
   );
   const horizontal = landscape || prefHorizontal;
-  // ponytail: one page per screen. A true two-page SPREAD is the obvious next step, but OSMD
-  // will not lay out a page it thinks is too short — hand it a half-width landscape page and
-  // it silently draws one twice as tall, spilling the music over the page below. Needs
-  // on-device iteration against the engine, not a guess here.
-  const perScreen = 1;
+  /** Pages on screen at once — a landscape spread shows two, like an open book. */
+  const perScreen = landscape ? 2 : 1;
 
   useEffect(() => {
     const mq = window.matchMedia?.("(orientation: landscape)");
@@ -275,22 +272,42 @@ export function FullscreenScore({
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
+  /** Width one page gets: the whole screen, or half of it in a two-page spread. */
+  const pageWidth = () => {
+    const host = hostRef.current;
+    return (host?.clientWidth || window.innerWidth || 1) / perScreen;
+  };
+
   // Page format + zoom for a note-size preset: a page takes the *visible* area's
   // aspect ratio (the host, already inset by the safe-area padding below), and
   // zoom maps that page to exactly that many pixels — so nothing is clipped by
   // the notch/status bar at the top or the home indicator at the bottom.
   //
-  // In book mode a page only gets HALF the width, so it's laid out against that half —
-  // which is what makes a spread's pages portrait-shaped instead of two squashed
-  // letterboxes.
+  // In a spread each page only gets HALF the width, so it's laid out against that half —
+  // which is what makes the two pages page-shaped instead of squashed letterboxes.
   const layoutFor = (units: number) => {
-    const host = hostRef.current;
-    const vw = host?.clientWidth || window.innerWidth || 1;
-    const vh = host?.clientHeight || window.innerHeight || 1;
+    const vw = pageWidth();
+    const vh = hostRef.current?.clientHeight || window.innerHeight || 1;
     return {
       pageFormat: `${units}x${Math.round(units * (vh / vw))}`,
       zoom: vw / (units * UNIT_PX),
     };
+  };
+
+  /**
+   * OSMD scales the page it draws to fill its CONTAINER's width — it treats the container as
+   * the paper, and `pageFormat`/`zoom` only as the shape and scale to fit into it. So asking
+   * for a half-width page inside a full-width container got us a page stretched back up to
+   * full width, twice as tall as it should be, with the music spilling onto the page below.
+   * That was the whole "OSMD won't lay out a short page" mystery.
+   *
+   * The fix is to hand it a container the width of ONE page while it renders. Afterwards the
+   * container is opened back up to the full screen so the pages can be laid side by side —
+   * the drawn SVGs keep the size they were given, so widening it costs nothing.
+   */
+  const setRenderWidth = (spread: boolean) => {
+    const container = containerRef.current;
+    if (container) container.style.width = spread ? `${100 / perScreen}%` : "100%";
   };
 
   // Snap each page (OSMD's wrapper divs) to a screenful. Re-run after every
@@ -401,6 +418,10 @@ export function FullscreenScore({
         setPreparing(false);
         setProgress({ value: base });
       }
+      // Narrow the container to ONE page for the duration of the render — OSMD sizes the page
+      // it draws to the container, so this is what makes a spread's pages come out half-width
+      // instead of stretched back to full width (see setRenderWidth).
+      setRenderWidth(true);
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
       osmd.setOptions({ pageFormat });
       // BOTH must come AFTER setOptions, which quietly resets them to OSMD's defaults:
@@ -427,6 +448,9 @@ export function FullscreenScore({
       progRef.current = prog;
       await prog.complete;
       if (!mountedRef.current || seq !== renderSeqRef.current) return; // a newer render won
+      // Drawing is done and the SVGs keep the size they were drawn at, so open the container
+      // back up to the full screen — fitPages then lays the pages out across it, side by side.
+      setRenderWidth(false);
       fitPages();
       stashLive(idx); // keep the ENGINE alive so reopening is instant AND still interactive
       host.scrollTop = 0;
@@ -439,6 +463,7 @@ export function FullscreenScore({
       setOsmdReady(true);
       setLoading(false);
     } catch (e) {
+      setRenderWidth(false); // never leave the container stuck at one page wide
       if (mountedRef.current && seq === renderSeqRef.current) {
         // Don't leave a queued play armed — a LATER successful render would otherwise
         // flip osmdReady and start playback out of nowhere.
