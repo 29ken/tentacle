@@ -253,10 +253,11 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # listening (100*(1-mac/60)) so the shared EWMA doesn't drift with the
         # evidence mix; weight = the notes actually measured.
         in_tune_rows = [n for n in acc_rows if _note_correct(n)]
+        intonation: float | None = None
         if in_tune_rows:
             mac = sum(abs(float(n["cents_off"])) for n in in_tune_rows) / len(in_tune_rows)
-            add("intonation", 100.0 * (1.0 - mac / 60.0),
-                float(len(in_tune_rows)), "graded_take")
+            intonation = 100.0 * (1.0 - mac / 60.0)
+            add("intonation", intonation, float(len(in_tune_rows)), "graded_take")
 
         # Note accuracy: did they play the RIGHT notes — distinct from intonation
         # (how in-tune the right notes were). Correct = played + right pitch class
@@ -332,10 +333,24 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # AGC flattens loudness); tone needs a spectral timbre model. Both are
         # declared teacher-observable (blind spots) in skills.py rather than faked.
 
-        # A take explicitly flagged as a first read also observes sight reading.
-        if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
-            base = [float(pitch)] + ([float(rhythm)] if isinstance(rhythm, (int, float)) else [])
-            add("sight_reading", sum(base) / len(base), n_notes / 2.0, "graded_take")
+        # A take explicitly flagged as a first read also observes sight reading:
+        # how well they held pitch and time on a piece they'd never seen.
+        #
+        # This used to blend `pitch` (= report["pitch_score"]). When intonation
+        # moved to the cents ramp above, that binding was deleted but these lines
+        # weren't — leaving `pitch` an undefined name. Nothing sets sight_read
+        # today, so it never fired; the first client to flag a first read would
+        # have taken a NameError inside extract_observations, and with no try/except
+        # on the ingest path (service.py) that 500s POST /student/sessions and
+        # loses the ENTIRE session, not just this skill.
+        #
+        # Blend the same cents-derived intonation the ramp just produced, so
+        # sight_reading stays on the honest signal rather than the conflated one.
+        if session.metadata.get("sight_read"):
+            base = [v for v in (intonation, rhythm) if isinstance(v, (int, float))]
+            if base:
+                add("sight_reading", sum(map(float, base)) / len(base),
+                    n_notes / 2.0, "graded_take")
 
     # Weighted mean when one session carries several analyses of the same skill;
     # the source credited is the one that contributed the most weight.

@@ -227,6 +227,16 @@ export const api = {
     );
   },
 
+  /** The raw MusicXML of a built-in piece. This is what a `builtin:<id>`
+   *  recommendation ref points at — the student model hands out refs like
+   *  `builtin:minuet_g`, and opening one means fetching its score and handing the
+   *  XML to the player (the same door resumePiece uses for an own-upload). */
+  async getScoreMusicXml(id: string): Promise<string> {
+    const res = await fetch(`${apiBaseUrl()}/scores/${encodeURIComponent(id)}/musicxml`);
+    if (!res.ok) throw new Error(`couldn't load that piece (${res.status})`);
+    return res.text();
+  },
+
   /** The note timeline + tempo for a library score (PDMX etc.) — for live play-along. */
   getLibraryNotes(source: string, id: string, part?: number): Promise<ScoreTimeline> {
     return cachedTimeline(timelineKey({ source, id }, part), () =>
