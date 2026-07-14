@@ -15,6 +15,10 @@ const ScoreView = lazy(() =>
 const FullscreenScore = lazy(() =>
   import("./FullscreenScore.tsx").then((m) => ({ default: m.FullscreenScore })),
 );
+// In-app reader for external scans (IMSLP). Lazy: most scores are notation, not scans.
+const ExternalScoreView = lazy(() =>
+  import("./ExternalScoreView.tsx").then((m) => ({ default: m.ExternalScoreView })),
+);
 
 /** The result of toggling a piece's repertoire membership from the detail view —
  *  lets a caller showing a repertoire list keep it in sync. */
@@ -69,6 +73,7 @@ export function LibraryDetail({
   // Tempo state seeds the full-screen reader's Listen playback.
   const tempo = useTempo();
   const [fullscreen, setFullscreen] = useState(false);
+  const [externalOpen, setExternalOpen] = useState(false);
 
   // Left-edge swipe-right goes back to the library list, like every other pushed view —
   // this screen only had the "← Library" button. Disabled while the full-screen reader is
@@ -125,18 +130,29 @@ export function LibraryDetail({
       />
 
       {isExternal ? (
-        // PDF scans (e.g. IMSLP) can't be rendered or scored in-app — link out.
+        // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
+        // READ without being thrown out of the app into Safari.
         <div className="external-score">
-          <div className="omr-status">
-            <span>📄 This is a PDF scan on {score.source.toUpperCase()} — not playable in-app.</span>
-          </div>
-          <a className="primary download-link" href={url} target="_blank" rel="noreferrer">
-            Open on {score.source.toUpperCase()} ↗
+          <button className="primary download-link" onClick={() => setExternalOpen(true)}>
+            📄 Read on {score.source.toUpperCase()}
+          </button>
+          <a className="text-btn" href={url} target="_blank" rel="noreferrer">
+            Open in browser ↗
           </a>
           <p className="hint">
-            IMSLP hosts public-domain PDF scans, not digital notation, so it can't be rendered or
-            scored here. Open the page to view or download the PDF.
+            {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
+            one can be read, but not played or scored.
           </p>
+          {externalOpen && (
+            <Suspense fallback={null}>
+              <ExternalScoreView
+                url={url}
+                title={score.title}
+                source={score.source}
+                onClose={() => setExternalOpen(false)}
+              />
+            </Suspense>
+          )}
         </div>
       ) : (
         <>
