@@ -6,12 +6,16 @@ import { QuestToaster } from "./quests/widgets.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { apiBaseUrl } from "./api/client.ts";
 import { initTheme } from "./state/useTheme.ts";
+import { initLocale } from "./i18n.ts";
 import { initSentry } from "./boot/sentry.ts";
 import "./styles.css";
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
 // store also keeps the native status-bar STYLE in step.
 initTheme();
+
+// Set <html lang> from the persisted language before first paint.
+initLocale();
 
 // Start crash reporting (inert unless VITE_SENTRY_DSN is configured).
 void initSentry();
