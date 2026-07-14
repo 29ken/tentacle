@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   type LibraryFilters,
@@ -90,6 +90,20 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<LibraryScore | null>(null);
+  // Where the list was scrolled when a score was opened. Opening one swaps this whole
+  // subtree for the detail view — a shorter page, so the browser clamps the scroll to
+  // the top and coming back used to dump you at the first result, hundreds of rows above
+  // the piece you tapped. Remember the offset and put it back.
+  const listScrollRef = useRef(0);
+  const openScore = useCallback((score: LibraryScore) => {
+    listScrollRef.current = window.scrollY;
+    setSelected(score);
+  }, []);
+  // Restore before paint (not in a plain effect) so the list never flashes at the top.
+  // The results are already in state, so the rows we're scrolling to exist by now.
+  useLayoutEffect(() => {
+    if (!selected && listScrollRef.current > 0) window.scrollTo(0, listScrollRef.current);
+  }, [selected]);
   const online = useConnectivity((s) => s.online);
   const downloads = useDownloads((s) => s.list);
   // Expanded multi-movement work cards, and the complete movement list fetched for
@@ -261,7 +275,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
             <ul className="library-list">
               {downloads.map((d) => (
                 <li key={d.uid}>
-                  <button className="library-card" onClick={() => setSelected(downloadedToScore(d))}>
+                  <button className="library-card" onClick={() => openScore(downloadedToScore(d))}>
                     <span className="library-card-title">
                       <span className="library-card-name">{d.title}</span>
                     </span>
@@ -415,7 +429,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
             const s = item.score;
             return (
               <li key={s.uid}>
-                <button className="library-card" onClick={() => setSelected(s)}>
+                <button className="library-card" onClick={() => openScore(s)}>
                   <span className="library-card-title">
                     <span className="library-card-name">{s.title}</span>
                     {s.is_solo && <span className="badge-solo">Solo</span>}
@@ -453,7 +467,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                 <ul className="library-movements">
                   {movements.map((m, i) => (
                     <li key={m.uid}>
-                      <button className="library-movement" onClick={() => setSelected(m)}>
+                      <button className="library-movement" onClick={() => openScore(m)}>
                         <span className="library-movement-num">{m.movement_number ?? i + 1}</span>
                         <span className="library-movement-name">{movementLabel(item, m)}</span>
                         {m.n_notes ? <span className="hint">{m.n_notes} notes</span> : null}
