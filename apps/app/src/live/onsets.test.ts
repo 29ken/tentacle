@@ -213,7 +213,9 @@ describe("summarizeTiming drift trend", () => {
   });
 
   it("stays null for steady scatter and when beats are not supplied", () => {
-    const timings = [90, -90, -90, 90, 90, -90, -90, 90];
+    // Alternating well past TIMING_OFF_MS (120) so a summary is produced, but with
+    // no net direction — the trend must not read it as rushing or dragging.
+    const timings = [150, -150, -150, 150, 150, -150, -150, 150];
     const beats = timings.map((_, i) => i);
     expect(summarizeTiming(timings, beats)!.trendMsPerBeat).toBeNull();
     expect(summarizeTiming(timings)!.trendMsPerBeat).toBeNull();
