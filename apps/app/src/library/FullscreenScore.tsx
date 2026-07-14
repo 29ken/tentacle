@@ -15,7 +15,13 @@ import {
 } from "../ui/osmdView.ts";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
-import { playTimelineFromResponse, type PlayTimeline } from "../live/timeline.ts";
+import {
+  makePerfClock,
+  performanceBeats,
+  playTimelineFromResponse,
+  resolveTempoMap,
+  type PlayTimeline,
+} from "../live/timeline.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { impactMedium, selectionChanged } from "../ui/haptics.ts";
 import { edgeDirection } from "./edgeTurn.ts";
@@ -125,19 +131,19 @@ function keepLive(url: string, entry: LiveScore): void {
 }
 
 
-/** Seconds from the top of the piece to `beat`, honoring mid-piece tempo changes. */
-function secondsAt(beat: number, bpm: number, tempoMap?: [number, number][]): number {
-  const map: [number, number][] = tempoMap?.length ? tempoMap : [[0, bpm]];
-  let secs = 0;
-  for (let i = 0; i < map.length; i++) {
-    const [b0, tempo] = map[i];
-    if (beat <= b0) break;
-    const next = i + 1 < map.length ? map[i + 1][0] : Infinity;
-    const b1 = Math.min(next, beat);
-    secs += ((b1 - b0) * 60) / (tempo || bpm || 100);
-    if (b1 >= beat) break;
-  }
-  return secs;
+/**
+ * Where to (re)start playback. The two gestures mean different things on a piece with
+ * repeats: grabbing the line on the SCORE says "play from this bar" (a notation beat —
+ * the first pass through it), while dragging the TRANSPORT says "jump to this moment"
+ * (an elapsed second — which may be the second pass).
+ */
+type Seek = { kind: "beat" | "sec"; value: number };
+
+/** How long the piece actually PLAYS, in seconds — repeats expanded and every section
+ *  timed at its own tempo. (The written length would under-report a piece with repeats.) */
+function performanceSeconds(tl: PlayTimeline, tempoMap?: [number, number][]): number {
+  const map = resolveTempoMap(tl, tempoMap);
+  return makePerfClock(tl, map)(performanceBeats(tl));
 }
 
 /** m:ss, the way a player expects to read a duration. */
@@ -174,7 +180,9 @@ export function FullscreenScore({
   const mountedRef = useRef(true);
   const listenRef = useRef<ListenHandle>(null);
   const pendingListenRef = useRef(false);
-  const pendingSeekRef = useRef(0); // beat to start at once the on-demand render lands
+  // Where to start once the on-demand render lands: a notation beat (the score line) or an
+  // elapsed second on the performance clock (the transport scrubber).
+  const pendingSeekRef = useRef<Seek>({ kind: "beat", value: 0 });
   const [osmdReady, setOsmdReady] = useState(false);
   // OSMD's OWN vertical-stack page offsets, captured right after each render (before
   // fitPages repositions them for horizontal). followBeat maps a cursor y — which OSMD
@@ -199,9 +207,16 @@ export function FullscreenScore({
   // Playback transport (play/pause + scrubber + duration), driven through listenRef.
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
   const [playing, setPlaying] = useState(false);
-  const [beat, setBeat] = useState(0);
-  const [scrub, setScrub] = useState<number | null>(null); // non-null while dragging
+  // Elapsed seconds on the PERFORMANCE clock, straight off the audio clock (ListenButton's
+  // onTime). Deliberately NOT derived from the sounding note: that position is where you are
+  // in the SCORE, so it only moves at note onsets and it jumps back on a repeat — as the
+  // cursor should, and the clock should not.
+  const [playSec, setPlaySec] = useState(0);
+  const [scrub, setScrub] = useState<number | null>(null); // seconds; non-null while dragging
   const scrubbingRef = useRef(false); // finger is down on the scrubber
+  // The score cursor's beat. A ref, not state: nothing RENDERS from it (the cursor is placed
+  // imperatively on the OSMD canvas), so keeping it in state re-rendered the whole overlay on
+  // every note onset for nothing. The transport reads the clock (playSec), not this.
   const beatRef = useRef(0); // latest position, readable from non-reactive code (renderAt)
   // In-flight progressive render, so leaving mid-render can abort it — otherwise the
   // background whole-score pass keeps seizing the thread after unmount and the app
@@ -516,9 +531,10 @@ export function FullscreenScore({
     if (!osmdReady || !pendingListenRef.current) return;
     pendingListenRef.current = false;
     const from = pendingSeekRef.current;
-    pendingSeekRef.current = 0;
-    const id = window.setTimeout(() => listenRef.current?.playFrom(Math.max(0, from)), 0);
+    pendingSeekRef.current = { kind: "beat", value: 0 };
+    const id = window.setTimeout(() => seekNow(from), 0);
     return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [osmdReady]);
 
   // Safety net: if a drag ends off the thumb, the input's own pointerup may never fire —
@@ -557,23 +573,28 @@ export function FullscreenScore({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
 
-  const totalBeats = timeline?.totalBeats ?? 0;
-  const bpm = timeline?.bpm ?? 100;
-  const effTempoMap = listen.tempoMap ?? timeline?.tempoMap;
-  const shownBeat = Math.min(scrub ?? beat, totalBeats || Infinity);
-  const durationS = timeline ? secondsAt(totalBeats, bpm, effTempoMap) : 0;
-  const currentS = timeline ? secondsAt(shownBeat, bpm, effTempoMap) : 0;
+  // The transport runs on the PERFORMANCE clock (repeats expanded), not the written score:
+  // a piece that repeats plays longer than it is written, and its elapsed time keeps climbing
+  // through the repeat while the cursor jumps back to the repeated bar.
+  const durationS = timeline ? performanceSeconds(timeline, listen.tempoMap) : 0;
+  const currentS = Math.min(scrub ?? playSec, durationS || Infinity);
 
-  /** Start (or restart) playback at a beat. Renders OSMD first if we're showing a
-   *  cached image, so the playback line has a laid-out score to move over. */
-  const startFrom = async (b: number): Promise<void> => {
+  const seekNow = (s: Seek) => {
+    const v = Math.max(0, s.value);
+    if (s.kind === "sec") listenRef.current?.playFromSeconds(v);
+    else listenRef.current?.playFrom(v);
+  };
+
+  /** Start (or restart) playback. Renders OSMD first if we're showing a cached image, so
+   *  the playback line has a laid-out score to move over. */
+  const startFrom = async (s: Seek): Promise<void> => {
     if (!osmdReady) {
-      pendingSeekRef.current = Math.max(0, b);
+      pendingSeekRef.current = s;
       pendingListenRef.current = true;
       await ensureRendered();
       return; // the effect above starts playback once OSMD is ready
     }
-    listenRef.current?.playFrom(Math.max(0, b));
+    seekNow(s);
   };
 
   const togglePlay = () => {
@@ -581,13 +602,11 @@ export function FullscreenScore({
       listenRef.current?.stop();
       return;
     }
-    // Replay from the top when we're parked at the end. Compare against the LAST NOTE'S
-    // START, not totalBeats: `beat` is fed from each note's beatStart, so after the final
-    // note it sits one note-duration short of totalBeats and never satisfied `>= total`.
-    const lastNoteBeat = timeline?.notes.length
-      ? timeline.notes[timeline.notes.length - 1].beatStart
-      : 0;
-    void startFrom(lastNoteBeat > 0 && beat >= lastNoteBeat - 1e-6 ? 0 : beat);
+    // Parked at the end → replay from the top; otherwise resume where the clock stopped.
+    // Both are performance-clock seconds, so resuming inside a repeat resumes in the pass
+    // you were actually hearing (a notation beat could only ever restart the first pass).
+    const atEnd = durationS > 0 && playSec >= durationS - 0.05;
+    void startFrom({ kind: "sec", value: atEnd ? 0 : playSec });
   };
 
   const commitScrub = () => {
@@ -595,13 +614,10 @@ export function FullscreenScore({
     scrubbingRef.current = false;
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the
-    // old beat while startFrom() (which may need a render first) gets going.
-    if (b != null) {
-      setBeat(b);
-      beatRef.current = b;
-    }
+    // old time while startFrom() (which may need a render first) gets going.
+    if (b != null) setPlaySec(b);
     setScrub(null);
-    if (b != null) void startFrom(b);
+    if (b != null) void startFrom({ kind: "sec", value: b });
   };
 
   const cursorEl = (): HTMLElement | undefined =>
@@ -727,7 +743,6 @@ export function FullscreenScore({
     if (performance.now() < turnUntilRef.current) return;
     const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
     if (b != null) {
-      setBeat(b);
       beatRef.current = b;
       placeCursorAtBeat(osmd, b, false);
     }
@@ -744,7 +759,8 @@ export function FullscreenScore({
     const host = hostRef.current;
     if (!osmd || !host) return;
     const b = beatAtPoint(osmd, host, e.clientX, e.clientY, pageIdxNow(host));
-    void startFrom(b ?? beatRef.current); // play from where it was dropped
+    // Dropped on the SCORE — "play from this bar" (a notation beat), not a moment in time.
+    void startFrom({ kind: "beat", value: b ?? beatRef.current }); // play from where it was dropped
   };
 
   const onPointerCancel = () => {
@@ -813,7 +829,6 @@ export function FullscreenScore({
     // While the user is dragging the scrubber, don't let playback write the position —
     // it would fight the finger and snap the thumb back to the sounding note.
     if (!scrubbingRef.current) {
-      setBeat(b);
       beatRef.current = b;
     }
     const cursor = (osmd as unknown as {
@@ -952,6 +967,11 @@ export function FullscreenScore({
             title={listen.title}
             tempoMap={listen.tempoMap}
             onBeat={followBeat}
+            // The score cursor follows the NOTES (onBeat — it jumps back on a repeat);
+            // the transport follows the CLOCK (onTime — it never does).
+            onTime={(sec) => {
+              if (!scrubbingRef.current) setPlaySec(sec);
+            }}
             onPlayingChange={setPlaying}
             onTimeline={setTimeline}
           />
@@ -974,13 +994,15 @@ export function FullscreenScore({
           <input
             type="range"
             min={0}
-            max={Math.max(totalBeats, 0.01)}
+            // Seconds, matching the m:ss labels either side — and the performance clock, so
+            // the thumb crosses the bar once even when the music repeats a section.
+            max={Math.max(durationS, 0.01)}
             step={0.01}
-            value={shownBeat}
+            value={currentS}
             // Enabled as soon as we know how long the piece is — from EITHER our own
             // fetch or ListenButton's (onTimeline). It used to hang off our fetch alone,
             // so the bar sat disabled (undraggable) while Listen happily played.
-            disabled={totalBeats <= 0}
+            disabled={durationS <= 0}
             aria-label="Seek"
             // Flag the drag so playback stops yanking the thumb (see followBeat). We do
             // NOT setPointerCapture or force touch-action here: a native range already
