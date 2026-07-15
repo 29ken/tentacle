@@ -197,22 +197,21 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
     for rec in session.analyses:
         if rec.kind == "studio_observation":
             # Passive Studio listening: on-device summaries of unscripted play.
-            # Only intonation is folded — the one skill measurable without a
-            # score reference — and at deliberately LOW weight (the updater
-            # scales fold-in speed by weight): the sample is huge, but free
-            # practice includes deliberate distortion and the cents->score
-            # mapping is provisional (a rebuild re-derives it when improved).
-            into = (rec.payload or {}).get("intonation") or {}
-            n = into.get("n")
-            mac = into.get("mean_abs_cents")
-            if (isinstance(n, (int, float)) and n >= 200
-                    and isinstance(mac, (int, float))):
-                # Same cents->score ramp as graded takes (100*(1-cents/60), zero
-                # at 60¢) so the shared intonation EWMA doesn't drift with the
-                # graded/passive evidence mix. Raw mean cents has no expressive
-                # allowance, so this stays a slight over-penalty — acceptable at
-                # this low weight.
-                add("intonation", 100.0 * (1.0 - float(mac) / 60.0), 2.0, "passive_studio")
+            # We deliberately do NOT fold its intonation into any skill estimate.
+            #
+            # Reference-free passive audio can only score intonation as distance
+            # from the nearest equal-tempered pitch, and on a violin that is not a
+            # skill signal: expressive/just intonation, leading tones, shifts and
+            # double stops all sit legitimately off ET and would read as "error",
+            # biasing the estimate systematically pessimistic for exactly the
+            # advanced players it should reward. Worse, with no score reference the
+            # summary doesn't even know the intended pitch. Skill intonation comes
+            # only from score-referenced graded takes (which know the target and
+            # can be made temperament-aware).
+            #
+            # The record is still ingested and used where it IS valid — the
+            # by-minute fatigue curve (behavior.py `_fatigue_curve`, which reads
+            # `intonation.by_minute`). Nothing here folds into a skill EWMA.
             continue
         if rec.kind != "performance_report":
             continue
@@ -253,10 +252,11 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # listening (100*(1-mac/60)) so the shared EWMA doesn't drift with the
         # evidence mix; weight = the notes actually measured.
         in_tune_rows = [n for n in acc_rows if _note_correct(n)]
+        intonation: float | None = None
         if in_tune_rows:
             mac = sum(abs(float(n["cents_off"])) for n in in_tune_rows) / len(in_tune_rows)
-            add("intonation", 100.0 * (1.0 - mac / 60.0),
-                float(len(in_tune_rows)), "graded_take")
+            intonation = 100.0 * (1.0 - mac / 60.0)
+            add("intonation", intonation, float(len(in_tune_rows)), "graded_take")
 
         # Note accuracy: did they play the RIGHT notes — distinct from intonation
         # (how in-tune the right notes were). Correct = played + right pitch class
@@ -332,10 +332,24 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # AGC flattens loudness); tone needs a spectral timbre model. Both are
         # declared teacher-observable (blind spots) in skills.py rather than faked.
 
-        # A take explicitly flagged as a first read also observes sight reading.
-        if session.metadata.get("sight_read") and isinstance(pitch, (int, float)):
-            base = [float(pitch)] + ([float(rhythm)] if isinstance(rhythm, (int, float)) else [])
-            add("sight_reading", sum(base) / len(base), n_notes / 2.0, "graded_take")
+        # A take explicitly flagged as a first read also observes sight reading:
+        # how well they held pitch and time on a piece they'd never seen.
+        #
+        # This used to blend `pitch` (= report["pitch_score"]). When intonation
+        # moved to the cents ramp above, that binding was deleted but these lines
+        # weren't — leaving `pitch` an undefined name. Nothing sets sight_read
+        # today, so it never fired; the first client to flag a first read would
+        # have taken a NameError inside extract_observations, and with no try/except
+        # on the ingest path (service.py) that 500s POST /student/sessions and
+        # loses the ENTIRE session, not just this skill.
+        #
+        # Blend the same cents-derived intonation the ramp just produced, so
+        # sight_reading stays on the honest signal rather than the conflated one.
+        if session.metadata.get("sight_read"):
+            base = [v for v in (intonation, rhythm) if isinstance(v, (int, float))]
+            if base:
+                add("sight_reading", sum(map(float, base)) / len(base),
+                    n_notes / 2.0, "graded_take")
 
     # Weighted mean when one session carries several analyses of the same skill;
     # the source credited is the one that contributed the most weight.

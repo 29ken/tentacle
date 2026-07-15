@@ -20,11 +20,16 @@ import os
 from datetime import datetime, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app import db_pg
-from app.community.api import viewer  # optional signed-in user (or None)
+from app.community.api import (  # the community module already owns the shared limiter
+    _client_ip,
+    _rate_check,
+    _rate_record,
+    viewer,  # optional signed-in user (or None)
+)
 from . import db as adb
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -54,6 +59,14 @@ MAX_PROPS_BYTES = 2048  # serialized props ceiling
 MAX_PROP_KEYS = 20
 MAX_PROP_STR = 200
 
+# Per-IP ceiling on event ingest. Generous — a busy real session batches maybe a
+# few dozen requests an hour, and a whole household or school NATs to one address,
+# so this is an anti-abuse brake, not a quota. 0 disables (load tests / trusted LAN).
+# ponytail: per-process, like every limiter here — right for DesiredCount:1; an
+# edge/WAF rule is the answer when this runs on more than one instance.
+EVENTS_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYTICS_MAX_PER_HOUR", "600"))
+_EVENTS_WINDOW_S = 3600.0
+
 
 def get_analytics_db() -> Iterator[db_pg.Conn]:
     conn = adb.connect()
@@ -64,14 +77,26 @@ def get_analytics_db() -> Iterator[db_pg.Conn]:
         conn.close()
 
 
-def _consent_pending(user: dict | None) -> bool:
-    """True for an under-13 account still awaiting verifiable parental consent."""
+def _may_attribute(user: dict | None) -> bool:
+    """May we store events *attributed to this account*?
+
+    Anonymous (``user is None``) is fine and stays fine — that's the pre-signup
+    funnel, and there's no person attached to it.
+
+    For a signed-in account, only ``granted`` passes. This used to drop just
+    ``pending``, which meant ``none`` — i.e. every account created before the age
+    gate became mandatory, so every Google/Apple sign-in — had its behaviour
+    logged against its user_id without anyone ever having established its age.
+    Same bug as the community consent check, same fix: 'none' means "we never
+    asked", so it fails closed. Losing a little telemetry is the cheap side of
+    this trade.
+    """
     if user is None:
-        return False
+        return True
     try:
-        return (user["consent_status"] or "") == "pending"
+        return (user["consent_status"] or "") == "granted"
     except (IndexError, KeyError):
-        return False  # column predates the consent migration → treat as allowed
+        return False  # column missing → unknown age → don't attribute
 
 
 def _safe_props(props: dict | None) -> str:
@@ -116,15 +141,29 @@ class EventBatch(BaseModel):
 
 @router.post("/events")
 def ingest(
+    request: Request,
     batch: EventBatch,
     user: dict | None = Depends(viewer),
     conn: db_pg.Conn = Depends(get_analytics_db),
 ) -> dict:
+    # This is the only unauthenticated write endpoint in the app: no sign-in, and
+    # (until now) no limiter of any kind, while happily INSERTing up to 100 rows a
+    # request. Anyone could fill the events table from a laptop. Bound it per IP.
+    #
+    # Reuses the community limiter rather than growing a third copy of the same
+    # sliding window (main.py has one too) — that limiter is now key-capped, which
+    # it had to be before an unauthenticated, IP-keyed caller could reach it.
+    if EVENTS_MAX_PER_HOUR > 0:
+        ip_key = f"analytics:ip:{_client_ip(request)}"
+        _rate_check(ip_key, EVENTS_MAX_PER_HOUR, _EVENTS_WINDOW_S)
+        _rate_record(ip_key, _EVENTS_WINDOW_S)
+
     if len(batch.events) > MAX_BATCH:
         raise HTTPException(status_code=413, detail=f"max {MAX_BATCH} events per batch")
 
-    # Drop the whole batch for an under-13 account awaiting parental consent.
-    if _consent_pending(user):
+    # Drop the whole batch for any signed-in account whose age we can't vouch for
+    # (under-13 awaiting parental consent, or never asked). Anonymous still flows.
+    if not _may_attribute(user):
         return {"accepted": 0, "skipped": len(batch.events), "dropped": "consent_pending"}
 
     user_id = int(user["id"]) if user is not None else None

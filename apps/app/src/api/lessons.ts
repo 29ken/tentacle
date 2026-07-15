@@ -92,6 +92,7 @@ export async function processLesson(
   filename = "lesson.m4a",
   onProgress?: (p: LessonProgress) => void,
   languages?: string[],
+  summaryLang?: string,
 ): Promise<ProcessOutcome> {
   // Before the token check — the size verdict is the actionable one, and it
   // must not depend on a Keychain read.
@@ -111,6 +112,11 @@ export async function processLesson(
     // The teacher's declared lesson language(s) — the server constrains the
     // transcriber to them (lessons/api.py). An older server ignores the field.
     if (languages && languages.length > 0) form.append("languages", languages.join(","));
+    // The student's Tentacle app language — the summary is WRITTEN in it, so a
+    // lesson taught in another language still reads back in the one they set.
+    // Independent of `languages` (which only steers transcription); an older
+    // server ignores the field.
+    if (summaryLang) form.append("summary_lang", summaryLang);
     submit = await fetch(`${apiBaseUrl()}/lessons/process`, { method: "POST", headers: auth, body: form });
   } catch (e) {
     return { ok: false, error: "failed", detail: String(e) };

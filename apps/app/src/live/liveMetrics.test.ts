@@ -4,6 +4,7 @@ import {
   splitAtBoundaries,
   summarizeCents,
   summarizeTiming,
+  summarizeTimingCovered,
   type TimedCents,
 } from "./liveMetrics.ts";
 
@@ -129,14 +130,43 @@ describe("summarizeTiming", () => {
   it("is null when nothing was measured or everything was near the beat", () => {
     expect(summarizeTiming([])).toBeNull();
     expect(summarizeTiming([null, null])).toBeNull();
-    expect(summarizeTiming([40, -60, null])).toBeNull(); // inside the tolerance
+    // Within TIMING_OFF_MS (120): attack/articulation jitter, not a real error.
+    expect(summarizeTiming([40, -60, 110, null])).toBeNull();
   });
 
   it("summarises the off-the-beat notes", () => {
-    const r = summarizeTiming([null, 150, -120, 40, 200])!;
-    expect(r.offCount).toBe(3);
+    const r = summarizeTiming([null, 150, -200, 40, 300])!;
+    expect(r.offCount).toBe(3); // 150, -200, 300 exceed 120; 40 does not
     expect(r.lateCount).toBe(2);
     expect(r.earlyCount).toBe(1);
-    expect(r.medianAbsMs).toBe(150);
+    expect(r.medianAbsMs).toBe(200);
+  });
+});
+
+describe("summarizeTimingCovered", () => {
+  it("matches summarizeTiming when coverage is adequate", () => {
+    const timings = [null, 150, -120, 40, 200];
+    // 4 of 5 played notes timed = 80% coverage ≥ 50%
+    expect(summarizeTimingCovered(timings, undefined, 5)).toEqual(
+      summarizeTiming(timings, undefined),
+    );
+  });
+
+  it("withholds the verdict when too few played notes were timed", () => {
+    // The pp case: 1 of 15 played notes tracked, and that one reads late. Without
+    // the gate this would (mis)report "1 late"; with it, an honest null.
+    const timings = [220, ...Array(14).fill(null)];
+    expect(summarizeTiming(timings)).not.toBeNull(); // proves the gate is what nulls it
+    expect(summarizeTimingCovered(timings, undefined, 15)).toBeNull();
+  });
+
+  it("passes through at exactly the coverage threshold", () => {
+    // 5 of 10 played = 50% == MIN_RHYTHM_COVERAGE → not gated.
+    const timings = [200, -200, 180, -190, 210, null, null, null, null, null];
+    expect(summarizeTimingCovered(timings, undefined, 10)).not.toBeNull();
+  });
+
+  it("does not gate when there are no played notes (nothing to judge)", () => {
+    expect(summarizeTimingCovered([null, null], undefined, 0)).toBeNull();
   });
 });

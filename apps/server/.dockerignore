@@ -10,7 +10,10 @@ _uploads
 _results
 _library
 _community
+# The eval-recordings folder at the context root — NOT app/audio/samples, which holds the
+# instrument samples the Listen preview is served from and must ship in the image.
 samples
+!app/audio/samples
 *.db
 *.db-shm
 *.db-wal

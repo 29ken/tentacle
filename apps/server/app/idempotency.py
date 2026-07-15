@@ -1,0 +1,122 @@
+"""Idempotency-Key middleware: run an unsafe write once, replay its response on retry.
+
+A client that retries a POST/PUT/PATCH/DELETE (flaky network, double-tap, the app
+resumed mid-request) sends the same ``Idempotency-Key`` header. The first request runs
+the handler and we cache its response; every later request with that key replays the
+cached response verbatim and the handler never runs again — so the write happens once.
+
+Semantics match what clients already expect from Stripe et al.:
+  * same key, completed  -> replay the stored response (+ ``Idempotency-Replayed: true``)
+  * same key, in flight  -> 409 (the first one is still running)
+  * same key, *different* method+path -> 422 (a key must not be reused across requests)
+  * no key, or a safe method -> pass straight through, nothing buffered
+
+Requests without the header pay nothing: we don't buffer their bodies.
+
+ponytail: per-process in-memory store with a 24h TTL. Correct for the current single
+task; the moment more than one instance runs, two of them won't share this map, so a
+retry that lands on the other instance re-runs the handler. That's exactly what the DB
+unique constraints on natural keys are for — they stop the duplicate *row* no matter
+which instance serves the retry. Upgrade path: move the store to Postgres/Redis when
+scaling past one instance.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse, Response
+
+_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_TTL_S = 24 * 3600.0
+# Don't hold giant bodies in memory; a larger response just isn't cached (a retry
+# re-runs, and the DB constraint still guards the row). Write responses here are small JSON.
+_MAX_BODY = 1 << 20  # 1 MiB
+_MAX_KEYS = 10_000  # bound the map; prune expired entries once it grows past this
+
+# key -> {"fp", "ts", "done", and once done: "status", "headers", "body"}
+_store: dict[str, dict] = {}
+_lock = threading.Lock()
+
+
+def _reset() -> None:
+    """Wipe the store — for tests (the suite reuses one process)."""
+    with _lock:
+        _store.clear()
+
+
+def _prune_expired(now: float) -> None:
+    for k in [k for k, r in _store.items() if now - r["ts"] >= _TTL_S]:
+        del _store[k]
+
+
+def _replay(rec: dict) -> Response:
+    out = Response(content=rec["body"], status_code=rec["status"])
+    out.raw_headers = list(rec["headers"])
+    out.headers["Idempotency-Replayed"] = "true"
+    return out
+
+
+def _rebuild(response: Response, body: bytes) -> Response:
+    # We consumed the streaming body to cache it; hand back an equivalent response.
+    out = Response(content=body, status_code=response.status_code)
+    out.raw_headers = list(response.raw_headers)
+    out.background = response.background
+    return out
+
+
+class IdempotencyMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        key = request.headers.get("idempotency-key")
+        if not key or request.method not in _METHODS:
+            return await call_next(request)
+
+        fp = f"{request.method} {request.url.path}"
+        now = time.monotonic()
+        with _lock:
+            rec = _store.get(key)
+            if rec is not None and now - rec["ts"] >= _TTL_S:
+                _store.pop(key, None)
+                rec = None
+            if rec is None:
+                if len(_store) >= _MAX_KEYS:
+                    _prune_expired(now)
+                _store[key] = {"fp": fp, "ts": now, "done": False}
+            elif rec["fp"] != fp:
+                return JSONResponse(
+                    {"detail": "Idempotency-Key was already used for a different request"},
+                    status_code=422,
+                )
+            elif not rec["done"]:
+                return JSONResponse(
+                    {"detail": "A request with this Idempotency-Key is already in progress"},
+                    status_code=409,
+                )
+            else:
+                return _replay(rec)
+
+        # We hold the claim: run the handler exactly once and capture its response.
+        try:
+            response = await call_next(request)
+            body = b"".join([chunk async for chunk in response.body_iterator])
+        except BaseException:
+            with _lock:  # handler raised — drop the claim so a retry can try again
+                _store.pop(key, None)
+            raise
+
+        # Cache only definitive outcomes. A 5xx is transient — let a retry actually retry.
+        cacheable = response.status_code < 500 and len(body) <= _MAX_BODY
+        with _lock:
+            entry = _store.get(key)
+            if not cacheable:
+                _store.pop(key, None)
+            elif entry is not None:
+                entry.update(
+                    done=True,
+                    ts=time.monotonic(),
+                    status=response.status_code,
+                    headers=list(response.raw_headers),
+                    body=body,
+                )
+        return _rebuild(response, body)

@@ -1,6 +1,7 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
@@ -20,22 +21,25 @@ def client(pg_db, monkeypatch):
         yield c
 
 
-def register(client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None):
+def register(
+    client, username, password=GOOD_PW, display_name=None, birth_year=1995, email=None, role=None
+):
     """Full sign-up the way the app does it: POST /register (which emails a code —
     echoed back in dev mode) then POST /verify-email, returning the session auth
-    header + profile of the now-verified account."""
+    header + profile of the now-verified account. `role` (student/teacher) is
+    omitted unless given, so the server default ('student') is exercised too."""
     email = email or f"{username}@example.com"
-    r = client.post(
-        "/community/register",
-        json={
-            "username": username,
-            "email": email,
-            "password": password,
-            "display_name": display_name,
-            "birth_year": birth_year,
-            "accepted_terms": True,
-        },
-    )
+    body = {
+        "username": username,
+        "email": email,
+        "password": password,
+        "display_name": display_name,
+        "birth_year": birth_year,
+        "accepted_terms": True,
+    }
+    if role is not None:
+        body["role"] = role
+    r = client.post("/community/register", json=body)
     assert r.status_code == 200, r.text
     code = r.json()["dev_code"]
     v = client.post("/community/verify-email", json={"username": username, "code": code})
@@ -432,6 +436,16 @@ def _identity(sub, email="anna@gmail.com", verified=True, name="Anna K"):
     )
 
 
+def _adult_gate(body: dict, birth_year: int = 1990) -> dict:
+    """Add a passing age-gate answer to a provider sign-UP body.
+
+    Creating an account always runs the age gate now (it used to be skippable by
+    simply omitting these fields — that was the bypass). Sign-*in* by a returning
+    user needs none of this.
+    """
+    return {**body, "birth_year": birth_year, "accepted_terms": True}
+
+
 def test_google_sign_in_not_configured(client):
     # No TENTACLE_GOOGLE_CLIENT_IDS set → the endpoint reports it's unavailable.
     r = client.post("/community/oauth/google", json={"id_token": "anything"})
@@ -440,7 +454,8 @@ def test_google_sign_in_not_configured(client):
 
 def test_google_sign_in_creates_then_reuses_account(client, google):
     google["tok-a"] = _identity("google-sub-1", email="anna@gmail.com", name="Anna K")
-    r = client.post("/community/oauth/google", json={"id_token": "tok-a"})
+    # Creating the account runs the age gate, so the sign-up call carries it.
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-a"}))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["user"]["display_name"] == "Anna K"
@@ -449,9 +464,10 @@ def test_google_sign_in_creates_then_reuses_account(client, google):
     first_token = body["token"]
 
     # Signing in again with the same Google account reuses it (matched by sub) —
-    # a fresh session token, but the same user, not a duplicate.
+    # a fresh session token, but the same user, not a duplicate. A *returning*
+    # user is never re-asked for their birth year: no gate fields on this call.
     r2 = client.post("/community/oauth/google", json={"id_token": "tok-a"})
-    assert r2.status_code == 200
+    assert r2.status_code == 200, r2.text
     assert r2.json()["user"]["username"] == "anna"
     assert r2.json()["token"] != first_token
     assert client.get("/community/users/anna/repertoire").status_code == 200
@@ -466,7 +482,7 @@ def test_google_sign_in_unverified_email_rejected(client, google):
 def test_google_username_avoids_collision(client, google):
     register(client, "anna")  # take the obvious handle with a password account
     google["tok"] = _identity("google-sub-2", email="anna@gmail.com", name="Anna")
-    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok"}))
     assert r.status_code == 200, r.text
     # A different person (no matching email link) gets a distinct, free handle.
     assert r.json()["user"]["username"] != "anna"
@@ -564,7 +580,21 @@ def test_firebase_unverified_email_rejected(client, firebase):
 
 
 def test_firebase_taken_username_rejected(client, firebase):
-    register(client, "anna")
+    # Mint the incumbent through Firebase, not register(): configuring Firebase
+    # closes /register ("Sign-in has moved"), so the old register() call here could
+    # only ever 403. The suite skips without TENTACLE_TEST_PG, so CI never saw it.
+    firebase["tok-anna"] = _fb_identity("fb-uid-anna", email="anna@example.com")
+    first = client.post(
+        "/community/oauth/firebase",
+        json={
+            "id_token": "tok-anna",
+            "username": "anna",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert first.status_code == 200, first.text
+
     firebase["tok"] = _fb_identity("fb-uid-2", email="other@example.com")
     r = client.post(
         "/community/oauth/firebase",
@@ -584,12 +614,134 @@ def test_firebase_signup_requires_terms_with_age(client, firebase):
 
 
 def test_firebase_provider_signin_derives_username(client, firebase):
-    # A bare provider sign-in (e.g. Google-through-Firebase) sends no sign-up
-    # fields and still gets an account, handle derived from the email local part.
+    # A provider sign-in (e.g. Google-through-Firebase) still derives the handle
+    # from the email local part — but it must now clear the age gate to create the
+    # account. (This test used to assert the opposite: that a *bare* provider
+    # sign-in with no sign-up fields got an account anyway. That was the bypass.)
     firebase["tok"] = _fb_identity("fb-uid-4", email="carla@gmail.com", provider="google.com")
-    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    r = client.post("/community/oauth/firebase", json=_adult_gate({"id_token": "tok"}))
     assert r.status_code == 200, r.text
     assert r.json()["user"]["username"] == "carla"
+
+
+# --- The age gate: it must not be skippable ----------------------------------
+#
+# The bypass these cover: the gate used to run only when the client *volunteered*
+# birth_year/accepted_terms. A bare "Continue with Google" sent neither, so the
+# account was created with consent_status='none' — and 'none' was then treated as
+# consented. A child could walk straight through the COPPA screen by picking the
+# provider button. Since /register is closed whenever Firebase is configured,
+# /oauth/firebase was the *only* live signup path in production.
+
+def test_google_signup_without_age_gate_is_rejected(client, google):
+    google["tok"] = _identity("google-sub-nogate", email="kid@gmail.com", name="Kid")
+    r = client.post("/community/oauth/google", json={"id_token": "tok"})
+    assert r.status_code == 400, r.text
+    assert "born" in r.text or "Terms" in r.text
+    # And no account was created as a side effect.
+    assert client.get("/community/users/kid").status_code == 404
+
+
+def test_firebase_signup_without_age_gate_is_rejected(client, firebase):
+    firebase["tok"] = _fb_identity("fb-nogate", email="kid@gmail.com", provider="google.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
+    assert r.status_code == 400, r.text
+    assert client.get("/community/users/kid").status_code == 404
+
+
+def test_no_signup_path_can_mint_a_none_account(client, firebase, google):
+    """The invariant behind the fix: consent_status='none' is unreachable."""
+    firebase["fb"] = _fb_identity("fb-a", email="a@gmail.com", provider="google.com")
+    google["g"] = _identity("g-a", email="b@gmail.com", name="B")
+    tok_fb = client.post("/community/oauth/firebase", json=_adult_gate({"id_token": "fb"}))
+    tok_g = client.post("/community/oauth/google", json=_adult_gate({"id_token": "g"}))
+    assert tok_fb.status_code == 200 and tok_g.status_code == 200
+
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    rows = conn.execute("SELECT consent_status FROM users").fetchall()
+    conn.close()
+    assert rows, "expected the accounts we just made"
+    assert all(r["consent_status"] in ("granted", "pending") for r in rows), rows
+
+
+def test_under_13_provider_signup_is_pending_and_cannot_post(client, firebase):
+    firebase["tok"] = _fb_identity("fb-child", email="child@gmail.com", provider="google.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok"}, birth_year=2019),  # ~6 years old
+    )
+    assert r.status_code == 200, r.text
+    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+
+    post = client.post("/community/posts", json={"caption": "hi"}, headers=auth)
+    assert post.status_code == 403
+    assert post.headers["X-Consent-Required"] == "parental_consent_required"
+
+
+def test_legacy_none_account_is_blocked_then_can_resolve_the_gate(client):
+    """Every account created before this fix sits on 'none'. It must (a) stop being
+    treated as consented, and (b) have a way out — not a permanent lockout."""
+    auth, _ = register(client, "legacy")
+
+    from app.community import db as cdb
+
+    conn = cdb.connect()  # forge the pre-fix state
+    conn.execute("UPDATE users SET consent_status = 'none' WHERE username = 'legacy'")
+    conn.commit()  # close() rolls back anything uncommitted (db_pg.py:139)
+    conn.close()
+
+    # (a) 'none' no longer passes — this used to succeed, which was the bug.
+    blocked = client.put("/community/me/state", json={"state": {}}, headers=auth)
+    assert blocked.status_code == 403
+    assert blocked.headers["X-Consent-Required"] == "age_unknown"
+
+    # (b) answering the gate once clears it.
+    fix = client.post(
+        "/community/me/age-gate",
+        json={"birth_year": 1990, "accepted_terms": True},
+        headers=auth,
+    )
+    assert fix.status_code == 200, fix.text
+    assert fix.json() == {"consent_status": "granted", "changed": True}
+    assert client.put("/community/me/state", json={"state": {}}, headers=auth).status_code == 200
+
+    # Idempotent: a retried call doesn't re-stamp or downgrade.
+    again = client.post(
+        "/community/me/age-gate",
+        json={"birth_year": 2019, "accepted_terms": True},  # can't talk your way down
+        headers=auth,
+    )
+    assert again.json() == {"consent_status": "granted", "changed": False}
+
+
+def test_consent_gate_covers_the_previously_unguarded_writes(client):
+    """Only 3 of ~35 writes used to check consent. These are ones that did not."""
+    auth, _ = register(client, "kiddo", birth_year=2019)  # under-13 → 'pending'
+
+    for method, path, body in [
+        ("put", "/community/me/state", {"state": {}}),
+        ("put", "/community/me/stats", {"minutes": 5}),
+        ("post", "/community/me/repertoire", {"source": "builtin", "ext_id": "twinkle"}),
+        ("patch", "/community/me", {"bio": "hello"}),
+        ("post", "/community/classrooms", {"name": "Class"}),
+    ]:
+        r = getattr(client, method)(path, json=body, headers=auth)
+        assert r.status_code == 403, f"{method.upper()} {path} was not consent-gated: {r.text}"
+        assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
+def test_removal_and_safety_actions_stay_open_to_a_blocked_account(client):
+    """Fail-closed on *collection*, never on getting out. A child awaiting consent
+    must still be able to leave, unfollow, delete, and block a harasser."""
+    auth, _ = register(client, "kiddo2", birth_year=2019)  # 'pending'
+    other_auth, _ = register(client, "grown", birth_year=1990)
+
+    # Blocking someone is a safety action — it must not require consent.
+    assert client.put("/community/users/grown/block", headers=auth).status_code in (200, 204)
+    # Deleting your own account must always work.
+    assert client.delete("/community/me", headers=auth).status_code in (200, 204)
 
 
 def test_firebase_links_existing_email_account(client, firebase):
@@ -899,6 +1051,7 @@ def test_state_starts_empty_then_round_trips(client):
     assert client.get("/community/me/state", headers=auth).json() == {
         "data": None,
         "updated_at": None,
+        "version": 0,
     }
 
     snapshot = {
@@ -907,13 +1060,39 @@ def test_state_starts_empty_then_round_trips(client):
         "sheets": {"own:etude": {"xml": "<score/>", "at": "2026-06-10T00:00:00Z"}},
         "gamify": {"xp": 1500, "bestStreak": 12},
     }
-    put = client.put("/community/me/state", json={"data": snapshot}, headers=auth)
+    put = client.put("/community/me/state", json={"data": snapshot, "version": 0}, headers=auth)
     assert put.status_code == 200, put.text
     assert put.json()["updated_at"]
+    assert put.json()["version"] == 1  # first write lands at version 1
 
     got = client.get("/community/me/state", headers=auth).json()
     assert got["data"] == snapshot
     assert got["updated_at"]
+    assert got["version"] == 1
+
+
+def test_state_optimistic_concurrency_rejects_stale_write(client):
+    """Two writes on the same base version: the first bumps it and wins (200), the
+    second is now stale and gets a 409 — the lost-update guard the app relies on."""
+    auth, _ = register(client, "anna")
+    # Seed a row so both writers share the same non-zero base version.
+    client.put("/community/me/state", json={"data": {"runs": []}, "version": 0}, headers=auth)
+    base = client.get("/community/me/state", headers=auth).json()["version"]
+    assert base == 1
+
+    first = client.put("/community/me/state", json={"data": {"runs": ["a"]}, "version": base}, headers=auth)
+    second = client.put("/community/me/state", json={"data": {"runs": ["b"]}, "version": base}, headers=auth)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 409, second.text
+
+    # The winner stands, the version advanced exactly once, and the loser can
+    # recover by re-reading the current version and retrying against it.
+    got = client.get("/community/me/state", headers=auth).json()
+    assert got["data"] == {"runs": ["a"]}
+    assert got["version"] == base + 1
+    retry = client.put("/community/me/state", json={"data": {"runs": ["b"]}, "version": got["version"]}, headers=auth)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["version"] == base + 2
 
 
 def test_state_is_per_account(client):
@@ -1227,58 +1406,150 @@ def _make_class(client, auth, name="Strings 101"):
     return r.json()
 
 
+def _join(client, auth, code):
+    return client.post("/community/classrooms/join", json={"code": code}, headers=auth)
+
+
+def _approve(client, auth_t, cid, username):
+    return client.post(f"/community/classrooms/{cid}/members/{username}/approve", headers=auth_t)
+
+
+def _classes(client, auth):
+    return client.get("/community/classrooms", headers=auth).json()["classrooms"]
+
+
 def test_create_class_makes_you_teacher_with_code(client):
-    auth, _ = register(client, "teacher")
+    auth, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth)
     assert cls["name"] == "Strings 101"
     assert cls["role"] == "teacher"
     assert cls["is_owner"] is True
     assert len(cls["code"]) >= 6
-    # The teacher is the sole (teacher-role) member at creation.
+    # The teacher is the sole (teacher-role) member at creation, no requests yet.
     assert cls["member_count"] == 1
     assert cls["members"][0]["role"] == "teacher"
+    assert cls["pending"] == []
     # Codes avoid look-alike characters (no 0/O/1/I/L).
     assert not (set(cls["code"]) & set("01OIL"))
 
 
-def test_join_by_code_adds_student(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+def test_student_account_cannot_create_class(client):
+    # Only teacher accounts may open a class; a student (the sign-up default) is 403.
+    auth_s, _ = register(client, "pupil", role="student")
+    assert client.post("/community/classrooms", json={"name": "Mine"}, headers=auth_s).status_code == 403
+    # An account that omitted the role at sign-up defaults to student — same gate.
+    auth_d, _ = register(client, "defaulted")
+    assert client.post("/community/classrooms", json={"name": "Mine"}, headers=auth_d).status_code == 403
+
+
+def test_join_by_code_is_pending_until_teacher_approves(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
-    # Code is case-insensitive + tolerant of stray spaces.
-    joined = client.post(
-        "/community/classrooms/join",
-        json={"code": f"  {cls['code'].lower()} "},
-        headers=auth_s,
-    )
+    cid = cls["id"]
+    # Joining is a REQUEST (case-insensitive + tolerant of stray spaces) that lands
+    # 'pending' — the student is not in the class yet, so the roster hasn't grown.
+    joined = _join(client, auth_s, f"  {cls['code'].lower()} ")
     assert joined.status_code == 200, joined.text
     body = joined.json()
     assert body["role"] == "student"
-    assert body["is_owner"] is False
-    assert body["member_count"] == 2
-    # The student now sees the class in their list; the teacher sees it too.
-    mine = client.get("/community/classrooms", headers=auth_s).json()["classrooms"]
-    assert [c["id"] for c in mine] == [cls["id"]]
-    assert mine[0]["role"] == "student"
+    assert body["status"] == "pending"
+    assert body["member_count"] == 1  # active roster is still teacher-only
+
+    # The student sees the class in their list, marked pending, but can't open it yet.
+    mine = _classes(client, auth_s)
+    assert [c["id"] for c in mine] == [cid]
+    assert mine[0]["status"] == "pending"
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
+
+    # The teacher sees the request waiting: a pending_count on the card + the student
+    # in the class detail's `pending`, while the roster stays teacher-only.
+    assert _classes(client, auth_t)[0]["pending_count"] == 1
+    detail = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()
+    assert detail["member_count"] == 1
+    assert [p["user"]["username"] for p in detail["pending"]] == ["student"]
+
+    # Teacher approves → the student joins the roster and the request clears.
+    approved = _approve(client, auth_t, cid, "student")
+    assert approved.status_code == 200, approved.text
+    ad = approved.json()
+    assert ad["member_count"] == 2
+    assert ad["pending"] == []
+    assert {m["user"]["username"] for m in ad["members"]} == {"teacher", "student"}
+
+    # The student is active now: their card shows active and they can open the class.
+    assert _classes(client, auth_s)[0]["status"] == "active"
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 200
 
 
 def test_join_bad_code_404_and_rejoin_is_idempotent(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
-    assert client.post("/community/classrooms/join", json={"code": "NOPEXX"}, headers=auth_s).status_code == 404
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
-    again = client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
-    assert again.status_code == 200
-    assert again.json()["member_count"] == 2  # not 3 — re-joining doesn't duplicate
+    cid = cls["id"]
+    assert _join(client, auth_s, "NOPEXX").status_code == 404
+    # Re-requesting while pending doesn't stack duplicate requests.
+    _join(client, auth_s, cls["code"])
+    again = _join(client, auth_s, cls["code"])
+    assert again.status_code == 200 and again.json()["status"] == "pending"
+    assert len(client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["pending"]) == 1
+    # Once approved, re-joining is a no-op reporting the active membership (no dup).
+    _approve(client, auth_t, cid, "student")
+    settled = _join(client, auth_s, cls["code"])
+    assert settled.json()["status"] == "active"
+    assert settled.json()["member_count"] == 2  # not 3 — re-joining doesn't duplicate
+
+
+def test_teacher_denies_join_request(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    denied = client.post(f"/community/classrooms/{cid}/members/student/deny", headers=auth_t)
+    assert denied.status_code == 200, denied.text
+    assert denied.json()["pending"] == [] and denied.json()["member_count"] == 1
+    # The request is gone from the student's list; they can ask again later.
+    assert _classes(client, auth_s) == []
+    assert _join(client, auth_s, cls["code"]).json()["status"] == "pending"
+
+
+def test_pending_student_cannot_view_or_tick(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # A pending student can't read the class...
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
+    aid = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    # ...nor tick an assignment done until they're approved.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s
+    ).status_code == 403
+
+
+def test_pending_student_can_cancel_request(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # Leaving doubles as "withdraw request": a still-pending student can cancel it.
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
+    assert _classes(client, auth_s) == []
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["pending"] == []
 
 
 def test_teacher_posts_assignment_students_see_and_tick_it(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
 
     posted = client.post(
         f"/community/classrooms/{cid}/assignments",
@@ -1316,11 +1587,12 @@ def test_assignment_with_attached_library_piece(client):
     """A teacher can attach a Library piece; its title becomes piece_title and the
     reference comes back as a `piece` object students can open. The sheet-music URL
     is rebuilt server-side from the catalog id, never trusted from the client."""
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
 
     posted = client.post(
         f"/community/classrooms/{cid}/assignments",
@@ -1364,7 +1636,7 @@ def test_assignment_with_attached_library_piece(client):
 def test_attached_piece_needs_a_title(client):
     """A whitespace-only piece title is rejected, preserving the non-null contract
     of the returned piece.title."""
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
     bad = client.post(
@@ -1386,7 +1658,7 @@ def test_attached_piece_needs_a_title(client):
 
 def test_assignment_without_piece_has_null_piece(client):
     """A piece-less (or legacy free-text) assignment carries no `piece` reference."""
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
     plain = client.post(
@@ -1402,11 +1674,12 @@ def test_assignment_without_piece_has_null_piece(client):
 
 
 def test_only_teacher_can_post_or_delete_assignments(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")  # even an APPROVED student can't teach
     # A student can't post.
     assert client.post(
         f"/community/classrooms/{cid}/assignments", json={"title": "Sneaky"}, headers=auth_s
@@ -1423,7 +1696,7 @@ def test_only_teacher_can_post_or_delete_assignments(client):
 
 
 def test_non_member_cannot_view_class(client):
-    auth_t, _ = register(client, "teacher")
+    auth_t, _ = register(client, "teacher", role="teacher")
     auth_x, _ = register(client, "stranger")
     cls = _make_class(client, auth_t)
     assert client.get(f"/community/classrooms/{cls['id']}", headers=auth_x).status_code == 403
@@ -1431,23 +1704,85 @@ def test_non_member_cannot_view_class(client):
 
 
 def test_leave_and_delete_class(client):
-    auth_t, _ = register(client, "teacher")
-    auth_s, _ = register(client, "student")
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
     cid = cls["id"]
-    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=auth_s)
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
     # The teacher can't "leave" — they delete instead.
     assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_t).status_code == 400
     # The student can leave, and then no longer sees the class.
     assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
-    assert client.get("/community/classrooms", headers=auth_s).json()["classrooms"] == []
+    assert _classes(client, auth_s) == []
     assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 403
     # The teacher deletes the class; it's gone for everyone.
     assert client.delete(f"/community/classrooms/{cid}", headers=auth_t).status_code == 200
-    assert client.get("/community/classrooms", headers=auth_t).json()["classrooms"] == []
+    assert _classes(client, auth_t) == []
+
+
+def test_only_teacher_can_approve_or_deny(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_o, _ = register(client, "other", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    # A non-teacher can't approve or deny a request.
+    assert client.post(f"/community/classrooms/{cid}/members/student/approve", headers=auth_o).status_code == 403
+    assert client.post(f"/community/classrooms/{cid}/members/student/deny", headers=auth_o).status_code == 403
+    # Approving an unknown handle, or one that never requested, is a 404.
+    assert client.post(f"/community/classrooms/{cid}/members/ghost/approve", headers=auth_t).status_code == 404
+    assert client.post(f"/community/classrooms/{cid}/members/other/approve", headers=auth_t).status_code == 404
 
 
 def test_classroom_endpoints_require_auth(client):
     assert client.get("/community/classrooms").status_code == 401
     assert client.post("/community/classrooms", json={"name": "x"}).status_code == 401
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
+    assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
+    assert client.post("/community/classrooms/1/members/x/deny").status_code == 401
+
+
+def test_rate_limiter_table_stays_bounded(monkeypatch):
+    """The limiter table must not grow without bound.
+
+    _rl_prune only prunes the key it's given, so keys nobody touches again used to
+    linger forever. That matters now that an UNAUTHENTICATED, IP-keyed endpoint
+    (/analytics/events) shares this limiter: a spray of distinct source IPs would
+    otherwise be a memory leak anyone could pull.
+    """
+    from app.community import api as capi
+
+    monkeypatch.setattr(capi, "_RL_MAX_KEYS", 50)
+    capi._reset_rate_limits()
+
+    # The case that actually bites: a spray of distinct IPs inside a LONG window,
+    # so nothing has expired and expiry-based reclaim finds nothing to free. The
+    # table must still be capped — otherwise this is an OOM anyone can trigger.
+    for i in range(500):
+        capi._rate_record(f"ip:{i}", window_s=3600)
+    assert len(capi._rl_hits) <= 50, len(capi._rl_hits)
+
+    # …and it still actually limits: the same key, inside a live window, trips.
+    capi._reset_rate_limits()
+    for _ in range(3):
+        capi._rate_record("ip:hot", window_s=60)
+    with pytest.raises(HTTPException) as exc:
+        capi._rate_check("ip:hot", max_hits=3, window_s=60)
+    assert exc.value.status_code == 429
+
+
+def test_auth_dependencies_do_not_pin_a_db_connection():
+    """current_user/viewer must resolve the token with a short-lived connection,
+    NOT a Depends(get_db) held for the whole request. Holding one made every
+    authenticated handler pin two pool connections at once (auth + the handler's
+    own data conn), which cross-DB /student and /analytics routes can't collapse.
+    A `conn` parameter here would reintroduce that."""
+    import inspect
+
+    from app.community import api as capi
+
+    for fn in (capi.current_user, capi.viewer):
+        params = inspect.signature(fn).parameters
+        assert "conn" not in params, f"{fn.__name__} must not hold a Depends(get_db) connection"

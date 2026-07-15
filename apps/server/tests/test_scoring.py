@@ -156,9 +156,13 @@ def test_write_lead_trimmed_drops_the_front(tmp_path):
 
 def test_count_in_lead_is_skipped_for_live_take(tmp_path):
     """A live "Get full report" take opens with the metronome count-in (the mic
-    records before the count-in). Without lead_ms the grader anchors t=0 on the
-    count-in and a clean take collapses; passing the count-in length recovers it.
-    Regression for the 'deep report scores far below the live score' bug."""
+    records before the count-in). lead_ms tells the grader where the music starts.
+
+    Since the alignment became a DTW PITCH-warp, the count-in no longer collapses the
+    grade: the clicks are unvoiced, so the score's pitch contour warps straight onto
+    the real notes and PITCH stays robust without lead_ms (the old t=0 count-in
+    anchoring is gone). lead_ms still earns its keep — the clicks bleed into the ONSET
+    timing, so trimming them lifts the rhythm/overall score."""
     from fastapi.testclient import TestClient
 
     from app import main
@@ -180,12 +184,14 @@ def test_count_in_lead_is_skipped_for_live_take(tmp_path):
         return resp.json()
 
     with TestClient(main.app) as client:
-        bug = grade(client, {})                            # count-in graded as the music
+        bug = grade(client, {})                            # count-in left in the audio
         fixed = grade(client, {"lead_ms": str(lead_ms)})   # count-in skipped
 
-    assert bug["pitch_score"] < 70, "expected the count-in to tank the unfixed score"
-    assert fixed["pitch_score"] > 85, "skipping the count-in should restore a clean score"
-    assert fixed["pitch_score"] > bug["pitch_score"] + 20
+    assert fixed["pitch_score"] > 85, "skipping the count-in should give a clean score"
+    # The DTW warp aligns past the count-in on its own, so pitch survives without lead_ms.
+    assert bug["pitch_score"] > 80, "the pitch-warp should align past the count-in"
+    # ...but lead_ms still lifts the overall score (the count-in fouls onset timing).
+    assert fixed["overall_score"] > bug["overall_score"] + 5
 
 
 def _click_track(n_beats, bpm, sr=SR):
@@ -238,11 +244,10 @@ def test_partial_take_grades_only_the_notes_reached(tmp_path):
         whole = grade(client, {})                              # grades the whole grid
         partial = grade(client, {"graded_notes": str(half)})  # grades only what was played
 
-    # Whole-grid grading drags the score down with the unplayed tail.
-    assert whole["overall_score"] < 70
-    # Grading only the reached notes recovers the (in-tune) score...
+    # Whole-grid grading still drags the score down with the unplayed tail...
+    assert whole["overall_score"] < partial["overall_score"] - 15
+    # ...and grading only the reached notes recovers the (in-tune) score.
     assert partial["pitch_score"] > 85
-    assert partial["overall_score"] > whole["overall_score"] + 20
     # ...and the report covers ONLY the notes played — no unplayed tail annotated.
     assert len(partial["notes"]) == half
     assert all(n["grade"] != "missing" for n in partial["notes"])
@@ -906,3 +911,182 @@ def test_skipped_note_with_ringing_neighbour_reads_missing():
     # Staccato: sparse voicing but an onset anchored the window -> graded.
     res = score_note(note, (750.0, 1500.0, 5.0), pts([(750, 1000), (1500, 1750)]))
     assert res.grade != "missing"
+
+
+def test_align_notes_never_assigns_one_onset_to_two_notes():
+    """The bug: min()-over-all-onsets per note never consumed an onset, so two
+    neighbouring notes both nearest the same detected onset both grabbed it. Here
+    two eighth notes straddle a single onset between them — exactly one may claim
+    it; the other is unmeasurable (None), not a duplicate."""
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0  # 1 beat = 500 ms; eighth note = 250 ms, tol = 150 ms
+    eighths = [
+        ExpectedNote(index=0, pitch_name="A4", target_hz=440.0, beat_start=1.0, duration_beats=0.5),
+        ExpectedNote(index=1, pitch_name="A4", target_hz=440.0, beat_start=1.5, duration_beats=0.5),
+    ]
+    onsets = [625.0]  # midway between exp 500 and exp 750 — within tol of BOTH
+
+    windows = align_notes(eighths, bpm, onsets)
+    used = [
+        round(beats_to_ms(n.beat_start, bpm) + t, 3)
+        for (_s, _e, t), n in zip(windows, eighths)
+        if t is not None
+    ]
+    assert used == [625.0], f"the single onset must anchor exactly one note, got {used}"
+
+
+def test_align_notes_is_monotone():
+    """Anchors and window starts never move backwards, even with an out-of-order
+    spurious onset in the input."""
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0
+    quarters = [
+        ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(4)
+    ]
+    # Deliberately unsorted, with a late spurious onset placed early in the list.
+    onsets = [beats_to_ms(3, bpm) + 7, beats_to_ms(0, bpm) + 5,
+              beats_to_ms(1, bpm) - 8, beats_to_ms(2, bpm) - 3]
+
+    windows = align_notes(quarters, bpm, onsets)
+    starts = [w[0] for w in windows]
+    assert starts == sorted(starts), starts       # non-decreasing
+    for s, e, _ in windows:
+        assert e >= s                              # forward, never zero-width
+    used = [round(beats_to_ms(n.beat_start, bpm) + t, 3)
+            for (_s, _e, t), n in zip(windows, quarters) if t is not None]
+    assert len(used) == len(set(used)), f"double-assigned onset: {used}"
+
+
+def test_align_notes_rest_does_not_swallow_the_next_note_onset():
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0
+    notes = [
+        ExpectedNote(index=0, pitch_name="rest", target_hz=0.0, beat_start=0.0,
+                     duration_beats=1.0, is_rest=True),
+        ExpectedNote(index=1, pitch_name="A4", target_hz=440.0, beat_start=1.0,
+                     duration_beats=1.0),
+    ]
+    # One real onset, at the second (played) note. The rest must not consume it.
+    onsets = [beats_to_ms(1.0, bpm) + 4]
+    windows = align_notes(notes, bpm, onsets)
+    assert windows[0][2] is None            # rest: not measurable
+    assert windows[1][2] is not None        # played note anchored to the onset
+    assert abs(windows[1][2] - 4) < 1e-6
+
+
+# --- DTW tempo-warp alignment: parity on steady, recovery on rubato ---------
+# Grading-parity eval (stands in for the real-recording corpus, which is absent in
+# CI): a distinct-pitch scale rendered STEADY and as a strong RITARDANDO, graded
+# through the shipped pipeline with the new DTW pitch-warp vs the old single-tempo
+# grid fit. The warp must not regress the steady take and must recover the rubato
+# one, where a single global grid drifts a whole note off and grades wrong pitches.
+
+_SCALE = ["G4", "A4", "B4", "C5", "D5", "E5", "F#5", "G5"] * 2  # 16 notes, all voiced
+
+
+def _scale_hz(name: str) -> float:
+    semis = {"C": -9, "D": -7, "E": -5, "F": -4, "G": -2, "A": 0, "B": 2}
+    i, semi = 1, semis[name[0]]
+    while i < len(name) and name[i] in "#b":
+        semi += 1 if name[i] == "#" else -1
+        i += 1
+    return 440.0 * 2 ** ((semi + (int(name[i:]) - 4) * 12) / 12)
+
+
+def _synth_varispeed(names, durs_s, sr=SR):
+    """Render distinct pitches with EXPLICIT per-note real durations (seconds), so the
+    audio timing is decoupled from any single tempo — i.e. a rit./accel. take."""
+    chunks = []
+    for nm, d in zip(names, durs_s):
+        ns = int(d * sr)
+        t = np.arange(ns) / sr
+        hz = _scale_hz(nm)
+        wave = (np.sin(2 * np.pi * hz * t) + 0.3 * np.sin(2 * np.pi * 2 * hz * t)
+                + 0.15 * np.sin(2 * np.pi * 3 * hz * t))
+        env = np.ones(ns)
+        f = int(0.012 * sr)
+        if ns > 2 * f:
+            env[:f] = np.linspace(0, 1, f)
+            env[-f:] = np.linspace(1, 0, f)
+        chunks.append((wave * env * 0.3).astype(np.float32))
+    return np.concatenate(chunks)
+
+
+def _legacy_single_tempo_align(expected, bpm, onsets, points=None):
+    """The pre-DTW single-tempo grid fit (monotone onset match on one rigid grid) —
+    kept here only to show the DTW warp beats it on a rubato take."""
+    from app.scoring.scoring import beats_to_ms
+    spb = (60.0 / bpm) * 1000.0
+    ol = sorted(onsets) if onsets else []
+    starts, timing, prev, oi = [], [], 0.0, 0
+    for n in expected:
+        es = beats_to_ms(n.beat_start, bpm)
+        anchored = None
+        if not n.is_rest and oi < len(ol):
+            tol = 0.6 * max(n.duration_beats, 0.25) * spb
+            k = oi
+            while k + 1 < len(ol) and abs(ol[k + 1] - es) <= abs(ol[k] - es):
+                k += 1
+            if abs(ol[k] - es) <= tol:
+                anchored = ol[k]; oi = k + 1
+            else:
+                oi = k
+        if anchored is not None:
+            st = max(anchored, prev); timing.append(round(anchored - es, 1))
+        else:
+            st = max(es, prev); timing.append(None)
+        starts.append(st); prev = st
+    return [(starts[i], starts[i + 1] if i + 1 < len(expected)
+             else starts[i] + n.duration_beats * spb, timing[i])
+            for i, n in enumerate(expected)]
+
+
+def _grade_scale(durs_s, tmp_path, aligner=None):
+    from app.scoring import fit_tempo_from_onsets
+    from app.scoring import scoring as scoring_mod
+    expected = [ExpectedNote(index=i, pitch_name=nm, target_hz=round(_scale_hz(nm), 3),
+                             beat_start=float(i), duration_beats=1.0)
+                for i, nm in enumerate(_SCALE)]
+    path = tmp_path / "take.wav"
+    sf.write(str(path), _synth_varispeed(_SCALE, durs_s), SR)
+    points = analyze_audio(str(path))
+    onsets = detect_onsets(str(path))
+    bpm = fit_tempo_from_onsets(expected, onsets, 120.0)
+    saved = scoring_mod.align_notes
+    if aligner is not None:
+        scoring_mod.align_notes = aligner
+    try:
+        return build_report(expected, bpm, points, onsets)
+    finally:
+        scoring_mod.align_notes = saved
+
+
+def test_dtw_warp_parity_on_steady():
+    import tempfile
+    from pathlib import Path as _P
+    tmp = _P(tempfile.mkdtemp())
+    new = _grade_scale([0.5] * len(_SCALE), tmp)
+    leg = _grade_scale([0.5] * len(_SCALE), tmp, _legacy_single_tempo_align)
+    # The warp must match the old single-tempo aligner on a steady take (no regression).
+    assert new.pitch_score > 90
+    assert new.pitch_score >= leg.pitch_score - 3
+
+
+def test_dtw_warp_recovers_a_ritardando():
+    import tempfile
+    from pathlib import Path as _P
+    tmp = _P(tempfile.mkdtemp())
+    # Strong ritardando: each note ~10% longer than the last (tempo ~halves by the end).
+    rit = [0.42 * (1 + 0.10 * i) for i in range(len(_SCALE))]
+    new = _grade_scale(rit, tmp)
+    leg = _grade_scale(rit, tmp, _legacy_single_tempo_align)
+    # The single global grid drifts a whole note off mid-piece and grades wrong pitches.
+    assert leg.pitch_score < 40, "single-tempo grid should drift off a strong rit."
+    # The DTW pitch-warp follows the tempo change and grades the (in-tune) notes well.
+    assert new.pitch_score > 80, "the warp should follow the rit. and grade well"
+    assert new.pitch_score > leg.pitch_score + 30

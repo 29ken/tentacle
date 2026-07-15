@@ -14,9 +14,11 @@ import {
   type ClassroomDetail,
   type ClassroomSummary,
   type CommunityUser,
+  type PendingRequest,
 } from "../api/community.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { timeAgo } from "../community/timeago.ts";
@@ -118,26 +120,79 @@ export function ClassroomsTab({
             You're not in any class yet. Create one to teach, or join with a code from your teacher.
           </p>
         )}
-        {list.map((c) => (
-          <button key={c.id} className="live-studio-row" onClick={() => onOpen(c.id)}>
-            <ClassAvatar name={c.name} size={40} />
-            <span className="post-names">
-              <span className="post-display">{c.name}</span>
-              <span className="post-handle mono">
-                {c.role === "teacher" ? "You teach" : `${c.owner.display_name}`} ·{" "}
-                {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
-                {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
+        {list.map((c) =>
+          c.status === "pending" ? (
+            <PendingClassRow key={c.id} token={token} cls={c} onChanged={classes.refresh} />
+          ) : (
+            <button key={c.id} className="live-studio-row" onClick={() => onOpen(c.id)}>
+              <ClassAvatar name={c.name} size={40} />
+              <span className="post-names">
+                <span className="post-display">{c.name}</span>
+                <span className="post-handle mono">
+                  {c.role === "teacher" ? "You teach" : `${c.owner.display_name}`} ·{" "}
+                  {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
+                  {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
+                </span>
               </span>
-            </span>
-            {c.role === "teacher" && <span className="chip">Teacher</span>}
-          </button>
-        ))}
+              {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
+                <span
+                  className="chip"
+                  style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+                >
+                  {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
+                </span>
+              )}
+              {c.role === "teacher" && <span className="chip">Teacher</span>}
+            </button>
+          ),
+        )}
       </div>
     </PullToRefresh>
   );
 }
 
-/** The two ways into a class: type a code to join, or name a new one to create. */
+/** A class you've asked to join but the teacher hasn't approved yet: it isn't
+ *  openable, so it shows a waiting state with a way to withdraw the request. */
+function PendingClassRow({
+  token,
+  cls,
+  onChanged,
+}: {
+  token: string;
+  cls: ClassroomSummary;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const cancel = async () => {
+    setBusy(true);
+    try {
+      await community.leaveClassroom(token, cls.id);
+      onChanged();
+    } catch {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="live-studio-row" style={{ opacity: 0.85 }}>
+      <ClassAvatar name={cls.name} size={40} />
+      <span className="post-names">
+        <span className="post-display">{cls.name}</span>
+        <span className="post-handle mono">
+          Waiting for {cls.owner.display_name} to approve you
+        </span>
+      </span>
+      <span className="chip">Pending</span>
+      <button className="text-btn danger" onClick={cancel} disabled={busy}>
+        {busy ? "…" : "Cancel"}
+      </button>
+    </div>
+  );
+}
+
+/** The ways into a class. Teachers can type a code to join OR name a new class to
+ *  create; students can only join by code (and then wait for the teacher's OK).
+ *  A fresh join is a REQUEST, so it doesn't open the class — it shows a "waiting
+ *  for approval" note and the class then lives in the list as a pending card. */
 function JoinOrCreate({
   token,
   onChanged,
@@ -147,24 +202,42 @@ function JoinOrCreate({
   onChanged: () => void;
   onOpen: (id: number) => void;
 }) {
+  // A student account can't create classes — only teachers. (An account cached by
+  // an older client has no role; the server enforces the gate regardless, so we
+  // let it see Create rather than hide a control it may be entitled to.)
+  const role = useCommunityAuth((s) => s.user?.role);
+  const canCreate = role !== "student";
+
   const [mode, setMode] = useState<"join" | "create">("join");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set after a join request is filed, so we can confirm "waiting for approval"
+  // instead of opening a class the student isn't in yet.
+  const [requested, setRequested] = useState<string | null>(null);
+
+  const effectiveMode = canCreate ? mode : "join";
 
   const submit = async () => {
     setBusy(true);
     setError(null);
+    setRequested(null);
     try {
-      const cls =
-        mode === "join"
-          ? await community.joinClassroom(token, code.trim())
-          : await community.createClassroom(token, name.trim());
-      setCode("");
-      setName("");
-      onChanged();
-      onOpen(cls.id);
+      if (effectiveMode === "join") {
+        const cls = await community.joinClassroom(token, code.trim());
+        setCode("");
+        onChanged();
+        // Already approved (a re-join) → jump in. Otherwise it's pending: confirm
+        // it and leave them on the list, where the pending card now shows.
+        if (cls.status === "active") onOpen(cls.id);
+        else setRequested(cls.owner.display_name);
+      } else {
+        const cls = await community.createClassroom(token, name.trim());
+        setName("");
+        onChanged();
+        onOpen(cls.id);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -172,37 +245,47 @@ function JoinOrCreate({
     }
   };
 
-  const canSubmit = mode === "join" ? code.trim().length > 0 : name.trim().length > 0;
+  const canSubmit = effectiveMode === "join" ? code.trim().length > 0 : name.trim().length > 0;
 
   return (
     <div className="panel">
-      <div className="segmented" role="tablist">
-        {(
-          [
-            ["join", "Join a class"],
-            ["create", "Create a class"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            role="tab"
-            aria-selected={mode === id}
-            className={["segment", mode === id ? "segment-active" : ""].join(" ")}
-            onClick={() => {
-              setMode(id);
-              setError(null);
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {canCreate ? (
+        <div className="segmented" role="tablist">
+          {(
+            [
+              ["join", "Join a class"],
+              ["create", "Create a class"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={mode === id}
+              className={["segment", mode === id ? "segment-active" : ""].join(" ")}
+              onClick={() => {
+                setMode(id);
+                setError(null);
+                setRequested(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="row">
+          <strong>Join a class</strong>
+        </div>
+      )}
 
-      {mode === "join" ? (
+      {effectiveMode === "join" ? (
         <>
           <input
             value={code}
-            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            onChange={(e) => {
+              setCode(e.target.value.toUpperCase());
+              setRequested(null);
+            }}
             placeholder="Class code (e.g. 7KQ4MP)"
             autoCapitalize="characters"
             autoCorrect="off"
@@ -211,9 +294,15 @@ function JoinOrCreate({
             className="mono"
             style={{ marginTop: 10, letterSpacing: "0.12em" }}
           />
-          <p className="hint" style={{ marginTop: 6 }}>
-            Ask your teacher for the class code, then enter it here to join.
-          </p>
+          {requested ? (
+            <p className="hint" style={{ marginTop: 6 }}>
+              ✓ Request sent — you'll join once {requested} approves you.
+            </p>
+          ) : (
+            <p className="hint" style={{ marginTop: 6 }}>
+              Ask your teacher for the class code, then enter it here to ask to join.
+            </p>
+          )}
         </>
       ) : (
         <>
@@ -225,7 +314,7 @@ function JoinOrCreate({
             style={{ marginTop: 10 }}
           />
           <p className="hint" style={{ marginTop: 6 }}>
-            You'll get a code to share so your students can join.
+            You'll get a code to share so your students can ask to join.
           </p>
         </>
       )}
@@ -233,7 +322,7 @@ function JoinOrCreate({
       {error && <p className="form-error">{error}</p>}
       <div className="row" style={{ justifyContent: "flex-end" }}>
         <button className="primary" disabled={busy || !canSubmit} onClick={submit}>
-          {busy ? "…" : mode === "join" ? "Join" : "Create"}
+          {busy ? "…" : effectiveMode === "join" ? "Ask to join" : "Create"}
         </button>
       </div>
     </div>
@@ -319,6 +408,15 @@ export function ClassroomScreen({
           {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
         </p>
       </div>
+
+      {isTeacher && (cls.pending?.length ?? 0) > 0 && (
+        <JoinRequests
+          token={token}
+          classId={cls.id}
+          pending={cls.pending}
+          onChanged={(updated) => setCls(updated)}
+        />
+      )}
 
       {isTeacher && (
         <AssignmentComposer
@@ -419,6 +517,80 @@ function CodeShare({ code }: { code: string }) {
       <span className="mono class-code-value">{code}</span>
       <span className="chip">{copied ? "Copied!" : "Tap to copy"}</span>
     </button>
+  );
+}
+
+/** Teacher-only: students who entered the code and are waiting to be let in. The
+ *  teacher accepts (they join the roster) or denies (their request is dropped). */
+function JoinRequests({
+  token,
+  classId,
+  pending,
+  onChanged,
+}: {
+  token: string;
+  classId: number;
+  pending: PendingRequest[];
+  onChanged: (updated: ClassroomDetail) => void;
+}) {
+  // The username currently being approved/denied (disables just its two buttons).
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const act = async (username: string, approve: boolean) => {
+    if (busy) return;
+    setBusy(username);
+    try {
+      const updated = approve
+        ? await community.approveMember(token, classId, username)
+        : await community.denyMember(token, classId, username);
+      onChanged(updated);
+    } catch {
+      setBusy(null); // leave the request in place so the teacher can retry
+    }
+  };
+
+  return (
+    <div className="panel">
+      <div className="row" style={{ gap: 8 }}>
+        <strong>Join requests</strong>
+        <span
+          className="chip"
+          style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+        >
+          {pending.length}
+        </span>
+      </div>
+      {pending.map((p) => {
+        const working = busy === p.user.username;
+        return (
+          <div
+            key={p.user.username}
+            className="row"
+            style={{ gap: 8, alignItems: "center", padding: "6px 0" }}
+          >
+            <ClassAvatar name={p.user.display_name} size={32} url={p.user.avatar} />
+            <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
+              <span className="post-display">{p.user.display_name}</span>
+              <span className="post-handle mono">@{p.user.username}</span>
+            </span>
+            <button
+              className="text-btn danger"
+              onClick={() => act(p.user.username, false)}
+              disabled={working}
+            >
+              Deny
+            </button>
+            <button
+              className="primary"
+              onClick={() => act(p.user.username, true)}
+              disabled={working}
+            >
+              {working ? "…" : "Accept"}
+            </button>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

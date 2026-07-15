@@ -67,7 +67,12 @@ def init_db(conn: db_pg.Conn) -> None:
             birth_year      INTEGER,
             tos_accepted_at TEXT,
             tos_version     TEXT,
-            consent_status  TEXT NOT NULL DEFAULT 'none'
+            consent_status  TEXT NOT NULL DEFAULT 'none',
+            -- Account-wide role chosen at sign-up: 'teacher' accounts can create
+            -- classes; 'student' accounts can only join one by code (and then wait
+            -- for the teacher to approve them). Legacy rows default to 'student';
+            -- the backfill below promotes anyone who already owns a class.
+            role            TEXT NOT NULL DEFAULT 'student'
         );
         -- One account per Google identity. Postgres treats NULLs as distinct in a
         -- unique index, so the many password-only accounts (google_sub IS NULL)
@@ -84,6 +89,11 @@ def init_db(conn: db_pg.Conn) -> None:
         -- checks: a concurrent double-verify fails closed here instead of racing.
         CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email
             ON users(email) WHERE email_verified = 1;
+        -- Databases created before the student/teacher role existed get the column
+        -- added in place (a no-op on a fresh table). The teacher-promotion backfill
+        -- for existing class owners runs at the end of this script, once the
+        -- classrooms table is guaranteed to exist.
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -176,8 +186,13 @@ def init_db(conn: db_pg.Conn) -> None:
         CREATE TABLE IF NOT EXISTS practice_state (
             user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             data       TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            -- Optimistic-concurrency counter: every accepted write bumps it, and a
+            -- write naming a stale version is rejected (409) rather than clobbering.
+            version    INTEGER NOT NULL DEFAULT 1
         );
+        -- Hand-migration for databases created before `version` existed (prod Aurora).
+        ALTER TABLE practice_state ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
         -- Studio practice TIME per user per local calendar day, mirrored from the
         -- device. Feeds the weekly leaderboard and the "hours practised" profile
         -- stat. `day` is the device's local "YYYY-MM-DD" (fixed-width, so a string
@@ -236,16 +251,23 @@ def init_db(conn: db_pg.Conn) -> None:
             updated_at  TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_classrooms_owner ON classrooms(owner_id, id DESC);
-        -- Who is in a classroom and in what role. The teacher (owner) gets a
-        -- 'teacher' row at creation; everyone who joins by code is a 'student'.
+        -- Who is in a classroom and in what role. The teacher (owner) gets an
+        -- 'active' 'teacher' row at creation; everyone who joins by code starts as a
+        -- 'pending' 'student' whose request the teacher then approves (-> 'active')
+        -- or denies (row deleted). Only 'active' members see the class + roster;
+        -- 'active' is the default so pre-approval rows created before this column
+        -- existed keep working.
         CREATE TABLE IF NOT EXISTS classroom_members (
             classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
             user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             role         TEXT NOT NULL DEFAULT 'student',
+            status       TEXT NOT NULL DEFAULT 'active',
             joined_at    TEXT NOT NULL,
             PRIMARY KEY (classroom_id, user_id)
         );
         CREATE INDEX IF NOT EXISTS idx_classroom_members_user ON classroom_members(user_id);
+        -- Databases created before join-approval existed get the column in place.
+        ALTER TABLE classroom_members ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
         -- An assignment the teacher posts to a class. `piece_title` is the display
         -- name of an attached piece; when the teacher attaches one from the Library
         -- the `piece_*` reference columns let a student open its sheet music to
@@ -276,6 +298,12 @@ def init_db(conn: db_pg.Conn) -> None:
             done_at       TEXT NOT NULL,
             PRIMARY KEY (assignment_id, user_id)
         );
+        -- Backfill: anyone who already owns a class predates the account role, so
+        -- promote them to 'teacher' — otherwise the create-class gate would lock an
+        -- existing teacher out of making another class. Idempotent (the guard makes
+        -- it a no-op once settled), so it's safe to re-run on every process start.
+        UPDATE users SET role = 'teacher'
+        WHERE role <> 'teacher' AND id IN (SELECT DISTINCT owner_id FROM classrooms);
         """
     )
 

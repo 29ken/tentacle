@@ -9,6 +9,7 @@ import {
   type StudentModelOut,
   type StudentPlanOut,
 } from "../api/student.ts";
+import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -38,6 +39,8 @@ interface HomeViewProps {
   onOpenNotifications: () => void;
   onOpenSettings: () => void;
   onOpenScales: () => void;
+  /** Open what a recommendation / plan segment recommends (its server `ref`). */
+  onLaunchRef?: (ref: string, title?: string) => void;
   onOpenAccount: () => void;
   /** Open the Welcome (join/sign-in) screen from the signed-out widget CTA. */
   onSignIn: () => void;
@@ -99,6 +102,7 @@ export function HomeView({
   onOpenNotifications,
   onOpenSettings,
   onOpenScales,
+  onLaunchRef,
   onOpenAccount,
   onSignIn,
   onOpenCommunity,
@@ -193,7 +197,7 @@ export function HomeView({
 
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
 
-      <PlanPeek />
+      <PlanPeek onLaunchRef={onLaunchRef} />
 
       <SkillsPeek onOpenProfile={onOpenProfile} />
 
@@ -518,7 +522,7 @@ function skillLabel(id: string): string {
  * day in the experiment — experiment segments are marked, and their `why`
  * says exactly what is being tested.
  */
-function PlanPeek() {
+function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string) => void }) {
   const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
 
   useEffect(() => {
@@ -537,25 +541,56 @@ function PlanPeek() {
         <span className="hint">{plan.total_minutes} min</span>
       </div>
       <div style={{ display: "grid", gap: 6 }}>
-        {plan.segments.map((seg, i) => (
-          <div
-            key={i}
-            style={{ display: "flex", alignItems: "center", gap: 10 }}
-            title={seg.why}
-          >
-            <span className="chip" style={{ flexShrink: 0, width: 52, textAlign: "center" }}>
-              {seg.minutes} min
-            </span>
-            <span style={{ fontSize: "0.9rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {seg.title}
-            </span>
-            {seg.experiment ? (
-              <span className="chip" style={{ flexShrink: 0, opacity: 0.75 }}>
-                experiment
+        {plan.segments.map((seg, i) => {
+          // A plan row that tells you what to practise should let you practise it.
+          // Every segment already carries a `ref`; the client just never read it.
+          const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
+          const row = (
+            <>
+              <span className="chip" style={{ flexShrink: 0, width: 52, textAlign: "center" }}>
+                {seg.minutes} min
               </span>
-            ) : null}
-          </div>
-        ))}
+              <span style={{ fontSize: "0.9rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {seg.title}
+              </span>
+              {seg.experiment ? (
+                <span className="chip" style={{ flexShrink: 0, opacity: 0.75 }}>
+                  experiment
+                </span>
+              ) : null}
+            </>
+          );
+          const style = { display: "flex", alignItems: "center", gap: 10 } as const;
+
+          // A real <button> when it does something — keyboard, focus ring, and
+          // screen-reader semantics for free. A plain div when it doesn't, rather
+          // than a button that looks tappable and isn't.
+          return startable ? (
+            <button
+              key={i}
+              type="button"
+              title={seg.why}
+              onClick={() => onLaunchRef?.(seg.ref ?? "", seg.title)}
+              style={{
+                ...style,
+                width: "100%",
+                background: "none",
+                border: "none",
+                padding: 0,
+                font: "inherit",
+                color: "inherit",
+                textAlign: "left",
+                cursor: "pointer",
+              }}
+            >
+              {row}
+            </button>
+          ) : (
+            <div key={i} style={style} title={seg.why}>
+              {row}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

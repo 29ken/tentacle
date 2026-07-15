@@ -1,6 +1,12 @@
 """Lessons pipeline: parsing, LLM-output handling, and the /lessons/process API
 (external providers mocked, and the shared community-auth dependency overridden —
-so these run offline with no real network, keys, or database)."""
+so these run offline with no real network or keys).
+
+The API tests DO need Postgres now: lesson jobs are persisted (a restart used to
+lose in-flight jobs after the paid providers had already been billed), and the
+per-user quota is a query over that history. They skip without TENTACLE_TEST_PG,
+like every other DB-backed suite. The pure parsing/LLM units below need nothing.
+"""
 
 import time
 
@@ -14,7 +20,7 @@ from app.lessons import api as lessons_api
 from app.lessons import summarize as summ
 from app.lessons import transcribe as transcribe_mod
 from app.lessons.model import LessonSummary, Transcript, TranscriptSegment
-from app.lessons.api import _parse_languages
+from app.lessons.api import _parse_lang, _parse_languages
 from app.lessons.summarize import _extract_json, _to_summary
 from app.lessons.transcribe import TranscriptionUnavailable, _language_config, _parse_gladia
 
@@ -22,10 +28,16 @@ AUTH = {"Authorization": "Bearer test"}
 
 
 @pytest.fixture()
-def client():
-    # Bypass community auth (its own tests cover it; it needs the real DB) so the
-    # lesson pipeline is tested in isolation.
-    main.app.dependency_overrides[current_user] = lambda: {"id": 1, "username": "t"}
+def client(pg_db, monkeypatch):
+    # Bypass community auth (its own tests cover it) so the lesson pipeline is
+    # tested in isolation — but the job store is real Postgres now (pg_db gives a
+    # clean schema; see conftest).
+    monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
+    # A 13+/granted user by default (submit_lesson gates on consented_user, which
+    # runs _require_consent on whatever current_user returns).
+    main.app.dependency_overrides[current_user] = lambda: {
+        "id": 1, "username": "t", "consent_status": "granted",
+    }
     try:
         with TestClient(main.app) as c:
             yield c
@@ -75,6 +87,13 @@ def test_parse_languages_drops_junk_dedupes_and_caps():
     assert _parse_languages("en,ko,ja,fr,de") == ["en", "ko", "ja"]  # capped at 3
 
 
+def test_parse_lang_takes_one_code_or_none():
+    assert _parse_lang(None) == None
+    assert _parse_lang("  ES ") == "es"          # trimmed + lowered
+    assert _parse_lang("english") == None        # junk dropped to None, never rejected
+    assert _parse_lang("en,ko") == None          # a single code only, not a list
+
+
 def test_extract_json_tolerates_fenced_or_noisy_output():
     assert _extract_json('{"a": 1}') == {"a": 1}
     assert _extract_json('here you go:\n```json\n{"a": 2}\n```')["a"] == 2
@@ -92,15 +111,19 @@ def test_to_summary_coerces_lists():
     assert s.practice_checklist == ["slow scales"]
 
 
-def test_summary_language_prefers_declared_then_detected():
+def test_summary_language_prefers_app_language_then_declared_then_detected():
     tr = Transcript(text="x", languages=["ja", "en"])
-    # A declared language always wins — that's what the student reads.
+    # The student's app language wins over everything — the summary is theirs to
+    # read, whatever the teacher taught in or declared.
+    assert summ._summary_language(["ko"], tr, "es") == "es"
+    assert summ._summary_language(None, tr, "es") == "es"
+    # No app language (older client) → the first declared lesson language.
     assert summ._summary_language(["ko"], tr) == "ko"
     assert summ._summary_language(["ko", "en"], tr) == "ko"  # first declared
     # Auto (nothing declared) falls back to the primary detected language.
     assert summ._summary_language(None, tr) == "ja"
     assert summ._summary_language([], tr) == "ja"
-    # Nothing declared, nothing detected → let the model decide.
+    # Nothing at all → let the model decide.
     assert summ._summary_language(None, Transcript(text="x", languages=[])) is None
 
 
@@ -143,13 +166,15 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
         engine="lesson-summary:test")
     seen_languages: list = []
     seen_summary_langs: list = []
+    seen_app_langs: list = []
 
     def fake_transcribe(data, name, on_progress=None, languages=None):
         seen_languages.append(languages)
         return fake_tr
 
-    def fake_summarize(tr, output_languages=None):
+    def fake_summarize(tr, output_languages=None, summary_lang=None):
         seen_summary_langs.append(output_languages)
+        seen_app_langs.append(summary_lang)
         return fake_sum
 
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
@@ -157,7 +182,7 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("lesson.m4a", b"fake-audio-bytes", "audio/m4a")},
-                    data={"languages": "en, ko"})
+                    data={"languages": "en, ko", "summary_lang": "es"})
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert job_id
@@ -172,8 +197,10 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     assert result["duration_s"] == 3.0
     # The declared lesson languages reached the transcriber, parsed + ordered.
     assert seen_languages == [["en", "ko"]]
-    # …and the SAME declared languages drive the summary's output language.
+    # …the lesson languages still reach the summarizer (transcription steer + fallback)…
     assert seen_summary_langs == [["en", "ko"]]
+    # …but the student's app language is what the summary is actually written in.
+    assert seen_app_langs == ["es"]
 
 
 def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
@@ -184,7 +211,7 @@ def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe",
                         lambda data, name, on_progress=None, languages=None: tr)
     monkeypatch.setattr(lessons_api, "correct_and_summarize",
-                        lambda t, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
+                        lambda t, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
     done = _poll(client, r.json()["job_id"])
@@ -252,7 +279,7 @@ def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
     monkeypatch.setattr(lessons_api, "transcribe", fake_transcribe)
     monkeypatch.setattr(
         lessons_api, "correct_and_summarize",
-        lambda tr, output_languages=None: LessonSummary(corrected_transcript="hi", headline="h"))
+        lambda tr, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
 
     r = client.post("/lessons/process", headers=AUTH,
                     files={"audio": ("l.m4a", b"x", "audio/m4a")})
@@ -308,3 +335,162 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-flash-latest"
     monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
     assert summ._model_for("gemini") == "gemini-2.5-pro"
+
+
+# --- Durability, cost, and the per-user spend ceiling -------------------------
+#
+# /lessons/process calls two PAID providers and, before this, had no per-user
+# limit at all and no memory: a restart lost every in-flight job *after* the
+# money was spent, and one account could loop uploads forever.
+
+def _stub_pipeline(monkeypatch, seconds=180.0):
+    """Mock both paid providers; the transcript claims `seconds` of audio."""
+    tr = Transcript(
+        text="hello", duration_s=seconds, languages=["en"],
+        segments=[TranscriptSegment(start_s=0.0, end_s=seconds, text="hello", speaker="teacher")],
+    )
+    summary = LessonSummary(headline="H", teacher_feedback=["f"], practice_checklist=["h"])
+    monkeypatch.setattr(lessons_api, "transcribe", lambda *a, **k: tr)
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", lambda *a, **k: summary)
+
+
+def _submit(client):
+    return client.post(
+        "/lessons/process", headers=AUTH,
+        files={"audio": ("l.m4a", b"fake-audio-bytes", "audio/m4a")},
+    )
+
+
+def test_under_13_cannot_upload_lesson_audio(client, monkeypatch):
+    """COPPA: /lessons/process stores a recording of the user's voice, so an account
+    awaiting parental consent — or one that never answered the age gate — must be
+    blocked. The consent fix has to reach this endpoint, not just community writes."""
+    from app.community.api import current_user
+
+    for status, code in (("pending", "parental_consent_required"), ("none", "age_unknown")):
+        main.app.dependency_overrides[current_user] = lambda s=status: {
+            "id": 1, "username": "kid", "consent_status": s,
+        }
+        r = _submit(client)
+        assert r.status_code == 403, f"{status} must be blocked, got {r.status_code}"
+        assert r.headers["X-Consent-Required"] == code
+
+
+def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
+    """The bug: jobs lived in a process-local dict, so a redeploy vaporised them
+    AFTER Gladia/Gemini had billed us. The client then polled a 404 forever."""
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch, seconds=300.0)  # 5 minutes of audio
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "done"
+
+    # Read it back through a FRESH store call — i.e. what a restarted process sees.
+    job = jobs.get(job_id)
+    assert job is not None, "job did not survive the store round-trip"
+    assert job.status == "done"
+    # Cost telemetry: audio length is what both providers actually bill against.
+    assert job.audio_seconds == pytest.approx(300.0)
+
+
+def test_a_ghost_running_job_stops_eating_a_concurrency_slot(client, monkeypatch):
+    """The availability bug the Postgres rewrite introduced.
+
+    A job left 'running' by a thread that died without stamping 'error' counted
+    toward MAX_CONCURRENT forever. Three ghosts and /lessons/process 429s for
+    EVERYONE until a restart. running_count() must ignore rows gone stale — a live
+    job bumps updated_at on every tick, so only ghosts age out.
+    """
+    from app.lessons import jobs
+
+    monkeypatch.setattr(lessons_api, "MAX_CONCURRENT", 1)
+
+    # A ghost: 'running', but last touched well past the stale window.
+    ghost = jobs.create(user_id=1)
+    jobs.update(ghost.id, status=jobs.RUNNING)
+    conn = jobs.ldb.connect()
+    conn.execute(
+        "UPDATE lesson_jobs SET updated_at = ? WHERE id = ?",
+        (jobs.iso_min_ago(jobs._STALE_RUNNING_MIN + 5), ghost.id),
+    )
+    conn.commit()
+    conn.close()
+
+    assert jobs.running_count() == 0, "a stale running job must not count"
+
+    # …so a new submit is admitted rather than 429'd by the ghost.
+    _stub_pipeline(monkeypatch)
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    _poll(client, r.json()["job_id"])
+
+
+def test_reclaim_turns_interrupted_jobs_into_an_honest_error(client, monkeypatch):
+    """A job left 'running' belongs to a process that no longer exists. It must
+    not sit there forever — the user gets told, and can retry."""
+    from app.lessons import jobs
+
+    job = jobs.create(user_id=1)
+    jobs.update(job.id, status=jobs.RUNNING, stage="transcribing", progress=40)
+
+    reclaimed = jobs.reclaim_orphans()  # what boot does
+    assert reclaimed == 1
+
+    body = client.get(f"/lessons/process/{job.id}", headers=AUTH).json()
+    assert body["status"] == "error"
+    assert body["error_kind"] == "interrupted"
+    assert "restarted" in body["error"]
+
+
+def test_daily_job_quota_is_enforced(client, monkeypatch):
+    _stub_pipeline(monkeypatch, seconds=10.0)
+    monkeypatch.setattr(lessons_api, "LESSON_DAILY_MAX", 3)
+    monkeypatch.setattr(lessons_api, "LESSON_MONTHLY_MINUTES", 0)  # isolate this limit
+
+    for i in range(3):
+        r = _submit(client)
+        assert r.status_code == 200, f"submit {i}: {r.text}"
+        _poll(client, r.json()["job_id"])
+
+    blocked = _submit(client)
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+
+
+def test_monthly_minutes_cap_is_enforced(client, monkeypatch):
+    """Denominated in audio MINUTES, not dollars: minutes are what the providers
+    bill against, and it needs no hardcoded price to be correct."""
+    _stub_pipeline(monkeypatch, seconds=600.0)  # 10 minutes per lesson
+    monkeypatch.setattr(lessons_api, "LESSON_DAILY_MAX", 0)  # isolate this limit
+    monkeypatch.setattr(lessons_api, "LESSON_MONTHLY_MINUTES", 25.0)
+
+    for i in range(3):  # 10 + 10 + 10 = 30 min, crossing 25 on the third
+        r = _submit(client)
+        assert r.status_code == 200, f"submit {i}: {r.text}"
+        _poll(client, r.json()["job_id"])
+
+    blocked = _submit(client)
+    assert blocked.status_code == 429
+
+
+def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
+    """Gladia bills for a lesson it transcribed even when summarising then fails.
+    Cost is recorded at transcript time, so failures still count against quota —
+    otherwise anyone who can make the summary step fail gets unmetered spend."""
+    from app.lessons import jobs
+
+    tr = Transcript(text="hi", duration_s=120.0, languages=["en"], segments=[])
+    monkeypatch.setattr(lessons_api, "transcribe", lambda *a, **k: tr)
+
+    def boom(*a, **k):
+        raise lessons_api.SummaryError("summariser exploded")
+
+    monkeypatch.setattr(lessons_api, "correct_and_summarize", boom)
+
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "error"
+
+    job = jobs.get(job_id)
+    assert job.audio_seconds == pytest.approx(120.0), "we paid for it; it must be counted"
+    submitted, minutes = jobs.usage_since(1, jobs.iso_days_ago(1))
+    assert submitted == 1 and minutes == pytest.approx(2.0)

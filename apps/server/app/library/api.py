@@ -7,11 +7,13 @@ encoded) so the frontend uses it directly.
 from __future__ import annotations
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -24,9 +26,12 @@ from ..scoring.score_pipeline import (
     parse_score,
     solo_part_index,
 )
-from . import catalog
+from .. import db_pg, scorefile
+from ..community.api import current_user  # imports are owner-scoped; community owns auth
+from . import catalog, difficulty, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
+from .providers.user import _row as user_provider_row  # one row-shaper, not two
 from .sources import SOURCES
 from .titles import normalize_title
 
@@ -62,6 +67,14 @@ class LibraryScore(BaseModel):
     # can group them under the work.
     work_uid: str | None = None
     movement_number: int | None = None
+    # Algorithmic difficulty (see difficulty.py): a 0-100 engine value plus a human
+    # band. Null when the piece hasn't been scored yet (e.g. external PDF links, or
+    # a catalog row the backfill hasn't reached).
+    difficulty: int | None = None
+    difficulty_grade: int | None = None       # 1-10, calibratable to RCM/ABRSM
+    difficulty_tier: str | None = None         # Beginner|Intermediate|Advanced|Professional
+    difficulty_label: str | None = None        # e.g. "Late Intermediate"
+    difficulty_subscores: dict | None = None   # per-skill 0-100 breakdown
 
 
 class LibrarySearchResponse(BaseModel):
@@ -70,6 +83,15 @@ class LibrarySearchResponse(BaseModel):
     page: int
     per_page: int
     sources: list[str]
+
+
+def _difficulty_for(uid: str) -> dict | None:
+    """Sidecar difficulty for a score (difficulty.py), or None. Resilient — a lookup
+    failure or a not-yet-scored piece must never break score serialization."""
+    try:
+        return difficulty.get(catalog.reader(), uid)
+    except Exception:
+        return None
 
 
 def _to_score(row: dict) -> LibraryScore:
@@ -85,6 +107,7 @@ def _to_score(row: dict) -> LibraryScore:
         musicxml_url = ""
     else:
         musicxml_url = f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
+    d = _difficulty_for(row["uid"])
     return LibraryScore(
         uid=row["uid"],
         source=source,
@@ -105,6 +128,11 @@ def _to_score(row: dict) -> LibraryScore:
         musicxml_url=musicxml_url,
         work_uid=row.get("work_uid"),
         movement_number=row.get("movement_number"),
+        difficulty=(d or {}).get("difficulty"),
+        difficulty_grade=(d or {}).get("grade"),
+        difficulty_tier=(d or {}).get("tier"),
+        difficulty_label=(d or {}).get("label"),
+        difficulty_subscores=(d or {}).get("subscores"),
     )
 
 
@@ -235,6 +263,160 @@ def work_movements(work_uid: str = Query(..., description="uid shared by a work'
     return WorkMovementsResponse(work_uid=work_uid, movements=[_to_score(r) for r in rows])
 
 
+# --- User imports ------------------------------------------------------------
+#
+# The library's supply path. Everything above is read-only over a baked-in catalog;
+# a user could upload MusicXML to /score/notes but it went to a tempfile that was
+# deleted, so the score lived only on that device and could not be added to
+# repertoire or assigned to a class. These three routes give it somewhere to go.
+#
+# Declared BEFORE the /{source}/{ext_id} catch-all so "imports" is matched as a
+# literal, not captured as a source name.
+#
+# An imported score is addressed as source="user" (providers/user.py), so the GET
+# routes below, repertoire, and assignments all work on it with no changes.
+
+MAX_TITLE = 200
+
+
+def _title_from_xml(xml: str) -> str:
+    """The score's own title, without paying for a full music21 parse.
+
+    <work-title> is where MusicXML puts it; <movement-title> is the fallback real
+    engravers use for single-movement pieces. A regex is enough — we're reading one
+    element for a display string, not interpreting the score.
+    """
+    for tag in ("work-title", "movement-title"):
+        m = re.search(rf"<{tag}>(.*?)</{tag}>", xml, re.S | re.I)
+        if m:
+            title = re.sub(r"\s+", " ", m.group(1)).strip()
+            if title:
+                return title[:MAX_TITLE]
+    return ""
+
+
+@router.post("/import", response_model=LibraryScore)
+def import_score(
+    score: UploadFile = File(...),
+    title: str | None = Form(None),
+    composer: str | None = Form(None),
+    instrument: str | None = Form(None),
+    user=Depends(current_user),
+) -> LibraryScore:
+    """Store an uploaded MusicXML/.mxl as a library score owned by this user."""
+    if not userdb.configured():
+        raise HTTPException(503, "score import isn't available on this server")
+
+    data = scorefile.read_upload(score, scorefile.MAX_SCORE_MB, "score")
+    if not data:
+        raise HTTPException(400, "empty score upload")
+    # Guard BEFORE anything decompresses or parses: entity/XXE tricks and zip bombs.
+    scorefile.check_score_payload(data, "score")
+    xml = scorefile.to_musicxml_text(data, "score")  # .mxl unpacked once, here
+
+    conn = userdb.connect()
+    try:
+        n, used = userdb.usage(conn, int(user["id"]))
+        if userdb.MAX_SCORES_PER_USER and n >= userdb.MAX_SCORES_PER_USER:
+            raise HTTPException(
+                413, f"that's {userdb.MAX_SCORES_PER_USER} imported scores — delete one first"
+            )
+        if userdb.MAX_BYTES_PER_USER and used + len(xml) > userdb.MAX_BYTES_PER_USER:
+            raise HTTPException(413, "your imported scores are using too much space")
+
+        # Prefer what the user typed, then what the score says about itself, then the
+        # filename. "Untitled" only when all three are empty.
+        name = Path(score.filename or "").stem
+        final_title = (
+            (title or "").strip()
+            or _title_from_xml(xml)
+            or normalize_title(name)
+            or "Untitled"
+        )[:MAX_TITLE]
+
+        digest = userdb.content_hash(xml)
+        try:
+            row = conn.execute(
+                "INSERT INTO user_scores "
+                "(ext_id, user_id, title, composer, instrument, xml, bytes, content_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (
+                    userdb.new_ext_id(),
+                    int(user["id"]),
+                    final_title,
+                    (composer or "").strip()[:MAX_TITLE] or None,
+                    (instrument or "").strip()[:80] or None,
+                    xml,
+                    len(xml),
+                    digest,
+                ),
+            ).fetchone()
+            conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        except db_pg.IntegrityError:
+            # Double-submit: this user already has this exact file. Return the existing
+            # row so the import is idempotent instead of erroring or duplicating.
+            conn.rollback()
+            row = conn.execute(
+                "SELECT * FROM user_scores WHERE user_id = ? AND content_sha256 = ?",
+                (int(user["id"]), digest),
+            ).fetchone()
+    finally:
+        conn.close()
+
+    # Best-effort: score the import so it shows a difficulty band like every catalog
+    # piece. Stored in the sidecar keyed by uid; a scoring failure must never break
+    # the import (the score is already saved above).
+    try:
+        res = difficulty.analyze_musicxml(xml)
+        if res:
+            dconn = catalog.connect()
+            try:
+                difficulty.store(dconn, f"user:{row['ext_id']}", res)
+            finally:
+                dconn.close()
+    except Exception:
+        pass
+
+    return _to_score(user_provider_row(row))
+
+
+@router.get("/imports", response_model=list[LibraryScore])
+def list_imports(user=Depends(current_user)) -> list[LibraryScore]:
+    """This user's imported scores, newest first. Owner-scoped — unlike the score
+    itself, which is reachable by anyone holding its (unguessable) id."""
+    if not userdb.configured():
+        return []
+    conn = userdb.connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM user_scores WHERE user_id = ? ORDER BY created_at DESC",
+            (int(user["id"]),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_to_score(user_provider_row(r)) for r in rows]
+
+
+@router.delete("/imports/{ext_id}")
+def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
+    """Delete one of your own imports. Scoped by user_id in the WHERE clause, so
+    knowing someone else's id doesn't let you delete their score — only read it."""
+    if not userdb.configured():
+        raise HTTPException(503, "score import isn't available on this server")
+    conn = userdb.connect()
+    try:
+        rows = conn.execute(
+            "DELETE FROM user_scores WHERE ext_id = ? AND user_id = ? RETURNING id",
+            (ext_id, int(user["id"])),
+        ).fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    if not rows:
+        raise HTTPException(404, "score not found")
+    return {"deleted": True}
+
+
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
 def get_score(source: str, ext_id: str) -> LibraryScore:
     provider = _provider_or_404(source)
@@ -272,12 +454,18 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
 
 
 @router.get("/{source}/{ext_id}/notes")
-def get_notes(source: str, ext_id: str, part: int | None = None) -> dict:
+def get_notes(
+    source: str, ext_id: str, part: int | None = None, ornaments: bool = False
+) -> dict:
     """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along.
 
     ``part`` picks which instrument part to read (the Listen preview's part picker);
     out-of-range/omitted falls back to the default soloist. The response lists every
     part and echoes the one used so the client can populate + reflect the picker.
+
+    ``ornaments=true`` spells trills / mordents / turns out into the notes they sound —
+    for LISTENING. It's off by default because this stream is also what the player is
+    graded against, and a realized trill would demand every note of it be played.
     """
     provider = _provider_or_404(source)
     path = provider.musicxml_path(f"{source}:{ext_id}")
@@ -298,5 +486,13 @@ def get_notes(source: str, ext_id: str, part: int | None = None) -> dict:
         "parts": parts,
         "part_index": part_index,
         # Annotate leading tones so live play-along can grade in expressive mode.
-        "notes": [asdict(n) for n in parse_score(str(path), annotate_expressive=True, part_index=part_index)],
+        "notes": [
+            asdict(n)
+            for n in parse_score(
+                str(path),
+                annotate_expressive=True,
+                part_index=part_index,
+                ornaments=ornaments,
+            )
+        ],
     }

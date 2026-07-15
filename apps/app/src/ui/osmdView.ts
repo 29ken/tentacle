@@ -273,6 +273,49 @@ const nowMs = (): number =>
   typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
 
 /**
+ * Give a compact-mode page real top/bottom margin — `drawingParameters: "compact"` zeroes
+ * them, leaving the first staff flush against the page edge, so the tempo/expression text
+ * above it, the measure number, slurs and high ledger lines get shaved off the top.
+ *
+ * The catch, and why the top survived several attempts at this: in compact mode OSMD does
+ * not read PageTopMargin AT ALL. Its layout is
+ *
+ *     y = rules.CompactMode ? rules.PageTopMarginNarrow : rules.PageTopMargin
+ *
+ * and PageTopMarginNarrow defaults to 0 — so the value we kept carefully re-applying after
+ * every setOptions was never once consulted. BOTH have to be set. (Only the top has a
+ * "narrow" variant; the bottom margin is read straight.)
+ *
+ * Must be re-applied after every setOptions, which re-runs the compact preset.
+ */
+export const PAGE_MARGIN_UNITS = 6;
+
+export function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, number> }).EngravingRules;
+    if (!rules) return;
+    rules.PageTopMargin = PAGE_MARGIN_UNITS;
+    rules.PageTopMarginNarrow = PAGE_MARGIN_UNITS; // the one compact mode actually reads
+    rules.PageBottomMargin = PAGE_MARGIN_UNITS;
+  } catch {
+    /* older OSMD without these rules — harmless */
+  }
+}
+
+/**
+ * The playback line: type 1 = CursorType.ThinLeft, a thin vertical LINE at the play
+ * position rather than a highlight box. follow:false — the caller turns the pages; OSMD's
+ * own follow calls scrollIntoView on every cursor update and fights that logic.
+ */
+export const CURSOR_OPTIONS = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
+
+/** Re-assert the cursor style. Like the margins, it must run after every `setOptions` —
+ * see the guarded setOptions inside renderProgressively for why. */
+export function applyCursorStyle(osmd: OpenSheetMusicDisplay): void {
+  (osmd as unknown as { cursorsOptions: unknown }).cursorsOptions = CURSOR_OPTIONS;
+}
+
+/**
  * What a progress bar needs to animate through a render it cannot interrupt.
  *
  * `value` is the measured truth. But the whole-score pass is ONE synchronous OSMD call —
@@ -388,9 +431,28 @@ export function renderProgressively(
     typeof options === "function" ? { onChunk: options } : options;
   const { onChunk, onProgress, previewOnly, viewportEl } = opts;
   let cancelled = false;
+
+  /**
+   * setOptions, minus the booby trap. OSMD's setOptions ends with:
+   *
+   *     options.cursorsOptions ? this.cursorsOptions = options.cursorsOptions
+   *                            : this.cursorsOptions = [{ type: Standard, "#33e02f", … }]
+   *
+   * — so ANY call that omits cursorsOptions (ours only ever set drawUpToMeasureNumber)
+   * silently throws the caller's cursor away and restores OSMD's default green highlight
+   * box, with follow:true. `render()` rebuilds the cursor from cursorsOptions every time,
+   * so one windowed render was enough to undo whatever cursor the viewer configured. Carry
+   * it across. (The engraving rules survive these calls — only this one is clobbered.)
+   */
+  const setOptions = (o: Record<string, unknown>) => {
+    const cursors = (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions;
+    osmd.setOptions(o);
+    if (cursors) (osmd as unknown as { cursorsOptions?: unknown }).cursorsOptions = cursors;
+  };
+
   const drawAll = () => {
     try {
-      osmd.setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
+      setOptions({ drawUpToMeasureNumber: DRAW_ALL_MEASURES });
     } catch {
       /* options set during teardown — ignore */
     }
@@ -458,7 +520,7 @@ export function renderProgressively(
       let upTo = PROGRESSIVE_FIRST_WINDOW;
       for (let step = 0; upTo < total && step < maxSteps; step++, upTo *= 2) {
         if (cancelled) return;
-        osmd.setOptions({ drawUpToMeasureNumber: upTo });
+        setOptions({ drawUpToMeasureNumber: upTo });
         timedRender(upTo);
         onChunk?.();
         // Is this the last window before the whole-score pass? If so the next thing the

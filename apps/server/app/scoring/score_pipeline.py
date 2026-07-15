@@ -15,7 +15,20 @@ import re
 import threading
 from functools import lru_cache
 
-from music21 import articulations, bar, chord, converter, meter, note, spanner, stream, tempo
+from music21 import (
+    articulations,
+    bar,
+    chord,
+    converter,
+    dynamics,
+    expressions,
+    key,
+    meter,
+    note,
+    spanner,
+    stream,
+    tempo,
+)
 from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
@@ -132,7 +145,10 @@ def solo_part_index(musicxml_path) -> int:
 
 
 def parse_score(
-    musicxml_path: str, annotate_expressive: bool = False, part_index: int | None = None
+    musicxml_path: str,
+    annotate_expressive: bool = False,
+    part_index: int | None = None,
+    ornaments: bool = False,
 ) -> list[ExpectedNote]:
     """Read a MusicXML file and return the ordered list of expected notes.
 
@@ -142,23 +158,56 @@ def parse_score(
 
     ``part_index`` selects which instrument part to read (default: the soloist —
     see :func:`_select_part`).
+
+    ``ornaments=True`` spells trills / mordents / turns out into the notes they sound.
+    Opt-in, and deliberately OFF for grading: this same stream is what the player is
+    marked against, so realizing a trill would demand they play all eight notes of it.
+    The listen-only preview turns it on so an ornament is actually heard.
     """
     path = str(musicxml_path)
-    cached = _parse_score_cached(path, _mtime(path), annotate_expressive, part_index)
+    cached = _parse_score_cached(path, _mtime(path), annotate_expressive, part_index, ornaments)
     # Hand each caller its own note objects so the cached list stays pristine.
     return [dataclasses.replace(n) for n in cached]
 
 
 @lru_cache(maxsize=48)
 def _parse_score_cached(
-    musicxml_path: str, _file_mtime: float, annotate_expressive: bool, part_index: int | None
+    musicxml_path: str,
+    _file_mtime: float,
+    annotate_expressive: bool,
+    part_index: int | None,
+    ornaments: bool = False,
 ) -> list[ExpectedNote]:
     with _M21_LOCK:
-        return _parse_score_uncached(musicxml_path, _file_mtime, annotate_expressive, part_index)
+        return _parse_score_uncached(
+            musicxml_path, _file_mtime, annotate_expressive, part_index, ornaments
+        )
+
+
+def _realize_ornament(element, key_sig):
+    """The notes a trill / mordent / turn actually sounds — or None if the note carries no
+    ornament (or music21 can't realize it, e.g. an ornament on a chord).
+
+    Realizing is deliberately OPT-IN (see ``parse_score``): the same expected-note stream
+    grades the player, and a trill spelled out as eight notes is eight notes they'd then be
+    expected to play. The listen-only preview asks for it; scoring does not.
+    """
+    exprs = getattr(element, "expressions", None) or []
+    if not any(isinstance(e, expressions.Ornament) for e in exprs):
+        return None
+    try:
+        out = expressions.realizeOrnaments(element, keySig=key_sig)
+    except Exception:
+        return None  # an ornament music21 won't realize — sound the plain note
+    return out if out and len(out) > 1 else None
 
 
 def _parse_score_uncached(
-    musicxml_path: str, file_mtime: float, annotate_expressive: bool, part_index: int | None = None
+    musicxml_path: str,
+    file_mtime: float,
+    annotate_expressive: bool,
+    part_index: int | None = None,
+    ornaments: bool = False,
 ) -> list[ExpectedNote]:
     score = _parsed(musicxml_path, file_mtime)
     solo = _select_part(score, part_index)
@@ -206,6 +255,42 @@ def _parse_score_uncached(
     except Exception:
         slur_ranges = []
 
+    # Dynamics (p, mf, ff …) as (beat, loudness) pairs — the mark in force from that beat.
+    # music21 scores each mark on a 0-1 scale (pp .25 … mf .55 … ff .85), which is exactly
+    # what the melody player wants for note loudness. Nothing read these before, so every
+    # note sounded at one hardcoded volume however the score was marked.
+    #
+    # ponytail: the printed MARKS only. A hairpin (cresc./dim.) therefore steps at the mark
+    # it resolves to instead of ramping through it — ramp it when that's actually missed.
+    dyn_marks: list[tuple[float, float]] = []
+    try:
+        for d in solo.recurse().getElementsByClass(dynamics.Dynamic):
+            scalar = getattr(d, "volumeScalar", None)
+            if scalar:
+                dyn_marks.append((float(d.getOffsetInHierarchy(solo)), float(scalar)))
+        dyn_marks.sort()
+    except Exception:
+        dyn_marks = []
+
+    def velocity_for(beat: float) -> float | None:
+        """The dynamic in force at this beat, or None before the first mark (and in a
+        piece with no marks at all) — the player falls back to its own default."""
+        vel: float | None = None
+        for off, scalar in dyn_marks:
+            if off <= beat + 1e-6:
+                vel = scalar
+            else:
+                break
+        return vel
+
+    # The key decides which note a trill/mordent leans on, so realizing needs it.
+    key_sig = None
+    if ornaments:
+        try:
+            key_sig = solo.recurse().getElementsByClass(key.KeySignature).first()
+        except Exception:
+            key_sig = None
+
     def articulation_for(element, beat: float) -> str:
         # Staccatissimo/Spiccato subclass Staccato in music21, so this catches them too.
         arts = getattr(element, "articulations", [])
@@ -239,6 +324,33 @@ def _parse_score_uncached(
         measure = measure_for(beat_start)
 
         if isinstance(element, note.Note):
+            # A trill/mordent/turn is ONE written note that sounds as many. Spell it out so
+            # the preview actually plays the ornament instead of a plain long note. music21
+            # preserves the total duration, so nothing after it shifts.
+            realized = _realize_ornament(element, key_sig) if ornaments else None
+            if realized:
+                art = articulation_for(element, beat_start)
+                vel = velocity_for(beat_start)
+                off = beat_start
+                for sub in realized:
+                    sub_dur = float(sub.quarterLength)
+                    expected.append(
+                        ExpectedNote(
+                            index=idx,
+                            pitch_name=sub.nameWithOctave,
+                            target_hz=round(sub.pitch.frequency, 3),
+                            beat_start=off,
+                            duration_beats=sub_dur,
+                            is_rest=False,
+                            measure=measure,
+                            articulation=art,
+                            velocity=vel,
+                        )
+                    )
+                    idx += 1
+                    off += sub_dur
+                continue
+
             expected.append(
                 ExpectedNote(
                     index=idx,
@@ -249,6 +361,7 @@ def _parse_score_uncached(
                     is_rest=False,
                     measure=measure,
                     articulation=articulation_for(element, beat_start),
+                    velocity=velocity_for(beat_start),
                 )
             )
             idx += 1
@@ -282,6 +395,7 @@ def _parse_score_uncached(
                     chord_hzs=hzs,
                     measure=measure,
                     articulation=articulation_for(element, beat_start),
+                    velocity=velocity_for(beat_start),
                 )
             )
             idx += 1

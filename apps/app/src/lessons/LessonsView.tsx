@@ -14,6 +14,7 @@ import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
+import { LOCALES, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -97,6 +98,10 @@ export function LessonsView() {
   const add = useLessons((s) => s.add);
   const langs = useLessons((s) => s.langs);
   const setLangs = useLessons((s) => s.setLangs);
+  // The app language the student reads in — the summary is written in it, no matter
+  // what language the teacher taught in (transcription still follows `langs`).
+  const locale = useLocale((s) => s.locale);
+  const localeName = LOCALES.find((l) => l.code === locale)?.name ?? "English";
   const recorder = useLessonRecorder();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -122,7 +127,7 @@ export function LessonsView() {
       // reject (the Keychain read, or a non-JSON body from a proxy error page). Without
       // this, setProcessing(false) never ran and the user was stuck on the spinner
       // forever with no error and no retry.
-      const outcome = await processLesson(audio, `lesson.${ext}`, setProgress, langs);
+      const outcome = await processLesson(audio, `lesson.${ext}`, setProgress, langs, locale);
       if (!outcome.ok) {
         setError(
           outcome.detail
@@ -258,6 +263,10 @@ export function LessonsView() {
                 </button>
               ))}
             </div>
+            <p className="hint" style={{ margin: 0 }}>
+              Your summary is written in {localeName} — the language you set in Tentacle —
+              even if the lesson is taught in another. Change it in Settings → Language.
+            </p>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {setup === "record" ? (
                 <button
@@ -316,7 +325,16 @@ export function LessonsView() {
           // far over the upload cap), so the file picker is audio-only there.
           // Elsewhere, still accept video and let the size pre-flight give an
           // honest verdict.
-          accept={nativeVideo ? "audio/*" : "audio/*,video/*"}
+          // The explicit extensions matter on iOS: a bare "audio/*" resolves to an
+          // incomplete UTType set in the Files picker and GREYS OUT valid .m4a /
+          // .m4b files (the format Voice Memos and our own recorder produce), so
+          // listing the extensions is what keeps them selectable. (Same iOS UTI
+          // gap the score importer works around by dropping its filter entirely.)
+          accept={
+            nativeVideo
+              ? "audio/*,.m4a,.m4b,.mp3,.aac,.wav,.aif,.aiff,.caf"
+              : "audio/*,video/*,.m4a,.m4b,.mp3,.aac,.wav,.mp4,.mov,.m4v"
+          }
           style={{ display: "none" }}
           onChange={(e) => {
             const f = e.target.files?.[0];

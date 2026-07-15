@@ -313,8 +313,14 @@ def test_recommendation_effect_feedback_loop():
 
 def test_completing_recommendation_stamps_time_and_feeds_recommender(client):
     auth = register(client, "loop")
+    # Weak intonation = the RIGHT notes played badly out of tune (45c sharp). The
+    # payload has to carry target_hz/cents_off: intonation is derived from cents
+    # now, so the old {index, grade} rows produced zero observations at all — no
+    # weak skill, no exercise rec, and the next() below raised StopIteration.
     weak = {"pitch_score": 40.0,
-            "notes": [{"index": i, "grade": "red"} for i in range(8)]}
+            "notes": [{"index": i, "pitch_name": "A4", "target_hz": 440.0,
+                       "detected_hz": 452.0, "cents_off": 45.0, "grade": "red"}
+                      for i in range(8)]}
     for _ in range(2):  # weak intonation -> a rec targeting it
         client.post("/student/sessions", headers=auth, json={
             "source": "karaoke", "duration_minutes": 15.0,

@@ -16,8 +16,21 @@
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
 import { gatedDestination } from "../audio/silentGate.ts";
+import { setStudioReferenceTone } from "../state/studioListener.ts";
+import {
+  playSample,
+  type SampleGrid,
+  type SampleInstrument,
+} from "./sampler.ts";
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
-import { buildPlayPlan, makePerfClock, resolveTempoMap, soundingHzsFor } from "./timeline.ts";
+import {
+  buildPlayPlan,
+  makePerfClock,
+  makePerfSeek,
+  performanceBeats,
+  resolveTempoMap,
+  soundingHzsFor,
+} from "./timeline.ts";
 
 export interface MelodyHandle {
   /** Stop playback immediately and release audio resources. */
@@ -43,12 +56,46 @@ export interface MelodyOptions {
    * timeline's `tempoMap` (or single `bpm`) is used, so playback still varies tempo.
    */
   tempoMap?: TempoChange[];
-  /** Start playing from this beat (a seek); notes already past are skipped. */
+  /** Start playing from this NOTATION beat (a seek); notes already past are skipped.
+   *  With repeats this resolves to the FIRST pass through that beat — it's the "play
+   *  from this bar" gesture (a tap on the score). Ignored when `startSec` is given. */
   startBeat?: number;
+  /** Start playing from this elapsed second on the PERFORMANCE clock (repeats expanded)
+   *  — the "jump to this moment" gesture (a time scrubber). Unlike `startBeat` it can
+   *  land inside the second pass of a repeat. Takes precedence over `startBeat`. */
+  startSec?: number;
   /** Called as each non-rest note begins, with its timeline index (for UI highlight). */
   onIndex?: (index: number) => void;
+  /** Called continuously (~30 Hz) with elapsed seconds on the PERFORMANCE clock, read
+   *  off the audio clock. Monotonic: it keeps climbing through a repeat even as the
+   *  cursor jumps back. Drives the transport's elapsed time and scrubber. */
+  onTime?: (sec: number) => void;
   /** Called once when the whole melody has finished. */
   onEnd?: () => void;
+  /**
+   * Decoded instrument samples to sound the notes with, by instrument (see sampler.ts).
+   * Notes whose instrument isn't here — or whose pitch no sample covers — fall back to the
+   * oscillator synth, so playback still happens offline; it just sounds synthetic.
+   */
+  samples?: SampleBank;
+}
+
+/** Decoded sample grids, by instrument. A null entry means "tried, and couldn't". */
+export type SampleBank = Partial<Record<SampleInstrument, SampleGrid | null>>;
+
+/**
+ * The recordings to sound a note with — or null, meaning "use the synth".
+ *
+ * A note only gets sampled if it NAMES an instrument. That's the load-bearing part: a
+ * generated timeline (a scale, a practice drill) carries no instrument, and must keep
+ * sounding exactly as it always has. Defaulting those to a piano would quietly turn violin
+ * scale practice into a piano.
+ */
+export function gridFor(
+  bank: SampleBank | undefined,
+  instrument: SampleInstrument | undefined,
+): SampleGrid | null {
+  return instrument ? (bank?.[instrument] ?? null) : null;
 }
 
 export interface ScheduledNote {
@@ -89,6 +136,24 @@ export function scheduleEventsFrom(plan: PlayEvent[], startPlayBeat: number): Sc
  * détaché note. Mirrors the score's articulation markings (see TimelineNote).
  */
 export type Articulation = "staccato" | "legato" | "normal";
+
+/** Loudness of an unmarked note — the level every note used to play at, unconditionally. */
+const BASE_LEVEL = 0.16;
+/** The dynamic an unmarked note is assumed to be (music21's scalar for mf). */
+const DEFAULT_VELOCITY = 0.55;
+
+/**
+ * Gain multiplier for a note's marked dynamic, relative to an unmarked (mf) note.
+ *
+ * The score's scalar is linear in "loudness" (pp .15 … ff .85), but loudness is perceived
+ * roughly logarithmically, so using it as a raw gain makes a pp inaudible and an ff barely
+ * louder than mf. Take a square root to compress the range into something musical: the
+ * spread stays clearly audible without any note vanishing or clipping.
+ */
+export function dynamicGain(velocity?: number): number {
+  if (velocity == null || !(velocity > 0)) return 1; // unmarked — the old fixed level
+  return Math.sqrt(velocity / DEFAULT_VELOCITY);
+}
 
 export interface VoiceEnvelope {
   /** Seconds to reach speaking level — this bounds the perceived onset delay. */
@@ -222,10 +287,39 @@ export function scheduleVoice(
 }
 
 /**
- * The shared "instrument body" every voice plays into: two fixed resonance peaks
- * roughly where a violin's are (air mode ~280 Hz, bridge hill ~2.5 kHz) and a
- * gentle limiter so multi-voice chords don't clip. Returns the bus voices
- * connect to.
+ * A gentle limiter so multi-voice chords don't clip, feeding the silent-switch gate rather
+ * than the speakers directly — so previews and accompaniment fall silent on the ring/silent
+ * switch like the rest of the app (see audio/silentGate.ts). Both buses end this way.
+ */
+function buildOutput(ctx: AudioContext): DynamicsCompressorNode {
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -12;
+  limiter.knee.value = 18;
+  limiter.ratio.value = 8;
+  limiter.attack.value = 0.003;
+  limiter.release.value = 0.2;
+  limiter.connect(gatedDestination(ctx));
+  return limiter;
+}
+
+/**
+ * The bus RECORDED notes play into: the limiter and the gate, and nothing else.
+ *
+ * Deliberately skips `buildBody`'s violin resonances. Those exist to give the oscillators a
+ * body they don't have; a recorded piano already came with one, and stacking a violin's air
+ * mode and bridge hill on top of it just makes it sound like a piano inside a violin.
+ */
+export function buildSampleBus(ctx: AudioContext): GainNode {
+  const bus = ctx.createGain();
+  bus.gain.value = 0.9;
+  bus.connect(buildOutput(ctx));
+  return bus;
+}
+
+/**
+ * The shared "instrument body" every SYNTHESISED voice plays into: two fixed resonance peaks
+ * roughly where a violin's are (air mode ~280 Hz, bridge hill ~2.5 kHz). Returns the bus the
+ * voices connect to.
  */
 export function buildBody(ctx: AudioContext): GainNode {
   const bus = ctx.createGain();
@@ -240,16 +334,7 @@ export function buildBody(ctx: AudioContext): GainNode {
   hill.frequency.value = 2500;
   hill.Q.value = 0.9;
   hill.gain.value = 4;
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -12;
-  limiter.knee.value = 18;
-  limiter.ratio.value = 8;
-  limiter.attack.value = 0.003;
-  limiter.release.value = 0.2;
-  // Route through the silent-switch gate, not straight to the speakers, so the
-  // melody preview and play-along accompaniment fall silent on the ring/silent
-  // switch like the rest of the app (see audio/silentGate.ts).
-  bus.connect(air).connect(hill).connect(limiter).connect(gatedDestination(ctx));
+  bus.connect(air).connect(hill).connect(buildOutput(ctx));
   return bus;
 }
 
@@ -259,33 +344,52 @@ export function buildBody(ctx: AudioContext): GainNode {
  * timers (approximate, fine for a moving highlight).
  */
 export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyHandle {
+  // The app is about to sound the melody through the speakers. Tell the passive
+  // Studio listener to ignore its own output (mirrors the tuner-drone gate in
+  // Tuner.tsx) so a dead-in-tune guide/preview tone can't be mistaken for the
+  // player playing perfectly in tune and silently inflate the intonation
+  // estimate. Cleared in teardown() below, which runs on both natural end and stop.
+  setStudioReferenceTone(true);
   // A shared context (passed in) is reused across previews and must not be closed
   // here; only close a context we created ourselves.
   const ownsCtx = !opts.ctx;
   const ctx = opts.ctx ?? new AudioContext();
   const timers: ReturnType<typeof setTimeout>[] = [];
   let lookahead: ReturnType<typeof setInterval> | null = null;
+  let raf: number | null = null;
   let bus: GainNode | null = null;
+  // The recorded-note bus. Lives out here, NOT inside schedule(), so teardown can disconnect
+  // it — a sampled note is an AudioBufferSource with its own stop time, and if Stop only cut
+  // the synth bus the samples would keep ringing into the speakers with nothing left to stop
+  // them.
+  let sampleBus: GainNode | null = null;
   let stopped = false;
 
   // Silence and release everything this playback owns. On a shared context,
   // disconnecting the bus cuts all sound immediately (scheduled oscillators keep
   // their own short stop times but feed into nothing); an owned context is closed.
   const teardown = () => {
+    setStudioReferenceTone(false); // sound has stopped — re-enable passive listening
     timers.forEach(clearTimeout);
     timers.length = 0;
     if (lookahead != null) {
       clearInterval(lookahead);
       lookahead = null;
     }
-    if (bus) {
+    if (raf != null) {
+      cancelAnimationFrame(raf);
+      raf = null;
+    }
+    for (const node of [bus, sampleBus]) {
+      if (!node) continue;
       try {
-        bus.disconnect();
+        node.disconnect();
       } catch {
         /* already torn down */
       }
-      bus = null;
     }
+    bus = null;
+    sampleBus = null;
     if (ownsCtx) void ctx.close();
   };
 
@@ -305,26 +409,29 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     const body = buildBody(ctx);
     bus = body;
 
-    // Performance order honoring repeats/endings. `opts.startBeat` is a NOTATION
-    // beat (e.g. a tap on the score); map it to the first matching point on the
-    // performance clock. Without repeats this is a 1:1 passthrough.
+    // Performance order honoring repeats/endings. A `startSec` seek is already ON the
+    // performance clock (it can land in the second pass of a repeat); a `startBeat` seek
+    // is a NOTATION beat (e.g. a tap on the score), mapped to the first matching point on
+    // the performance clock. Without repeats both are a 1:1 passthrough.
     const events = buildPlayPlan(timeline);
     const segmented = !!(timeline.segments && timeline.segments.length);
+    const performanceTotal = performanceBeats(timeline);
     const startNotationBeat = Math.max(0, opts.startBeat ?? 0);
-    const startPlayBeat = !segmented
-      ? startNotationBeat
-      : startNotationBeat <= 0
-        ? 0
-        : events.find((e) => e.notationBeat >= startNotationBeat - 1e-6)?.playBeat ??
-          Number.POSITIVE_INFINITY;
-    const performanceTotal = segmented
-      ? timeline.segments!.reduce((sum, [a, b]) => sum + (b - a), 0)
-      : timeline.totalBeats;
+    const startPlayBeat =
+      opts.startSec != null
+        ? Math.min(Math.max(0, makePerfSeek(timeline, map)(opts.startSec)), performanceTotal)
+        : !segmented
+          ? startNotationBeat
+          : startNotationBeat <= 0
+            ? 0
+            : events.find((e) => e.notationBeat >= startNotationBeat - 1e-6)?.playBeat ??
+              Number.POSITIVE_INFINITY;
     const plan = scheduleEventsFrom(events, startPlayBeat);
 
     // Seconds from the seek point (startPlayBeat) to a performance-clock beat.
-    const startSec = clock(startPlayBeat);
-    const secFrom = (perfBeat: number) => clock(perfBeat) - startSec;
+    const originSec = clock(startPlayBeat);
+    const totalSec = clock(performanceTotal);
+    const secFrom = (perfBeat: number) => clock(perfBeat) - originSec;
 
     // Rolling look-ahead: only build each note's voice (2 oscillators + noise +
     // filters, ×each chord pitch) shortly before it sounds, rather than every
@@ -362,8 +469,23 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
           dur = Math.max(0.06, dur);
           // A double stop shares the bow: scale each pitch down so chords sit at
           // single-note loudness instead of stacking up.
-          const level = 0.16 / Math.sqrt(hzs.length);
-          for (const hz of hzs) scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
+          //
+          // Loudness follows the score's dynamics when it has any (p is quieter than f);
+          // an unmarked piece keeps the old fixed level, so nothing changes for the many
+          // library scores that carry no marks at all.
+          const level = (BASE_LEVEL * dynamicGain(n.velocity)) / Math.sqrt(hzs.length);
+
+          // A real recording if we have one that covers this pitch; the oscillator synth if
+          // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
+          // the end of the sample grid doesn't cost the whole chord its sampled sound.
+          const grid = gridFor(opts.samples, n.instrument);
+          for (const hz of hzs) {
+            if (grid) {
+              sampleBus ??= buildSampleBus(ctx);
+              if (playSample(ctx, sampleBus, grid, hz, startAt, dur, level)) continue;
+            }
+            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
+          }
         }
         next++;
       }
@@ -383,6 +505,28 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       }
     }
 
+    // The transport clock. The notes sound on `ctx.currentTime`, so read the position off
+    // THAT rather than inferring it from which note last fired. Inferring it was wrong twice
+    // over: the time only moved at note onsets (so it stepped in note-sized jerks, and froze
+    // through a held note), and on a repeat it followed the cursor BACKWARDS — the cursor
+    // belongs at the repeated bar, but the elapsed time does not go back. This is monotonic
+    // and continuous, on the performance clock, and self-correcting (it reads the audio clock
+    // every frame rather than accumulating, so a stalled tab can't drift it).
+    if (opts.onTime) {
+      const TICK = 0.03; // ~30 Hz — smooth for a moving thumb, half the renders of every frame
+      let sent = -1;
+      const tick = () => {
+        if (stopped || !bus) return;
+        const sec = Math.min(originSec + Math.max(0, ctx.currentTime - t0), totalSec);
+        if (Math.abs(sec - sent) >= TICK) {
+          sent = sec;
+          opts.onTime!(sec);
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }
+
     pump(); // fill the first window now; the rest streams in
     if (next < plan.length) lookahead = setInterval(pump, 100);
 
@@ -391,6 +535,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
       setTimeout(() => {
         if (stopped) return;
         stopped = true;
+        opts.onTime?.(totalSec); // land exactly on the duration, not a frame short of it
         opts.onEnd?.();
         teardown();
       }, endMs),

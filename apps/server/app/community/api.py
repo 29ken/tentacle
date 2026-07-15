@@ -25,6 +25,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .. import db_pg
+# Request-auth dependencies live in app.auth so any router can share them without a
+# cycle (see app/auth/__init__.py). Imported here for this module's own routes and
+# to keep `from ..community.api import current_user/viewer` working for the
+# student/library/lessons/analytics routers that still import them from here.
+from ..auth import current_user, viewer, _token_from_header
 from . import db as cdb
 from . import content_filter
 from . import email_send
@@ -72,6 +77,49 @@ def _normalize_email(raw: str | None) -> str:
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = {}
 
+# _rl_prune only prunes the key it's handed, so a key nobody touches again lingers
+# forever. That was survivable while every limited endpoint was an auth route
+# (bounded, and an attacker keying it must at least reach a real handler) — but
+# /analytics/events is unauthenticated and keyed by client IP, so a spray of
+# spoofed-looking sources would grow this table without bound: a memory leak
+# reachable by anyone. Sweep the fully-expired keys once the table gets big.
+# ponytail: O(n) sweep at the ceiling, amortised over 10k inserts. Fine at one
+# instance; an edge/WAF rule is the real answer if this ever gets hot.
+_RL_MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
+
+
+def _rl_sweep(now: float, window_s: float) -> None:
+    """Hold the table to _RL_MAX_KEYS. Caller must hold _rl_lock.
+
+    Reclaiming only *expired* keys is not a bound: inside a 1h window nothing is
+    expired, so a spray of distinct source IPs would still grow the table without
+    limit — an OOM reachable by anyone, now that an unauthenticated endpoint keys
+    this by IP. So: drop the expired keys first, and if that isn't enough, evict
+    the coldest (oldest last-hit).
+
+    Evict down to a LOW-WATER MARK, not to exactly the ceiling. Evicting to the
+    ceiling means every subsequent distinct-key insert lands one over and re-runs
+    the O(n log n) sort — under the exact distinct-IP flood this defends against,
+    that sort fires on every request, while holding _rl_lock (which also gates
+    login/register/analytics). The low-water mark amortises the sort over ~10% of
+    the table so a flood pays it rarely, not per request.
+
+    The trade-off eviction still buys: a flooder can push a legitimate IP's counter
+    out and hand it a fresh allowance — strictly better than falling over, and it
+    costs the attacker far more traffic than it saves. A real edge/WAF rule is the
+    answer if this ever gets hot.
+    """
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    for k in [k for k, v in _rl_hits.items() if not v or now - v[-1] >= window_s]:
+        del _rl_hits[k]
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    target = int(_RL_MAX_KEYS * 0.9)
+    coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
+    for k in coldest[: len(_rl_hits) - target]:
+        del _rl_hits[k]
+
 
 def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
     hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
@@ -102,6 +150,7 @@ def _rate_record(key: str, window_s: float) -> None:
         hits = _rl_prune(key, window_s, now)
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
 def _rate_clear(key: str) -> None:
@@ -117,6 +166,23 @@ def _reset_rate_limits() -> None:
 
 
 def _client_ip(request: Request | None) -> str:
+    """The real client IP for rate-limit keys.
+
+    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
+    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
+    entry — which the caller fully controls. Keying a limiter on it means anyone
+    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
+    by rotating one header.
+
+    Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
+    exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true
+    client at the edge and strips any client-supplied copy. So prefer it — it's the
+    one address in the chain an attacker can't forge. Fall back to the socket peer
+    for local dev, where there's no edge and no header.
+    """
+    cf = request.headers.get("cf-connecting-ip") if request else None
+    if cf:
+        return cf.strip()
     return request.client.host if request and request.client else "?"
 
 MAX_CAPTION = 500
@@ -156,51 +222,6 @@ def get_db() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def _token_from_header(authorization: str | None) -> str | None:
-    if not authorization:
-        return None
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return None
-    return token.strip()
-
-
-def _user_for_token(conn: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
-    if not token:
-        return None
-    cutoff = cdb.session_cutoff_iso()
-    if cutoff is None:
-        return conn.execute(
-            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
-            (cdb.token_digest(token),),
-        ).fetchone()
-    # Reject tokens older than the session TTL (created_at is fixed-width ISO UTC,
-    # so a lexicographic comparison is a correct chronological test).
-    return conn.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
-        "WHERE s.token_hash = ? AND s.created_at > ?",
-        (cdb.token_digest(token), cutoff),
-    ).fetchone()
-
-
-def viewer(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row | None:
-    """The signed-in user, or None — for public reads with viewer-relative fields."""
-    return _user_for_token(conn, _token_from_header(authorization))
-
-
-def current_user(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row:
-    user = _user_for_token(conn, _token_from_header(authorization))
-    if user is None:
-        raise HTTPException(status_code=401, detail="sign in to do that")
-    return user
-
-
 # --- Schemas -----------------------------------------------------------------
 
 class Credentials(BaseModel):
@@ -217,6 +238,10 @@ class Credentials(BaseModel):
     # this model). Enforced in the register endpoint, not here.
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
     accepted_terms: bool = Field(default=False)
+    # Account-wide role chosen at sign-up (student vs teacher). Only teachers can
+    # create classes. Anything else (incl. an old client that omits it) normalizes
+    # to 'student' in the endpoint — never trusted verbatim.
+    role: str | None = Field(default=None, max_length=20)
 
 
 class PasswordChange(BaseModel):
@@ -231,9 +256,24 @@ class UsernameChange(BaseModel):
     username: str = Field(max_length=80)
 
 
+class AgeGate(BaseModel):
+    """The age screen's answer, on its own — for POST /me/age-gate.
+
+    ``_check_age_and_terms`` reads exactly these two attributes, so this is all the
+    shape it needs (Credentials / FirebaseAuth / GoogleAuth each carry them too).
+    """
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+
+
 class GoogleAuth(BaseModel):
     # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
     id_token: str = Field(min_length=1, max_length=8192)
+    # The age gate + Terms, required only when this identity has no account yet.
+    # A *returning* Google user signs in without them (the account already has a
+    # consent_status); a *new* one cannot — see the age gate in oauth_google().
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
 
 
 class FirebaseAuth(BaseModel):
@@ -241,13 +281,16 @@ class FirebaseAuth(BaseModel):
     id_token: str = Field(min_length=1, max_length=8192)
     # Everything below is only read when this Firebase identity has no account yet
     # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
-    # + Terms acceptance a password registration collects. All optional — a provider
-    # sign-in (e.g. Google-through-Firebase) may create an account without them,
-    # exactly like /oauth/google does today.
+    # + Terms acceptance a password registration collects. Optional at the *schema*
+    # level because a returning user sends none of them — but creating an account
+    # requires birth_year + accepted_terms, enforced in the handler.
     username: str | None = Field(default=None, max_length=80)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
     accepted_terms: bool = Field(default=False)
+    # Student vs teacher, read only when this identity has no account yet (mirrors
+    # the other sign-up fields above). Normalized in the endpoint.
+    role: str | None = Field(default=None, max_length=20)
 
 
 class EmailVerify(BaseModel):
@@ -313,6 +356,11 @@ class StateUpdate(BaseModel):
     enforces a size ceiling so one account can't store an unbounded payload."""
 
     data: dict = Field(default_factory=dict)
+    # The version the device based this write on (from its last GET). The server
+    # applies the write only if the stored row is still at this version, else 409.
+    # Older clients that predate concurrency control omit it (None) and keep
+    # last-write-wins, so they aren't locked out during a server-first rollout.
+    version: int | None = Field(default=None, ge=0)
 
 
 # localStorage on the device is ~5 MB per origin, so a single account's backup
@@ -510,6 +558,9 @@ def _profile(
         # Lifetime Studio practice time (minutes), summed from practice_minutes —
         # shown as "hours practised" on the profile and ranked on the leaderboard.
         "total_minutes": total_minutes,
+        # Account role (student/teacher) — the app uses it to show teachers the
+        # "create a class" surface. Older rows that predate the column read student.
+        "role": user["role"] if "role" in keys else "student",
         "is_following": is_following,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
@@ -628,34 +679,89 @@ def _page(page: int, per_page: int) -> tuple[int, int]:
 # Bump when the Terms/EULA text materially changes, so you can require re-acceptance.
 TOS_VERSION = "2026-06-30"
 
+# The only two account roles. Anything else (or a missing value from an old client)
+# is treated as a student — the safe default, since a student can't create classes.
+ACCOUNT_ROLES = ("student", "teacher")
+
+
+def _normalize_role(raw: str | None) -> str:
+    role = (raw or "").strip().lower()
+    return role if role in ACCOUNT_ROLES else "student"
+
 
 def _check_age_and_terms(creds: Credentials) -> str:
     """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
     to store. Apple 1.2 requires an agreed EULA; COPPA requires a neutral age screen
     that identifies under-13s, whose data then needs verifiable parental consent (the
-    VPC mechanism is owner-supplied — here we just flag the account 'pending')."""
+    VPC mechanism is owner-supplied — here we just flag the account 'pending').
+
+    The 400s carry the same ``X-Consent-Required: age_unknown`` header the consent
+    check uses, so the client has ONE signal to react to: "ask for a birth year and
+    retry". It fires here when a provider sign-up hasn't answered the gate, and in
+    ``_require_consent`` when a legacy account never did.
+    """
     if not creds.accepted_terms:
-        raise HTTPException(status_code=400, detail="please accept the Terms to create an account")
+        raise HTTPException(
+            status_code=400,
+            detail="please accept the Terms to create an account",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
     year_now = int(cdb.utcnow_iso()[:4])
     by = creds.birth_year
     if by is None or not (1900 <= by <= year_now):
-        raise HTTPException(status_code=400, detail="enter the year you were born")
+        raise HTTPException(
+            status_code=400,
+            detail="enter the year you were born",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
     return "pending" if (year_now - by) < 13 else "granted"
 
 
 def _require_consent(user: sqlite3.Row) -> None:
-    """Block social writes for an under-13 account awaiting verifiable parental
-    consent (consent_status='pending'). COPPA: don't collect a child's content
-    until consent is verified. 'none' (legacy/Google) and 'granted' pass."""
+    """Gate any write that collects personal data attributable to the account.
+
+    COPPA: don't collect a child's data until consent is verified. The tri-state:
+
+    * ``granted``  — 13+ and Terms accepted. Passes.
+    * ``pending``  — under-13, awaiting verifiable parental consent. Blocked.
+    * ``none``/NULL — we never established an age. Blocked (fail closed): the answer
+      to an unknown age is to ask, not to assume adult.
+
+    The 403s carry an ``X-Consent-Required`` header so the client can tell the two
+    cases apart (prompt for a birth year vs. show the parent-approval screen).
+    ``detail`` MUST stay a plain string — the client coerces non-string details to
+    "request failed" (api/community.ts:308), so a structured body would be lost.
+    """
     try:
         status = user["consent_status"]
     except (KeyError, IndexError):
-        status = "none"
+        status = None  # column predates the migration → unknown, not consented
+    if status == "granted":
+        return
     if status == "pending":
         raise HTTPException(
             status_code=403,
             detail="a parent needs to approve this account before you can post, comment or follow",
+            headers={"X-Consent-Required": "parental_consent_required"},
         )
+    # 'none', NULL, or anything unrecognised: we never established an age.
+    raise HTTPException(
+        status_code=403,
+        detail="tell us the year you were born to continue",
+        headers={"X-Consent-Required": "age_unknown"},
+    )
+
+
+def consented_user(user: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    """``current_user``, but only if the account has cleared the age gate.
+
+    Use this instead of ``current_user`` on *every* endpoint that persists data
+    attributable to the user. Depending on it is what makes the check impossible
+    to forget — the previous inline ``_require_consent(user)`` calls guarded only
+    3 of ~35 write endpoints, and every new endpoint was unguarded by default.
+    """
+    _require_consent(user)
+    return user
 
 
 def _require_verified_email(user: sqlite3.Row) -> None:
@@ -726,6 +832,7 @@ def register(
     ).fetchone():
         raise HTTPException(status_code=409, detail="an account already uses that email")
     consent_status = _check_age_and_terms(creds)
+    role = _normalize_role(creds.role)
     now = cdb.utcnow_iso()
     salt = cdb.new_salt()
     pass_hash = cdb.hash_password(creds.password, salt)
@@ -733,10 +840,10 @@ def register(
     try:
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
-            "birth_year, tos_accepted_at, tos_version, consent_status, email_verified) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
+            "birth_year, tos_accepted_at, tos_version, consent_status, role, email_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
             (username, display, email, salt, pass_hash, now,
-             creds.birth_year, now, TOS_VERSION, consent_status),
+             creds.birth_year, now, TOS_VERSION, consent_status, role),
         )
         user_id = cur.fetchone()["id"]
     except db_pg.IntegrityError:
@@ -757,9 +864,9 @@ def register(
         conn.execute(
             "UPDATE users SET display_name = ?, email = ?, pass_salt = ?, pass_hash = ?, "
             "created_at = ?, birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
-            "consent_status = ? WHERE id = ?",
+            "consent_status = ?, role = ? WHERE id = ?",
             (display, email, salt, pass_hash, now, creds.birth_year, now, TOS_VERSION,
-             consent_status, existing["id"]),
+             consent_status, role, existing["id"]),
         )
         user_id = existing["id"]
     # No session yet: the account is unverified until the emailed code is entered
@@ -982,11 +1089,16 @@ def oauth_google(
     # 3) New player — provision an account from the Google profile. Google already
     #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
+        # The age gate runs on EVERY account creation (400s if the fields are
+        # absent; the client answers with the age screen and retries). New-account
+        # branch only — a returning Google user is never re-asked.
+        consent_status = _check_age_and_terms(body)
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
-            "created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, 1) RETURNING *",
+            "created_at, email_verified, birth_year, tos_accepted_at, tos_version, consent_status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) RETURNING *",
             (
                 username,
                 (identity.name or "").strip() or username,
@@ -995,6 +1107,10 @@ def oauth_google(
                 salt,
                 cdb.random_password_hash(),  # no password — Google is the credential
                 cdb.utcnow_iso(),
+                body.birth_year,
+                cdb.utcnow_iso(),
+                TOS_VERSION,
+                consent_status,
             ),
         )
         user = cur.fetchone()
@@ -1069,18 +1185,19 @@ def oauth_firebase(
                 raise HTTPException(status_code=409, detail="that username is taken")
         else:
             username = _unique_username(conn, email, identity.name)
-        # The age gate + Terms run whenever the form sent them (raising on a half
-        # answer); a bare provider sign-in stays 'none', like /oauth/google.
-        if body.birth_year is not None or body.accepted_terms:
-            consent_status = _check_age_and_terms(body)
-            tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
-        else:
-            consent_status, tos_at, tos_ver = "none", None, None
+        # Creating an account ALWAYS runs the age gate + Terms — no exceptions, and
+        # only here in the new-account branch (a returning user is never re-asked).
+        # /oauth/firebase is the ONLY live signup path when Firebase is configured
+        # (/register is closed), so this gate is load-bearing. 400s if the fields
+        # are absent; the client answers with the age screen and retries.
+        consent_status = _check_age_and_terms(body)
+        tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         display = (body.display_name or identity.name or "").strip() or username
+        role = _normalize_role(body.role)
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, "
             "pass_hash, created_at, email_verified, birth_year, tos_accepted_at, "
-            "tos_version, consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) "
+            "tos_version, consent_status, role) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) "
             "RETURNING *",
             (
                 username,
@@ -1094,6 +1211,7 @@ def oauth_firebase(
                 tos_at,
                 tos_ver,
                 consent_status,
+                role,
             ),
         )
         user = cur.fetchone()
@@ -1287,10 +1405,44 @@ def me(
     return _profile(conn, user, user)
 
 
+@router.post("/me/age-gate")
+def resolve_age_gate(
+    body: AgeGate,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Answer the age gate for an account that never got asked (consent_status='none').
+
+    Every account created before the gate was made mandatory — i.e. every Google /
+    Apple sign-in — sits on 'none'. Those accounts now fail the consent check with
+    ``X-Consent-Required: age_unknown``; this is how the client clears it, once.
+
+    Deliberately one-way: it only resolves 'none'. A 'pending' (under-13) account
+    cannot re-answer to talk its way up to 'granted', and a 'granted' account can't
+    be silently downgraded by a replayed call.
+    """
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = None
+    if status in ("granted", "pending"):
+        # Already answered. Idempotent rather than an error — a client that retries
+        # after a dropped response shouldn't see a failure.
+        return {"consent_status": status, "changed": False}
+
+    consent_status = _check_age_and_terms(body)  # 400s on a missing/absurd year
+    conn.execute(
+        "UPDATE users SET birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
+        "consent_status = ? WHERE id = ?",
+        (body.birth_year, cdb.utcnow_iso(), TOS_VERSION, consent_status, user["id"]),
+    )
+    return {"consent_status": consent_status, "changed": True}
+
+
 @router.patch("/me")
 def edit_me(
     edit: ProfileEdit,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     fields = {k: v for k, v in edit.model_dump().items() if v is not None}
@@ -1319,7 +1471,7 @@ def edit_me(
 @router.put("/me/stats")
 def update_stats(
     stats: StatsUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Mirror the device's XP + unlocked badge ids so the public profile can show
@@ -1340,7 +1492,7 @@ def update_stats(
 @router.put("/me/practice-minutes")
 def update_practice_minutes(
     update: PracticeMinutesUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Upsert the device's recent per-day practised minutes (keep the MAX per day).
@@ -1529,7 +1681,7 @@ def my_studio(
 @router.post("/me/studio/open")
 def open_studio(
     body: StudioOpen,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Open (or re-open) your studio at the chosen visibility and go live."""
@@ -1556,7 +1708,7 @@ def open_studio(
 @router.post("/me/studio/heartbeat")
 def owner_heartbeat(
     body: StudioHeartbeat,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Keep your studio live + report what you're doing; returns the room state."""
@@ -1581,7 +1733,7 @@ def owner_heartbeat(
 
 @router.post("/me/studio/close")
 def close_studio(
-    user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
+    user: sqlite3.Row = Depends(consented_user), conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
     """Leave your studio — removes your presence so the room is no longer live."""
     studio = _studio_for_owner(conn, user["id"])
@@ -1638,7 +1790,7 @@ def live_studios(
 @router.post("/studios/{username}/join")
 def join_studio(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     owner, studio = _require_studio_access(conn, username, user)
@@ -1657,7 +1809,7 @@ def join_studio(
 @router.post("/studios/{username}/heartbeat")
 def visitor_heartbeat(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     owner, studio = _require_studio_access(conn, username, user)
@@ -1689,7 +1841,7 @@ def leave_studio(
 def add_studio_comment(
     username: str,
     body: StudioCommentNew,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _owner, studio = _require_studio_access(conn, username, user)
@@ -1723,15 +1875,30 @@ def _membership(conn: sqlite3.Connection, class_id: int, user_id: int) -> sqlite
     ).fetchone()
 
 
+def _member_status(member: sqlite3.Row) -> str:
+    """A membership's status ('active' | 'pending'), defaulting to 'active' for rows
+    from a DB that predates the column (they were all approved-on-join back then)."""
+    try:
+        return member["status"] or "active"
+    except (KeyError, IndexError):
+        return "active"
+
+
 def _require_member(
     conn: sqlite3.Connection, class_id: int, user: sqlite3.Row
 ) -> tuple[sqlite3.Row, sqlite3.Row]:
-    """Resolve a class you belong to, or raise (404 if missing, 403 if not yours).
-    Returns (classroom_row, your_membership_row)."""
+    """Resolve a class you're an ACTIVE member of, or raise: 404 if the class is
+    missing, 403 if you're not in it, and a distinct 403 if your join request is
+    still pending the teacher's approval. Returns (classroom_row, membership_row)."""
     classroom = _classroom_or_404(conn, class_id)
     member = _membership(conn, class_id, user["id"])
     if member is None:
         raise HTTPException(status_code=403, detail="you're not in this class")
+    if _member_status(member) != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="your request to join this class is waiting for the teacher's approval",
+        )
     return classroom, member
 
 
@@ -1820,14 +1987,31 @@ def _assignments_payload(
 def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sqlite3.Row) -> dict:
     member = _membership(conn, classroom["id"], user["id"])
     role = member["role"] if member is not None else "student"
+    is_teacher = role == "teacher"
     owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
     member_rows = conn.execute(
-        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.joined_at "
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.status, m.joined_at "
         "FROM classroom_members m JOIN users u ON u.id = m.user_id "
         "WHERE m.classroom_id = ? ORDER BY (m.role = 'teacher') DESC, m.joined_at ASC",
         (classroom["id"],),
     ).fetchall()
-    members = [{"user": _mini_user(r), "role": r["role"]} for r in member_rows]
+    # The roster is only the ACTIVE members; join requests wait in `pending`.
+    members = [
+        {"user": _mini_user(r), "role": r["role"]}
+        for r in member_rows
+        if _member_status(r) == "active"
+    ]
+    # Pending join requests are teacher-only management data — a student never sees
+    # who else is waiting (and the field stays present, just empty, for them).
+    pending = (
+        [
+            {"user": _mini_user(r), "requested_at": r["joined_at"]}
+            for r in member_rows
+            if _member_status(r) == "pending"
+        ]
+        if is_teacher
+        else []
+    )
     return {
         "id": classroom["id"],
         "name": classroom["name"],
@@ -1838,50 +2022,78 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
         "is_owner": classroom["owner_id"] == user["id"],
         "member_count": len(members),
         "members": members,
+        "pending": pending,
         "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
     }
 
 
-def _classroom_summary(conn: sqlite3.Connection, classroom: sqlite3.Row, role: str) -> dict:
+def _classroom_summary(
+    conn: sqlite3.Connection, classroom: sqlite3.Row, role: str, status: str = "active"
+) -> dict:
     owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    # Count only approved members — a pending request isn't in the class yet.
     member_count = conn.execute(
-        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ?", (classroom["id"],)
+        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'active'",
+        (classroom["id"],),
     ).fetchone()[0]
     assignment_count = conn.execute(
         "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (classroom["id"],)
     ).fetchone()[0]
-    return {
+    summary = {
         "id": classroom["id"],
         "name": classroom["name"],
         "code": classroom["code"],
         "role": role,
+        # Your OWN membership status in this class ('active', or 'pending' while you
+        # wait for the teacher to approve your join request).
+        "status": status,
         "owner": _mini_user(owner),
         "member_count": member_count,
         "assignment_count": assignment_count,
     }
+    # A teacher's class card shows how many join requests are waiting.
+    if role == "teacher":
+        summary["pending_count"] = conn.execute(
+            "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'pending'",
+            (classroom["id"],),
+        ).fetchone()[0]
+    return summary
 
 
 @router.get("/classrooms")
 def my_classrooms(
     user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
-    """Classes you're in (as teacher or student), most-recently-joined first."""
+    """Classes you're in (as teacher or student), most-recently-joined first —
+    including any whose join request is still pending (marked status='pending')."""
     rows = conn.execute(
-        "SELECT c.*, m.role AS my_role FROM classroom_members m "
+        "SELECT c.*, m.role AS my_role, m.status AS my_status FROM classroom_members m "
         "JOIN classrooms c ON c.id = m.classroom_id "
         "WHERE m.user_id = ? ORDER BY m.joined_at DESC, c.id DESC",
         (user["id"],),
     ).fetchall()
-    return {"classrooms": [_classroom_summary(conn, r, r["my_role"]) for r in rows]}
+    # my_status is the SELECT alias for m.status (c.* has no status column of its
+    # own), so read it directly rather than via _member_status(r).
+    return {
+        "classrooms": [
+            _classroom_summary(conn, r, r["my_role"], r["my_status"] or "active") for r in rows
+        ]
+    }
 
 
 @router.post("/classrooms")
 def create_classroom(
     body: ClassroomCreate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Create a class — you become its teacher — and get a shareable join code."""
+    """Create a class — you become its teacher — and get a shareable join code.
+    Only teacher accounts may create a class; a student account is 403."""
+    if _normalize_role(user["role"] if "role" in user.keys() else None) != "teacher":
+        raise HTTPException(
+            status_code=403,
+            detail="only teacher accounts can create a class — students join with a code",
+        )
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="give the class a name")
@@ -1899,8 +2111,8 @@ def create_classroom(
     )
     class_id = cur.fetchone()["id"]
     conn.execute(
-        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
-        "VALUES (?, ?, 'teacher', ?)",
+        "INSERT INTO classroom_members (classroom_id, user_id, role, status, joined_at) "
+        "VALUES (?, ?, 'teacher', 'active', ?)",
         (class_id, user["id"], now),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
@@ -1909,23 +2121,32 @@ def create_classroom(
 @router.post("/classrooms/join")
 def join_classroom(
     body: ClassroomJoin,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Join a class by its code. Already a member? Returns the class either way."""
+    """Request to join a class by its code. A new request is created as 'pending' —
+    the student is NOT in the class until the teacher approves it — so this returns
+    the class SUMMARY (with your status), not the full roster/assignments. Already
+    requested or already a member? Returns your current standing (idempotent)."""
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
         raise HTTPException(status_code=404, detail="no class has that code")
-    # ON CONFLICT keeps re-joining a no-op (and never demotes the teacher's row).
+    existing = _membership(conn, classroom["id"], user["id"])
+    if existing is not None:
+        # Re-joining is a no-op: return your current role + status unchanged (never
+        # demotes a teacher or re-opens an already-approved membership).
+        return _classroom_summary(
+            conn, classroom, existing["role"], _member_status(existing)
+        )
     conn.execute(
-        "INSERT INTO classroom_members (classroom_id, user_id, role, joined_at) "
-        "VALUES (?, ?, 'student', ?) ON CONFLICT(classroom_id, user_id) DO NOTHING",
+        "INSERT INTO classroom_members (classroom_id, user_id, role, status, joined_at) "
+        "VALUES (?, ?, 'student', 'pending', ?)",
         (classroom["id"], user["id"], cdb.utcnow_iso()),
     )
-    return _classroom_detail(conn, classroom, user)
+    return _classroom_summary(conn, classroom, "student", "pending")
 
 
 @router.get("/classrooms/{class_id}")
@@ -1957,8 +2178,14 @@ def leave_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Leave a class. The teacher can't leave their own class — delete it instead."""
-    _classroom, member = _require_member(conn, class_id, user)
+    """Leave a class — or withdraw a still-pending join request. The teacher can't
+    leave their own class (delete it instead). Works for a pending member too, so a
+    student can cancel a request they're waiting on (hence not _require_member,
+    which rejects pending)."""
+    _classroom_or_404(conn, class_id)
+    member = _membership(conn, class_id, user["id"])
+    if member is None:
+        raise HTTPException(status_code=403, detail="you're not in this class")
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
     conn.execute(
@@ -1968,11 +2195,68 @@ def leave_classroom(
     return {"ok": True}
 
 
+def _member_for_username(
+    conn: sqlite3.Connection, class_id: int, username: str
+) -> sqlite3.Row:
+    """The membership row for a given @username in a class, or 404. Used by the
+    teacher approve/deny endpoints, which identify students by their public handle
+    (the roster/pending payloads carry username, never a raw user id)."""
+    target = conn.execute(
+        "SELECT id FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    member = _membership(conn, class_id, target["id"]) if target is not None else None
+    if member is None:
+        raise HTTPException(status_code=404, detail="that student isn't in this class")
+    return member
+
+
+@router.post("/classrooms/{class_id}/members/{username}/approve")
+def approve_member(
+    class_id: int,
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Approve a student's pending join request (teacher only) — moves them into the
+    class. Re-approving an already-active member is a harmless no-op."""
+    _require_teacher(conn, class_id, user)
+    member = _member_for_username(conn, class_id, username)
+    if member["role"] == "teacher":
+        raise HTTPException(status_code=400, detail="the teacher is already in the class")
+    conn.execute(
+        "UPDATE classroom_members SET status = 'active' "
+        "WHERE classroom_id = ? AND user_id = ?",
+        (class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/members/{username}/deny")
+def deny_member(
+    class_id: int,
+    username: str,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Deny a student's join request — or remove an already-approved student
+    (teacher only). Either way their membership row is dropped; they can request
+    again later with the code."""
+    _require_teacher(conn, class_id, user)
+    member = _member_for_username(conn, class_id, username)
+    if member["role"] == "teacher":
+        raise HTTPException(status_code=400, detail="you can't remove yourself — delete the class")
+    conn.execute(
+        "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
+        (class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
 @router.post("/classrooms/{class_id}/assignments")
 def add_assignment(
     class_id: int,
     body: AssignmentNew,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Post an assignment to the class (teacher only)."""
@@ -2052,7 +2336,7 @@ def delete_assignment(
 def mark_assignment_done(
     class_id: int,
     assignment_id: int,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Tick an assignment done (any member). Re-ticking is a no-op."""
@@ -2101,21 +2385,21 @@ def get_state(
 ) -> dict:
     """The player's practice backup, or ``data: null`` when nothing's saved yet."""
     row = conn.execute(
-        "SELECT data, updated_at FROM practice_state WHERE user_id = ?", (user["id"],)
+        "SELECT data, updated_at, version FROM practice_state WHERE user_id = ?", (user["id"],)
     ).fetchone()
     if row is None:
-        return {"data": None, "updated_at": None}
+        return {"data": None, "updated_at": None, "version": 0}  # 0 = never synced; first write inserts
     try:
         data = json.loads(row["data"])
     except (ValueError, TypeError):
         data = None  # corrupt row — treat as empty so the device falls back to local
-    return {"data": data, "updated_at": row["updated_at"]}
+    return {"data": data, "updated_at": row["updated_at"], "version": row["version"]}
 
 
 @router.put("/me/state")
 def put_state(
     state: StateUpdate,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Replace the player's practice backup with the device's merged snapshot."""
@@ -2123,12 +2407,26 @@ def put_state(
     if len(blob.encode("utf-8")) > MAX_STATE_BYTES:
         raise HTTPException(status_code=413, detail="practice backup is too large to store")
     now = cdb.utcnow_iso()
-    conn.execute(
-        "INSERT INTO practice_state (user_id, data, updated_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-        (user["id"], blob, now),
+    # Optimistic concurrency in one atomic statement: insert if absent (version 1),
+    # else bump — but only when the row still matches the version the client read.
+    # A mismatch (someone else wrote first) applies nothing, so RETURNING is empty
+    # and we 409; the device re-reads, merges, and retries. Postgres row-locks the
+    # conflicting row, so two writes on the same base version serialize: one wins,
+    # the other re-checks against the committed bump and misses. A client that
+    # sends no version keeps the old last-write-wins upsert.
+    sql = (
+        "INSERT INTO practice_state (user_id, data, updated_at, version) VALUES (?, ?, ?, 1) "
+        "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, "
+        "version = practice_state.version + 1"
     )
-    return {"updated_at": now}
+    params: list = [user["id"], blob, now]
+    if state.version is not None:
+        sql += " WHERE practice_state.version = ?"
+        params.append(state.version)
+    row = conn.execute(sql + " RETURNING version", params).fetchone()
+    if row is None:
+        raise HTTPException(status_code=409, detail="practice backup changed elsewhere; re-sync and retry")
+    return {"updated_at": now, "version": row["version"]}
 
 
 # --- Repertoire ----------------------------------------------------------------
@@ -2164,7 +2462,7 @@ def get_repertoire(
 @router.post("/me/repertoire")
 def add_repertoire(
     item: NewRepertoireItem,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     count = conn.execute(
@@ -2280,7 +2578,7 @@ def _block_exclude(col: str, viewer_id: int | None) -> tuple[str, tuple]:
 @router.put("/users/{username}/follow")
 def follow(
     username: str,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
@@ -2288,7 +2586,6 @@ def follow(
         raise HTTPException(status_code=400, detail="you can't follow yourself")
     if _is_blocked(conn, user["id"], target["id"]):
         raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
-    _require_consent(user)
     _require_verified_email(user)
     conn.execute(
         "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?) "
@@ -2412,13 +2709,12 @@ def following(
 @router.post("/posts")
 def create_post(
     post: NewPost,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
-    _require_consent(user)
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
@@ -2517,7 +2813,7 @@ def delete_post(
 @router.put("/posts/{post_id}/like")
 def like_post(
     post_id: int,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _post_or_404(conn, post_id)  # 404 before we touch anything
@@ -2573,12 +2869,11 @@ def list_comments(
 def add_comment(
     post_id: int,
     comment: NewComment,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
-    _require_consent(user)
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id",

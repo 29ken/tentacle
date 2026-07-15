@@ -15,6 +15,10 @@ const ScoreView = lazy(() =>
 const FullscreenScore = lazy(() =>
   import("./FullscreenScore.tsx").then((m) => ({ default: m.FullscreenScore })),
 );
+// In-app reader for external scans (IMSLP). Lazy: most scores are notation, not scans.
+const ExternalScoreView = lazy(() =>
+  import("./ExternalScoreView.tsx").then((m) => ({ default: m.ExternalScoreView })),
+);
 
 /** The result of toggling a piece's repertoire membership from the detail view —
  *  lets a caller showing a repertoire list keep it in sync. */
@@ -69,6 +73,7 @@ export function LibraryDetail({
   // Tempo state seeds the full-screen reader's Listen playback.
   const tempo = useTempo();
   const [fullscreen, setFullscreen] = useState(false);
+  const [externalOpen, setExternalOpen] = useState(false);
 
   // Left-edge swipe-right goes back to the library list, like every other pushed view —
   // this screen only had the "← Library" button. Disabled while the full-screen reader is
@@ -101,10 +106,19 @@ export function LibraryDetail({
     score.is_solo ? "Solo" : null,
     score.genre,
     score.n_notes ? `${score.n_notes} notes` : null,
+    score.difficulty_label
+      ? `${score.difficulty_label}${score.difficulty_grade ? ` (grade ${score.difficulty_grade})` : ""}`
+      : null,
     score.source,
   ]
     .filter(Boolean)
     .join(" · ");
+  // Functional verification view of the algorithmic difficulty (see difficulty.py):
+  // the 0-100 value + per-skill sub-scores, so the scorer can be eyeballed on real
+  // pieces in-app. Plain text on purpose — styling is deferred.
+  const diffScores = score.difficulty_subscores
+    ? Object.entries(score.difficulty_subscores)
+    : [];
 
   return (
     <div className="panel">
@@ -117,6 +131,13 @@ export function LibraryDetail({
 
       <h2 className="library-title">{score.title}</h2>
       {meta && <p className="hint">{meta}</p>}
+      {score.difficulty != null && (
+        <p className="hint">
+          Difficulty {score.difficulty}/100
+          {diffScores.length > 0 &&
+            " · " + diffScores.map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ")}
+        </p>
+      )}
 
       <SaveToRepertoire
         score={score}
@@ -125,18 +146,26 @@ export function LibraryDetail({
       />
 
       {isExternal ? (
-        // PDF scans (e.g. IMSLP) can't be rendered or scored in-app — link out.
+        // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
+        // READ without being thrown out of the app into Safari.
         <div className="external-score">
-          <div className="omr-status">
-            <span>📄 This is a PDF scan on {score.source.toUpperCase()} — not playable in-app.</span>
-          </div>
-          <a className="primary download-link" href={url} target="_blank" rel="noreferrer">
-            Open on {score.source.toUpperCase()} ↗
-          </a>
+          <button className="primary download-link" onClick={() => setExternalOpen(true)}>
+            📄 Read on {score.source.toUpperCase()}
+          </button>
           <p className="hint">
-            IMSLP hosts public-domain PDF scans, not digital notation, so it can't be rendered or
-            scored here. Open the page to view or download the PDF.
+            {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
+            one can be read, but not played or scored.
           </p>
+          {externalOpen && (
+            <Suspense fallback={null}>
+              <ExternalScoreView
+                url={url}
+                title={score.title}
+                source={score.source}
+                onClose={() => setExternalOpen(false)}
+              />
+            </Suspense>
+          )}
         </div>
       ) : (
         <>

@@ -257,38 +257,159 @@ def fit_tempo_from_onsets(
     return round(best_bpm, 1)
 
 
-def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
-    """Per-note (start_ms, end_ms, timing_off_ms) using detected onsets.
+# How close a detected onset must sit to a note's expected position (as a fraction
+# of the note's own length) to anchor it (for timing / rhythm).
+ANCHOR_TOL_FRAC = 0.6
+# Pitch-warp (DTW) knobs.
+WARP_HOP_BEATS = 0.25       # score sampled this fine → warp resolves sub-beat rubato
+WARP_MAX_FRAMES = 1500      # cap performed frames so the ref x perf DTW stays bounded
+WARP_MIN_POINTS = 12        # too short a contour to warp — keep the onset/grid windows
+# If more than this share of the aligned frames disagree on pitch class, the take
+# doesn't resemble the score (wrong piece / unusable audio): don't trust the warp.
+WARP_MAX_MISMATCH = 0.6
 
-    Each expected note anchors to the nearest real onset if one lands within 60%
-    of the note's length of where we expected it; otherwise we fall back to the
-    metronome grid and report timing as None (not measurable).
+
+def _pitch_class(hz: float) -> int:
+    """0..11 pitch class of a frequency (octave-folded, A=440 grid). Only the SHARED
+    convention matters — the reference and the performed contour both use this — so
+    the chroma one-hots line up when the pitch class agrees."""
+    return int(round(12.0 * math.log2(hz / 440.0))) % 12
+
+
+def _greedy_anchors(expected, grid, onset_list, spb_ms):
+    """Monotone left-to-right onset->note match: each onset anchors at most one note,
+    and a note only takes an onset at/after the previous note's. Returns (note_index,
+    onset_ms) pairs. Drives the timing_off / rhythm report (unchanged from before) and
+    the window starts when there's no pitch contour to warp against.
+
+    Two neighbouring notes could otherwise both grab the same onset (the old
+    ``min()``-over-all bug) — walking both lists left-to-right and consuming each
+    onset once keeps the assignment monotone and one-to-one.
+    """
+    anchors: list[tuple[int, float]] = []
+    oi = 0  # first onset not yet consumed
+    for i, n in enumerate(expected):
+        if n.is_rest or oi >= len(onset_list):
+            continue
+        tol = ANCHOR_TOL_FRAC * max(n.duration_beats, 0.25) * spb_ms
+        # Nearest remaining onset to the note's grid position: advance while the next
+        # is at least as close. Safe because grid positions only grow, so an onset we
+        # skip here (closer to this note) is only further from any later note.
+        k = oi
+        while k + 1 < len(onset_list) and abs(onset_list[k + 1] - grid[i]) <= abs(
+            onset_list[k] - grid[i]
+        ):
+            k += 1
+        if abs(onset_list[k] - grid[i]) <= tol:
+            anchors.append((i, onset_list[k]))
+            oi = k + 1  # consume it (and drop the earlier skipped ones)
+        else:
+            oi = k  # no match, but don't reconsider onsets now behind this note
+    return anchors
+
+
+def _pitch_warp(expected, bpm, points):
+    """A monotone beat->time map (ms per note-start) from DTW over the PITCH contour,
+    or None if there's nothing reliable to align.
+
+    This is the replacement for the single-tempo grid fit. Instead of laying one rigid
+    grid, we align the score's pitch-class contour (sampled over beats) to the played
+    pitch-class contour (the detector's per-frame ``points``) with ``librosa.sequence.
+    dtw`` — the same tool the compare path uses. The warp path is free to BEND, so the
+    beat->time map speeds up and slows down within the piece (rubato / rit. / accel.),
+    and matching on PITCH (not sparse onsets) means missing/spurious onsets and the
+    undetectable first-note onset can't shift the whole thing — the pitch content
+    itself says which audio belongs to which note. Octave-folded to a pitch class, so
+    it stays octave-invariant like the grade.
+    """
+    import librosa  # lazy: keep librosa off the module import chain
+
+    if len(points) < WARP_MIN_POINTS:
+        return None
+    starts_b = [n.beat_start for n in expected]
+    total_beats = max(n.beat_start + n.duration_beats for n in expected)
+
+    # Reference contour: one chroma frame per WARP_HOP_BEATS of score time. Row 12 is
+    # a "silence" class so rests/gaps align to unvoiced audio (and cosine is defined).
+    ref_beats = np.arange(0.0, total_beats + WARP_HOP_BEATS, WARP_HOP_BEATS)
+    ref = np.zeros((13, len(ref_beats)))
+    for k, b in enumerate(ref_beats):
+        idx = bisect.bisect_right(starts_b, b + 1e-9) - 1
+        n = expected[idx] if idx >= 0 else None
+        if n is not None and not n.is_rest and b < n.beat_start + n.duration_beats - 1e-9:
+            ref[_pitch_class(n.target_hz), k] = 1.0
+        else:
+            ref[12, k] = 1.0
+
+    # Performed contour, one frame per point (down-sampled to keep the DTW bounded).
+    stride = max(1, len(points) // WARP_MAX_FRAMES)
+    pts = points[::stride]
+    perf = np.zeros((13, len(pts)))
+    perf_ms = np.array([p.timestamp_ms for p in pts], dtype=float)
+    for k, p in enumerate(pts):
+        perf[_pitch_class(p.detected_hz) if p.detected_hz > 0 else 12, k] = 1.0
+
+    _, wp = librosa.sequence.dtw(X=ref, Y=perf, metric="cosine")
+    wp = wp[::-1]  # chronological
+    ri, pj = wp[:, 0], wp[:, 1]
+
+    # One-hot columns have unit norm, so cosine similarity == their dot; the share of
+    # aligned frames whose pitch class disagrees says whether the take even matches.
+    mismatch = float(np.mean(1.0 - np.sum(ref[:, ri] * perf[:, pj], axis=0)))
+    if mismatch > WARP_MAX_MISMATCH:
+        return None
+
+    # Collapse the path to one time per ref frame. Take the EARLIEST perf time aligned
+    # to each ref frame — its leading edge. Within a held (constant-pitch) note the DTW
+    # alignment is under-determined and the mean would sit mid-note, lagging every
+    # window ~half a note; the leading edge lands on the pitch's onset, so a note-start
+    # ref frame (a pitch change) maps to that note's actual entry.
+    mapped = np.full(len(ref_beats), np.inf)
+    np.minimum.at(mapped, ri, perf_ms[pj])
+    valid = np.isfinite(mapped)
+    wm = np.maximum.accumulate(mapped[valid])  # monotone in time
+    return np.interp(starts_b, ref_beats[valid], wm)
+
+
+def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
+                points: list[PitchPoint] | None = None):
+    """Per-note (start_ms, end_ms, timing_off_ms).
+
+    The grading WINDOWS come from a DTW pitch-warp (``_pitch_warp``) so they follow the
+    player's tempo as it varies within the piece — replacing the old single-tempo grid
+    fit, which drifted whole notes off under rubato/rit./accel. and then graded the
+    wrong pitch in each window. When there's no usable pitch contour (or it doesn't
+    resemble the score) we fall back to the onset/grid windows, exactly as before.
+
+    timing_off is UNCHANGED: still the anchored onset's deviation from its fitted-
+    global-tempo grid position (so rhythm / tempo-adherence scoring is untouched), and
+    None for rests and notes with no onset. ``points`` is optional so the older
+    onset-only callers keep working.
     """
     spb_ms = (60.0 / bpm) * 1000.0
-    starts: list[float] = []
-    timing: list[float | None] = []
-    prev_start = 0.0
-    for n in expected:
-        exp_start = beats_to_ms(n.beat_start, bpm)
-        anchored = None
-        if onsets and not n.is_rest:
-            tol = 0.6 * max(n.duration_beats, 0.25) * spb_ms
-            nearest = min(onsets, key=lambda o: abs(o - exp_start))
-            if abs(nearest - exp_start) <= tol:
-                anchored = nearest
-        if anchored is not None:
-            start = max(anchored, prev_start)
-            timing.append(round(anchored - exp_start, 1))
-        else:
-            start = max(exp_start, prev_start)
-            timing.append(None)
-        starts.append(start)
-        prev_start = start
+    grid = [beats_to_ms(n.beat_start, bpm) for n in expected]
+    # Sort onsets defensively (the detector should emit them ascending; the match and
+    # the fallback windows both assume it).
+    onset_list = sorted(float(o) for o in onsets) if onsets else []
+    anchored = dict(_greedy_anchors(expected, grid, onset_list, spb_ms))  # note -> onset_ms
+
+    # WINDOW STARTS. Prefer the pitch-warp; else the onset-anchored grid (old behaviour).
+    warp = _pitch_warp(expected, bpm, points) if points else None
+    if warp is not None:
+        starts = np.asarray(warp, dtype=float)
+    else:
+        starts = np.array(
+            [anchored[i] if i in anchored else grid[i] for i in range(len(expected))],
+            dtype=float,
+        )
+    starts = np.maximum.accumulate(np.maximum(starts, 0.0))  # never move backwards
 
     windows = []
     for i, n in enumerate(expected):
-        end = starts[i + 1] if i + 1 < len(expected) else starts[i] + n.duration_beats * spb_ms
-        windows.append((starts[i], end, timing[i]))
+        end = (float(starts[i + 1]) if i + 1 < len(expected)
+               else float(starts[i]) + n.duration_beats * spb_ms)
+        timing = round(anchored[i] - grid[i], 1) if i in anchored else None
+        windows.append((float(starts[i]), end, timing))
     return windows
 
 
@@ -549,7 +670,7 @@ def build_report(
     chord_analyzer: "ChordAnalyzer | None" = None,
     bands: tuple[float, float] = DEFAULT_BANDS,
 ) -> PerformanceReport:
-    windows = align_notes(expected, bpm, onsets or [])
+    windows = align_notes(expected, bpm, onsets or [], points)
     results = [
         score_chord(n, w, chord_analyzer, tuning_a, expressive, bands)
         if n.is_chord

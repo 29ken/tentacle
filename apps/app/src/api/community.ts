@@ -40,6 +40,10 @@ export interface Profile extends CommunityUser {
   /** Whether the owner has confirmed their email. Only present on your own profile;
    *  false means the app should route you through the code-entry step. */
   email_verified?: boolean;
+  /** Account-wide role chosen at sign-up. 'teacher' accounts can create classes;
+   *  'student' accounts can only join by code. Optional so a profile cached by an
+   *  older client (before roles existed) degrades gracefully. */
+  role?: ClassRole;
 }
 
 /** One row of the practice-time leaderboard. */
@@ -90,6 +94,10 @@ export interface StudioRoomState {
 
 export type ClassRole = "teacher" | "student";
 
+/** Your standing in a class: an approved member, or a join request still awaiting
+ *  the teacher's decision. */
+export type MembershipStatus = "active" | "pending";
+
 /** A class in your list — the summary shown before you open it. */
 export interface ClassroomSummary {
   id: number;
@@ -98,14 +106,27 @@ export interface ClassroomSummary {
   code: string;
   /** Your role in this class. */
   role: ClassRole;
+  /** Your own membership status — 'pending' while you wait for the teacher to
+   *  approve your join request, then 'active'. (Older servers omit it → treat as
+   *  active.) */
+  status?: MembershipStatus;
   owner: CommunityUser;
   member_count: number;
   assignment_count: number;
+  /** For a teacher's own class card: how many join requests are waiting. */
+  pending_count?: number;
 }
 
 export interface ClassroomMember {
   user: CommunityUser;
   role: ClassRole;
+}
+
+/** A pending join request the teacher can accept or deny (teacher-only data). */
+export interface PendingRequest {
+  user: CommunityUser;
+  /** When the student asked to join (ISO-UTC). */
+  requested_at: string;
 }
 
 /** A Library piece attached to an assignment — enough to rebuild a LibraryScore
@@ -152,6 +173,9 @@ export interface ClassroomDetail {
   is_owner: boolean;
   member_count: number;
   members: ClassroomMember[];
+  /** Join requests awaiting the teacher's decision. Always [] for a student
+   *  (it's teacher-only data). */
+  pending: PendingRequest[];
   assignments: Assignment[];
 }
 
@@ -283,9 +307,40 @@ async function request<T>(
     }
     if (typeof detail !== "string") detail = "request failed";
     if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
-    throw new Error(detail || `API ${res.status} ${res.statusText}`);
+    throw new ApiError(detail || `API ${res.status} ${res.statusText}`, res);
   }
   return res.json() as Promise<T>;
+}
+
+/** What the server wants before it will accept this account's data.
+ *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
+ *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
+export type ConsentRequirement = "age_unknown" | "parental_consent_required";
+
+/** An Error that keeps the bits of the response callers need to branch on.
+ *  Still a plain Error to anyone who only reads `.message`, so existing
+ *  `catch (err) { setError((err as Error).message) }` sites are unaffected. */
+export class ApiError extends Error {
+  readonly status: number;
+  /** The X-Consent-Required header, when the server sent one. */
+  readonly consentRequired: ConsentRequirement | null;
+
+  constructor(message: string, res: Response) {
+    super(message);
+    this.name = "ApiError";
+    this.status = res.status;
+    const h = res.headers.get("X-Consent-Required");
+    this.consentRequired =
+      h === "age_unknown" || h === "parental_consent_required" ? h : null;
+  }
+}
+
+/** True when the server is saying "we never established this account's age".
+ *  It comes back two ways — 400 on a provider sign-up that skipped the gate, and
+ *  403 on a write from a legacy account that never answered it — and the client
+ *  answers both the same way: ask for a birth year, then retry. */
+export function needsAgeGate(err: unknown): boolean {
+  return err instanceof ApiError && err.consentRequired === "age_unknown";
 }
 
 export const community = {
@@ -296,6 +351,10 @@ export const community = {
     displayName: string | undefined,
     birthYear: number,
     acceptedTerms: boolean,
+    // Optional so an older caller (before the sign-up role picker) still compiles;
+    // the sign-up form always passes it, and the server defaults a missing value to
+    // 'student' anyway.
+    role: ClassRole = "student",
   ): Promise<RegisterResponse> {
     return request<RegisterResponse>("/community/register", null, {
       method: "POST",
@@ -306,6 +365,7 @@ export const community = {
         display_name: displayName || null,
         birth_year: birthYear,
         accepted_terms: acceptedTerms,
+        role,
       },
     });
   },
@@ -337,11 +397,37 @@ export const community = {
 
   /** Sign in (or sign up) with a Google ID token from the native Google SDK; the
    *  server verifies it and find-or-creates the account. Same shape as login. */
-  loginWithGoogle(idToken: string): Promise<AuthResponse> {
+  /** Exchange a Google ID token for a session. `gate` is only read when the
+   *  identity has no account yet — creating one always runs the age gate, and the
+   *  server 400s (X-Consent-Required: age_unknown) without it. A returning user
+   *  passes nothing and is never re-asked. */
+  loginWithGoogle(
+    idToken: string,
+    gate?: { birthYear?: number; acceptedTerms?: boolean },
+  ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/google", null, {
       method: "POST",
-      body: { id_token: idToken },
+      body: {
+        id_token: idToken,
+        birth_year: gate?.birthYear ?? null,
+        accepted_terms: gate?.acceptedTerms ?? false,
+      },
     });
+  },
+
+  /** Answer the age gate for an existing account that was never asked — i.e. any
+   *  account created before the gate became mandatory (every Google/Apple one).
+   *  Those now fail writes with 403 age_unknown until this is called once. */
+  resolveAgeGate(
+    token: string,
+    birthYear: number,
+    acceptedTerms: boolean,
+  ): Promise<{ consent_status: string; changed: boolean }> {
+    return request<{ consent_status: string; changed: boolean }>(
+      "/community/me/age-gate",
+      token,
+      { method: "POST", body: { birth_year: birthYear, accepted_terms: acceptedTerms } },
+    );
   },
 
   /** Exchange a Firebase ID token (any provider) for a Tentacle session; the
@@ -356,6 +442,9 @@ export const community = {
       displayName?: string;
       birthYear?: number;
       acceptedTerms?: boolean;
+      /** Student vs teacher, for a brand-new account (ignored when the identity
+       *  already has one). */
+      role?: ClassRole;
     },
   ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/firebase", null, {
@@ -366,6 +455,7 @@ export const community = {
         display_name: opts?.displayName || null,
         birth_year: opts?.birthYear ?? null,
         accepted_terms: opts?.acceptedTerms ?? false,
+        role: opts?.role ?? null,
       },
     });
   },
@@ -581,7 +671,8 @@ export const community = {
     return request<{ classrooms: ClassroomSummary[] }>("/community/classrooms", token);
   },
 
-  /** Create a class (you become its teacher); returns the class + its join code. */
+  /** Create a class (you become its teacher); returns the class + its join code.
+   *  Teacher accounts only — a student account gets a 403. */
   createClassroom(token: string, name: string): Promise<ClassroomDetail> {
     return request<ClassroomDetail>("/community/classrooms", token, {
       method: "POST",
@@ -589,12 +680,34 @@ export const community = {
     });
   },
 
-  /** Join a class by its code; returns the class (re-joining is a no-op). */
-  joinClassroom(token: string, code: string): Promise<ClassroomDetail> {
-    return request<ClassroomDetail>("/community/classrooms/join", token, {
+  /** Request to join a class by its code. Returns the class summary with your
+   *  `status`: a new request is 'pending' until the teacher approves it (you're not
+   *  in the class yet), an already-approved re-join comes back 'active'. */
+  joinClassroom(token: string, code: string): Promise<ClassroomSummary> {
+    return request<ClassroomSummary>("/community/classrooms/join", token, {
       method: "POST",
       body: { code },
     });
+  },
+
+  /** Approve a student's pending join request (teacher only); returns the fresh
+   *  class view. `username` is the student's handle from the `pending` list. */
+  approveMember(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/members/${encodeURIComponent(username)}/approve`,
+      token,
+      { method: "POST" },
+    );
+  },
+
+  /** Deny a pending request, or remove a member (teacher only); returns the fresh
+   *  class view. */
+  denyMember(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/members/${encodeURIComponent(username)}/deny`,
+      token,
+      { method: "POST" },
+    );
   },
 
   /** Full class view — roster + assignments (members only). */
@@ -650,16 +763,22 @@ export const community = {
   },
 
   /** The account's practice backup (history + sheets + gamification), or
-   *  `data: null` when nothing's been saved yet. Pulled + merged on sign-in. */
-  getState(token: string): Promise<{ data: unknown; updated_at: string | null }> {
-    return request<{ data: unknown; updated_at: string | null }>("/community/me/state", token);
+   *  `data: null` when nothing's been saved yet. Pulled + merged on sign-in.
+   *  `version` is the optimistic-concurrency counter to echo back on write. */
+  getState(token: string): Promise<{ data: unknown; updated_at: string | null; version: number }> {
+    return request<{ data: unknown; updated_at: string | null; version: number }>(
+      "/community/me/state",
+      token,
+    );
   },
 
-  /** Replace the account's practice backup with the device's merged snapshot. */
-  putState(token: string, data: unknown): Promise<{ updated_at: string }> {
-    return request<{ updated_at: string }>("/community/me/state", token, {
+  /** Replace the account's practice backup with the device's merged snapshot.
+   *  `version` is the value from the last read; the server 409s if it's stale.
+   *  Omit it to force-overwrite regardless of version (the "clear all data" reset). */
+  putState(token: string, data: unknown, version?: number): Promise<{ updated_at: string; version: number }> {
+    return request<{ updated_at: string; version: number }>("/community/me/state", token, {
       method: "PUT",
-      body: { data },
+      body: { data, version },
     });
   },
 

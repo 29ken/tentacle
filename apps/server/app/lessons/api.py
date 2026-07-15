@@ -25,7 +25,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
-from ..community.api import current_user
+from ..community.api import consented_user, current_user
 from . import jobs
 from .model import LessonResult
 from .summarize import SummaryError, SummaryUnavailable, correct_and_summarize
@@ -37,6 +37,24 @@ MAX_LESSON_MB = int(os.environ.get("TENTACLE_MAX_LESSON_MB", "80"))
 # Cap concurrent pipelines: each holds its upload (up to MAX_LESSON_MB) in memory,
 # so an unbounded burst could OOM the 2 GB task. Extra submits get a retriable 429.
 MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
+
+# --- Per-user spend ceiling --------------------------------------------------
+#
+# /lessons/process calls two PAID APIs (Gladia transcription, then Gemini/Claude
+# summarisation) and had no per-user limit of any kind. The only brakes were
+# MAX_CONCURRENT — which is process-wide, so it throttles everyone equally rather
+# than stopping anyone — and the 80 MB size cap. One signed-in account could sit
+# in a loop submitting 80 MB lessons and run up the bill without limit.
+#
+# The cap is denominated in AUDIO MINUTES, not dollars, on purpose: minutes are
+# what both providers actually bill against, and a minutes cap is enforceable
+# without hardcoding a price that would silently govern real money and go stale.
+#
+# Defaults are generous — a real student uploads one lesson a week, a busy
+# teacher a handful a day — so this is an anti-runaway brake, not a product quota.
+# 0 disables either limit.
+LESSON_DAILY_MAX = int(os.environ.get("TENTACLE_LESSON_DAILY_MAX", "12"))
+LESSON_MONTHLY_MINUTES = float(os.environ.get("TENTACLE_LESSON_MONTHLY_MINUTES", "600"))
 
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
@@ -61,6 +79,15 @@ def _parse_languages(raw: str | None) -> list[str]:
             if len(out) >= MAX_LESSON_LANGS:
                 break
     return out
+
+
+def _parse_lang(raw: str | None) -> str | None:
+    """A single ISO-639 code — the student's Tentacle app language, which the
+    summary is WRITTEN in (independent of the spoken lesson language above). Junk
+    is dropped to None rather than rejected, so a bad hint can't block a lesson;
+    None simply lets the summarizer fall back to the lesson language(s)."""
+    tok = (raw or "").strip().lower()
+    return tok if _LANG_RE.match(tok) else None
 
 
 def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
@@ -97,7 +124,51 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
                 pass
 
 
-def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str]) -> None:
+def _check_quota(user_id: int) -> None:
+    """429 when this user has already burned their share of the paid providers.
+
+    Both windows count FAILED jobs too. A lesson Gladia transcribed still costs us
+    when the summariser then errors, so excusing failures would hand a free retry
+    loop to anyone who can make the summary step fail.
+    """
+    if LESSON_DAILY_MAX > 0:
+        submitted, _ = jobs.usage_since(user_id, jobs.iso_days_ago(1))
+        if submitted >= LESSON_DAILY_MAX:
+            raise HTTPException(
+                429,
+                f"that's {LESSON_DAILY_MAX} lessons today — try again tomorrow",
+                headers={"Retry-After": "3600"},
+            )
+    if LESSON_MONTHLY_MINUTES > 0:
+        _, minutes = jobs.usage_since(user_id, jobs.iso_days_ago(30))
+        if minutes >= LESSON_MONTHLY_MINUTES:
+            raise HTTPException(
+                429,
+                "you've reached this month's lesson-processing limit",
+                headers={"Retry-After": "86400"},
+            )
+
+
+def _audio_seconds(transcript) -> float:
+    """The provider's true audio length. The last utterance's end understates a
+    lesson that ends with playing (no speech after it), so prefer duration_s."""
+    return float(
+        transcript.duration_s
+        or (transcript.segments[-1].end_s if transcript.segments else 0.0)
+    )
+
+
+def _record_cost(job_id: str, transcript) -> None:
+    """Stamp what this job consumed: audio length, the cost driver for both
+    providers (Gladia bills per audio-minute; Gemini's tokens scale with transcript
+    length), and the quota's unit. Recorded here at transcript time — see the call
+    site — because the provider has already billed us even if summarising then fails."""
+    jobs.update(job_id, audio_seconds=_audio_seconds(transcript))
+
+
+def _run_pipeline(
+    job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
+) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
     jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
@@ -108,10 +179,21 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
             jobs.update(job_id, stage="transcribing", progress=15 + int(frac * 60))
 
         transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
+
+        # Bill here, not at DONE. Gladia has charged for this lesson the moment it
+        # hands back a transcript — whether or not summarising then falls over. If
+        # cost were only recorded on success, a user whose summaries reliably fail
+        # would get an unmetered retry loop against a paid API.
+        _record_cost(job_id, transcript)
+
         jobs.update(job_id, stage="summarizing", progress=80)
-        # The declared lesson language(s) also drive the summary's OUTPUT language, so
-        # the headline/feedback/homework come back in the language the student reads.
-        summary = correct_and_summarize(transcript, output_languages=languages or None)
+        # The spoken lesson language(s) constrain transcription; the summary's OUTPUT
+        # language follows the student's Tentacle app language, so the headline/feedback/
+        # homework come back in the language they read even if the teacher taught in
+        # another. No app language (older client) → fall back to the lesson language(s).
+        summary = correct_and_summarize(
+            transcript, output_languages=languages or None, summary_lang=summary_lang
+        )
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
         jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="unconfigured")
         return
@@ -133,10 +215,19 @@ def _run_pipeline(job_id: str, data: bytes, filename: str, languages: list[str])
 def submit_lesson(
     audio: UploadFile = File(...),
     languages: str | None = Form(None),
-    user=Depends(current_user),
+    summary_lang: str | None = Form(None),
+    # consented_user, not current_user: this uploads and stores a recording of the
+    # user's voice, which is personal data under COPPA. An under-13 account awaiting
+    # parental consent (or one that never answered the age gate) must NOT be able to
+    # send audio here — the consent fix has to reach this endpoint, not just the
+    # community writes. Polling the result (GET below) stays on current_user.
+    user=Depends(consented_user),
 ):
     if jobs.running_count() >= MAX_CONCURRENT:
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
+
+    _check_quota(int(user["id"]))
+
     data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
     if len(data) > MAX_LESSON_MB * 1024 * 1024:
         raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")
@@ -146,7 +237,10 @@ def submit_lesson(
     job = jobs.create(user_id=user["id"])
     threading.Thread(
         target=_run_pipeline,
-        args=(job.id, data, audio.filename or "lesson.m4a", _parse_languages(languages)),
+        args=(
+            job.id, data, audio.filename or "lesson.m4a",
+            _parse_languages(languages), _parse_lang(summary_lang),
+        ),
         daemon=True,
     ).start()
     return {"job_id": job.id, "status": job.status, "stage": job.stage, "progress": job.progress}

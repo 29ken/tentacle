@@ -3,7 +3,7 @@ import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
 import { intervalLabel, pureInterval } from "./interval.ts";
-import { droneLeak } from "./leak.ts";
+import { droneOnly, DroneFloor, type LeakFrame } from "./leak.ts";
 import { setStudioReferenceTone } from "../state/studioListener.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
@@ -392,15 +392,22 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
   // smoothing behind `reading` irons exactly that wobble flat — smoothed
   // readings of a player near the drone pitch look machine-steady and would
   // false-flag as "drone only" no matter the drone volume.
-  const leakBuf = useRef<number[]>([]);
+  const leakBuf = useRef<LeakFrame[]>([]);
+  // ...and how loud the drone alone is, which is what tells that leak from a
+  // player sitting right on the unison (where pitch alone cannot).
+  const floorRef = useRef(new DroneFloor());
   const playingRef = useRef(false);
   // AEC on: the drone is our own speaker output — same rationale as the bow
   // check's opt-in. (It helps below ~C#5; the leak guard below covers the rest.)
   const { status, reading, clarity, a4, error, start, stop } = usePitch({
     echoCancellation: true,
     onFrame: (f) => {
-      if (!playingRef.current || !f.voiced) return;
-      leakBuf.current.push(f.hz);
+      if (!playingRef.current) return;
+      // Every hop trains the floor — loudness reads true whether or not the
+      // detector found a pitch, and the quiet hops are the informative ones.
+      floorRef.current.push(f.rms);
+      if (!f.voiced) return;
+      leakBuf.current.push({ hz: f.hz, rms: f.rms });
       if (leakBuf.current.length > 24) leakBuf.current.shift();
     },
   });
@@ -435,19 +442,25 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [droneHz]);
 
-  // Drop stale leak evidence when the drone stops or retunes.
+  // Drop stale leak evidence when the drone stops or retunes. The floor goes
+  // with it: a new drone pitch is a new speaker response (a phone barely
+  // reproduces a low drone at all), so the old level does not carry over.
   useEffect(() => {
-    if (!playing) leakBuf.current = [];
+    if (!playing) {
+      leakBuf.current = [];
+      floorRef.current.reset();
+    }
   }, [playing]);
   useEffect(() => {
     leakBuf.current = [];
+    floorRef.current.reset();
   }, [droneHz]);
 
   const shownRef = useRef<NoteReading | null>(null);
   shownRef.current = nextDisplayReading(shownRef.current, reading);
   const shown = shownRef.current;
 
-  const leak = playing && droneLeak(leakBuf.current, droneHz);
+  const leak = playing && droneOnly(leakBuf.current, droneHz, floorRef.current.get());
   const iv = shown && !leak ? pureInterval(droneHz, shown.hz) : null;
   const cents = iv ? Math.round(iv.cents) : 0;
   const tuneClass = iv ? centsClass(cents) : "";

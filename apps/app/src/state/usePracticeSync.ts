@@ -96,12 +96,41 @@ function applySnapshot(s: PracticeSnapshot): void {
   useHistory.getState().hydrate(s.runs, s.sheets);
 }
 
+/** Push a snapshot with optimistic concurrency. On a 409 — another device wrote
+ *  since our last read — re-pull, merge it in, apply, and retry once. Updates the
+ *  refs to the version + signature now on the server. */
+async function pushSnapshot(
+  token: string,
+  snap: PracticeSnapshot,
+  versionRef: { current: number },
+  lastSig: { current: string | null },
+): Promise<void> {
+  try {
+    const res = await community.putState(token, toBlob(snap), versionRef.current);
+    versionRef.current = res.version;
+    lastSig.current = snapshotSignature(snap);
+  } catch (e) {
+    if ((e as { status?: number }).status !== 409) throw e;
+    const pulled = await community.getState(token);
+    const server = normalizeSnapshot(pulled.data);
+    const merged = server ? mergeSnapshots(snap, server) : snap;
+    applySnapshot(merged);
+    versionRef.current = pulled.version;
+    const res = await community.putState(token, toBlob(merged), versionRef.current);
+    versionRef.current = res.version;
+    lastSig.current = snapshotSignature(merged);
+  }
+}
+
 export function usePracticeSync(): void {
   const token = useCommunityAuth((s) => s.token);
   // The token we've finished restoring for; pushing is gated on this so we never
   // overwrite the account's backup with stale-empty local state before the pull.
   const restoredFor = useRef<string | null>(null);
   const lastSig = useRef<string | null>(null);
+  // The version the server was at when we last read/wrote it, echoed on each write
+  // for optimistic concurrency (0 = never synced this session).
+  const versionRef = useRef<number>(0);
 
   // Restore: pull + merge + push, once per signed-in token (retrying the pull
   // while the server is unreachable rather than enabling pushes prematurely).
@@ -116,7 +145,7 @@ export function usePracticeSync(): void {
     let retry: number | undefined;
     const attempt = async (): Promise<void> => {
       const local = localSnapshot();
-      let res: { data: unknown };
+      let res: { data: unknown; version: number };
       try {
         res = await community.getState(token);
       } catch {
@@ -127,10 +156,11 @@ export function usePracticeSync(): void {
       const server = normalizeSnapshot(res.data);
       const merged = server ? mergeSnapshots(local, server) : local;
       applySnapshot(merged);
+      versionRef.current = res.version;
       lastSig.current = snapshotSignature(merged);
       restoredFor.current = token; // pushes may flow now
       try {
-        await community.putState(token, toBlob(merged));
+        await pushSnapshot(token, merged, versionRef, lastSig);
       } catch {
         lastSig.current = null; // seeding failed — let the next change retry
       }
@@ -155,7 +185,7 @@ export function usePracticeSync(): void {
         const sig = snapshotSignature(snap);
         if (sig === lastSig.current) return;
         lastSig.current = sig;
-        community.putState(token, toBlob(snap)).catch(() => {
+        pushSnapshot(token, snap, versionRef, lastSig).catch(() => {
           lastSig.current = null; // upload failed — retry on the next change
         });
       }, PUSH_DEBOUNCE_MS);

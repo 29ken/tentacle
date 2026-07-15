@@ -76,9 +76,18 @@ export const MIN_NEIGHBOR_CENTS = 80;
 /** A carryover run must be at least this many frames — a lone stray frame is
  *  onset noise, and the trimmed median already absorbs it. */
 export const MIN_CARRY_FRAMES = 2;
-/** |timing| beyond this reads as off the beat (mirrors the feel of the server's
- *  timing tolerance; smaller offsets are attack/detector jitter). */
-export const TIMING_OFF_MS = 80;
+/** |timing| beyond this reads as off the beat in the SUMMARY line (distinct from
+ *  the grade, which uses timingCredit's server-locked 50/250 ramp). Set above the
+ *  onset detector's own jitter floor so the summary never claims a timing error it
+ *  can't actually resolve. Calibrated on the 2026-07-14 rhythm bundles: on-beat
+ *  playing scatters up to ~100 ms — a legato "on the click" take had p90 82 ms, and
+ *  staccato, whose every note is timed by the earlier-firing attack cue, sat a
+ *  systematic ~75 ms early even when placed dead on the click (confirmed by a second
+ *  deliberate take). Genuine errors were far larger (late ~266, rushed ~395, rest
+ *  entries ~300 ms), so 120 clears articulation/attack jitter while still catching
+ *  every real mistake with wide margin. (Systematic drift is caught separately by
+ *  the trend term, which reads the offsets before any note trips this.) */
+export const TIMING_OFF_MS = 120;
 
 /** Circular distance between two octave-folded cents values (the fold wraps at ±600). */
 function centsApart(a: number, b: number): number {
@@ -199,4 +208,29 @@ export function summarizeTiming(
     medianAbsMs: Math.round(absSorted[Math.floor(absSorted.length / 2)]),
     trendMsPerBeat: beatStarts ? timingTrend(timings, beatStarts) : null,
   };
+}
+
+/** Below this fraction of the played notes actually getting a detected onset,
+ *  the take is too sparsely tracked to judge rhythm — so withhold a verdict
+ *  instead of inferring "rushing/dragging" from the handful that were caught.
+ *  Calibrated on the 2026-07-14 rhythm bundles: a pianissimo take whose attacks
+ *  fall under the onset detector's rms floor tracked only 1/15 notes (and forcing
+ *  detection lower produced meaningless timing), while every other take — on-time,
+ *  late, rushed, staccato, rests, repeated — tracked ≥86%. So this gates ONLY the
+ *  untrustworthy pp case; it never changes a take the detector actually followed. */
+export const MIN_RHYTHM_COVERAGE = 0.5;
+
+/** {@link summarizeTiming}, but null when fewer than {@link MIN_RHYTHM_COVERAGE}
+ *  of the `played` (non-rest, graded) notes were timed — an honest "can't tell"
+ *  beats a confident verdict built from a too-small sample. `timings` is the full
+ *  per-note track (null for rests and undetected notes); `played` is how many
+ *  notes were actually expected to be graded for timing. */
+export function summarizeTimingCovered(
+  timings: readonly (number | null | undefined)[],
+  beatStarts: readonly number[] | undefined,
+  played: number,
+): RhythmSummary | null {
+  const timed = timings.filter((t) => t != null).length;
+  if (played > 0 && timed / played < MIN_RHYTHM_COVERAGE) return null;
+  return summarizeTiming(timings, beatStarts);
 }
