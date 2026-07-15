@@ -1725,7 +1725,9 @@ def test_rate_limiter_table_stays_bounded(monkeypatch):
     (/analytics/events) shares this limiter: a spray of distinct source IPs would
     otherwise be a memory leak anyone could pull.
     """
-    from app.community import api as capi
+    # The limiter state + sweep live in app.community._shared (post router-split), so
+    # patch the ceiling and read the table there — not on the aggregator module.
+    from app.community import _shared as capi
 
     monkeypatch.setattr(capi, "_RL_MAX_KEYS", 50)
     capi._reset_rate_limits()

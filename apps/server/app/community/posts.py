@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+
+from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
+
+router = APIRouter()
+
+
+# --- Posts, feed, likes, comments ------------------------------------------------
+
+@router.post("/posts")
+def create_post(
+    post: NewPost,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    if not post.caption.strip() and not post.piece_title:
+        raise HTTPException(status_code=400, detail="say something, or attach a practice run")
+    content_filter.assert_clean(post.caption, field="post")
+    _require_verified_email(user)
+    cur = conn.execute(
+        "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        (
+            user["id"],
+            post.caption.strip(),
+            post.piece_title,
+            post.score,
+            post.kind,
+            post.greens,
+            post.yellows,
+            post.reds,
+            cdb.utcnow_iso(),
+        ),
+    )
+    new_id = cur.fetchone()["id"]
+    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (new_id,)).fetchone()
+    return _post_payload(conn, row, user["id"])
+
+
+@router.get("/feed")
+def feed(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Your timeline: your own posts + everyone you follow, newest first."""
+    per, offset = _page(page, per_page)
+    frag, fp = _block_exclude("p.user_id", user["id"])
+    rows = conn.execute(
+        f"{_POST_SELECT} WHERE (p.user_id = ? OR p.user_id IN "
+        "(SELECT followee_id FROM follows WHERE follower_id = ?))" + frag
+        + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (user["id"], user["id"], *fp, per, offset),
+    ).fetchall()
+    return {"posts": _posts_payload(conn, rows, user["id"]), "page": page}
+
+
+@router.get("/posts/recent")
+def recent_posts(
+    limit: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Everyone's newest posts — the signed-out / discover view."""
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    frag, fp = _block_exclude("p.user_id", viewer_id)
+    where = " WHERE 1=1" + frag if frag else ""
+    rows = conn.execute(
+        f"{_POST_SELECT}{where} ORDER BY p.id DESC LIMIT ?", (*fp, limit)
+    ).fetchall()
+    return {"posts": _posts_payload(conn, rows, viewer_id)}
+
+
+@router.get("/users/{username}/posts")
+def user_posts(
+    username: str,
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    target = _user_or_404(conn, username)
+    per, offset = _page(page, per_page)
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    frag, fp = _block_exclude("p.user_id", viewer_id)
+    rows = conn.execute(
+        f"{_POST_SELECT} WHERE p.user_id = ?" + frag + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
+        (target["id"], *fp, per, offset),
+    ).fetchall()
+    return {"posts": _posts_payload(conn, rows, viewer_id), "page": page}
+
+
+@router.delete("/posts/{post_id}")
+def delete_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = _post_or_404(conn, post_id)
+    if row["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="you can only delete your own posts")
+    conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+    return {"ok": True}
+
+
+@router.put("/posts/{post_id}/like")
+def like_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _post_or_404(conn, post_id)  # 404 before we touch anything
+    conn.execute(
+        "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT DO NOTHING",
+        (post_id, user["id"], cdb.utcnow_iso()),
+    )
+    # Re-read AFTER the write: the counts now ride along on the row (_POST_SELECT), so a
+    # row fetched before the insert would report the pre-like count.
+    return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
+
+
+@router.delete("/posts/{post_id}/like")
+def unlike_post(
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _post_or_404(conn, post_id)
+    conn.execute("DELETE FROM likes WHERE post_id = ? AND user_id = ?", (post_id, user["id"]))
+    return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
+
+
+@router.get("/posts/{post_id}/comments")
+def list_comments(
+    post_id: int,
+    viewer_row: sqlite3.Row | None = Depends(viewer),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _post_or_404(conn, post_id)
+    rows = conn.execute(
+        "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
+        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id",
+        (post_id,),
+    ).fetchall()
+    blocked = _blocked_ids(conn, viewer_row["id"]) if viewer_row is not None else set()
+    return {
+        "comments": [
+            {
+                "id": r["id"],
+                "author": _mini_user(r),
+                "text": r["text"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+            if r["user_id"] not in blocked
+        ]
+    }
+
+
+@router.post("/posts/{post_id}/comments")
+def add_comment(
+    post_id: int,
+    comment: NewComment,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    _post_or_404(conn, post_id)
+    content_filter.assert_clean(comment.text, field="comment")
+    _require_verified_email(user)
+    cur = conn.execute(
+        "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+        (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),
+    )
+    return {
+        "id": cur.fetchone()["id"],
+        "author": _mini_user(user),
+        "text": comment.text.strip(),
+        "created_at": cdb.utcnow_iso(),
+    }
+
+
+@router.delete("/comments/{comment_id}")
+def delete_comment(
+    comment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    row = conn.execute(
+        "SELECT c.user_id AS commenter, p.user_id AS poster FROM comments c "
+        "JOIN posts p ON p.id = c.post_id WHERE c.id = ?",
+        (comment_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="comment not found")
+    # The commenter can delete their words; the post's owner can moderate their post.
+    if user["id"] not in (row["commenter"], row["poster"]):
+        raise HTTPException(status_code=403, detail="you can only delete your own comments")
+    conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+    return {"ok": True}

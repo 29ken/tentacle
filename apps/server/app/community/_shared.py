@@ -1,0 +1,1194 @@
+"""Shared community internals: request deps, Pydantic schemas, rate-limiting,
+row->payload helpers and constants. The per-domain routers (auth, profile,
+studios, classroom, repertoire, social, posts) import these via
+`from ._shared import *`; keeping them here (not in api.py, which imports the
+routers) is what avoids an import cycle. Request-auth deps come from app.auth."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import os
+import re
+import sqlite3  # kept only for the nominal Row/Connection type hints below
+import threading
+import time
+from contextlib import closing
+from typing import Iterator
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from .. import db_pg
+# Request-auth dependencies live in app.auth so any router can share them without a
+# cycle (see app/auth/__init__.py). Imported here for this module's own routes and
+# to keep `from ..community.api import current_user/viewer` working for the
+# student/library/lessons/analytics routers that still import them from here.
+from ..auth import current_user, viewer, _token_from_header
+from . import db as cdb
+from . import content_filter
+from . import email_send
+from . import firebase_oauth
+from . import google_oauth
+from .password_policy import validate_new_password
+
+log = logging.getLogger("tentacle.community")
+
+USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
+
+# --- Rate limiting -------------------------------------------------------------
+# A small in-process sliding-window limiter so the (single-process) server
+# resists online password guessing, credential stuffing, and mass account
+# creation without pulling in Redis/another dependency. State is per-process and
+# advisory; a hosted multi-worker deployment should add an edge limiter too, but
+# this is a real brake. All thresholds are env-tunable (and reset between tests).
+_LOGIN_MAX_FAILS = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS", "8"))
+_LOGIN_MAX_FAILS_IP = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_IP", "40"))
+_LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 min
+_REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
+_REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
+
+# Email verification: a new password sign-up must confirm an emailed numeric code
+# before the account can post/comment/follow. The pending code lives in
+# email_verifications (db.py), stored only as a hash; these bound how long it's
+# valid and how many wrong guesses one code tolerates before a resend is required.
+EMAIL_CODE_TTL_MIN = int(os.environ.get("TENTACLE_EMAIL_CODE_TTL_MIN", "15"))
+EMAIL_CODE_MAX_ATTEMPTS = int(os.environ.get("TENTACLE_EMAIL_CODE_MAX_ATTEMPTS", "5"))
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _dev_echo_enabled() -> bool:
+    """When true (dev only), the register/resend responses include the verification
+    code so the flow is testable without a live mail server. Never enable in prod —
+    read at call time so tests can toggle it per case."""
+    return os.environ.get("TENTACLE_EMAIL_DEV_ECHO", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _normalize_email(raw: str | None) -> str:
+    return (raw or "").strip().lower()
+
+_rl_lock = threading.Lock()
+_rl_hits: dict[str, list[float]] = {}
+
+# _rl_prune only prunes the key it's handed, so a key nobody touches again lingers
+# forever. That was survivable while every limited endpoint was an auth route
+# (bounded, and an attacker keying it must at least reach a real handler) — but
+# /analytics/events is unauthenticated and keyed by client IP, so a spray of
+# spoofed-looking sources would grow this table without bound: a memory leak
+# reachable by anyone. Sweep the fully-expired keys once the table gets big.
+# ponytail: O(n) sweep at the ceiling, amortised over 10k inserts. Fine at one
+# instance; an edge/WAF rule is the real answer if this ever gets hot.
+_RL_MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
+
+
+def _rl_sweep(now: float, window_s: float) -> None:
+    """Hold the table to _RL_MAX_KEYS. Caller must hold _rl_lock.
+
+    Reclaiming only *expired* keys is not a bound: inside a 1h window nothing is
+    expired, so a spray of distinct source IPs would still grow the table without
+    limit — an OOM reachable by anyone, now that an unauthenticated endpoint keys
+    this by IP. So: drop the expired keys first, and if that isn't enough, evict
+    the coldest (oldest last-hit).
+
+    Evict down to a LOW-WATER MARK, not to exactly the ceiling. Evicting to the
+    ceiling means every subsequent distinct-key insert lands one over and re-runs
+    the O(n log n) sort — under the exact distinct-IP flood this defends against,
+    that sort fires on every request, while holding _rl_lock (which also gates
+    login/register/analytics). The low-water mark amortises the sort over ~10% of
+    the table so a flood pays it rarely, not per request.
+
+    The trade-off eviction still buys: a flooder can push a legitimate IP's counter
+    out and hand it a fresh allowance — strictly better than falling over, and it
+    costs the attacker far more traffic than it saves. A real edge/WAF rule is the
+    answer if this ever gets hot.
+    """
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    for k in [k for k, v in _rl_hits.items() if not v or now - v[-1] >= window_s]:
+        del _rl_hits[k]
+    if len(_rl_hits) <= _RL_MAX_KEYS:
+        return
+    target = int(_RL_MAX_KEYS * 0.9)
+    coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
+    for k in coldest[: len(_rl_hits) - target]:
+        del _rl_hits[k]
+
+
+def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
+    hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
+    if hits:
+        _rl_hits[key] = hits
+    else:
+        _rl_hits.pop(key, None)
+    return hits
+
+
+def _rate_check(key: str, max_hits: int, window_s: float) -> None:
+    """Raise 429 if ``key`` already has ``max_hits`` hits in the window (no record)."""
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        if len(hits) >= max_hits:
+            retry = int(window_s - (now - hits[0])) + 1 if hits else int(window_s)
+            raise HTTPException(
+                status_code=429,
+                detail="too many attempts — wait a bit and try again",
+                headers={"Retry-After": str(max(1, retry))},
+            )
+
+
+def _rate_record(key: str, window_s: float) -> None:
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        hits.append(now)
+        _rl_hits[key] = hits
+        _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
+
+
+def _rate_clear(key: str) -> None:
+    with _rl_lock:
+        _rl_hits.pop(key, None)
+
+
+def _reset_rate_limits() -> None:
+    """Test hook: wipe limiter state so the per-process counters don't leak
+    across tests (the limiter is module-global, the test DB is per-test)."""
+    with _rl_lock:
+        _rl_hits.clear()
+
+
+def _client_ip(request: Request | None) -> str:
+    """The real client IP for rate-limit keys.
+
+    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
+    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
+    entry — which the caller fully controls. Keying a limiter on it means anyone
+    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
+    by rotating one header.
+
+    Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
+    exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true
+    client at the edge and strips any client-supplied copy. So prefer it — it's the
+    one address in the chain an attacker can't forge. Fall back to the socket peer
+    for local dev, where there's no edge and no header.
+    """
+    cf = request.headers.get("cf-connecting-ip") if request else None
+    if cf:
+        return cf.strip()
+    return request.client.host if request and request.client else "?"
+
+MAX_CAPTION = 500
+MAX_COMMENT = 300
+MAX_BIO = 240
+MAX_NAME = 40
+MAX_PER_PAGE = 50
+MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays bounded
+# Avatars are stored inline as a small (256px) JPEG data URL; the client resizes
+# before upload, so this cap mostly guards against a hand-rolled oversized request.
+MAX_AVATAR = 400_000
+# Practice-minutes sync: how many recent days the device may push at once, and the
+# per-day ceiling (a day can't hold more than 24h — a cheap anti-cheat on the
+# self-reported leaderboard).
+MAX_SYNC_DAYS = 90
+MAX_DAY_MINUTES = 24 * 60
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A studio is "live" while its owner's heartbeat is newer than this. The client
+# heartbeats well inside it (~12s); a missed couple of beats = the room ended.
+PRESENCE_TTL_S = 35
+MAX_STUDIO_NAME = 60
+# Classrooms: field caps + a ceiling on classes a teacher can own and assignments
+# per class, so one account can't grow either table without bound.
+MAX_CLASS_NAME = 60
+MAX_ASSIGN_TITLE = 120
+MAX_ASSIGN_BODY = 2000
+MAX_CLASSROOMS_OWNED = 50
+MAX_ASSIGNMENTS = 500
+
+
+def get_db() -> Iterator[sqlite3.Connection]:
+    conn = cdb.connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# --- Schemas -----------------------------------------------------------------
+
+class Credentials(BaseModel):
+    username: str = Field(max_length=80)
+    # min_length=1 only: the *policy* (15-char + blocklist, see password_policy) is
+    # enforced on register/change, NOT here — login shares this model and must still
+    # accept a legacy password that predates the policy.
+    password: str = Field(min_length=1, max_length=128)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    # Email — required by register (a code is sent to it), ignored by login (which
+    # shares this model). Format-validated in the register endpoint, not here.
+    email: str | None = Field(default=None, max_length=254)
+    # Age gate + EULA acceptance — sent by register (ignored by login, which shares
+    # this model). Enforced in the register endpoint, not here.
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+    # Account-wide role chosen at sign-up (student vs teacher). Only teachers can
+    # create classes. Anything else (incl. an old client that omits it) normalizes
+    # to 'student' in the endpoint — never trusted verbatim.
+    role: str | None = Field(default=None, max_length=20)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    # Policy-checked in change_password(); kept lenient here so the rejection is the
+    # friendly password_policy message, not a raw pydantic 422.
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class UsernameChange(BaseModel):
+    # Validated/normalized against USERNAME_RE in the endpoint (same rule as register).
+    username: str = Field(max_length=80)
+
+
+class AgeGate(BaseModel):
+    """The age screen's answer, on its own — for POST /me/age-gate.
+
+    ``_check_age_and_terms`` reads exactly these two attributes, so this is all the
+    shape it needs (Credentials / FirebaseAuth / GoogleAuth each carry them too).
+    """
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+
+
+class GoogleAuth(BaseModel):
+    # The ID token (a signed JWT) the native Google Sign-In SDK hands the app.
+    id_token: str = Field(min_length=1, max_length=8192)
+    # The age gate + Terms, required only when this identity has no account yet.
+    # A *returning* Google user signs in without them (the account already has a
+    # consent_status); a *new* one cannot — see the age gate in oauth_google().
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+
+
+class FirebaseAuth(BaseModel):
+    # The ID token (a signed JWT) the Firebase Auth client SDK holds after sign-in.
+    id_token: str = Field(min_length=1, max_length=8192)
+    # Everything below is only read when this Firebase identity has no account yet
+    # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
+    # + Terms acceptance a password registration collects. Optional at the *schema*
+    # level because a returning user sends none of them — but creating an account
+    # requires birth_year + accepted_terms, enforced in the handler.
+    username: str | None = Field(default=None, max_length=80)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    accepted_terms: bool = Field(default=False)
+    # Student vs teacher, read only when this identity has no account yet (mirrors
+    # the other sign-up fields above). Normalized in the endpoint.
+    role: str | None = Field(default=None, max_length=20)
+
+
+class EmailVerify(BaseModel):
+    # The just-registered account + the code emailed to it. Both normalized/checked
+    # in the endpoint; a correct code promotes the pending account to a real session.
+    username: str = Field(max_length=80)
+    code: str = Field(min_length=1, max_length=12)
+
+
+class ResendVerification(BaseModel):
+    username: str = Field(max_length=80)
+
+
+class ProfileEdit(BaseModel):
+    display_name: str | None = Field(default=None, max_length=MAX_NAME)
+    bio: str | None = Field(default=None, max_length=MAX_BIO)
+    instrument: str | None = Field(default=None, max_length=MAX_NAME)
+    # Profile picture as an image data URL, or "" to remove it.
+    avatar: str | None = Field(default=None, max_length=MAX_AVATAR)
+    # The badges to feature on the profile — an ordered, ≤3 subset of earned ones.
+    # ``[]`` clears the selection; ``None`` (omitted) leaves it unchanged. Validated
+    # against the player's earned badges in edit_me() before it's stored.
+    featured_badges: list[str] | None = Field(default=None)
+
+
+class NewPost(BaseModel):
+    caption: str = Field(default="", max_length=MAX_CAPTION)
+    # Optional practice-run attachment: what was played and how it graded.
+    piece_title: str | None = Field(default=None, max_length=120)
+    score: float | None = Field(default=None, ge=0, le=100)
+    kind: str | None = Field(default=None, pattern="^(live|upload)$")
+    greens: int | None = Field(default=None, ge=0)
+    yellows: int | None = Field(default=None, ge=0)
+    reds: int | None = Field(default=None, ge=0)
+
+
+class NewComment(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
+_REPORT_TARGETS = {"post": "posts", "comment": "comments", "user": "users"}
+
+
+class NewReport(BaseModel):
+    target_type: str = Field(max_length=20)
+    target_id: int
+    reason: str = Field(min_length=1, max_length=40)
+    note: str = Field(default="", max_length=500)
+
+
+class StatsUpdate(BaseModel):
+    """The player's gamification snapshot, mirrored from the device so badges and
+    level can show on the public profile (the source of truth stays on-device)."""
+
+    xp: int = Field(ge=0, le=100_000_000)
+    badges: list[str] = Field(default_factory=list, max_length=200)
+
+
+class StateUpdate(BaseModel):
+    """The player's full practice backup — history runs, stored sheets and the
+    gamification snapshot — serialized by the device. The server treats ``data``
+    as an opaque blob (the client owns every field and all the logic); it only
+    enforces a size ceiling so one account can't store an unbounded payload."""
+
+    data: dict = Field(default_factory=dict)
+
+
+# localStorage on the device is ~5 MB per origin, so a single account's backup
+# can't legitimately exceed that. Cap a little above it to leave headroom for
+# JSON overhead while still rejecting a hand-rolled oversized request.
+MAX_STATE_BYTES = 6_000_000
+
+
+class PracticeMinutesUpdate(BaseModel):
+    """The Studio's per-day practised minutes, keyed by the device's local
+    'YYYY-MM-DD'. The device pushes its recent daily totals; the server keeps the
+    MAX per day so a second device with a smaller same-day total can't clobber a
+    bigger one. The day owns the truth — this only mirrors it for the leaderboard."""
+
+    minutes: dict[str, int] = Field(default_factory=dict)
+
+
+class StudioOpen(BaseModel):
+    visibility: str = Field(default="private", pattern="^(public|friends|private)$")
+    name: str = Field(default="", max_length=MAX_STUDIO_NAME)
+
+
+class StudioHeartbeat(BaseModel):
+    """What the owner is doing right now, shown to people watching the room."""
+
+    current_tool: str = Field(default="", max_length=MAX_STUDIO_NAME)
+    on_break: bool = False
+
+
+class StudioCommentNew(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_COMMENT)
+
+
+class ClassroomCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=MAX_CLASS_NAME)
+
+
+class ClassroomJoin(BaseModel):
+    # Normalized (trim + uppercase) in the endpoint before lookup, so a code typed
+    # in lower case or with stray spaces still matches.
+    code: str = Field(min_length=1, max_length=40)
+
+
+class AssignmentPieceIn(BaseModel):
+    """A Library score the teacher attaches to an assignment, so students can open
+    its sheet music and play along (mirrors a repertoire reference)."""
+
+    source: str = Field(min_length=1, max_length=40)
+    ext_id: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    composer: str | None = Field(default=None, max_length=200)
+    # Library instrument is a comma-joined part list (e.g. "Violin I, Viola, …"),
+    # so it needs the same width as title/composer — not the short name cap.
+    instrument: str | None = Field(default=None, max_length=200)
+    kind: str | None = Field(default=None, max_length=20)
+    musicxml_url: str = Field(min_length=1, max_length=500)
+
+
+class AssignmentNew(BaseModel):
+    title: str = Field(min_length=1, max_length=MAX_ASSIGN_TITLE)
+    body: str = Field(default="", max_length=MAX_ASSIGN_BODY)
+    # A piece to practise, attached from the Library — students tap it to open the
+    # sheet music. When set, its title becomes the assignment's piece_title.
+    piece: AssignmentPieceIn | None = None
+    # Legacy free-text piece name (a piece title, an etude number, whatever the
+    # teacher writes). Kept for older clients; `piece` supersedes it when present.
+    piece_title: str | None = Field(default=None, max_length=120)
+    # Optional due date as a plain "YYYY-MM-DD" (the client sends a date, not a
+    # time); stored as-is and shown back, not parsed.
+    due_at: str | None = Field(default=None, max_length=40)
+
+
+class NewRepertoireItem(BaseModel):
+    source: str = Field(min_length=1, max_length=40)
+    ext_id: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    composer: str | None = Field(default=None, max_length=200)
+    # Library instrument is a comma-joined part list (e.g. "Violin I, Viola, …"),
+    # so it needs the same width as title/composer — not the short name cap.
+    instrument: str | None = Field(default=None, max_length=200)
+    kind: str | None = Field(default=None, max_length=20)
+    musicxml_url: str = Field(min_length=1, max_length=500)
+
+
+# --- Row -> payload helpers ---------------------------------------------------
+
+def _mini_user(row: sqlite3.Row | dict) -> dict:
+    keys = row.keys()
+    return {
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "instrument": row["instrument"],
+        "avatar": row["avatar"] if "avatar" in keys else "",
+    }
+
+
+# followers/following used to return EVERY row with no limit, and _profile cost 4-5 queries
+# each — a user with 5k followers meant ~25k queries in one request. Paginated now.
+FOLLOW_LIST_PER_PAGE = 50
+FOLLOW_LIST_MAX_PER_PAGE = 100
+
+# Stats a profile needs, as scalar subqueries so a LIST of users costs one query instead
+# of four-or-five PER user. Any SELECT of `users u` can append these; _profile picks them
+# up off the row and only falls back to querying when they aren't there (single-user paths).
+_USER_STATS_COLS = (
+    ", (SELECT COUNT(*) FROM follows ff WHERE ff.followee_id = u.id) AS follower_count"
+    ", (SELECT COUNT(*) FROM follows fg WHERE fg.follower_id = u.id) AS following_count"
+    ", (SELECT COUNT(*) FROM posts pp WHERE pp.user_id = u.id) AS post_count"
+    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id)"
+    "  AS minutes_sum"
+)
+
+
+def _following_ids(
+    conn: sqlite3.Connection, viewer_row: sqlite3.Row | None, user_ids: list[int]
+) -> set[int]:
+    """Which of these users the viewer follows — ONE query for the whole list."""
+    if viewer_row is None or not user_ids:
+        return set()
+    placeholders = ",".join("?" for _ in user_ids)
+    rows = conn.execute(
+        f"SELECT followee_id FROM follows WHERE follower_id = ? AND followee_id IN ({placeholders})",  # noqa: S608,E501
+        (viewer_row["id"], *user_ids),
+    ).fetchall()
+    return {r["followee_id"] for r in rows}
+
+
+def _profiles_payload(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], viewer_row: sqlite3.Row | None
+) -> list[dict]:
+    """Serialize a LIST of users. Rows must come from a SELECT carrying _USER_STATS_COLS."""
+    follows = _following_ids(conn, viewer_row, [r["id"] for r in rows])
+    return [_profile(conn, r, viewer_row, following_ids=follows) for r in rows]
+
+
+def _profile(
+    conn: sqlite3.Connection,
+    user: sqlite3.Row,
+    viewer_row: sqlite3.Row | None,
+    following_ids: set[int] | None = None,
+) -> dict:
+    uid = user["id"]
+    keys = user.keys()
+    if "follower_count" in keys:  # came from a SELECT with _USER_STATS_COLS — no extra I/O
+        followers = user["follower_count"]
+        following = user["following_count"]
+        posts = user["post_count"]
+        total_minutes = user["minutes_sum"]
+    else:
+        followers = conn.execute(
+            "SELECT COUNT(*) FROM follows WHERE followee_id = ?", (uid,)
+        ).fetchone()[0]
+        following = conn.execute(
+            "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (uid,)
+        ).fetchone()[0]
+        posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
+        total_minutes = conn.execute(
+            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+        ).fetchone()[0]
+    is_following = None
+    if viewer_row is not None and viewer_row["id"] != uid:
+        if following_ids is not None:
+            is_following = uid in following_ids
+        else:
+            is_following = bool(
+                conn.execute(
+                    "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
+                    (viewer_row["id"], uid),
+                ).fetchone()
+            )
+    is_me = viewer_row is not None and viewer_row["id"] == uid
+    # Email + its verified state are PRIVATE — only ever returned to the account
+    # owner (the app uses email_verified to know whether to prompt for the code).
+    private: dict = {}
+    if is_me:
+        private["email"] = user["email"] if "email" in user.keys() else None
+        private["email_verified"] = (
+            bool(user["email_verified"]) if "email_verified" in user.keys() else True
+        )
+    return {
+        **_mini_user(user),
+        **private,
+        "bio": user["bio"],
+        "created_at": user["created_at"],
+        "followers": followers,
+        "following": following,
+        "posts": posts,
+        "xp": user["xp"] if "xp" in user.keys() else 0,
+        "badges": _parse_badges(user["badges"] if "badges" in user.keys() else "[]"),
+        # The (≤3) badges the player chose to feature on their profile, an ordered
+        # subset of the earned ``badges`` (older rows that predate the column = none).
+        "featured_badges": _parse_badges(
+            user["featured_badges"] if "featured_badges" in user.keys() else "[]"
+        ),
+        # Lifetime Studio practice time (minutes), summed from practice_minutes —
+        # shown as "hours practised" on the profile and ranked on the leaderboard.
+        "total_minutes": total_minutes,
+        # Account role (student/teacher) — the app uses it to show teachers the
+        # "create a class" surface. Older rows that predate the column read student.
+        "role": user["role"] if "role" in keys else "student",
+        "is_following": is_following,
+        "is_me": viewer_row is not None and viewer_row["id"] == uid,
+    }
+
+
+def _parse_badges(raw: str | None) -> list[str]:
+    try:
+        val = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    return [str(b) for b in val][:MAX_REPERTOIRE] if isinstance(val, list) else []
+
+
+def _post_payload(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    viewer_id: int | None,
+    liked_ids: set[int] | None = None,
+) -> dict:
+    """Serialize one post. Counts ride along on `row` (see _POST_SELECT). Pass `liked_ids`
+    (from _posts_payload) to resolve "liked by me" for a whole page in one query; without
+    it we fall back to a single lookup, which is fine for the one-post create/like paths."""
+    keys = row.keys()
+    if "like_count" in keys:  # came from _POST_SELECT — the counts rode along, no extra I/O
+        likes = row["like_count"]
+        comments = row["comment_count"]
+    else:  # a plain `SELECT * FROM posts` row (e.g. the like/unlike routes) — count them
+        likes = conn.execute(
+            "SELECT COUNT(*) FROM likes WHERE post_id = ?", (row["id"],)
+        ).fetchone()[0]
+        comments = conn.execute(
+            "SELECT COUNT(*) FROM comments WHERE post_id = ?", (row["id"],)
+        ).fetchone()[0]
+    if liked_ids is not None:
+        liked = row["id"] in liked_ids
+    elif viewer_id is not None:
+        liked = bool(
+            conn.execute(
+                "SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?", (row["id"], viewer_id)
+            ).fetchone()
+        )
+    else:
+        liked = False
+    grades = None
+    if row["greens"] is not None or row["yellows"] is not None or row["reds"] is not None:
+        grades = {
+            "green": row["greens"] or 0,
+            "yellow": row["yellows"] or 0,
+            "red": row["reds"] or 0,
+        }
+    return {
+        "id": row["id"],
+        "author": _mini_user(row),
+        "caption": row["caption"],
+        "piece_title": row["piece_title"],
+        "score": row["score"],
+        "kind": row["kind"],
+        "grades": grades,
+        "created_at": row["created_at"],
+        "like_count": likes,
+        "comment_count": comments,
+        "liked_by_me": liked,
+        "is_mine": viewer_id == row["user_id"],
+    }
+
+
+# The like/comment counts come back WITH the post. They used to be two extra queries per
+# post inside _post_payload, so a 20-post feed cost ~61 round trips; now it's one.
+_POST_SELECT = (
+    "SELECT p.*, u.username, u.display_name, u.instrument, u.avatar, "
+    "(SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count, "
+    "(SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count "
+    "FROM posts p JOIN users u ON u.id = p.user_id"
+)
+
+
+def _liked_post_ids(
+    conn: sqlite3.Connection, viewer_id: int | None, post_ids: list[int]
+) -> set[int]:
+    """Which of these posts the viewer has liked — ONE query for the whole page, instead
+    of a `SELECT 1 FROM likes` per post."""
+    if viewer_id is None or not post_ids:
+        return set()
+    placeholders = ",".join("?" for _ in post_ids)
+    rows = conn.execute(
+        f"SELECT post_id FROM likes WHERE user_id = ? AND post_id IN ({placeholders})",  # noqa: S608
+        (viewer_id, *post_ids),
+    ).fetchall()
+    return {r["post_id"] for r in rows}
+
+
+def _posts_payload(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], viewer_id: int | None
+) -> list[dict]:
+    """Serialize a page of posts with a single extra query for the viewer's likes."""
+    liked = _liked_post_ids(conn, viewer_id, [r["id"] for r in rows])
+    return [_post_payload(conn, r, viewer_id, liked_ids=liked) for r in rows]
+
+
+def _user_or_404(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    return row
+
+
+def _page(page: int, per_page: int) -> tuple[int, int]:
+    per = max(1, min(MAX_PER_PAGE, per_page))
+    return per, (max(1, page) - 1) * per
+
+
+# --- Accounts ------------------------------------------------------------------
+
+# Bump when the Terms/EULA text materially changes, so you can require re-acceptance.
+TOS_VERSION = "2026-06-30"
+
+# The only two account roles. Anything else (or a missing value from an old client)
+# is treated as a student — the safe default, since a student can't create classes.
+ACCOUNT_ROLES = ("student", "teacher")
+
+
+def _normalize_role(raw: str | None) -> str:
+    role = (raw or "").strip().lower()
+    return role if role in ACCOUNT_ROLES else "student"
+
+
+def _check_age_and_terms(creds: Credentials) -> str:
+    """Enforce the signup age gate + Terms/EULA acceptance; return the consent_status
+    to store. Apple 1.2 requires an agreed EULA; COPPA requires a neutral age screen
+    that identifies under-13s, whose data then needs verifiable parental consent (the
+    VPC mechanism is owner-supplied — here we just flag the account 'pending').
+
+    The 400s carry the same ``X-Consent-Required: age_unknown`` header the consent
+    check uses, so the client has ONE signal to react to: "ask for a birth year and
+    retry". It fires here when a provider sign-up hasn't answered the gate, and in
+    ``_require_consent`` when a legacy account never did.
+    """
+    if not creds.accepted_terms:
+        raise HTTPException(
+            status_code=400,
+            detail="please accept the Terms to create an account",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
+    year_now = int(cdb.utcnow_iso()[:4])
+    by = creds.birth_year
+    if by is None or not (1900 <= by <= year_now):
+        raise HTTPException(
+            status_code=400,
+            detail="enter the year you were born",
+            headers={"X-Consent-Required": "age_unknown"},
+        )
+    return "pending" if (year_now - by) < 13 else "granted"
+
+
+def _require_consent(user: sqlite3.Row) -> None:
+    """Gate any write that collects personal data attributable to the account.
+
+    COPPA: don't collect a child's data until consent is verified. The tri-state:
+
+    * ``granted``  — 13+ and Terms accepted. Passes.
+    * ``pending``  — under-13, awaiting verifiable parental consent. Blocked.
+    * ``none``/NULL — we never established an age. Blocked (fail closed): the answer
+      to an unknown age is to ask, not to assume adult.
+
+    The 403s carry an ``X-Consent-Required`` header so the client can tell the two
+    cases apart (prompt for a birth year vs. show the parent-approval screen).
+    ``detail`` MUST stay a plain string — the client coerces non-string details to
+    "request failed" (api/community.ts:308), so a structured body would be lost.
+    """
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = None  # column predates the migration → unknown, not consented
+    if status == "granted":
+        return
+    if status == "pending":
+        raise HTTPException(
+            status_code=403,
+            detail="a parent needs to approve this account before you can post, comment or follow",
+            headers={"X-Consent-Required": "parental_consent_required"},
+        )
+    # 'none', NULL, or anything unrecognised: we never established an age.
+    raise HTTPException(
+        status_code=403,
+        detail="tell us the year you were born to continue",
+        headers={"X-Consent-Required": "age_unknown"},
+    )
+
+
+def consented_user(user: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    """``current_user``, but only if the account has cleared the age gate.
+
+    Use this instead of ``current_user`` on *every* endpoint that persists data
+    attributable to the user. Depending on it is what makes the check impossible
+    to forget — the previous inline ``_require_consent(user)`` calls guarded only
+    3 of ~35 write endpoints, and every new endpoint was unguarded by default.
+    """
+    _require_consent(user)
+    return user
+
+
+def _require_verified_email(user: sqlite3.Row) -> None:
+    """Block social writes until a new password account confirms its email. Only
+    bites accounts still unverified (email_verified=0); legacy accounts were
+    grandfathered and Google accounts are created verified, so both pass."""
+    try:
+        verified = user["email_verified"]
+    except (KeyError, IndexError):
+        verified = 1  # a server/DB that predates the column: don't lock anyone out
+    if not verified:
+        raise HTTPException(
+            status_code=403,
+            detail="verify your email to post, comment or follow",
+        )
+
+
+def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str) -> str:
+    """Mint a fresh verification code, store it hashed (replacing any pending one for
+    this user), and email it. Returns the plaintext code so a dev build can echo it.
+    A send failure is logged, not raised — the account exists and the user can hit
+    "resend"; failing the whole request would strand them worse."""
+    code = cdb.new_email_code()
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO email_verifications (user_id, code_hash, email, expires_at, attempts, "
+        "created_at) VALUES (?, ?, ?, ?, 0, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash, email=excluded.email, "
+        "expires_at=excluded.expires_at, attempts=0, created_at=excluded.created_at",
+        (user_id, cdb.token_digest(code), email, cdb.iso_in(EMAIL_CODE_TTL_MIN * 60), now),
+    )
+    try:
+        email_send.send_verification_email(email, code)
+    except Exception:  # pragma: no cover - depends on a live SMTP server
+        log.exception("failed to send verification email to %s", email)
+    return code
+
+
+def _unique_username(conn: sqlite3.Connection, email: str | None, name: str | None) -> str:
+    """Derive a free, USERNAME_RE-valid handle from a Google profile (email local
+    part, else the name). The UNIQUE constraint on username is still the real
+    arbiter on insert — this just avoids the obvious collision up front."""
+    seed = (email or "").split("@", 1)[0] or (name or "") or "player"
+    base = re.sub(r"[^a-z0-9_.]", "", seed.lower()).strip("._")
+    base = (base or "player")[:20]
+    while len(base) < 3:  # USERNAME_RE floor
+        base += "0"
+    candidate = base
+    n = 0
+    while conn.execute("SELECT 1 FROM users WHERE username = ?", (candidate,)).fetchone():
+        n += 1
+        suffix = str(n)
+        candidate = f"{base[: 20 - len(suffix)]}{suffix}"
+    return candidate
+
+
+# --- Studios (rooms + presence + comments) -------------------------------------
+# A studio is a user's practice room. Public/friends rooms publish live presence
+# so others can drop in and watch + comment; private ones publish nothing. The
+# device opens its studio, heartbeats while practising, and closes on leaving;
+# stale heartbeats (PRESENCE_TTL_S) self-heal, so a crash or lost network just
+# drops the player out of the room.
+
+def _are_friends(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Mutual follow — the definition of 'friends' for a friends-only studio."""
+    n = conn.execute(
+        "SELECT COUNT(*) FROM follows "
+        "WHERE (follower_id = ? AND followee_id = ?) OR (follower_id = ? AND followee_id = ?)",
+        (a, b, b, a),
+    ).fetchone()[0]
+    return n == 2
+
+
+def _can_view_studio(
+    conn: sqlite3.Connection, owner_id: int, visibility: str, viewer_row: sqlite3.Row | None
+) -> bool:
+    if viewer_row is not None and viewer_row["id"] == owner_id:
+        return True
+    if visibility == "public":
+        return True
+    if visibility == "friends":
+        return viewer_row is not None and _are_friends(conn, owner_id, viewer_row["id"])
+    return False  # private
+
+
+def _studio_live(conn: sqlite3.Connection, studio: sqlite3.Row) -> bool:
+    cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
+    return (
+        conn.execute(
+            "SELECT 1 FROM studio_presence WHERE studio_id = ? AND user_id = ? "
+            "AND role = 'owner' AND last_seen_at >= ?",
+            (studio["id"], studio["owner_id"], cutoff),
+        ).fetchone()
+        is not None
+    )
+
+
+def _studio_for_owner(conn: sqlite3.Connection, owner_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM studios WHERE owner_id = ?", (owner_id,)).fetchone()
+
+
+def _prune_presence(conn: sqlite3.Connection) -> None:
+    """Drop long-abandoned presence rows (well past the freshness window) so the
+    table can't grow without bound from crashes that never sent a close."""
+    conn.execute(
+        "DELETE FROM studio_presence WHERE last_seen_at < ?", (cdb.seconds_ago_iso(3600),)
+    )
+
+
+def _room_state(conn: sqlite3.Connection, studio: sqlite3.Row, viewer_row: sqlite3.Row | None) -> dict:
+    cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (studio["owner_id"],)).fetchone()
+    occ = conn.execute(
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, "
+        "p.role, p.current_tool, p.on_break "
+        "FROM studio_presence p JOIN users u ON u.id = p.user_id "
+        "WHERE p.studio_id = ? AND p.last_seen_at >= ? "
+        "ORDER BY (p.role = 'owner') DESC, p.joined_at ASC",
+        (studio["id"], cutoff),
+    ).fetchall()
+    occupants = [
+        {
+            "user": _mini_user(r),
+            "role": r["role"],
+            "current_tool": r["current_tool"],
+            "on_break": bool(r["on_break"]),
+        }
+        for r in occ
+    ]
+    com = conn.execute(
+        "SELECT c.id, c.text, c.created_at, u.username, u.display_name, u.instrument, u.avatar "
+        "FROM studio_comments c JOIN users u ON u.id = c.user_id "
+        "WHERE c.studio_id = ? ORDER BY c.id DESC LIMIT 40",
+        (studio["id"],),
+    ).fetchall()
+    comments = [
+        {"id": r["id"], "text": r["text"], "created_at": r["created_at"], "author": _mini_user(r)}
+        for r in reversed(com)
+    ]
+    return {
+        "owner": _mini_user(owner),
+        "name": studio["name"],
+        "visibility": studio["visibility"],
+        "live": _studio_live(conn, studio),
+        "occupants": occupants,
+        "comments": comments,
+    }
+
+
+def _require_studio_access(
+    conn: sqlite3.Connection, username: str, viewer_row: sqlite3.Row | None
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    """Resolve a studio by owner handle, 404 if it isn't live, 403 if not visible
+    to the viewer. Returns (owner_row, studio_row)."""
+    owner = _user_or_404(conn, username)
+    studio = _studio_for_owner(conn, owner["id"])
+    if studio is None or not _studio_live(conn, studio):
+        raise HTTPException(status_code=404, detail="that studio isn't live right now")
+    if not _can_view_studio(conn, owner["id"], studio["visibility"], viewer_row):
+        raise HTTPException(status_code=403, detail="this studio is private")
+    return owner, studio
+
+
+# --- Classrooms ----------------------------------------------------------------
+# A teacher creates a class and shares its join code; students join with the code.
+# The teacher posts assignments; students see them and tick them done. Membership
+# gates every read/write — you must be in a class to see it, and a teacher to edit
+# it. Codes are unique and case-insensitive (stored upper-case, see new_class_code).
+
+def _classroom_or_404(conn: sqlite3.Connection, class_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM classrooms WHERE id = ?", (class_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="that class doesn't exist")
+    return row
+
+
+def _membership(conn: sqlite3.Connection, class_id: int, user_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
+        (class_id, user_id),
+    ).fetchone()
+
+
+def _member_status(member: sqlite3.Row) -> str:
+    """A membership's status ('active' | 'pending'), defaulting to 'active' for rows
+    from a DB that predates the column (they were all approved-on-join back then)."""
+    try:
+        return member["status"] or "active"
+    except (KeyError, IndexError):
+        return "active"
+
+
+def _require_member(
+    conn: sqlite3.Connection, class_id: int, user: sqlite3.Row
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    """Resolve a class you're an ACTIVE member of, or raise: 404 if the class is
+    missing, 403 if you're not in it, and a distinct 403 if your join request is
+    still pending the teacher's approval. Returns (classroom_row, membership_row)."""
+    classroom = _classroom_or_404(conn, class_id)
+    member = _membership(conn, class_id, user["id"])
+    if member is None:
+        raise HTTPException(status_code=403, detail="you're not in this class")
+    if _member_status(member) != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="your request to join this class is waiting for the teacher's approval",
+        )
+    return classroom, member
+
+
+def _require_teacher(conn: sqlite3.Connection, class_id: int, user: sqlite3.Row) -> sqlite3.Row:
+    classroom, member = _require_member(conn, class_id, user)
+    if member["role"] != "teacher":
+        raise HTTPException(status_code=403, detail="only the teacher can do that")
+    return classroom
+
+
+def _unique_class_code(conn: sqlite3.Connection) -> str:
+    """A join code not already taken. Generates and re-rolls on the rare clash so
+    the INSERT never trips the UNIQUE constraint."""
+    for _ in range(20):
+        code = cdb.new_class_code()
+        if conn.execute("SELECT 1 FROM classrooms WHERE code = ?", (code,)).fetchone() is None:
+            return code
+    # 20 collisions in a ~1e9 space is effectively impossible; widen if it ever happens.
+    return cdb.new_class_code(8)
+
+
+def _assignments_payload(
+    conn: sqlite3.Connection, class_id: int, user_id: int
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT a.id, a.title, a.body, a.piece_title, a.due_at, a.created_at, "
+        "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
+        "a.piece_kind, a.piece_musicxml_url, "
+        "u.username, u.display_name, u.instrument, u.avatar "
+        "FROM assignments a JOIN users u ON u.id = a.author_id "
+        "WHERE a.classroom_id = ? ORDER BY a.id DESC",
+        (class_id,),
+    ).fetchall()
+    # Two aggregate reads instead of one per assignment: who-many ticked each, and
+    # which ones *you* ticked.
+    counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ad.assignment_id, COUNT(*) AS n FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id WHERE a.classroom_id = ? "
+            "GROUP BY ad.assignment_id",
+            (class_id,),
+        )
+    }
+    mine = {
+        r["assignment_id"]
+        for r in conn.execute(
+            "SELECT ad.assignment_id FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id "
+            "WHERE a.classroom_id = ? AND ad.user_id = ?",
+            (class_id, user_id),
+        )
+    }
+    return [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "body": r["body"],
+            "piece_title": r["piece_title"],
+            # The attached Library piece (null unless one was attached) — students
+            # tap it to open the sheet music. musicxml_url is the marker of a real
+            # reference; legacy free-text assignments only carry piece_title.
+            "piece": (
+                {
+                    "source": r["piece_source"],
+                    "ext_id": r["piece_ext_id"],
+                    "title": r["piece_title"],
+                    "composer": r["piece_composer"],
+                    "instrument": r["piece_instrument"],
+                    "kind": r["piece_kind"],
+                    "musicxml_url": r["piece_musicxml_url"],
+                }
+                if r["piece_musicxml_url"]
+                else None
+            ),
+            "due_at": r["due_at"],
+            "created_at": r["created_at"],
+            "author": _mini_user(r),
+            "done": r["id"] in mine,
+            "done_count": counts.get(r["id"], 0),
+        }
+        for r in rows
+    ]
+
+
+def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sqlite3.Row) -> dict:
+    member = _membership(conn, classroom["id"], user["id"])
+    role = member["role"] if member is not None else "student"
+    is_teacher = role == "teacher"
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    member_rows = conn.execute(
+        "SELECT u.username, u.display_name, u.instrument, u.avatar, m.role, m.status, m.joined_at "
+        "FROM classroom_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.classroom_id = ? ORDER BY (m.role = 'teacher') DESC, m.joined_at ASC",
+        (classroom["id"],),
+    ).fetchall()
+    # The roster is only the ACTIVE members; join requests wait in `pending`.
+    members = [
+        {"user": _mini_user(r), "role": r["role"]}
+        for r in member_rows
+        if _member_status(r) == "active"
+    ]
+    # Pending join requests are teacher-only management data — a student never sees
+    # who else is waiting (and the field stays present, just empty, for them).
+    pending = (
+        [
+            {"user": _mini_user(r), "requested_at": r["joined_at"]}
+            for r in member_rows
+            if _member_status(r) == "pending"
+        ]
+        if is_teacher
+        else []
+    )
+    return {
+        "id": classroom["id"],
+        "name": classroom["name"],
+        "code": classroom["code"],
+        "created_at": classroom["created_at"],
+        "owner": _mini_user(owner),
+        "role": role,
+        "is_owner": classroom["owner_id"] == user["id"],
+        "member_count": len(members),
+        "members": members,
+        "pending": pending,
+        "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
+    }
+
+
+def _classroom_summary(
+    conn: sqlite3.Connection, classroom: sqlite3.Row, role: str, status: str = "active"
+) -> dict:
+    owner = conn.execute("SELECT * FROM users WHERE id = ?", (classroom["owner_id"],)).fetchone()
+    # Count only approved members — a pending request isn't in the class yet.
+    member_count = conn.execute(
+        "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'active'",
+        (classroom["id"],),
+    ).fetchone()[0]
+    assignment_count = conn.execute(
+        "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (classroom["id"],)
+    ).fetchone()[0]
+    summary = {
+        "id": classroom["id"],
+        "name": classroom["name"],
+        "code": classroom["code"],
+        "role": role,
+        # Your OWN membership status in this class ('active', or 'pending' while you
+        # wait for the teacher to approve your join request).
+        "status": status,
+        "owner": _mini_user(owner),
+        "member_count": member_count,
+        "assignment_count": assignment_count,
+    }
+    # A teacher's class card shows how many join requests are waiting.
+    if role == "teacher":
+        summary["pending_count"] = conn.execute(
+            "SELECT COUNT(*) FROM classroom_members WHERE classroom_id = ? AND status = 'pending'",
+            (classroom["id"],),
+        ).fetchone()[0]
+    return summary
+
+
+def _member_for_username(
+    conn: sqlite3.Connection, class_id: int, username: str
+) -> sqlite3.Row:
+    """The membership row for a given @username in a class, or 404. Used by the
+    teacher approve/deny endpoints, which identify students by their public handle
+    (the roster/pending payloads carry username, never a raw user id)."""
+    target = conn.execute(
+        "SELECT id FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    member = _membership(conn, class_id, target["id"]) if target is not None else None
+    if member is None:
+        raise HTTPException(status_code=404, detail="that student isn't in this class")
+    return member
+
+
+# --- Repertoire ----------------------------------------------------------------
+# A player's saved pieces from the library — shown on their public profile and
+# offered as the picker when building the daily practice set.
+
+def _repertoire_payload(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "ext_id": row["ext_id"],
+        "title": row["title"],
+        "composer": row["composer"],
+        "instrument": row["instrument"],
+        "kind": row["kind"],
+        "musicxml_url": row["musicxml_url"],
+        "created_at": row["created_at"],
+    }
+
+
+def _is_blocked(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Is there a block in either direction between users a and b?"""
+    return conn.execute(
+        "SELECT 1 FROM user_blocks WHERE (blocker_id=? AND blocked_id=?) "
+        "OR (blocker_id=? AND blocked_id=?) LIMIT 1",
+        (a, b, b, a),
+    ).fetchone() is not None
+
+
+def _blocked_ids(conn: sqlite3.Connection, viewer_id: int) -> set[int]:
+    """Every user id the viewer has a (symmetric) block relationship with."""
+    rows = conn.execute(
+        "SELECT blocked_id AS id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id AS id FROM user_blocks WHERE blocked_id = ?",
+        (viewer_id, viewer_id),
+    ).fetchall()
+    return {r["id"] for r in rows}
+
+
+def _block_exclude(col: str, viewer_id: int | None) -> tuple[str, tuple]:
+    """SQL `AND` fragment hiding rows authored by anyone the viewer has blocked or
+    been blocked by. Empty when signed out."""
+    if viewer_id is None:
+        return "", ()
+    return (
+        f" AND {col} NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?)",
+        (viewer_id, viewer_id),
+    )
+
+
+def _post_or_404(conn: sqlite3.Connection, post_id: int) -> sqlite3.Row:
+    row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (post_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="post not found")
+    return row
+
+# The per-domain routers pull this shared surface in via `from ._shared import *`.
+__all__ = [_n for _n in dict(globals()) if not _n.startswith("__")]

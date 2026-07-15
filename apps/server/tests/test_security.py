@@ -16,7 +16,9 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
-from app.community import api as capi
+# Rate-limit thresholds are read by the login/register handlers, which now live in
+# app.community.auth (post router-split); patch them there, not on the aggregator.
+from app.community import auth as capi
 from app.community import db as cdb
 from app.community import password_policy as pol
 
