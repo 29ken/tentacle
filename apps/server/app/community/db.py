@@ -131,9 +131,15 @@ def init_db(conn: db_pg.Conn) -> None:
             greens      INTEGER,
             yellows     INTEGER,
             reds        INTEGER,
-            created_at  TEXT NOT NULL
+            created_at  TEXT NOT NULL,
+            -- Client-supplied Idempotency-Key. A retried submit reuses it and the
+            -- unique index below stops it creating a second post (see migration 0002).
+            -- Nullable: keyless posts are unconstrained (grandfathered / older clients).
+            idempotency_key TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id, id DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_idempotency
+            ON posts(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
         CREATE TABLE IF NOT EXISTS likes (
             post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
