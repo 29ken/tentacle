@@ -468,7 +468,7 @@ def attach_note_metrics(
     vibrato is measured from it (the smoothed track crushes the oscillation);
     everything else (alignment, steadiness, gestures) stays on ``points``.
     """
-    windows = align_notes(expected, bpm, onsets or [])
+    windows = align_notes(expected, bpm, onsets or [], points)
     try:
         y, sr = load_trimmed(audio_path)
         db, hop_s = _loudness_envelope(y, sr)
