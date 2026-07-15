@@ -9,7 +9,12 @@
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
+-- pg_dump 18 emits `SET transaction_timeout = 0` here. The parameter is new in
+-- PostgreSQL 17, and we target 16 (Aurora Serverless v2's auto-pause needs
+-- >= 16.3 — see infra/aws/db.yaml), so applying it fails with
+-- 'unrecognized configuration parameter'. Dropping it costs nothing: 0 is the
+-- default, so the line was a no-op wherever it did work.
+-- If you regenerate this dump, do it with pg_dump 16 or strip the line again.
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);

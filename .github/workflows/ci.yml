@@ -186,6 +186,26 @@ jobs:
             exit 1
           fi
           echo "Postgres is accepting connections."
+
+          # Give this runner its own scratch database. The old CI handed every job
+          # a throwaway postgres container; one shared host Postgres does not, and
+          # each pg_db test does `DROP SCHEMA public CASCADE; CREATE SCHEMA public`.
+          # Two server jobs sharing a database therefore wipe the schema under one
+          # another — which surfaces as DuplicateSchema and DeadlockDetected
+          # errors scattered across unrelated tests, not as anything resembling
+          # "you shared a database". A runner only ever runs one job at a time, so
+          # one database per runner is enough isolation, and reusing it (rather
+          # than a per-run name) means no databases pile up.
+          # This also keeps CI off plain `tentacle_test`, which is what a human
+          # running pytest on this Mac will use.
+          DB="tentacle_test_$(printf '%s' "${RUNNER_NAME:-local}" | tr -c 'A-Za-z0-9' '_')"
+          if ! psql -h localhost -U postgres -d postgres -tAc \
+               "SELECT 1 FROM pg_database WHERE datname='$DB'" | grep -q 1; then
+            createdb -h localhost -U postgres -O postgres "$DB"
+            echo "Created scratch database $DB"
+          fi
+          echo "TENTACLE_TEST_PG=postgresql://postgres:postgres@localhost:5432/$DB" >> "$GITHUB_ENV"
+          echo "Tests will use $DB"
       # checkout wipes the workspace every run, so a venv inside it would mean
       # reinstalling 35 packages each time. Keep it outside, keyed by the
       # requirements hash: unchanged deps reuse it, changed deps build a fresh
@@ -209,11 +229,10 @@ jobs:
       # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
       # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
       # installed, and those tests self-disable.
+      # TENTACLE_TEST_PG comes from the Postgres step above: a scratch database
+      # private to this runner. Every pg_db test drops and recreates its `public`
+      # schema on that DSN, so it must never point at anything real.
       - name: Run tests
-        env:
-          # Each pg_db-using test drops and recreates the `public` schema on this
-          # DSN, so it must point at a scratch database — never a real one.
-          TENTACLE_TEST_PG: postgresql://postgres:postgres@localhost:5432/tentacle_test
         run: "$VENV/bin/pytest"
 
   # Single stable check for branch protection to require. The jobs above skip
