@@ -183,11 +183,16 @@ api = APIRouter()
 # stays outermost (its headers must reach error responses too).
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-# CORS: '*' by default for local dev (Vite dev server + Capacitor WebViews).
-# Hosted deployments MUST set an explicit allow-list, e.g.
-#   TENTACLE_CORS_ORIGINS="https://app.example.com,capacitor://localhost"
+# CORS. Default to a SAFE allow-list, not '*': an unset/misconfigured env var must
+# not silently open the API to every origin on the internet (fail closed). The
+# default covers what the real app and local dev actually use — the Capacitor
+# WebView (capacitor://localhost), the packaged web origin, and the Vite dev server.
+# Deployments override with TENTACLE_CORS_ORIGINS="https://app.example.com,…"; the
+# ECS task already sets an explicit list. A literal "*" is still honoured when set
+# on purpose (load tests / a trusted LAN) — you have to ask for it now.
+_DEFAULT_CORS = "capacitor://localhost,https://localhost,http://localhost:5173"
 _cors_origins = [
-    o.strip() for o in os.environ.get("TENTACLE_CORS_ORIGINS", "*").split(",") if o.strip()
+    o.strip() for o in os.environ.get("TENTACLE_CORS_ORIGINS", _DEFAULT_CORS).split(",") if o.strip()
 ]
 app.add_middleware(
     CORSMiddleware,
@@ -330,7 +335,9 @@ def score_notes(score_id: str, part: int | None = None, ornaments: bool = False)
 
 
 @api.post("/score/notes")
-def score_notes_from_upload(score: UploadFile = File(...), part: int | None = None) -> dict:
+def score_notes_from_upload(
+    request: Request, score: UploadFile = File(...), part: int | None = None
+) -> dict:
     """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
 
     Same shape as ``/scores/{id}/notes`` but parses a MusicXML the user uploaded
@@ -338,13 +345,20 @@ def score_notes_from_upload(score: UploadFile = File(...), part: int | None = No
     user supplies. Pairs with ``POST /analyze`` (which already accepts a ``score``
     upload) for the recorded-take path. ``part`` selects an instrument part for the
     Listen preview (default: the soloist).
+
+    Unauthenticated and CPU-bound (music21 parse), so it carries the same two guards
+    /analyze does: the per-IP hourly rate limit, and the analysis semaphore so a
+    burst of uploads can't oversubscribe every core. This was the one music21-parse
+    upload route with neither.
     """
     data = _read_upload(score, MAX_SCORE_MB, "score")
     _check_score_payload(data)
+    _check_rate_limit(request)
     suffix = Path(score.filename or "").suffix or ".musicxml"
     fd, tmp = tempfile.mkstemp(suffix=suffix)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
+    _ANALYSIS_SLOTS.acquire()
     try:
         parts = list_parts(tmp)
         part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(tmp)
@@ -368,6 +382,7 @@ def score_notes_from_upload(score: UploadFile = File(...), part: int | None = No
     except Exception as e:  # noqa: BLE001 - surface parse failures to the client
         raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
     finally:
+        _ANALYSIS_SLOTS.release()
         # This route ONLY ever serves uploads (unique temp path), so the parse memo can
         # never be reused — drop it rather than pinning tens of MB per request.
         clear_parsed_score_cache()

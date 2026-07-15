@@ -65,11 +65,15 @@ const PARSE_SHARE = 0.3;
 
 // --- Grabbing the playback line ------------------------------------------------------
 /** Grab anywhere NEAR the line, not just the few px of the line itself — a 3px cursor is
- * impossible to hit with a fingertip. */
-const GRAB_PX = 26;
+ * impossible to hit with a fingertip, and while it's playing it's a MOVING 3px target, so
+ * the landing zone has to be generous enough to catch a line that's sliding under you. */
+const GRAB_PX = 44;
 /** Hold the line still this long to grab it. Below it, the gesture belongs to the page
- * scroller (a swipe), which is why dragging used to turn the page instead of the line. */
-const HOLD_MS = 320;
+ * scroller (a swipe), which is why dragging used to turn the page instead of the line.
+ * Kept short so a moving line freezes (playback pauses) almost as soon as you press near
+ * it, instead of drifting away during a long hold — a fast flick still moves past the slop
+ * within this window and stays a swipe. */
+const HOLD_MS = 140;
 /** Move further than this before the hold lands and it was a swipe, not a grab. */
 const HOLD_SLOP_PX = 10;
 /** Drag into this band at the edge of the screen to arm the auto page turn. */
