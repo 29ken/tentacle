@@ -3,6 +3,7 @@ import { usePitch } from "../pitch/usePitch.ts";
 import { hzFromName, type NoteReading } from "../pitch/notes.ts";
 import { centsToTarget, gradeCents, type Grade } from "../scoring/grade.ts";
 import type { Drill } from "./drills.ts";
+import { track } from "../analytics/track.ts";
 
 /** Hold within ±YELLOW this long (ms) to "land" a scale note and advance. */
 const DWELL_MS = 350;
@@ -176,6 +177,7 @@ export function usePracticeSession(): UsePracticeSession {
         outcomes: [],
         a4: pitch.a4,
       });
+      track("practice_started", { kind: drill.kind });
       await pitch.start();
     },
     [beginNote, pitch],
