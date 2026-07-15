@@ -1,0 +1,235 @@
+"""User-uploaded scores: POST /library/import and the `user` provider.
+
+The library was read-only. A user could upload MusicXML to /score/notes, but it
+went to a tempfile that was deleted — the score lived only on that device and
+could not be added to repertoire or assigned to a class. These cover the supply
+path, and the two properties that make it safe to reuse the library's existing
+(unauthenticated) musicxml route: unguessable ids, and owner-scoped mutation.
+"""
+
+import io
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.library import userdb
+
+GOOD_PW = "violin-sunrise-meadow-7"
+
+XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <work><work-title>Sonata in G</work-title></work>
+  <part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+  </measure></part>
+</score-partwise>
+"""
+
+
+@pytest.fixture()
+def client(pg_db, monkeypatch):
+    monkeypatch.setenv("TENTACLE_LIBRARY_USER_DB", pg_db)
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, username="anna"):
+    r = client.post(
+        "/community/register",
+        json={
+            "username": username,
+            "email": f"{username}@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    v = client.post(
+        "/community/verify-email", json={"username": username, "code": r.json()["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}
+
+
+def _upload(client, auth, data=None, name="sonata.musicxml", **form):
+    return client.post(
+        "/library/import",
+        headers=auth,
+        files={"score": (name, data if data is not None else XML.encode(), "application/xml")},
+        data=form,
+    )
+
+
+def _mxl(xml: str = XML) -> bytes:
+    """A real .mxl: a zip whose META-INF/container.xml names the root score."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>',
+        )
+        zf.writestr("score.xml", xml)
+    return buf.getvalue()
+
+
+def test_import_then_fetch_it_back_through_the_normal_library_routes(client):
+    auth = register(client)
+    r = _upload(client, auth)
+    assert r.status_code == 200, r.text
+    score = r.json()
+
+    assert score["source"] == "user"
+    assert score["title"] == "Sonata in G"  # read from <work-title>, not the filename
+    assert score["musicxml_url"] == f"/library/user/{score['ext_id']}/musicxml"
+
+    # The whole point of registering a provider: the EXISTING routes serve it, so
+    # repertoire / assignments / the player work on it with no changes.
+    got = client.get(f"/library/user/{score['ext_id']}")
+    assert got.status_code == 200, got.text
+    assert got.json()["title"] == "Sonata in G"
+
+    xml = client.get(score["musicxml_url"])
+    assert xml.status_code == 200, xml.text
+    assert "<score-partwise" in xml.text
+    assert "Sonata in G" in xml.text
+
+
+def test_mxl_is_unpacked_once_on_import_not_on_every_fetch(client):
+    auth = register(client)
+    r = _upload(client, auth, data=_mxl(), name="sonata.mxl")
+    assert r.status_code == 200, r.text
+    # Stored decompressed — that's what OSMD loads, and what every other provider serves.
+    served = client.get(r.json()["musicxml_url"])
+    assert served.status_code == 200
+    assert served.text.lstrip().startswith("<?xml") or "<score-partwise" in served.text
+
+
+def test_ids_are_unguessable(client):
+    """The musicxml route is unauthenticated by necessity (a student fetches the
+    piece their teacher assigned). So the id IS the access control."""
+    auth = register(client)
+    ids = {_upload(client, auth).json()["ext_id"] for _ in range(3)}
+    assert len(ids) == 3
+    for ext in ids:
+        assert len(ext) == 32 and int(ext, 16) >= 0  # 128-bit hex, not a sequence
+    # Nothing sequential/predictable to walk.
+    assert not any(e.isdigit() and int(e) < 1000 for e in ids)
+    assert client.get("/library/user/1/musicxml").status_code == 404
+
+
+def test_a_users_uploads_never_leak_into_public_search(client):
+    auth = register(client)
+    _upload(client, auth, title="My Secret Etude")
+    hits = client.get("/library/search", params={"q": "Secret Etude"}).json()
+    assert all(s["source"] != "user" for s in hits["results"])
+    # Explicitly asking for the source is empty too — they're not catalog material.
+    scoped = client.get("/library/search", params={"q": "", "source": "user"}).json()
+    assert scoped["results"] == [] and scoped["total"] == 0
+
+
+def test_imports_list_and_delete_are_owner_scoped(client):
+    anna = register(client, "anna")
+    bob = register(client, "bob")
+    ext = _upload(client, anna).json()["ext_id"]
+
+    assert [s["ext_id"] for s in client.get("/library/imports", headers=anna).json()] == [ext]
+    assert client.get("/library/imports", headers=bob).json() == []  # not bob's
+
+    # Bob knows the id (he could, if Anna shared the piece) — he can READ it, which
+    # is the deal, but he must not be able to DELETE it.
+    assert client.get(f"/library/user/{ext}/musicxml").status_code == 200
+    assert client.delete(f"/library/imports/{ext}", headers=bob).status_code == 404
+    assert client.get(f"/library/user/{ext}/musicxml").status_code == 200  # still there
+
+    assert client.delete(f"/library/imports/{ext}", headers=anna).status_code == 200
+    assert client.get(f"/library/user/{ext}/musicxml").status_code == 404
+    assert client.get("/library/imports", headers=anna).json() == []
+
+
+def test_import_requires_sign_in(client):
+    assert _upload(client, {}).status_code == 401
+
+
+def test_hostile_and_junk_uploads_are_refused(client):
+    auth = register(client)
+
+    # XXE / billion-laughs. The guard is shared with /analyze (app/scorefile.py) —
+    # one copy of the control, so the two can't drift apart.
+    evil = b'<?xml version="1.0"?><!DOCTYPE s [<!ENTITY a "x">]><score-partwise/>'
+    assert _upload(client, auth, data=evil).status_code == 400
+
+    # The bypass: hide the <!ENTITY in a .mxl member the rootfile points at but
+    # whose name doesn't end .xml. The guard used to scan only .xml-named members,
+    # so this sailed through and was stored+served verbatim. It must be scanned.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="score.dat"/></rootfiles></container>',
+        )
+        zf.writestr("score.dat", '<!DOCTYPE s [<!ENTITY a "x">]><score-partwise/>')
+    assert _upload(client, auth, data=buf.getvalue(), name="evil.mxl").status_code == 400
+
+    # A .pdf/.jpg renamed .musicxml must fail here with a clear message, not deep
+    # inside a parser — or worse, get stored and blow up on someone else's device.
+    assert _upload(client, auth, data=b"%PDF-1.7 not a score at all").status_code == 400
+    assert _upload(client, auth, data=b"").status_code == 400
+    assert _upload(client, auth, data=b"PK\x03\x04 corrupt zip").status_code == 400
+
+    # A valid zip whose rootfile isn't a score at all — caught by the shape check.
+    junk = io.BytesIO()
+    with zipfile.ZipFile(junk, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>',
+        )
+        zf.writestr("score.xml", "<html>not music at all</html>")
+    assert _upload(client, auth, data=junk.getvalue(), name="nope.mxl").status_code == 400
+
+    assert client.get("/library/imports", headers=auth).json() == []  # nothing stored
+
+
+def test_quota_caps_what_one_user_can_store(client, monkeypatch):
+    auth = register(client)
+    monkeypatch.setattr(userdb, "MAX_SCORES_PER_USER", 2)
+    for i in range(2):
+        assert _upload(client, auth).status_code == 200, i
+    blocked = _upload(client, auth)
+    assert blocked.status_code == 413
+    assert "delete one first" in blocked.text
+
+
+def test_byte_quota_caps_total_size(client, monkeypatch):
+    auth = register(client)
+    monkeypatch.setattr(userdb, "MAX_SCORES_PER_USER", 0)  # isolate the byte cap
+    monkeypatch.setattr(userdb, "MAX_BYTES_PER_USER", len(XML) + 10)
+    assert _upload(client, auth).status_code == 200
+    assert _upload(client, auth).status_code == 413
+
+
+def test_user_store_does_not_hijack_the_catalog_db_var(monkeypatch):
+    """TENTACLE_LIBRARY_DB is the SQLite CATALOG path (Dockerfile sets it to
+    /app/seed_catalog.db). The user-score store must NOT read it.
+
+    It did, briefly. In prod that meant handing "/app/seed_catalog.db" to psycopg as
+    a DSN on every import; in tests it meant handing a postgres:// URL to sqlite3,
+    which cheerfully created a directory called `postgresql:` on disk. Two different
+    databases, one env var.
+    """
+    from app.library import catalog
+
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", "/tmp/seed_catalog.db")
+    monkeypatch.delenv("TENTACLE_LIBRARY_USER_DB", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    # The catalog still owns its var...
+    assert str(catalog._resolve_db_path(None)) == "/tmp/seed_catalog.db"
+    # ...and the user store does not see it: no var of its own = not configured,
+    # rather than silently pointing psycopg at a SQLite file.
+    assert userdb.dsn() == ""
+    assert userdb.configured() is False

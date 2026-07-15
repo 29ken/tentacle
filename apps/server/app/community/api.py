@@ -25,6 +25,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .. import db_pg
+# Request-auth dependencies live in app.auth so any router can share them without a
+# cycle (see app/auth/__init__.py). Imported here for this module's own routes and
+# to keep `from ..community.api import current_user/viewer` working for the
+# student/library/lessons/analytics routers that still import them from here.
+from ..auth import current_user, viewer, _token_from_header
 from . import db as cdb
 from . import content_filter
 from . import email_send
@@ -90,12 +95,19 @@ def _rl_sweep(now: float, window_s: float) -> None:
     expired, so a spray of distinct source IPs would still grow the table without
     limit — an OOM reachable by anyone, now that an unauthenticated endpoint keys
     this by IP. So: drop the expired keys first, and if that isn't enough, evict
-    the coldest (oldest last-hit) until we're under the ceiling.
+    the coldest (oldest last-hit).
 
-    The trade-off eviction buys: a flooder can push a legitimate IP's counter out
-    and hand it a fresh allowance. That's strictly better than falling over, and
-    it costs the attacker far more traffic than it saves them. A real edge/WAF
-    rule is the answer if this ever gets hot.
+    Evict down to a LOW-WATER MARK, not to exactly the ceiling. Evicting to the
+    ceiling means every subsequent distinct-key insert lands one over and re-runs
+    the O(n log n) sort — under the exact distinct-IP flood this defends against,
+    that sort fires on every request, while holding _rl_lock (which also gates
+    login/register/analytics). The low-water mark amortises the sort over ~10% of
+    the table so a flood pays it rarely, not per request.
+
+    The trade-off eviction still buys: a flooder can push a legitimate IP's counter
+    out and hand it a fresh allowance — strictly better than falling over, and it
+    costs the attacker far more traffic than it saves. A real edge/WAF rule is the
+    answer if this ever gets hot.
     """
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
@@ -103,9 +115,9 @@ def _rl_sweep(now: float, window_s: float) -> None:
         del _rl_hits[k]
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
-    # ponytail: O(n log n) at the ceiling only — not per-request.
+    target = int(_RL_MAX_KEYS * 0.9)
     coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
-    for k in coldest[: len(_rl_hits) - _RL_MAX_KEYS]:
+    for k in coldest[: len(_rl_hits) - target]:
         del _rl_hits[k]
 
 
@@ -154,6 +166,23 @@ def _reset_rate_limits() -> None:
 
 
 def _client_ip(request: Request | None) -> str:
+    """The real client IP for rate-limit keys.
+
+    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
+    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
+    entry — which the caller fully controls. Keying a limiter on it means anyone
+    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
+    by rotating one header.
+
+    Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
+    exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true
+    client at the edge and strips any client-supplied copy. So prefer it — it's the
+    one address in the chain an attacker can't forge. Fall back to the socket peer
+    for local dev, where there's no edge and no header.
+    """
+    cf = request.headers.get("cf-connecting-ip") if request else None
+    if cf:
+        return cf.strip()
     return request.client.host if request and request.client else "?"
 
 MAX_CAPTION = 500
@@ -191,51 +220,6 @@ def get_db() -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
-
-
-def _token_from_header(authorization: str | None) -> str | None:
-    if not authorization:
-        return None
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return None
-    return token.strip()
-
-
-def _user_for_token(conn: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
-    if not token:
-        return None
-    cutoff = cdb.session_cutoff_iso()
-    if cutoff is None:
-        return conn.execute(
-            "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
-            (cdb.token_digest(token),),
-        ).fetchone()
-    # Reject tokens older than the session TTL (created_at is fixed-width ISO UTC,
-    # so a lexicographic comparison is a correct chronological test).
-    return conn.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
-        "WHERE s.token_hash = ? AND s.created_at > ?",
-        (cdb.token_digest(token), cutoff),
-    ).fetchone()
-
-
-def viewer(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row | None:
-    """The signed-in user, or None — for public reads with viewer-relative fields."""
-    return _user_for_token(conn, _token_from_header(authorization))
-
-
-def current_user(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row:
-    user = _user_for_token(conn, _token_from_header(authorization))
-    if user is None:
-        raise HTTPException(status_code=401, detail="sign in to do that")
-    return user
 
 
 # --- Schemas -----------------------------------------------------------------
@@ -299,9 +283,7 @@ class FirebaseAuth(BaseModel):
     # (first sign-in): the handle/name chosen on the sign-up form, plus the age gate
     # + Terms acceptance a password registration collects. Optional at the *schema*
     # level because a returning user sends none of them — but creating an account
-    # requires birth_year + accepted_terms, enforced in the handler. (They used to
-    # be genuinely optional on create, which let a provider sign-in skip the COPPA
-    # age screen and land on consent_status='none'.)
+    # requires birth_year + accepted_terms, enforced in the handler.
     username: str | None = Field(default=None, max_length=80)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
@@ -737,18 +719,12 @@ def _require_consent(user: sqlite3.Row) -> None:
 
     * ``granted``  — 13+ and Terms accepted. Passes.
     * ``pending``  — under-13, awaiting verifiable parental consent. Blocked.
-    * ``none``     — **we never asked.** Blocked.
-
-    ``none`` used to pass, which was the whole bug: a bare provider sign-in never
-    ran the age gate (it was conditional on the client volunteering birth_year),
-    so every Google/Apple account landed on ``none`` — and ``none`` was treated as
-    consent. A child could bypass the age screen simply by tapping "Continue with
-    Google". Fail closed instead: ``none`` means unknown age, and the answer to an
-    unknown age is to *ask*, not to assume adult.
+    * ``none``/NULL — we never established an age. Blocked (fail closed): the answer
+      to an unknown age is to ask, not to assume adult.
 
     The 403s carry an ``X-Consent-Required`` header so the client can tell the two
     cases apart (prompt for a birth year vs. show the parent-approval screen).
-    ``detail`` stays a plain string — the client coerces non-string details to
+    ``detail`` MUST stay a plain string — the client coerces non-string details to
     "request failed" (api/community.ts:308), so a structured body would be lost.
     """
     try:
@@ -1108,11 +1084,9 @@ def oauth_google(
     # 3) New player — provision an account from the Google profile. Google already
     #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
-        # The age gate runs on every account creation. This INSERT used to omit
-        # consent_status entirely, so it took the column default ('none') — and
-        # 'none' was treated as consented, which let a child skip the age screen
-        # by signing in with Google. 400s when the fields are absent; the client
-        # answers by showing the age screen and retrying.
+        # The age gate runs on EVERY account creation (400s if the fields are
+        # absent; the client answers with the age screen and retries). New-account
+        # branch only — a returning Google user is never re-asked.
         consent_status = _check_age_and_terms(body)
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
@@ -1206,15 +1180,11 @@ def oauth_firebase(
                 raise HTTPException(status_code=409, detail="that username is taken")
         else:
             username = _unique_username(conn, email, identity.name)
-        # Creating an account ALWAYS runs the age gate + Terms — no exceptions.
-        # This used to be conditional on the client having volunteered the fields,
-        # which meant a bare "Continue with Google" minted a 'none' account that
-        # skipped the COPPA screen entirely. Since /register is closed whenever
-        # Firebase is configured, this was the only live signup path in prod.
-        # Raises 400 when birth_year/accepted_terms are missing; the client answers
-        # by showing the age screen and retrying. Note this runs only in the
-        # `user is None` (new account) branch — a returning user signing in is
-        # never re-prompted.
+        # Creating an account ALWAYS runs the age gate + Terms — no exceptions, and
+        # only here in the new-account branch (a returning user is never re-asked).
+        # /oauth/firebase is the ONLY live signup path when Firebase is configured
+        # (/register is closed), so this gate is load-bearing. 400s if the fields
+        # are absent; the client answers with the age screen and retries.
         consent_status = _check_age_and_terms(body)
         tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         display = (body.display_name or identity.name or "").strip() or username

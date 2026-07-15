@@ -78,12 +78,15 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const strokesRef = useRef(new StrokeTracker());
   const [metrics, setMetrics] = useState<BowMetrics | null>(null);
   const [liveClarity, setLiveClarity] = useState(0);
-  // EXPERIMENT: try the browser/OS echo canceller so the metronome click the phone
-  // plays through its own speaker doesn't bleed into the mic and tank the clarity
-  // score. Read at mic open, so it only applies on the next Start (the checkbox is
-  // locked while running). On by default here so the test exercises it immediately;
-  // flip it off to A/B the same bow with AEC vs the raw (current) capture.
-  const [echoCancel, setEchoCancel] = useState(true);
+  // The browser/OS echo canceller can subtract the metronome click the phone plays
+  // through its own speaker, so it doesn't bleed into the mic and read as scratch.
+  // Read at mic open, so it only applies on the next Start (the checkbox is locked
+  // while running). DEFAULT OFF: on-device A/B found AEC is speech-tuned and smooths
+  // the tone uniformly — it lifted BOTH clean bowing (~+7) and deliberate scratch
+  // (~+5-10), compressing the good-vs-scratch gap this check exists to measure, and
+  // its warm-up (AEC_WARMUP_MS) blunts how fast a bad stroke shows. Bow control wants
+  // the raw signal; use headphones if the click bleed ever matters. Toggle on to A/B.
+  const [echoCancel, setEchoCancel] = useState(false);
   // Continuity (bounce) grading — A/B toggle + on-device sensitivity. Unlike the AEC
   // checkbox these can be changed WHILE running: the score reads them live (via a ref
   // the interval reads each tick), so the number responds to the slider in real time,

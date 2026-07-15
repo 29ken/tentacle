@@ -20,7 +20,13 @@ const config: CapacitorConfig = {
     // Let our M3 top app bar own the area under the status bar.
     contentInset: "never",
   },
-  // server: { url: "http://192.168.1.x:5173", cleartext: true },
+  server: {
+    // The Library reads IMSLP scans in a frame inside the app (library/ExternalScoreView).
+    // Without this, Capacitor treats imslp.org as "somewhere else" and hands the navigation
+    // to Safari — throwing the player out of the app to look at a score they opened in it.
+    allowNavigation: ["imslp.org", "*.imslp.org"],
+  },
+  // Live reload: server: { url: "http://192.168.1.x:5173", cleartext: true },
   plugins: {
     LocalNotifications: {
       smallIcon: "ic_stat_tentacle",

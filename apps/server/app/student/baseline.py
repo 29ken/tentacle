@@ -197,22 +197,21 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
     for rec in session.analyses:
         if rec.kind == "studio_observation":
             # Passive Studio listening: on-device summaries of unscripted play.
-            # Only intonation is folded — the one skill measurable without a
-            # score reference — and at deliberately LOW weight (the updater
-            # scales fold-in speed by weight): the sample is huge, but free
-            # practice includes deliberate distortion and the cents->score
-            # mapping is provisional (a rebuild re-derives it when improved).
-            into = (rec.payload or {}).get("intonation") or {}
-            n = into.get("n")
-            mac = into.get("mean_abs_cents")
-            if (isinstance(n, (int, float)) and n >= 200
-                    and isinstance(mac, (int, float))):
-                # Same cents->score ramp as graded takes (100*(1-cents/60), zero
-                # at 60¢) so the shared intonation EWMA doesn't drift with the
-                # graded/passive evidence mix. Raw mean cents has no expressive
-                # allowance, so this stays a slight over-penalty — acceptable at
-                # this low weight.
-                add("intonation", 100.0 * (1.0 - float(mac) / 60.0), 2.0, "passive_studio")
+            # We deliberately do NOT fold its intonation into any skill estimate.
+            #
+            # Reference-free passive audio can only score intonation as distance
+            # from the nearest equal-tempered pitch, and on a violin that is not a
+            # skill signal: expressive/just intonation, leading tones, shifts and
+            # double stops all sit legitimately off ET and would read as "error",
+            # biasing the estimate systematically pessimistic for exactly the
+            # advanced players it should reward. Worse, with no score reference the
+            # summary doesn't even know the intended pitch. Skill intonation comes
+            # only from score-referenced graded takes (which know the target and
+            # can be made temperament-aware).
+            #
+            # The record is still ingested and used where it IS valid — the
+            # by-minute fatigue curve (behavior.py `_fatigue_curve`, which reads
+            # `intonation.by_minute`). Nothing here folds into a skill EWMA.
             continue
         if rec.kind != "performance_report":
             continue

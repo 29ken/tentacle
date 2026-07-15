@@ -59,16 +59,13 @@ def init_db(conn: db_pg.Conn) -> None:
             error        TEXT,
             error_kind   TEXT NOT NULL DEFAULT '',         -- ''|unconfigured|failed|interrupted
 
-            -- Cost telemetry. audio_seconds is the real driver of what a lesson
-            -- costs: Gladia bills per audio-minute and Gemini's token count scales
-            -- with transcript length, so both providers track it. Recorded even
+            -- Cost telemetry, and the quota's unit: seconds of audio processed.
+            -- It's the real driver of spend — Gladia bills per audio-minute and
+            -- Gemini's token count scales with transcript length. Recorded even
             -- when a job fails partway, because the provider still charged us.
+            -- Dollars = seconds x your rate; not stored, because a stored price is
+            -- one that goes stale, and minutes are exactly proportional to spend.
             audio_seconds REAL NOT NULL DEFAULT 0,
-            -- Priced from TENTACLE_LESSON_COST_PER_MIN_CENTS. 0 = unpriced: we do
-            -- not guess a rate, and the quota is enforced in MINUTES (which is
-            -- exactly proportional to spend) so it works without one.
-            cost_cents    REAL NOT NULL DEFAULT 0,
-            provider      TEXT NOT NULL DEFAULT '',
 
             created_at   TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             updated_at   TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')

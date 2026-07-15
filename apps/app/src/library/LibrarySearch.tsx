@@ -15,6 +15,9 @@ import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCa
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { deleteImport, importScore, listImports } from "../api/imports.ts";
+import { track } from "../analytics/track.ts";
 
 const PER_PAGE = 20;
 
@@ -98,6 +101,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const openScore = useCallback((score: LibraryScore) => {
     listScrollRef.current = window.scrollY;
     setSelected(score);
+    track("piece_opened", { source: score.source });
   }, []);
   // Restore before paint (not in a plain effect) so the list never flashes at the top.
   // The results are already in state, so the rows we're scrolling to exist by now.
@@ -306,6 +310,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         className="library-search"
         onSubmit={(e) => {
           e.preventDefault();
+          track("library_searched", { source, has_query: q.trim().length > 0 });
           void runSearch(q, 1, source, sort, filtersOf());
         }}
       >
@@ -319,6 +324,8 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
           {loading && page === 1 ? "Searching…" : "Search"}
         </button>
       </form>
+
+      <MyImports onPractice={onPractice} />
 
       <div className="library-controls">
         {sources.length > 1 && (
@@ -436,7 +443,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                     {s.kind === "external" && <span className="badge-pdf">PDF</span>}
                   </span>
                   <span className="hint">
-                    {[s.composer, s.instrument, s.genre, s.n_notes ? `${s.n_notes} notes` : null, s.source]
+                    {[s.composer, s.instrument, s.genre, s.n_notes ? `${s.n_notes} notes` : null, s.difficulty_label, s.source]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
@@ -512,5 +519,115 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       </p>
     </div>
     </PullToRefresh>
+  );
+}
+
+/**
+ * Your imported scores — the Library's supply path.
+ *
+ * The corpus is public-domain and read-only; this is the shelf for music that
+ * isn't in it (a teacher's arrangement, an exam piece, something engraved at home).
+ * Before this, opening a MusicXML file played it once and the file lived only on
+ * that device — it couldn't be saved to repertoire or assigned to a class. An
+ * import is a real LibraryScore (`source: "user"`), so everything that already
+ * works on one works on it.
+ *
+ * Hidden entirely when signed out: an import belongs to someone, and an empty
+ * section prompting a stranger to sign in is noise on a screen that works fine
+ * without it.
+ */
+function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode) => void }) {
+  const [mine, setMine] = useState<LibraryScore[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const signedIn = Boolean(useCommunityAuth((s) => s.user));
+
+  useEffect(() => {
+    if (!signedIn) return setMine([]);
+    let live = true;
+    void listImports().then((xs) => live && setMine(xs));
+    return () => {
+      live = false;
+    };
+  }, [signedIn]);
+
+  if (!signedIn) return null;
+
+  const onPick = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const score = await importScore(file);
+      setMine((xs) => [score, ...(xs ?? [])]);
+    } catch (e) {
+      // The server writes these to be read ("that doesn't look like MusicXML").
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = ""; // re-picking the same file must re-fire
+    }
+  };
+
+  const remove = async (score: LibraryScore) => {
+    if (!(await deleteImport(score.ext_id))) return;
+    setMine((xs) => (xs ?? []).filter((s) => s.ext_id !== score.ext_id));
+  };
+
+  return (
+    <section className="feed-section" style={{ marginTop: 8 }}>
+      <div className="feed-section-head">
+        <h2 style={{ fontSize: "0.95rem" }}>Your scores</h2>
+        <button
+          className="chip"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+        >
+          {busy ? "Importing…" : "Import a score"}
+        </button>
+      </div>
+
+      <input
+        ref={fileRef}
+        type="file"
+        // No `accept` filter: iOS hands MusicXML an inconsistent UTI and a filter
+        // greys the file out in the Files picker (same reason ScorePractice omits it).
+        style={{ display: "none" }}
+        onChange={(e) => void onPick(e.target.files?.[0])}
+      />
+
+      {error && <p className="form-error">{error}</p>}
+
+      {mine === null ? null : mine.length === 0 ? (
+        <p className="hint" style={{ margin: 0 }}>
+          MusicXML or .mxl. Imported scores are yours — save them to repertoire, or
+          set one as a class assignment.
+        </p>
+      ) : (
+        <div style={{ display: "grid", gap: 6 }}>
+          {mine.map((s) => (
+            <div key={s.ext_id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                className="chip"
+                style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                onClick={() => onPractice(s, "live")}
+                title={s.composer ?? undefined}
+              >
+                {s.title}
+              </button>
+              <button
+                className="chip"
+                style={{ opacity: 0.7 }}
+                aria-label={`Delete ${s.title}`}
+                onClick={() => void remove(s)}
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

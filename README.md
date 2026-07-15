@@ -8,8 +8,10 @@ trending toward center — the feedback loop a mirror and a metronome can't give
 Around that core: live play-along with a metronome and synth melody guide, deep-analysis
 reports on recorded takes (tendency, weakest bars, practice plan), a tuner with a
 just-intonation drone mode, guided scale routines, practice history/streaks/quests,
-sheet-music (image/PDF) → MusicXML conversion, and a lesson recorder that transcribes
-(multilingual) and summarizes your teacher's lesson.
+and a lesson recorder that transcribes (multilingual) and summarizes your teacher's
+lesson. (Sheet-photo → MusicXML scanning was removed from `main`; it is parked in
+[`docs/future/OMR.md`](docs/future/OMR.md). Bringing your own music will return as a
+MusicXML/`.mxl` upload.)
 
 ## Git workflow
 
@@ -40,7 +42,7 @@ Section branches are long-lived; topic/feature/`worktree-*` branches are deleted
 
 ```
 apps/app       React + TypeScript + Vite — shared client (web → Capacitor iOS/Android)
-apps/server    FastAPI backend — OMR pipeline + audio comparison (heavy/off-device work only)
+apps/server    FastAPI backend — deep analysis + audio comparison + note timelines (heavy/off-device work only)
 packages/content  Built-in starter library (MusicXML + backing tracks + manifest)
 ```
 
@@ -89,7 +91,7 @@ Android Studio + SDK installed; `npm run android` opens `apps/app/android/`.
   the server once, then caches it (`state/scoreCache.ts`) so the piece replays and grades **offline**
   on every subsequent visit. The initial timeline fetch (and the optional deep post-take report) are
   the only server round-trips in the play loop.
-- **Backend features** (Score / OMR) call `http://localhost:8000`. That works in the iOS simulator
+- **Backend features** (Score / deep analysis / library) call `http://localhost:8000`. That works in the iOS simulator
   (shares the host network); on a real device set `VITE_API_BASE_URL` to your machine's LAN IP and
   rebuild, or use Capacitor live-reload by setting `server.url` in `capacitor.config.ts`.
 - The native **source** is tracked — `Info.plist`, `AndroidManifest.xml`, app icons, and

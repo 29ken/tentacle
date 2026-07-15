@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 
+from ..llm import AllProvidersFailed, Attempt, Result, call_llm
 from .glossary import GLOSSARY_HINT
 from .model import LessonSummary, Transcript
 
@@ -97,6 +98,23 @@ def _resolve_provider() -> str:
     return ""
 
 
+def _has_key(provider: str) -> bool:
+    if provider == "gemini":
+        return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
+def _providers() -> list[str]:
+    """Provider order for this call: the auto-selected primary first, then the
+    other provider as a fallback when its key is also present. This is what makes
+    a Gemini failure fall through to Claude (and vice-versa) at run time."""
+    primary = _resolve_provider()
+    if not primary:
+        return []
+    other = "claude" if primary == "gemini" else "gemini"
+    return [primary] + ([other] if _has_key(other) else [])
+
+
 def _model_for(provider: str) -> str:
     return os.environ.get("TENTACLE_LESSON_MODEL", "").strip() or _DEFAULT_MODEL[provider]
 
@@ -125,22 +143,30 @@ def correct_and_summarize(
     output_languages: list[str] | None = None,
     summary_lang: str | None = None,
 ) -> LessonSummary:
-    provider = _resolve_provider()
-    if not provider:
+    providers = _providers()
+    if not providers:
         raise SummaryUnavailable(
             "lesson summarization is not configured on this server "
             "(set GEMINI_API_KEY or ANTHROPIC_API_KEY)")
-    model = _model_for(provider)
     user = _user_prompt(transcript, _summary_language(output_languages, transcript, summary_lang))
-    raw = (_gemini_summarize if provider == "gemini" else _claude_summarize)(user, model)
 
-    data = _extract_json(raw)
+    def attempt(provider: str) -> Attempt:
+        model = _model_for(provider)
+        fn = _gemini_summarize if provider == "gemini" else _claude_summarize
+        return Attempt(provider, model, lambda: fn(user, model))
+
+    try:
+        res = call_llm("lesson-summary", [attempt(p) for p in providers])
+    except AllProvidersFailed as e:
+        raise SummaryError(str(e)) from e
+
+    data = _extract_json(res.value)
     if data is None:
         raise SummaryError("summarizer returned no parseable JSON")
-    return _to_summary(data, engine=f"lesson-summary:{provider}:{model}")
+    return _to_summary(data, engine=f"lesson-summary:{res.provider}:{res.model}")
 
 
-def _gemini_summarize(user: str, model: str) -> str:
+def _gemini_summarize(user: str, model: str) -> Result:
     key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     try:
         from google import genai
@@ -158,12 +184,17 @@ def _gemini_summarize(user: str, model: str) -> str:
                 max_output_tokens=_MAX_TOKENS,
             ),
         )
-        return (resp.text or "").strip()
-    except Exception as e:  # noqa: BLE001 - SDK/network
+        um = getattr(resp, "usage_metadata", None)
+        return Result(
+            value=(resp.text or "").strip(),
+            tokens_in=getattr(um, "prompt_token_count", None),
+            tokens_out=getattr(um, "candidates_token_count", None),
+        )
+    except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
         raise SummaryError(f"summarization failed: {e}") from e
 
 
-def _claude_summarize(user: str, model: str) -> str:
+def _claude_summarize(user: str, model: str) -> Result:
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     try:
         import anthropic
@@ -175,8 +206,13 @@ def _claude_summarize(user: str, model: str) -> str:
             model=model, max_tokens=_MAX_TOKENS, system=_SYSTEM,
             messages=[{"role": "user", "content": user}],
         )
-        return "".join(getattr(b, "text", "") for b in msg.content).strip()
-    except Exception as e:  # noqa: BLE001 - SDK/network
+        usage = getattr(msg, "usage", None)
+        return Result(
+            value="".join(getattr(b, "text", "") for b in msg.content).strip(),
+            tokens_in=getattr(usage, "input_tokens", None),
+            tokens_out=getattr(usage, "output_tokens", None),
+        )
+    except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
         raise SummaryError(f"summarization failed: {e}") from e
 
 

@@ -117,6 +117,31 @@ def test_unauthenticated_flood_is_rate_limited(client, monkeypatch):
     assert _stored() == 5
 
 
+def test_spoofed_x_forwarded_for_cannot_reset_the_limit(client, monkeypatch):
+    """The limiter must key on a header the caller can't forge.
+
+    uvicorn runs --forwarded-allow-ips='*', so it takes the LEFTMOST X-Forwarded-For
+    entry — which the client fully controls. If the limiter keyed on that, rotating
+    the header per request would defeat every per-IP brake. It keys on
+    CF-Connecting-IP (edge-set by Cloudflare, unforgeable) instead.
+    """
+    monkeypatch.setattr(aapi, "EVENTS_MAX_PER_HOUR", 3)
+    capi._reset_rate_limits()
+
+    # Same real client (one CF-Connecting-IP), rotating a spoofed XFF each request.
+    hdr = lambda i: {"CF-Connecting-IP": "203.0.113.7", "X-Forwarded-For": f"10.0.0.{i}"}
+    for i in range(3):
+        assert client.post("/analytics/events", json=_events(1), headers=hdr(i)).status_code == 200
+    blocked = client.post("/analytics/events", json=_events(1), headers=hdr(99))
+    assert blocked.status_code == 429, "rotating X-Forwarded-For must NOT buy a fresh allowance"
+
+    # A genuinely different edge-reported client is still its own bucket.
+    other = client.post(
+        "/analytics/events", json=_events(1), headers={"CF-Connecting-IP": "198.51.100.2"}
+    )
+    assert other.status_code == 200
+
+
 def test_limit_of_zero_disables_the_brake(client, monkeypatch):
     # Escape hatch for load tests / a trusted LAN.
     monkeypatch.setattr(aapi, "EVENTS_MAX_PER_HOUR", 0)
