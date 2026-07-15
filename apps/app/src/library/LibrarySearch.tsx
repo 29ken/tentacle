@@ -440,7 +440,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
                     {s.kind === "external" && <span className="badge-pdf">PDF</span>}
                   </span>
                   <span className="hint">
-                    {[s.composer, s.instrument, s.genre, s.n_notes ? `${s.n_notes} notes` : null, s.source]
+                    {[s.composer, s.instrument, s.genre, s.n_notes ? `${s.n_notes} notes` : null, s.difficulty_label, s.source]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
