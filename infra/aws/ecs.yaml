@@ -138,6 +138,12 @@ Resources:
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+            # Analytics prefers its own DB; until the dedicated instance exists this
+            # points at the shared DSN, so it resolves identically to DATABASE_URL (no-op).
+            # Repoint ValueFrom to /tentacle/analytics-database-url once db.yaml provisions it
+            # (and add that ARN to ExecutionRole's ssm:GetParameters then).
+            - Name: TENTACLE_ANALYTICS_DB
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
             - Name: GLADIA_API_KEY
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gladia-api-key'
             - Name: GEMINI_API_KEY
