@@ -268,14 +268,35 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float]):
     starts: list[float] = []
     timing: list[float | None] = []
     prev_start = 0.0
+    # Attribute onsets to notes MONOTONICALLY: walk both lists left-to-right so each
+    # detected onset anchors at most one note, and a note can only anchor to an onset
+    # at or after the one the previous note took. The old code did
+    # ``min(onsets, key=…)`` over the whole list per note, which never consumed an
+    # onset — so two neighbouring notes nearest the same onset both grabbed it
+    # (double-assignment), and note i+1 could anchor to an onset *earlier* than
+    # note i's (non-monotone), producing bogus timing_off and zero-width windows.
+    # Expected notes are already in score order, so beat_start is non-decreasing;
+    # sort onsets defensively rather than assume the detector emits them ascending.
+    onset_list = sorted(onsets) if onsets else []
+    oi = 0  # first onset not yet consumed
     for n in expected:
         exp_start = beats_to_ms(n.beat_start, bpm)
         anchored = None
-        if onsets and not n.is_rest:
+        if not n.is_rest and oi < len(onset_list):
             tol = 0.6 * max(n.duration_beats, 0.25) * spb_ms
-            nearest = min(onsets, key=lambda o: abs(o - exp_start))
-            if abs(nearest - exp_start) <= tol:
-                anchored = nearest
+            # Nearest remaining onset to exp_start: advance while the next one is at
+            # least as close. Safe because exp_start only grows, so an onset we skip
+            # here (closer to this note) is only further from any later note.
+            k = oi
+            while k + 1 < len(onset_list) and abs(onset_list[k + 1] - exp_start) <= abs(
+                onset_list[k] - exp_start
+            ):
+                k += 1
+            if abs(onset_list[k] - exp_start) <= tol:
+                anchored = onset_list[k]
+                oi = k + 1  # consume this onset (and drop the earlier skipped ones)
+            else:
+                oi = k  # no match, but don't reconsider onsets now behind exp_start
         if anchored is not None:
             start = max(anchored, prev_start)
             timing.append(round(anchored - exp_start, 1))
