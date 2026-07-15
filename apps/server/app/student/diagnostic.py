@@ -46,8 +46,9 @@ DIAGNOSTIC_PROBES: list[dict] = [
                         "and as in tune as you can. No metronome — focus on pitch.",
         "kind": "scale",
         "focus": "intonation",
-        "params": {"root": "D", "type": "major", "startOctave": 4, "octaves": 1,
-                   "direction": "both", "tempo": 60, "metronome": False},
+        "params": {"family": "scales", "root": "D", "scale_type": "ionian",
+                   "start_octave": 4, "octaves": 1, "direction": "updown",
+                   "bpm": 60, "metronome": False},
         "reveals": ["intonation", "note_accuracy", "note_steadiness"],
     },
     {
@@ -57,18 +58,22 @@ DIAGNOSTIC_PROBES: list[dict] = [
                         "the metronome at ♩=80. We're listening to your timing.",
         "kind": "scale",
         "focus": "rhythm",
-        "params": {"root": "D", "type": "major", "startOctave": 4, "octaves": 1,
-                   "direction": "both", "tempo": 80, "metronome": True},
+        "params": {"family": "scales", "root": "D", "scale_type": "ionian",
+                   "start_octave": 4, "octaves": 1, "direction": "updown",
+                   "bpm": 80, "metronome": True},
         "reveals": ["rhythm", "tempo_stability"],
     },
     {
         "id": "double_stops",
-        "title": "Open double stops",
-        "instructions": "Play two open-string double stops — D+A, then A+E — holding "
-                        "each about 4 seconds, as in tune as you can.",
+        "title": "D major in double-stop thirds",
+        "instructions": "Play a one-octave D major scale in double-stop thirds, slowly "
+                        "and as in tune as you can. Take it note by note — this shows "
+                        "how you tune two strings at once.",
         "kind": "double_stops",
         "focus": "double_stops",
-        "params": {"pairs": [["D3", "A3"], ["A3", "E4"]], "hold_seconds": 4},
+        "params": {"family": "doubleStops", "root": "D", "scale_type": "ionian",
+                   "interval": "thirds", "start_octave": 3, "octaves": 1,
+                   "direction": "updown", "bpm": 60},
         "reveals": ["double_stops", "intonation"],
     },
 ]
