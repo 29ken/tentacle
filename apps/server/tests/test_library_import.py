@@ -113,7 +113,13 @@ def test_ids_are_unguessable(client):
     """The musicxml route is unauthenticated by necessity (a student fetches the
     piece their teacher assigned). So the id IS the access control."""
     auth = register(client)
-    ids = {_upload(client, auth).json()["ext_id"] for _ in range(3)}
+    # Distinct files: identical uploads now dedup to one row (see the dedup test), so
+    # vary the content to get three genuinely-different scores.
+    ids = {
+        _upload(client, auth, data=XML.replace("Sonata in G", f"Piece {i}").encode())
+        .json()["ext_id"]
+        for i in range(3)
+    }
     assert len(ids) == 3
     for ext in ids:
         assert len(ext) == 32 and int(ext, 16) >= 0  # 128-bit hex, not a sequence
@@ -197,9 +203,11 @@ def test_hostile_and_junk_uploads_are_refused(client):
 def test_quota_caps_what_one_user_can_store(client, monkeypatch):
     auth = register(client)
     monkeypatch.setattr(userdb, "MAX_SCORES_PER_USER", 2)
+    # Distinct files so each counts toward the quota (identical ones would dedup).
     for i in range(2):
-        assert _upload(client, auth).status_code == 200, i
-    blocked = _upload(client, auth)
+        data = XML.replace("Sonata in G", f"Piece {i}").encode()
+        assert _upload(client, auth, data=data).status_code == 200, i
+    blocked = _upload(client, auth, data=XML.replace("Sonata in G", "Piece 3").encode())
     assert blocked.status_code == 413
     assert "delete one first" in blocked.text
 
@@ -210,6 +218,27 @@ def test_byte_quota_caps_total_size(client, monkeypatch):
     monkeypatch.setattr(userdb, "MAX_BYTES_PER_USER", len(XML) + 10)
     assert _upload(client, auth).status_code == 200
     assert _upload(client, auth).status_code == 413
+
+
+def test_a_reimport_of_the_same_file_is_deduped(client):
+    """A double-submit — the same file re-uploaded by the same user (e.g. a retried
+    POST /import) — returns the existing score instead of creating a second row."""
+    auth = register(client)
+    r1 = _upload(client, auth)
+    r2 = _upload(client, auth)  # identical bytes -> identical content_sha256
+    assert r1.status_code == r2.status_code == 200, (r1.text, r2.text)
+    assert r1.json()["ext_id"] == r2.json()["ext_id"]  # same row handed back
+    assert len(client.get("/library/imports", headers=auth).json()) == 1  # only one stored
+
+    # A genuinely different file is not a dup.
+    r3 = _upload(client, auth, data=XML.replace("Sonata in G", "Etude in D").encode())
+    assert r3.status_code == 200 and r3.json()["ext_id"] != r1.json()["ext_id"]
+    assert len(client.get("/library/imports", headers=auth).json()) == 2
+
+    # The natural key is per-user: another user importing the same file is fine.
+    bob = register(client, "bob")
+    assert _upload(client, bob).status_code == 200
+    assert len(client.get("/library/imports", headers=bob).json()) == 1
 
 
 def test_user_store_does_not_hijack_the_catalog_db_var(monkeypatch):
