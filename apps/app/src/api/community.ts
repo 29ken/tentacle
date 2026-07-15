@@ -763,16 +763,22 @@ export const community = {
   },
 
   /** The account's practice backup (history + sheets + gamification), or
-   *  `data: null` when nothing's been saved yet. Pulled + merged on sign-in. */
-  getState(token: string): Promise<{ data: unknown; updated_at: string | null }> {
-    return request<{ data: unknown; updated_at: string | null }>("/community/me/state", token);
+   *  `data: null` when nothing's been saved yet. Pulled + merged on sign-in.
+   *  `version` is the optimistic-concurrency counter to echo back on write. */
+  getState(token: string): Promise<{ data: unknown; updated_at: string | null; version: number }> {
+    return request<{ data: unknown; updated_at: string | null; version: number }>(
+      "/community/me/state",
+      token,
+    );
   },
 
-  /** Replace the account's practice backup with the device's merged snapshot. */
-  putState(token: string, data: unknown): Promise<{ updated_at: string }> {
-    return request<{ updated_at: string }>("/community/me/state", token, {
+  /** Replace the account's practice backup with the device's merged snapshot.
+   *  `version` is the value from the last read; the server 409s if it's stale.
+   *  Omit it to force-overwrite regardless of version (the "clear all data" reset). */
+  putState(token: string, data: unknown, version?: number): Promise<{ updated_at: string; version: number }> {
+    return request<{ updated_at: string; version: number }>("/community/me/state", token, {
       method: "PUT",
-      body: { data },
+      body: { data, version },
     });
   },
 

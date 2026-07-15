@@ -1051,6 +1051,7 @@ def test_state_starts_empty_then_round_trips(client):
     assert client.get("/community/me/state", headers=auth).json() == {
         "data": None,
         "updated_at": None,
+        "version": 0,
     }
 
     snapshot = {
@@ -1059,13 +1060,39 @@ def test_state_starts_empty_then_round_trips(client):
         "sheets": {"own:etude": {"xml": "<score/>", "at": "2026-06-10T00:00:00Z"}},
         "gamify": {"xp": 1500, "bestStreak": 12},
     }
-    put = client.put("/community/me/state", json={"data": snapshot}, headers=auth)
+    put = client.put("/community/me/state", json={"data": snapshot, "version": 0}, headers=auth)
     assert put.status_code == 200, put.text
     assert put.json()["updated_at"]
+    assert put.json()["version"] == 1  # first write lands at version 1
 
     got = client.get("/community/me/state", headers=auth).json()
     assert got["data"] == snapshot
     assert got["updated_at"]
+    assert got["version"] == 1
+
+
+def test_state_optimistic_concurrency_rejects_stale_write(client):
+    """Two writes on the same base version: the first bumps it and wins (200), the
+    second is now stale and gets a 409 — the lost-update guard the app relies on."""
+    auth, _ = register(client, "anna")
+    # Seed a row so both writers share the same non-zero base version.
+    client.put("/community/me/state", json={"data": {"runs": []}, "version": 0}, headers=auth)
+    base = client.get("/community/me/state", headers=auth).json()["version"]
+    assert base == 1
+
+    first = client.put("/community/me/state", json={"data": {"runs": ["a"]}, "version": base}, headers=auth)
+    second = client.put("/community/me/state", json={"data": {"runs": ["b"]}, "version": base}, headers=auth)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 409, second.text
+
+    # The winner stands, the version advanced exactly once, and the loser can
+    # recover by re-reading the current version and retrying against it.
+    got = client.get("/community/me/state", headers=auth).json()
+    assert got["data"] == {"runs": ["a"]}
+    assert got["version"] == base + 1
+    retry = client.put("/community/me/state", json={"data": {"runs": ["b"]}, "version": got["version"]}, headers=auth)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["version"] == base + 2
 
 
 def test_state_is_per_account(client):
