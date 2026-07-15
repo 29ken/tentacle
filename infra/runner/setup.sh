@@ -130,9 +130,34 @@ configure_runner_env() {
     # the account is literally named "runner". Here the account is $(whoami), so
     # the install dies with "mkdir: /Users/runner: Permission denied".
     mkdir -p "$TOOLS_DIR"
+
+    # .env only covers foreground `./run.sh`. The launchd service runs runsvc.sh,
+    # which exports .path and nothing else — it never reads .env — so as a
+    # service this is the only file that can carry the variable. It ships with a
+    # comment marking exactly this injection point.
     touch .env
     if ! grep -q '^AGENT_TOOLSDIRECTORY=' .env 2>/dev/null; then
       printf 'AGENT_TOOLSDIRECTORY=%s\n' "$TOOLS_DIR" >> .env
+    fi
+
+    if [ -f runsvc.sh ] && ! grep -q 'AGENT_TOOLSDIRECTORY' runsvc.sh; then
+      local hook='# insert anything to setup env when running as a service'
+      grep -qF "$hook" runsvc.sh || {
+        echo "error: runsvc.sh has no env hook — runner layout changed" >&2; return 1; }
+      # Insert the exports directly after the hook comment.
+      awk -v hook="$hook" -v tools="$TOOLS_DIR" '
+        index($0, hook) && !done {
+          print
+          print "export AGENT_TOOLSDIRECTORY=\"" tools "\""
+          print "export RUNNER_TOOL_CACHE=\"$AGENT_TOOLSDIRECTORY\""
+          print "mkdir -p \"$AGENT_TOOLSDIRECTORY\""
+          done = 1
+          next
+        }
+        { print }
+      ' runsvc.sh > runsvc.sh.tmp && mv runsvc.sh.tmp runsvc.sh
+      chmod +x runsvc.sh
+      bash -n runsvc.sh || { echo "error: patched runsvc.sh is not valid bash" >&2; return 1; }
     fi
   )
 }

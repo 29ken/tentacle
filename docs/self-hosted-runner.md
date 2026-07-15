@@ -174,12 +174,30 @@ keep the system paths; `checkout` and everything after it needs `tar` and `git`.
 only on GitHub's own macOS images, where the account is literally named `runner`.
 Here the account is `kenk`, so it tries to create `/Users/runner` and is denied.
 
-Fixed by `AGENT_TOOLSDIRECTORY` in the runner's `.env`. Re-running `setup.sh`
-restores it (a token argument is required by the usage but unused on this path,
-since the runner is already registered):
+The obvious fix — `AGENT_TOOLSDIRECTORY` in the runner's **`.env`** — does not
+work as a service, and this is worth knowing before you lose an hour to it. The
+launchd service runs `runsvc.sh`, which exports `.path` and nothing else. It
+never reads `.env`. That file only applies to foreground `./run.sh`.
+
+So the variable is set in two places, both needed:
+
+1. **`runsvc.sh`**, at its own `# insert anything to setup env when running as a
+   service` hook — this is what makes it work as a service. `setup.sh` patches it.
+2. **The workflow**, as a step before `setup-python`/`setup-node`. This is the
+   durable one: the runner **auto-updates itself** and will overwrite
+   `runsvc.sh`, silently reverting fix 1.
+
+To repair (the token argument is required by the usage but unused here, since
+the runner is already registered):
 
 ```bash
 ./infra/runner/setup.sh unused-token
+```
+
+To check it actually took effect — read the live process, don't trust the file:
+
+```bash
+ps eww -p "$(pgrep -f Runner.Listener | head -1)" | tr ' ' '\n' | grep AGENT_TOOLS
 ```
 
 The cache lives at `~/actions-runner/_tools`, deliberately outside any single

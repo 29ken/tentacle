@@ -90,6 +90,23 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      # setup-node/setup-python install into $AGENT_TOOLSDIRECTORY, falling back
+      # to $RUNNER_TOOL_CACHE — which is /Users/runner/hostedtoolcache, correct
+      # only on GitHub's macOS images where the account is literally named
+      # "runner". Ours isn't, so the install dies with
+      # "mkdir: /Users/runner: Permission denied".
+      #
+      # The runner's .env is the natural home for this, but macOS service mode
+      # ignores that file entirely — runsvc.sh exports .path and nothing else.
+      # Setting it per-job keeps the fix in version control and surviving runner
+      # reinstalls and upgrades, which a hand-edited runsvc.sh would not.
+      - name: Point the toolchain cache somewhere writable
+        run: |
+          set -euo pipefail
+          TOOLS="$HOME/actions-runner/_tools"
+          mkdir -p "$TOOLS"
+          echo "AGENT_TOOLSDIRECTORY=$TOOLS" >> "$GITHUB_ENV"
+          echo "RUNNER_TOOL_CACHE=$TOOLS" >> "$GITHUB_ENV"
       # Pinned to 20 so CI keeps testing the version we ship, independent of
       # whatever Node the host Mac happens to have installed.
       - uses: actions/setup-node@v4
@@ -123,6 +140,13 @@ jobs:
     # service container exposed, so nothing else had to change.
     steps:
       - uses: actions/checkout@v4
+      - name: Point the toolchain cache somewhere writable
+        run: |
+          set -euo pipefail
+          TOOLS="$HOME/actions-runner/_tools"
+          mkdir -p "$TOOLS"
+          echo "AGENT_TOOLSDIRECTORY=$TOOLS" >> "$GITHUB_ENV"
+          echo "RUNNER_TOOL_CACHE=$TOOLS" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
