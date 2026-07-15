@@ -12,6 +12,7 @@ router = APIRouter()
 @router.post("/posts")
 def create_post(
     post: NewPost,
+    request: Request,
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -19,22 +20,33 @@ def create_post(
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
     _require_verified_email(user)
-    cur = conn.execute(
-        "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        (
-            user["id"],
-            post.caption.strip(),
-            post.piece_title,
-            post.score,
-            post.kind,
-            post.greens,
-            post.yellows,
-            post.reds,
-            cdb.utcnow_iso(),
-        ),
-    )
-    new_id = cur.fetchone()["id"]
+    idem = request.headers.get("idempotency-key")
+    try:
+        cur = conn.execute(
+            "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
+            "created_at, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (
+                user["id"],
+                post.caption.strip(),
+                post.piece_title,
+                post.score,
+                post.kind,
+                post.greens,
+                post.yellows,
+                post.reds,
+                cdb.utcnow_iso(),
+                idem,
+            ),
+        )
+        new_id = cur.fetchone()["id"]
+    except db_pg.IntegrityError:
+        # Double-submit with the same Idempotency-Key: return the post the first
+        # request already created instead of a second row.
+        conn.rollback()
+        new_id = conn.execute(
+            "SELECT id FROM posts WHERE user_id = ? AND idempotency_key = ?",
+            (user["id"], idem),
+        ).fetchone()["id"]
     row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (new_id,)).fetchone()
     return _post_payload(conn, row, user["id"])
 

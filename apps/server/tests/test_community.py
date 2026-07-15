@@ -1761,3 +1761,29 @@ def test_auth_dependencies_do_not_pin_a_db_connection():
     for fn in (capi.current_user, capi.viewer):
         params = inspect.signature(fn).parameters
         assert "conn" not in params, f"{fn.__name__} must not hold a Depends(get_db) connection"
+
+
+def test_a_reposted_idempotency_key_does_not_dupe_the_post(client):
+    """A double-submit — POST /posts retried with the same Idempotency-Key — returns
+    the post the first request created, not a second row."""
+    auth, _ = register(client, "anna")
+
+    def post(body, key=None):
+        headers = dict(auth)
+        if key:
+            headers["Idempotency-Key"] = key
+        return client.post("/community/posts", json=body, headers=headers)
+
+    r1 = post({"caption": "scales today"}, key="k1")
+    r2 = post({"caption": "scales today"}, key="k1")  # retry, same key
+    assert r1.status_code == r2.status_code == 200, (r1.text, r2.text)
+    assert r1.json()["id"] == r2.json()["id"]  # same post handed back
+
+    # A different key is a different submit; identical captions are both legitimate.
+    r3 = post({"caption": "scales today"}, key="k2")
+    assert r3.status_code == 200 and r3.json()["id"] != r1.json()["id"]
+
+    # Exactly two posts exist for this user (k1 collapsed, k2 distinct).
+    ids = {p["id"] for p in client.get("/community/posts/recent", headers=auth).json()["posts"]}
+    assert {r1.json()["id"], r3.json()["id"]} <= ids
+    assert len([p for p in client.get("/community/posts/recent", headers=auth).json()["posts"]]) == 2
