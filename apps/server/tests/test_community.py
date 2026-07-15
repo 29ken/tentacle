@@ -1744,3 +1744,18 @@ def test_rate_limiter_table_stays_bounded(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         capi._rate_check("ip:hot", max_hits=3, window_s=60)
     assert exc.value.status_code == 429
+
+
+def test_auth_dependencies_do_not_pin_a_db_connection():
+    """current_user/viewer must resolve the token with a short-lived connection,
+    NOT a Depends(get_db) held for the whole request. Holding one made every
+    authenticated handler pin two pool connections at once (auth + the handler's
+    own data conn), which cross-DB /student and /analytics routes can't collapse.
+    A `conn` parameter here would reintroduce that."""
+    import inspect
+
+    from app.community import api as capi
+
+    for fn in (capi.current_user, capi.viewer):
+        params = inspect.signature(fn).parameters
+        assert "conn" not in params, f"{fn.__name__} must not hold a Depends(get_db) connection"

@@ -244,19 +244,34 @@ def _user_for_token(conn: sqlite3.Connection, token: str | None) -> sqlite3.Row 
     ).fetchone()
 
 
-def viewer(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row | None:
+def _authenticate(authorization: str | None) -> sqlite3.Row | None:
+    """Resolve the bearer token to a user with a SHORT-LIVED connection.
+
+    Auth is a single SELECT, but as a ``Depends(get_db)`` dependency FastAPI held
+    that connection open for the ENTIRE request — so every authenticated handler
+    pinned two pool connections at once (this one for auth + the handler's own data
+    conn), and cross-DB routes (``/student/*`` and ``/analytics/*`` use their own
+    DSN, so FastAPI's dependency cache can't even collapse the two). At
+    TENTACLE_PG_POOL_MAX=6 that halves effective concurrency. Open, look up, close:
+    the returned Row is a detached snapshot that outlives its connection.
+    """
+    token = _token_from_header(authorization)
+    if not token:
+        return None
+    conn = cdb.connect()
+    try:
+        return _user_for_token(conn, token)
+    finally:
+        conn.close()  # read-only; db_pg close() rolls back, which is a no-op here
+
+
+def viewer(authorization: str | None = Header(default=None)) -> sqlite3.Row | None:
     """The signed-in user, or None — for public reads with viewer-relative fields."""
-    return _user_for_token(conn, _token_from_header(authorization))
+    return _authenticate(authorization)
 
 
-def current_user(
-    authorization: str | None = Header(default=None),
-    conn: sqlite3.Connection = Depends(get_db),
-) -> sqlite3.Row:
-    user = _user_for_token(conn, _token_from_header(authorization))
+def current_user(authorization: str | None = Header(default=None)) -> sqlite3.Row:
+    user = _authenticate(authorization)
     if user is None:
         raise HTTPException(status_code=401, detail="sign in to do that")
     return user
