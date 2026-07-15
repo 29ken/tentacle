@@ -20,6 +20,8 @@ TEST_DB="tentacle_test"
 TOKEN="${1:-}"
 RUNNER_NAME="${2:-tentacle-mac}"
 RUNNER_DIR="$HOME/actions-runner/$RUNNER_NAME"
+# Shared between runners on purpose — one downloaded Python/Node, not one each.
+TOOLS_DIR="$HOME/actions-runner/_tools"
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -96,9 +98,48 @@ info "Postgres ready: postgresql://postgres:postgres@localhost:5432/$TEST_DB"
 # The runner itself.
 # ---------------------------------------------------------------------------
 
+# Host config the runner needs, applied whether or not it's already registered —
+# re-running the script is how you repair a runner, so this must not sit behind
+# the already-configured exit below.
+configure_runner_env() {
+  local dir="$1"
+  (
+    cd "$dir" || return 1
+
+    # The runner service starts from a minimal PATH that won't include keg-only
+    # brew binaries, so pg_isready/psql would vanish inside a job.
+    printf '%s\n%s\n%s\n' "$PG_BIN" "$(brew --prefix)/bin" "/usr/bin:/bin:/usr/sbin:/sbin" > .path
+
+    # actions/setup-python and setup-node install into $AGENT_TOOLSDIRECTORY,
+    # falling back to $RUNNER_TOOL_CACHE — which resolves to
+    # /Users/runner/hostedtoolcache, the path on GitHub's own macOS images where
+    # the account is literally named "runner". Here the account is $(whoami), so
+    # the install dies with "mkdir: /Users/runner: Permission denied".
+    mkdir -p "$TOOLS_DIR"
+    touch .env
+    if ! grep -q '^AGENT_TOOLSDIRECTORY=' .env 2>/dev/null; then
+      printf 'AGENT_TOOLSDIRECTORY=%s\n' "$TOOLS_DIR" >> .env
+    fi
+  )
+}
+
 if [ -f "$RUNNER_DIR/.runner" ]; then
-  info "Runner '$RUNNER_NAME' is already configured at $RUNNER_DIR — leaving it alone."
-  info "To re-register it: cd $RUNNER_DIR && ./svc.sh uninstall && ./config.sh remove"
+  info "Runner '$RUNNER_NAME' is already registered — refreshing its PATH and tool cache."
+  configure_runner_env "$RUNNER_DIR"
+  info "Restarting it so .env changes take effect"
+  ( cd "$RUNNER_DIR" && ./svc.sh stop >/dev/null 2>&1 || true
+    ./svc.sh start >/dev/null 2>&1 || true )
+  SVC_LABEL="$(basename "$(ls "$HOME"/Library/LaunchAgents/actions.runner.*.plist 2>/dev/null | head -1)" .plist 2>/dev/null)"
+  if ! pgrep -f "$RUNNER_DIR/bin/Runner.Listener" >/dev/null 2>&1 && [ -n "${SVC_LABEL:-}" ]; then
+    launchctl kickstart -p "gui/$(id -u)/${SVC_LABEL}" >/dev/null 2>&1 || true
+    for _ in $(seq 1 10); do
+      pgrep -f "$RUNNER_DIR/bin/Runner.Listener" >/dev/null 2>&1 && break; sleep 1
+    done
+  fi
+  pgrep -f "$RUNNER_DIR/bin/Runner.Listener" >/dev/null 2>&1 \
+    && info "Runner is listening for jobs." \
+    || die "runner would not restart. Try: cd $RUNNER_DIR && ./run.sh"
+  info "To re-register from scratch: cd $RUNNER_DIR && ./svc.sh uninstall && ./config.sh remove"
   exit 0
 fi
 
@@ -145,11 +186,8 @@ tar xzf "$TARBALL"
 rm -f "$TARBALL"
 [ -x ./config.sh ] || die "runner archive extracted but config.sh is missing"
 
-# The runner service starts from a minimal PATH that won't include keg-only brew
-# binaries, so pg_isready/psql would vanish inside a job. This file is prepended
-# to PATH for every job the runner executes.
-info "Putting Postgres on the runner's PATH"
-printf '%s\n%s\n%s\n' "$PG_BIN" "$(brew --prefix)/bin" "/usr/bin:/bin:/usr/sbin:/sbin" > .path
+info "Setting the runner's PATH and toolchain cache ($TOOLS_DIR)"
+configure_runner_env "$RUNNER_DIR"
 
 info "Registering '$RUNNER_NAME' with $REPO_URL"
 ./config.sh \

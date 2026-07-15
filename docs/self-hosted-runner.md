@@ -153,6 +153,24 @@ runner's launchd service starts from a minimal PATH. `setup.sh` writes the
 runner's `.path` file to fix this; if the runner was moved or re-registered by
 hand, re-run `setup.sh`.
 
+**`Error: mkdir: /Users/runner: Permission denied`** during `setup-python` or
+`setup-node`. Those actions install into `$AGENT_TOOLSDIRECTORY`, falling back to
+`$RUNNER_TOOL_CACHE` — which resolves to `/Users/runner/hostedtoolcache`, correct
+only on GitHub's own macOS images, where the account is literally named `runner`.
+Here the account is `kenk`, so it tries to create `/Users/runner` and is denied.
+
+Fixed by `AGENT_TOOLSDIRECTORY` in the runner's `.env`. Re-running `setup.sh`
+restores it (a token argument is required by the usage but unused on this path,
+since the runner is already registered):
+
+```bash
+./infra/runner/setup.sh unused-token
+```
+
+The cache lives at `~/actions-runner/_tools`, deliberately outside any single
+runner's directory so a second runner shares one copy of each toolchain rather
+than downloading its own.
+
 **Jobs queue behind each other on busy days.** One runner runs one job at a time.
 At ~110 min/day this is usually invisible, but a 36-PR day is ~5 hours of runner
 time. Add a second runner — a fresh token and a different name, same script:
