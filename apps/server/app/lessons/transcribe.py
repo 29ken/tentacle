@@ -14,6 +14,7 @@ import time
 
 import httpx
 
+from ..llm import AllProvidersFailed, Attempt, Result, call_llm
 from .glossary import STRING_TERMS
 from .model import Transcript, TranscriptSegment
 
@@ -40,9 +41,21 @@ def transcribe(audio: bytes, filename: str, on_progress=None, languages=None) ->
     ``languages`` (optional) is the teacher's declared lesson language(s) —
     ISO-639 codes that constrain detection (see ``_language_config``)."""
     provider = os.environ.get("TENTACLE_LESSON_TRANSCRIBER", "gladia").strip().lower()
-    if provider == "gladia":
-        return _gladia_transcribe(audio, filename, on_progress, languages)
-    raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
+    if provider != "gladia":
+        raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
+
+    def run() -> Result:
+        tr = _gladia_transcribe(audio, filename, on_progress, languages)
+        # Gladia bills per audio-hour, not tokens → log the seconds as the cost driver.
+        return Result(value=tr, cost_units=tr.duration_s)
+
+    # One provider today; call_llm gives it the shared cost/latency/error logging and
+    # falls through to a second Attempt automatically if one is ever added here.
+    try:
+        return call_llm("lesson-transcribe", [Attempt("gladia", "gladia@v2", run)]).value
+    except AllProvidersFailed as e:
+        # Preserve the underlying kind (Unavailable=503 vs Error=400/502) upstream.
+        raise e.__cause__ or TranscriptionError(str(e))
 
 
 def _language_config(languages) -> dict:
