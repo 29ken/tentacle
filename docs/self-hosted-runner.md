@@ -1,0 +1,228 @@
+# CI on a self-hosted runner
+
+CI runs on a Mac in the house, not on GitHub's fleet. This is why, how to set it
+up, and what to do when it breaks.
+
+## Why
+
+GitHub Free includes 2,000 Actions minutes/month on private repos. Measured over
+the 30 days to 2026-07-15, this repo merged **355 PRs** — 12–15/day, spiking to 36.
+Each merge billed roughly 30 minutes (a `pull_request` run *and* a redundant
+`push: main` run, each billing its client and server jobs separately at ~5 and
+~10 min). That's **~10,650 min/month against a 2,000 allowance** — about 5x over,
+which is what exhausted July's quota well before the Aug 1 reset.
+
+Trimming was not enough on its own. Dropping the duplicate `push: main` run and
+scoping each job to the half of the repo it tests still lands at **~3,240 min/month
+— comfortably over quota**. The only free ways out were making the repo public
+(it's a commercial app, so no) or self-hosting.
+
+[GitHub's billing docs](https://docs.github.com/en/billing/managing-billing-for-your-products/about-billing-for-github-actions)
+are unambiguous: *"GitHub Actions usage is free for self-hosted runners."* No
+minute cap, on any plan, private repos included. We pay in electricity and the
+Mac's wall-clock instead — roughly 110 min/day at current volume.
+
+**One caveat worth tracking:** GitHub
+[announced a $0.002/min platform charge for self-hosted runners](https://github.blog/changelog/2025-12-16-coming-soon-simpler-pricing-and-a-better-experience-for-github-actions/)
+from March 2026, then postponed it pending re-evaluation. It's free today, but
+that's a postponement, not a guarantee. At our volume it would cost roughly
+$5/month if reinstated — worth knowing, not worth pre-empting.
+
+## Setup
+
+From the repo root, with the Mac plugged in:
+
+```bash
+./infra/runner/setup.sh <registration-token>
+```
+
+Get the token from **GitHub → repo Settings → Actions → Runners → New self-hosted
+runner** (the `--token` value in the snippet GitHub shows). It's single-use and
+expires about an hour after it's issued, so copy it immediately before running.
+
+The script is idempotent — re-run it freely. It will:
+
+1. `brew install postgresql@16` and start it as a login service.
+2. Create a `postgres` superuser and a scratch `tentacle_test` database, so the
+   suite gets the exact DSN it had under the old service container.
+3. Download the runner, register it with the labels `self-hosted, macOS`, and
+   install it as a launchd service so it comes back after a reboot.
+
+Verify at `https://github.com/29ken/tentacle/settings/actions/runners` — the
+runner should read **Idle**. Open any PR and the checks should pick it up.
+
+### Why Postgres is a brew service, not a container
+
+The old workflow used a `postgres:16-alpine` service container. GitHub only
+supports `services:` on **Linux** runners — on macOS the block is silently
+ignored, and every Postgres-backed test would quietly skip. So Postgres lives on
+the host instead, and `ci.yml` fails loudly (`pg_isready`) rather than skipping
+if it isn't up.
+
+The `tentacle_test` database is **scratch**. Every `pg_db` test drops and
+recreates its `public` schema. Never point that DSN at anything real.
+
+## What the workflow does
+
+Four jobs (`.github/workflows/ci.yml`):
+
+- **`changes`** — diffs the PR against its base and decides which halves are
+  affected. ~10s.
+- **`client`** / **`server`** — the real work, each skipped when its half is
+  untouched. Of 355 recent PRs, 208 were client-only and 48 server-only, so ~72%
+  of runs skip a job entirely. (91 genuinely touched both and still run the lot.)
+- **`ci`** — always runs; fails if anything upstream failed.
+
+Two deliberate choices:
+
+**No `push: main` trigger.** A merge runs the identical commit the PR just
+tested. Since features only reach `main` by PR merge, nothing lands untested —
+the second run only ever reconfirmed the first.
+
+**Point branch protection at `ci`, not at `client`/`server`.** A skipped job does
+*not* satisfy a required status check — it sits pending forever, and a
+server-only PR would never become mergeable. The `ci` job exists precisely to be
+the one stable required check.
+
+## When it breaks
+
+**Checks sit queued and never start.** The runner is offline. It's a Mac: check
+it's awake and on the network.
+
+```bash
+cd ~/actions-runner/tentacle-mac && ./svc.sh status
+tail -f _diag/Runner_*.log        # healthy looks like: "Listening for Jobs"
+```
+
+Do not trust `svc.sh status`. It prints the launchctl line verbatim, and
+
+```
+Started:
+- 0 actions.runner.29ken-tentacle.tentacle-mac
+```
+
+means **not running** — the leading `-` is an absent PID. This is the same
+launchd pend described below, and it hits the runner's own agent too. Force it:
+
+```bash
+launchctl kickstart -p gui/$(id -u)/actions.runner.29ken-tentacle.tentacle-mac
+pgrep -f Runner.Listener   # the real check — a PID means it's up
+```
+
+Sleep is the usual culprit — a sleeping Mac takes no jobs. `caffeinate -s` while
+you wait on a PR, or turn sleep off in Settings → Battery if it's plugged in.
+
+**`Postgres will not start on the runner host`.** The `server` job tries to start
+it and force-spawn it before giving up, so if you see this the host needs a look:
+
+```bash
+brew services info postgresql@16
+tail -20 /opt/homebrew/var/log/postgresql@16.log
+pg_ctl -D /opt/homebrew/var/postgresql@16 start   # does it run outside launchd?
+```
+
+### The launchd quirk this hit on setup
+
+On macOS 26.5, `brew services start postgresql@16` prints **"Successfully
+started"** and then does nothing at all. `launchctl print` shows the job loaded
+but never spawned:
+
+```
+state = not running
+runs = 0
+pended nondemand spawn = speculative
+last exit code = (never exited)
+```
+
+launchd accepted the job and indefinitely deferred its `RunAtLoad` spawn, so no
+log file is written — which makes it look like Postgres crashed silently when it
+never actually started. Postgres is fine; `pg_ctl start` works. The fix is to
+force the spawn:
+
+```bash
+launchctl kickstart -p gui/$(id -u)/homebrew.mxcl.postgresql@16
+```
+
+Both `setup.sh` and the `server` job do this automatically now. Worth knowing
+because the runner's own service (`svc.sh install`) is a LaunchAgent too and can
+plausibly land in the same state — same fix, swapping in its label
+(`actions.runner.*`, see `launchctl list | grep actions`).
+
+**`tar: command not found`** (or `git`, `psql`) — usually while unpacking
+`actions/checkout`, before any of our own steps run. The runner's `.path` file is
+wrong.
+
+`.path` is **one colon-separated PATH string**, not one entry per line:
+
+```
+/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+```
+
+Write it line-per-entry and the entries are silently unusable — `/usr/bin` drops
+off, and `tar` disappears even though `/usr/bin/tar` obviously exists. It must
+keep the system paths; `checkout` and everything after it needs `tar` and `git`.
+`setup.sh` now writes a single line and verifies `tar`, `git`, `psql` and
+`pg_isready` all resolve before it finishes. To repair:
+
+```bash
+./infra/runner/setup.sh unused-token
+```
+
+**`Error: mkdir: /Users/runner: Permission denied`** during `setup-python` or
+`setup-node`. Those actions install into `$AGENT_TOOLSDIRECTORY`, falling back to
+`$RUNNER_TOOL_CACHE` — which resolves to `/Users/runner/hostedtoolcache`, correct
+only on GitHub's own macOS images, where the account is literally named `runner`.
+Here the account is `kenk`, so it tries to create `/Users/runner` and is denied.
+
+The obvious fix — `AGENT_TOOLSDIRECTORY` in the runner's **`.env`** — does not
+work as a service, and this is worth knowing before you lose an hour to it. The
+launchd service runs `runsvc.sh`, which exports `.path` and nothing else. It
+never reads `.env`. That file only applies to foreground `./run.sh`.
+
+So the variable is set in two places, both needed:
+
+1. **`runsvc.sh`**, at its own `# insert anything to setup env when running as a
+   service` hook — this is what makes it work as a service. `setup.sh` patches it.
+2. **The workflow**, as a step before `setup-python`/`setup-node`. This is the
+   durable one: the runner **auto-updates itself** and will overwrite
+   `runsvc.sh`, silently reverting fix 1.
+
+To repair (the token argument is required by the usage but unused here, since
+the runner is already registered):
+
+```bash
+./infra/runner/setup.sh unused-token
+```
+
+To check it actually took effect — read the live process, don't trust the file:
+
+```bash
+ps eww -p "$(pgrep -f Runner.Listener | head -1)" | tr ' ' '\n' | grep AGENT_TOOLS
+```
+
+The cache lives at `~/actions-runner/_tools`, deliberately outside any single
+runner's directory so a second runner shares one copy of each toolchain rather
+than downloading its own.
+
+**Jobs queue behind each other on busy days.** One runner runs one job at a time.
+At ~110 min/day this is usually invisible, but a 36-PR day is ~5 hours of runner
+time. Add a second runner — a fresh token and a different name, same script:
+
+```bash
+./infra/runner/setup.sh <new-token> tentacle-mac-2
+```
+
+They share the `self-hosted, macOS` labels and GitHub distributes across them.
+
+**Deploys and CI fighting over the machine.** CI compiles while `xcodebuild` is
+trying to. If a device deploy is slow, `./svc.sh stop` the runner, deploy, then
+`./svc.sh start`.
+
+## Going back to GitHub-hosted
+
+If the free minutes ever stop mattering (a paid plan, or the repo goes public),
+revert to GitHub's fleet by swapping `runs-on: [self-hosted, macOS]` for
+`runs-on: ubuntu-latest` in all four jobs, and restoring the `services: postgres`
+block on the `server` job — service containers work again on Linux. The
+`changes`/`ci` job structure is worth keeping either way; it isn't specific to
+self-hosting.

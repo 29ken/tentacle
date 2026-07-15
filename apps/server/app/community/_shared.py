@@ -351,6 +351,11 @@ class StateUpdate(BaseModel):
     enforces a size ceiling so one account can't store an unbounded payload."""
 
     data: dict = Field(default_factory=dict)
+    # The version the device based this write on (from its last GET). The server
+    # applies the write only if the stored row is still at this version, else 409.
+    # Older clients that predate concurrency control omit it (None) and keep
+    # last-write-wins, so they aren't locked out during a server-first rollout.
+    version: int | None = Field(default=None, ge=0)
 
 
 # localStorage on the device is ~5 MB per origin, so a single account's backup

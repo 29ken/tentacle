@@ -393,20 +393,21 @@ def test_trend_per_week_velocity():
 
 def test_source_counts_and_trend_persist_through_ingest(client):
     auth = register(client, "prov")
-    # Two graded days a week apart, intonation climbing -> a positive trend and
-    # graded-take provenance recorded on the estimate. The climb has to come from
-    # `cents` (24c off -> 4c off): intonation is the cents ramp now, so varying
-    # pitch_score — as this test used to — moved nothing, and the only thing that
-    # DID move was the passive studio point, downward. The trend came out negative.
-    for day, cents in ((1, 24.0), (8, 4.0)):
+    # Three graded days over two weeks, intonation climbing (24c -> 14c -> 4c off)
+    # -> a positive trend and graded-take provenance recorded on the estimate. The
+    # climb comes from `cents`: intonation is the cents ramp now, so obs_value is
+    # 100*(1 - cents/60).
+    for day, cents in ((1, 24.0), (8, 14.0), (15, 4.0)):
         client.post("/student/sessions", headers=auth, json={
             "started_at": f"2026-06-{day:02d}T10:00:00.000Z",
             "source": "karaoke", "duration_minutes": 15.0,
             "analyses": [{"kind": "performance_report", "payload": report(cents=cents)}],
         })
-    # A passive studio session also observes intonation (different source).
+    # A passive studio session is still ingested, but reference-free ET distance is
+    # NOT a skill signal on violin, so it must contribute no intonation observation
+    # and no history point (its data is used only for the fatigue curve).
     client.post("/student/sessions", headers=auth, json={
-        "started_at": "2026-06-09T10:00:00.000Z", "source": "studio",
+        "started_at": "2026-06-16T10:00:00.000Z", "source": "studio",
         "duration_minutes": 30.0,
         "analyses": [{"kind": "studio_observation",
                       "payload": {"intonation": {"n": 3000, "mean_abs_cents": 14.0}}}],
@@ -414,10 +415,11 @@ def test_source_counts_and_trend_persist_through_ingest(client):
     est = client.get("/student/model", headers=auth).json()["technical"]["skills"]["intonation"]
     assert est["trend"] is not None and est["trend"] > 0        # learning velocity filled
     counts = est["extras"]["source_counts"]
-    assert counts["graded_take"] == 2 and counts["passive_studio"] == 1
+    assert counts["graded_take"] == 3
+    assert "passive_studio" not in counts                       # passive folds no skill
 
     hist = client.get("/student/skills/intonation/history", headers=auth).json()["points"]
-    assert [p["source"] for p in hist] == ["graded_take", "graded_take", "passive_studio"]
+    assert [p["source"] for p in hist] == ["graded_take", "graded_take", "graded_take"]
     assert hist[0]["obs_value"] == 60.0   # raw value preserved: 100*(1 - 24/60)
 
 
@@ -438,29 +440,26 @@ def test_flagged_takes_do_not_move_estimates():
     assert any("flagged" in n for n in delta.notes)  # audit trail says why
 
 
-def test_passive_studio_observation_folds_intonation_low_weight():
-    """The passive Studio listener's summaries observe intonation only, at low
-    weight: they nudge a well-evidenced estimate, never yank it."""
+def test_passive_studio_observation_does_not_fold_intonation():
+    """The passive Studio listener is reference-free: it can only score intonation
+    as distance from equal temperament, which isn't a skill signal on violin
+    (expressive/just intonation, shifts and double stops all read as error). So a
+    passive observation must contribute NO intonation observation and must never
+    move the skill estimate — its data is used only for the fatigue curve
+    (behavior.py `_fatigue_curve`, which reads `intonation.by_minute`)."""
     ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="studio")
     ses.analyses = [AnalysisRecord(
         id="a", kind="studio_observation", created_at=now_iso(),
         payload={"intonation": {"n": 5000, "mean_abs_cents": 12.0}})]
-    obs = extract_observations(ses)
-    assert obs["intonation"][0] == pytest.approx(80.0)  # 100*(1 - 12/60), aligned to graded ramp
-    assert obs["intonation"][1] == 2.0                   # low weight, on purpose
+    assert extract_observations(ses) == {}   # nothing folded — not even intonation
 
-    # Thin passive evidence (a few seconds of playing) is ignored entirely.
-    ses.analyses[0].payload = {"intonation": {"n": 50, "mean_abs_cents": 5.0}}
-    assert extract_observations(ses) == {}
-
-    # Folding: a strong graded estimate barely moves under passive evidence.
+    # A large passive sample must not move a strong graded estimate at all.
     model = StudentModel(user_id=1)
     model.technical.skills["intonation"] = SkillEstimate(
         skill_id="intonation", level=85.0, confidence=0.8, observations=10)
-    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 42.0}}  # 100*(1-42/60)=30
-    est = BaselineUpdater().update(model, ses).skill_estimates["intonation"]
-    assert est.observations == 11
-    assert 82.0 < est.level < 85.0  # nudged toward 30, not yanked
+    ses.analyses[0].payload = {"intonation": {"n": 5000, "mean_abs_cents": 42.0}}
+    delta = BaselineUpdater().update(model, ses)
+    assert delta.skill_estimates == {}       # passive evidence never touches a skill
 
 
 def test_updater_ewma_and_stats():
@@ -663,6 +662,18 @@ def test_goals_notes_and_rec_status(client):
     assert rec_id not in [r_["id"] for r_ in still_open]
 
 
+def _poll_rebuild(client, job_id, auth, tries=100):
+    """Poll the async rebuild job until it leaves the queued/running state."""
+    import time
+
+    for _ in range(tries):
+        status = client.get(f"/student/rebuild/{job_id}", headers=auth).json()
+        if status["status"] in ("done", "error"):
+            return status
+        time.sleep(0.05)
+    raise AssertionError(f"rebuild job {job_id} did not finish: {status}")
+
+
 def test_rebuild_replays_to_same_state(client):
     auth = register(client, "rebuild")
     client.post("/student/sessions", json=session_body(), headers=auth)
@@ -670,8 +681,18 @@ def test_rebuild_replays_to_same_state(client):
                 json=session_body(analyses=[{"payload": report(pitch=75.0)}]), headers=auth)
 
     before = client.get("/student/model", headers=auth).json()
+
+    # Rebuild is async now: the POST returns 202 + a job id immediately, the
+    # replay runs in a background thread, and the client polls for the result.
     r = client.post("/student/rebuild", headers=auth)
-    assert r.json()["replayed_sessions"] == 2
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+
+    status = _poll_rebuild(client, job_id, auth)
+    assert status["status"] == "done", status
+    # Same count the old synchronous endpoint returned inline.
+    assert status["result"]["replayed_sessions"] == 2
+
     after = client.get("/student/model", headers=auth).json()
 
     assert after["technical"]["skills"]["intonation"]["level"] == \

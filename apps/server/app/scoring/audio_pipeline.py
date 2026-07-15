@@ -439,6 +439,9 @@ def warmup() -> None:
             sf.write(path, y, sr)
             analyze_audio_tracks(path)
             detect_onsets(path)
+            # scoring.align_notes warps note windows with this DTW (numba-JIT too).
+            warm = np.eye(13)[:, :8]
+            librosa.sequence.dtw(X=warm, Y=warm, metric="cosine")
         finally:
             os.unlink(path)
     except Exception:  # noqa: BLE001 — warmup is best-effort

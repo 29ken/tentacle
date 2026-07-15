@@ -26,9 +26,9 @@ from ..scoring.score_pipeline import (
     parse_score,
     solo_part_index,
 )
-from .. import scorefile
+from .. import db_pg, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
-from . import catalog, userdb
+from . import catalog, difficulty, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .providers.user import _row as user_provider_row  # one row-shaper, not two
@@ -67,6 +67,14 @@ class LibraryScore(BaseModel):
     # can group them under the work.
     work_uid: str | None = None
     movement_number: int | None = None
+    # Algorithmic difficulty (see difficulty.py): a 0-100 engine value plus a human
+    # band. Null when the piece hasn't been scored yet (e.g. external PDF links, or
+    # a catalog row the backfill hasn't reached).
+    difficulty: int | None = None
+    difficulty_grade: int | None = None       # 1-10, calibratable to RCM/ABRSM
+    difficulty_tier: str | None = None         # Beginner|Intermediate|Advanced|Professional
+    difficulty_label: str | None = None        # e.g. "Late Intermediate"
+    difficulty_subscores: dict | None = None   # per-skill 0-100 breakdown
 
 
 class LibrarySearchResponse(BaseModel):
@@ -75,6 +83,15 @@ class LibrarySearchResponse(BaseModel):
     page: int
     per_page: int
     sources: list[str]
+
+
+def _difficulty_for(uid: str) -> dict | None:
+    """Sidecar difficulty for a score (difficulty.py), or None. Resilient — a lookup
+    failure or a not-yet-scored piece must never break score serialization."""
+    try:
+        return difficulty.get(catalog.reader(), uid)
+    except Exception:
+        return None
 
 
 def _to_score(row: dict) -> LibraryScore:
@@ -90,6 +107,7 @@ def _to_score(row: dict) -> LibraryScore:
         musicxml_url = ""
     else:
         musicxml_url = f"/library/{quote(source, safe='')}/{quote(ext, safe='')}/musicxml"
+    d = _difficulty_for(row["uid"])
     return LibraryScore(
         uid=row["uid"],
         source=source,
@@ -110,6 +128,11 @@ def _to_score(row: dict) -> LibraryScore:
         musicxml_url=musicxml_url,
         work_uid=row.get("work_uid"),
         movement_number=row.get("movement_number"),
+        difficulty=(d or {}).get("difficulty"),
+        difficulty_grade=(d or {}).get("grade"),
+        difficulty_tier=(d or {}).get("tier"),
+        difficulty_label=(d or {}).get("label"),
+        difficulty_subscores=(d or {}).get("subscores"),
     )
 
 
@@ -311,22 +334,48 @@ def import_score(
             or "Untitled"
         )[:MAX_TITLE]
 
-        row = conn.execute(
-            "INSERT INTO user_scores (ext_id, user_id, title, composer, instrument, xml, bytes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
-            (
-                userdb.new_ext_id(),
-                int(user["id"]),
-                final_title,
-                (composer or "").strip()[:MAX_TITLE] or None,
-                (instrument or "").strip()[:80] or None,
-                xml,
-                len(xml),
-            ),
-        ).fetchone()
-        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        digest = userdb.content_hash(xml)
+        try:
+            row = conn.execute(
+                "INSERT INTO user_scores "
+                "(ext_id, user_id, title, composer, instrument, xml, bytes, content_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (
+                    userdb.new_ext_id(),
+                    int(user["id"]),
+                    final_title,
+                    (composer or "").strip()[:MAX_TITLE] or None,
+                    (instrument or "").strip()[:80] or None,
+                    xml,
+                    len(xml),
+                    digest,
+                ),
+            ).fetchone()
+            conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        except db_pg.IntegrityError:
+            # Double-submit: this user already has this exact file. Return the existing
+            # row so the import is idempotent instead of erroring or duplicating.
+            conn.rollback()
+            row = conn.execute(
+                "SELECT * FROM user_scores WHERE user_id = ? AND content_sha256 = ?",
+                (int(user["id"]), digest),
+            ).fetchone()
     finally:
         conn.close()
+
+    # Best-effort: score the import so it shows a difficulty band like every catalog
+    # piece. Stored in the sidecar keyed by uid; a scoring failure must never break
+    # the import (the score is already saved above).
+    try:
+        res = difficulty.analyze_musicxml(xml)
+        if res:
+            dconn = catalog.connect()
+            try:
+                difficulty.store(dconn, f"user:{row['ext_id']}", res)
+            finally:
+                dconn.close()
+    except Exception:
+        pass
 
     return _to_score(user_provider_row(row))
 

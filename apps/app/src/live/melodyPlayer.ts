@@ -16,6 +16,7 @@
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
 import { gatedDestination } from "../audio/silentGate.ts";
+import { setStudioReferenceTone } from "../state/studioListener.ts";
 import {
   playSample,
   type SampleGrid,
@@ -343,6 +344,12 @@ export function buildBody(ctx: AudioContext): GainNode {
  * timers (approximate, fine for a moving highlight).
  */
 export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyHandle {
+  // The app is about to sound the melody through the speakers. Tell the passive
+  // Studio listener to ignore its own output (mirrors the tuner-drone gate in
+  // Tuner.tsx) so a dead-in-tune guide/preview tone can't be mistaken for the
+  // player playing perfectly in tune and silently inflate the intonation
+  // estimate. Cleared in teardown() below, which runs on both natural end and stop.
+  setStudioReferenceTone(true);
   // A shared context (passed in) is reused across previews and must not be closed
   // here; only close a context we created ourselves.
   const ownsCtx = !opts.ctx;
@@ -362,6 +369,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   // disconnecting the bus cuts all sound immediately (scheduled oscillators keep
   // their own short stop times but feed into nothing); an owned context is closed.
   const teardown = () => {
+    setStudioReferenceTone(false); // sound has stopped — re-enable passive listening
     timers.forEach(clearTimeout);
     timers.length = 0;
     if (lookahead != null) {
