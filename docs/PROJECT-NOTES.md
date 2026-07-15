@@ -5,19 +5,25 @@ section's own docs. Newest first.
 
 ## Standing policies
 
-### UI/UX work is deferred until features are substantiated (2026-07-15)
+### Build functional UI, defer cosmetic polish (2026-07-15)
 
-**Do not build or polish UI/UX until the underlying feature is substantiated** (its
-logic/algorithm/data is designed, proven, and — where relevant — validated). Applies
-to *all* surfaces (Home density modes, onboarding visuals, dashboards, skins), not any
-single item. Build the engine first; dress it later.
+The line is **functional vs cosmetic**, not "no UI":
 
-**Exception:** when we explicitly ask for UI/UX work on a specific thing, do that.
+- **Build by default:** the functional UI needed to actually *see and verify* a feature
+  working — surfacing a piece's difficulty grade/band, the Student Model's estimates, a
+  rendered diagnosis. If the only way to confirm an internal fix is to expose it, that
+  exposure view **is** part of substantiating the feature. Ship it plain and unstyled.
+- **Defer:** purely cosmetic/presentational work — gamification, colors, formatting,
+  layout polish, styling, "make it pretty." That waits until features are substantiated,
+  or until we explicitly ask for it.
 
-*Why:* two developers; visual work on an unproven feature is thrown away when the
-feature changes. Substantiate → then surface.
+*Why:* two developers; polishing an unproven feature is thrown away when it changes — but
+we still need to *see* the internal work to validate it.
 
-*Consequence for the audit agenda:* items whose value is purely presentational
-(e.g. "beginner/advanced density mode for Home") are **parked** behind the feature
-work that justifies them. A feature's *minimal* wiring to be testable is not "UI/UX"
-and is fine to build.
+*How:* ship a plain, working view that surfaces the data; skip the visual design. Don't
+refuse to build a view just because it's "UI" — ask "is this how we see the feature work?"
+If yes, build it minimally.
+
+*Consequence for the audit agenda:* items whose value is *purely* presentational
+(e.g. "beginner/advanced density mode for Home", skins, color systems) stay **parked**.
+A feature's functional/verification view does not.
