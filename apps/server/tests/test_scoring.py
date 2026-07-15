@@ -906,3 +906,69 @@ def test_skipped_note_with_ringing_neighbour_reads_missing():
     # Staccato: sparse voicing but an onset anchored the window -> graded.
     res = score_note(note, (750.0, 1500.0, 5.0), pts([(750, 1000), (1500, 1750)]))
     assert res.grade != "missing"
+
+
+def test_align_notes_never_assigns_one_onset_to_two_notes():
+    """The bug: min()-over-all-onsets per note never consumed an onset, so two
+    neighbouring notes both nearest the same detected onset both grabbed it. Here
+    two eighth notes straddle a single onset between them — exactly one may claim
+    it; the other is unmeasurable (None), not a duplicate."""
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0  # 1 beat = 500 ms; eighth note = 250 ms, tol = 150 ms
+    eighths = [
+        ExpectedNote(index=0, pitch_name="A4", target_hz=440.0, beat_start=1.0, duration_beats=0.5),
+        ExpectedNote(index=1, pitch_name="A4", target_hz=440.0, beat_start=1.5, duration_beats=0.5),
+    ]
+    onsets = [625.0]  # midway between exp 500 and exp 750 — within tol of BOTH
+
+    windows = align_notes(eighths, bpm, onsets)
+    used = [
+        round(beats_to_ms(n.beat_start, bpm) + t, 3)
+        for (_s, _e, t), n in zip(windows, eighths)
+        if t is not None
+    ]
+    assert used == [625.0], f"the single onset must anchor exactly one note, got {used}"
+
+
+def test_align_notes_is_monotone():
+    """Anchors and window starts never move backwards, even with an out-of-order
+    spurious onset in the input."""
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0
+    quarters = [
+        ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(4)
+    ]
+    # Deliberately unsorted, with a late spurious onset placed early in the list.
+    onsets = [beats_to_ms(3, bpm) + 7, beats_to_ms(0, bpm) + 5,
+              beats_to_ms(1, bpm) - 8, beats_to_ms(2, bpm) - 3]
+
+    windows = align_notes(quarters, bpm, onsets)
+    starts = [w[0] for w in windows]
+    assert starts == sorted(starts), starts       # non-decreasing
+    for s, e, _ in windows:
+        assert e >= s                              # forward, never zero-width
+    used = [round(beats_to_ms(n.beat_start, bpm) + t, 3)
+            for (_s, _e, t), n in zip(windows, quarters) if t is not None]
+    assert len(used) == len(set(used)), f"double-assigned onset: {used}"
+
+
+def test_align_notes_rest_does_not_swallow_the_next_note_onset():
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    bpm = 120.0
+    notes = [
+        ExpectedNote(index=0, pitch_name="rest", target_hz=0.0, beat_start=0.0,
+                     duration_beats=1.0, is_rest=True),
+        ExpectedNote(index=1, pitch_name="A4", target_hz=440.0, beat_start=1.0,
+                     duration_beats=1.0),
+    ]
+    # One real onset, at the second (played) note. The rest must not consume it.
+    onsets = [beats_to_ms(1.0, bpm) + 4]
+    windows = align_notes(notes, bpm, onsets)
+    assert windows[0][2] is None            # rest: not measurable
+    assert windows[1][2] is not None        # played note anchored to the onset
+    assert abs(windows[1][2] - 4) < 1e-6
