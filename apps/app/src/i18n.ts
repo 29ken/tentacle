@@ -8,7 +8,8 @@
  *  2. A live DOM translator (`startI18n`) that localizes the rest of the app — whose
  *     ~66 files are all hardcoded English JSX — without touching every file: it
  *     swaps rendered text nodes / text attributes against an exact-match source
- *     dictionary (i18n-dict.ts), and a MutationObserver keeps new renders in step.
+ *     dictionary (i18n-dict/<locale>.ts, lazy-loaded per active locale), and a
+ *     MutationObserver keeps new renders in step.
  *     Exact-match is the safety net: usernames, piece titles, note names (A4, C♯),
  *     BPM/Hz readouts are never keys, so dynamic content passes through untouched.
  *
@@ -19,7 +20,6 @@
  * plural/interpolation correctness everywhere.
  */
 import { create } from "zustand";
-import DICT from "./i18n-dict.ts";
 
 /** localStorage may be unavailable (private mode, embedded webview) — degrade to in-memory. */
 function canStore(): boolean {
@@ -366,12 +366,28 @@ export function useT(): (key: MsgKey) => string {
   return (key) => messages[locale][key] ?? messages.en[key] ?? key;
 }
 
+// ─── Lazy per-locale dictionaries ────────────────────────────────────────────
+// Each non-English locale's exact-match table lives in its own module and is
+// fetched only when that locale is active, so the main bundle ships no
+// translations (English needs none). Vite code-splits each ./i18n-dict/<code>.ts
+// into its own chunk from this dynamic import. Until the file lands, lookups fall
+// through to English; the fetch's .then repaints once it arrives.
+const dicts: Partial<Record<Locale, Record<string, string>>> = {};
+
+function ensureDict(locale: Locale): void {
+  if (locale === "en" || dicts[locale]) return;
+  void import(`./i18n-dict/${locale}.ts`).then((m) => {
+    dicts[locale] = m.default;
+    if (useLocale.getState().locale === locale) translateNow(locale);
+  });
+}
+
 // ─── Live DOM translator (everything outside the keyed Settings screen) ──────
 // Look one rendered string up by its exact English text. English (and anything
 // not in the dictionary — dynamic/user content) passes straight through.
 function translateText(text: string, locale: Locale): string {
   if (locale === "en") return text;
-  return DICT[locale]?.[text] ?? text;
+  return dicts[locale]?.[text] ?? text;
 }
 
 // We only mutate existing text-node values and a few text-bearing attributes —
@@ -450,6 +466,7 @@ let observer: MutationObserver | null = null;
 /** Re-translate the whole document into `locale` (idempotent; safe to call often). */
 function translateNow(locale: Locale): void {
   if (typeof document === "undefined" || !document.body) return;
+  ensureDict(locale); // kick off the lazy per-locale fetch (no-op once loaded, or for en)
   walk(document.body, locale);
 }
 
