@@ -147,8 +147,33 @@ def init_db(conn: db_pg.Conn) -> None:
             payload    TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_student_recs_user ON student_recommendations(user_id, status, created_at DESC);
+
+        -- Durable rebuild jobs. A rebuild replays the whole session log, so it
+        -- runs in a background thread and the client polls this row for status.
+        -- Same durability story as lesson_jobs: a job left queued/running after a
+        -- restart is reconciled to "interrupted" on boot (see jobs.reclaim_orphans).
+        CREATE TABLE IF NOT EXISTS student_rebuild_jobs (
+            id         TEXT PRIMARY KEY,
+            user_id    INTEGER,
+            status     TEXT NOT NULL DEFAULT 'queued',   -- queued|running|done|error
+            result     TEXT,                             -- {"replayed_sessions": N} when done
+            error      TEXT,
+            error_kind TEXT NOT NULL DEFAULT '',         -- ''|interrupted|failed
+            created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            updated_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        );
+        -- Serves both the boot-time orphan scan (by status) and the "is one already
+        -- running for this user?" coalescing check.
+        CREATE INDEX IF NOT EXISTS idx_student_rebuild_jobs_active
+            ON student_rebuild_jobs(user_id, status);
         """
     )
+
+
+def configured() -> bool:
+    """Is a student DB actually pointed at? reclaim_orphans runs at every boot and
+    an unset DSN would block the pool rather than raise (see db_pg / lessons.db)."""
+    return bool(db_pg.resolve_dsn(None, "TENTACLE_STUDENT_DB"))
 
 
 # ---------------------------------------------------------------------------

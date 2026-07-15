@@ -12,6 +12,7 @@ usable signed-out and makes session ingestion an explicit, consented act.
 
 from __future__ import annotations
 
+import threading
 from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..community.api import consented_user, current_user
 from .. import db_pg
-from . import store
+from . import jobs, store
 from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
 from .interfaces import ExerciseSpec, PlanConstraints
 from .model import Goal, LearningProfile, TeacherNote
@@ -321,10 +322,47 @@ def post_exercise(
     return svc.generate_exercise(user["id"], spec).to_dict()
 
 
-@router.post("/rebuild")
-def post_rebuild(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
-    """Replay the caller's session log through the current engine set."""
-    return {"replayed_sessions": svc.rebuild(user["id"])}
+def _run_rebuild(job_id: str, user_id: int) -> None:
+    """Replay in the background on its own connection — the request's is long
+    closed by the time this runs. Never leave a job stuck 'running'."""
+    jobs.update(job_id, status=jobs.RUNNING)
+    conn = store.connect()
+    try:
+        count = StudentModelService(conn).rebuild(user_id)
+        jobs.update(job_id, status=jobs.DONE, result={"replayed_sessions": count})
+    except Exception as e:  # noqa: BLE001 - report failure to the poller, don't hang it
+        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+    finally:
+        conn.close()
+
+
+@router.post("/rebuild", status_code=202)
+def post_rebuild(user=Depends(current_user)):
+    """Kick off a replay of the caller's session log through the current engine
+    set. Replaying is O(sessions) and can be slow for an active student, so it
+    runs in the background: this returns a job id immediately; poll
+    ``GET /student/rebuild/{job_id}`` for completion (and the replayed count).
+    """
+    # One rebuild per user at a time — a second would clear-and-replay the same
+    # rows underneath the first. Hand back the in-flight job instead.
+    existing = jobs.active_for(user["id"])
+    if existing is not None:
+        return existing.public()
+    job = jobs.create(user_id=user["id"])
+    threading.Thread(
+        target=_run_rebuild, args=(job.id, user["id"]),
+        name=f"student-rebuild-{job.id}", daemon=True,
+    ).start()
+    return job.public()
+
+
+@router.get("/rebuild/{job_id}")
+def rebuild_status(job_id: str, user=Depends(current_user)):
+    job = jobs.get(job_id)
+    # Scope to the caller: jobs are per-user (mirrors the lesson-status guard).
+    if job is None or (job.user_id is not None and job.user_id != user["id"]):
+        raise HTTPException(404, "unknown rebuild job")
+    return job.public()
 
 
 @router.delete("/data")

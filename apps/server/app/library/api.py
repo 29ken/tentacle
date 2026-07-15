@@ -26,7 +26,7 @@ from ..scoring.score_pipeline import (
     parse_score,
     solo_part_index,
 )
-from .. import scorefile
+from .. import db_pg, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
 from . import catalog, difficulty, userdb
 from .mxl import read_musicxml
@@ -334,20 +334,32 @@ def import_score(
             or "Untitled"
         )[:MAX_TITLE]
 
-        row = conn.execute(
-            "INSERT INTO user_scores (ext_id, user_id, title, composer, instrument, xml, bytes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
-            (
-                userdb.new_ext_id(),
-                int(user["id"]),
-                final_title,
-                (composer or "").strip()[:MAX_TITLE] or None,
-                (instrument or "").strip()[:80] or None,
-                xml,
-                len(xml),
-            ),
-        ).fetchone()
-        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        digest = userdb.content_hash(xml)
+        try:
+            row = conn.execute(
+                "INSERT INTO user_scores "
+                "(ext_id, user_id, title, composer, instrument, xml, bytes, content_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (
+                    userdb.new_ext_id(),
+                    int(user["id"]),
+                    final_title,
+                    (composer or "").strip()[:MAX_TITLE] or None,
+                    (instrument or "").strip()[:80] or None,
+                    xml,
+                    len(xml),
+                    digest,
+                ),
+            ).fetchone()
+            conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        except db_pg.IntegrityError:
+            # Double-submit: this user already has this exact file. Return the existing
+            # row so the import is idempotent instead of erroring or duplicating.
+            conn.rollback()
+            row = conn.execute(
+                "SELECT * FROM user_scores WHERE user_id = ? AND content_sha256 = ?",
+                (int(user["id"]), digest),
+            ).fetchone()
     finally:
         conn.close()
 

@@ -356,6 +356,11 @@ class StateUpdate(BaseModel):
     enforces a size ceiling so one account can't store an unbounded payload."""
 
     data: dict = Field(default_factory=dict)
+    # The version the device based this write on (from its last GET). The server
+    # applies the write only if the stored row is still at this version, else 409.
+    # Older clients that predate concurrency control omit it (None) and keep
+    # last-write-wins, so they aren't locked out during a server-first rollout.
+    version: int | None = Field(default=None, ge=0)
 
 
 # localStorage on the device is ~5 MB per origin, so a single account's backup
@@ -2380,15 +2385,15 @@ def get_state(
 ) -> dict:
     """The player's practice backup, or ``data: null`` when nothing's saved yet."""
     row = conn.execute(
-        "SELECT data, updated_at FROM practice_state WHERE user_id = ?", (user["id"],)
+        "SELECT data, updated_at, version FROM practice_state WHERE user_id = ?", (user["id"],)
     ).fetchone()
     if row is None:
-        return {"data": None, "updated_at": None}
+        return {"data": None, "updated_at": None, "version": 0}  # 0 = never synced; first write inserts
     try:
         data = json.loads(row["data"])
     except (ValueError, TypeError):
         data = None  # corrupt row — treat as empty so the device falls back to local
-    return {"data": data, "updated_at": row["updated_at"]}
+    return {"data": data, "updated_at": row["updated_at"], "version": row["version"]}
 
 
 @router.put("/me/state")
@@ -2402,12 +2407,26 @@ def put_state(
     if len(blob.encode("utf-8")) > MAX_STATE_BYTES:
         raise HTTPException(status_code=413, detail="practice backup is too large to store")
     now = cdb.utcnow_iso()
-    conn.execute(
-        "INSERT INTO practice_state (user_id, data, updated_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-        (user["id"], blob, now),
+    # Optimistic concurrency in one atomic statement: insert if absent (version 1),
+    # else bump — but only when the row still matches the version the client read.
+    # A mismatch (someone else wrote first) applies nothing, so RETURNING is empty
+    # and we 409; the device re-reads, merges, and retries. Postgres row-locks the
+    # conflicting row, so two writes on the same base version serialize: one wins,
+    # the other re-checks against the committed bump and misses. A client that
+    # sends no version keeps the old last-write-wins upsert.
+    sql = (
+        "INSERT INTO practice_state (user_id, data, updated_at, version) VALUES (?, ?, ?, 1) "
+        "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, "
+        "version = practice_state.version + 1"
     )
-    return {"updated_at": now}
+    params: list = [user["id"], blob, now]
+    if state.version is not None:
+        sql += " WHERE practice_state.version = ?"
+        params.append(state.version)
+    row = conn.execute(sql + " RETURNING version", params).fetchone()
+    if row is None:
+        raise HTTPException(status_code=409, detail="practice backup changed elsewhere; re-sync and retry")
+    return {"updated_at": now, "version": row["version"]}
 
 
 # --- Repertoire ----------------------------------------------------------------

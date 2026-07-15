@@ -14,11 +14,13 @@ practice, and playback all run on-device.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -37,6 +39,7 @@ from .student.api import router as student_router
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
+from .student import jobs as student_jobs
 from .compare import compare_recordings
 from .library.api import router as library_router
 from .library.providers import get_provider
@@ -65,11 +68,44 @@ from .scoring import (
     write_lead_trimmed,
 )
 
-# CPU-bound librosa analyses fan out across FastAPI's default 40-thread pool;
-# unbounded, a burst of uploads oversubscribes every core (each analysis also
-# spins BLAS threads) and ALL of them slow down. Cap concurrency — excess
-# requests queue briefly instead of thrashing. No behavioural change.
-_ANALYSIS_SLOTS = threading.BoundedSemaphore(max(2, (os.cpu_count() or 4) // 2))
+# CPU-bound librosa analyses (/analyze, /compare) run on their OWN bounded thread
+# pool, not FastAPI's default 40-thread one: unbounded, a burst of uploads
+# oversubscribes every core (each analysis also spins BLAS threads) and ALL of
+# them crawl. Pool size caps concurrency — excess requests queue. Sized to match
+# the old semaphore bound, so steady-state behaviour is unchanged.
+_HEAVY_POOL = ThreadPoolExecutor(
+    max_workers=max(2, (os.cpu_count() or 4) // 2), thread_name_prefix="analyze"
+)
+# Wall-clock ceiling for one analysis. Generous: a long piece — or the first take
+# after a cold start, before the warmup thread finishes JIT-compiling — is slow
+# but legitimate. Env-tunable; the point is that a wedged/overloaded analysis
+# sheds load with a 503 instead of hanging the request forever.
+ANALYZE_TIMEOUT_S = float(os.environ.get("TENTACLE_ANALYZE_TIMEOUT_S", "90"))
+
+
+async def _run_bounded(work):
+    """Run a blocking, CPU-bound callable on the bounded pool; 503 past the timeout.
+
+    Returns ``work()``'s result, re-raising any ``HTTPException`` it raised. If it
+    can't finish within ``ANALYZE_TIMEOUT_S`` the request gets a 503 and the event
+    loop is freed immediately — the worker thread keeps running to completion in
+    the background (Python threads can't be force-killed) and cleans up + frees its
+    slot when it returns. Concurrency stays capped at the pool size throughout.
+
+    ponytail: threads aren't cancellable, so a truly infinite hang keeps its slot
+    until it returns — fine for slow-but-terminating librosa/numba work. Move to a
+    process pool only if genuinely unkillable work ever shows up.
+    """
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_HEAVY_POOL, work), ANALYZE_TIMEOUT_S
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=503,
+            detail="analysis is taking too long right now — please try again in a moment.",
+        )
 
 # Built-in, public-domain library pieces available for scoring.
 SCORES_DIR = Path(__file__).resolve().parent.parent / "scores"
@@ -166,6 +202,19 @@ async def lifespan(_app: FastAPI):
             )
     except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
         logging.getLogger("tentacle").exception("lesson job reclaim failed")
+
+    # Same reconcile for background rebuild jobs: a rebuild interrupted by a
+    # restart is otherwise stuck "running", and the per-user coalescing would
+    # then block that user from starting a fresh one. student_jobs is imported
+    # at the top (via the student router), so there is nothing to defer here.
+    try:
+        reclaimed = student_jobs.reclaim_orphans()
+        if reclaimed:
+            logging.getLogger("tentacle").warning(
+                "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
+            )
+    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+        logging.getLogger("tentacle").exception("rebuild job reclaim failed")
 
     threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
@@ -341,7 +390,7 @@ def score_notes(score_id: str, part: int | None = None, ornaments: bool = False)
 
 
 @api.post("/score/notes")
-def score_notes_from_upload(
+async def score_notes_from_upload(
     request: Request, score: UploadFile = File(...), part: int | None = None
 ) -> dict:
     """Note timeline + tempo for an UPLOADED MusicXML (bring-your-own-piece).
@@ -353,9 +402,9 @@ def score_notes_from_upload(
     Listen preview (default: the soloist).
 
     Unauthenticated and CPU-bound (music21 parse), so it carries the same two guards
-    /analyze does: the per-IP hourly rate limit, and the analysis semaphore so a
-    burst of uploads can't oversubscribe every core. This was the one music21-parse
-    upload route with neither.
+    /analyze does: the per-IP hourly rate limit, and the bounded heavy pool (503 past
+    the timeout) so a burst of uploads can't oversubscribe every core. This was the
+    one music21-parse upload route with neither.
     """
     data = _read_upload(score, MAX_SCORE_MB, "score")
     _check_score_payload(data)
@@ -364,40 +413,44 @@ def score_notes_from_upload(
     fd, tmp = tempfile.mkstemp(suffix=suffix)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
-    _ANALYSIS_SLOTS.acquire()
-    try:
-        parts = list_parts(tmp)
-        part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(tmp)
-        beats_per_measure, pickup_beats = get_meter(tmp)
-        notes = parse_score(tmp, annotate_expressive=True, part_index=part_index)
-        if not any(not n.is_rest for n in notes):
-            raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
-        return {
-            "tempo_bpm": get_tempo_bpm(tmp),
-            "tempo_changes": get_tempo_map(tmp),
-            "beats_per_measure": beats_per_measure,
-            "pickup_beats": pickup_beats,
-            "repeats": get_repeat_segments(tmp),
-            "title": get_title(tmp),
-            "parts": parts,
-            "part_index": part_index,
-            "notes": [asdict(n) for n in notes],
-        }
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 - surface parse failures to the client
-        raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
-    finally:
-        _ANALYSIS_SLOTS.release()
-        # This route ONLY ever serves uploads (unique temp path), so the parse memo can
-        # never be reused — drop it rather than pinning tens of MB per request.
-        clear_parsed_score_cache()
-        if os.path.exists(tmp):
-            os.remove(tmp)
+
+    def _work() -> dict:
+        try:
+            parts = list_parts(tmp)
+            part_index = (
+                part if (part is not None and 0 <= part < len(parts)) else solo_part_index(tmp)
+            )
+            beats_per_measure, pickup_beats = get_meter(tmp)
+            notes = parse_score(tmp, annotate_expressive=True, part_index=part_index)
+            if not any(not n.is_rest for n in notes):
+                raise HTTPException(status_code=400, detail="this MusicXML has no playable notes")
+            return {
+                "tempo_bpm": get_tempo_bpm(tmp),
+                "tempo_changes": get_tempo_map(tmp),
+                "beats_per_measure": beats_per_measure,
+                "pickup_beats": pickup_beats,
+                "repeats": get_repeat_segments(tmp),
+                "title": get_title(tmp),
+                "parts": parts,
+                "part_index": part_index,
+                "notes": [asdict(n) for n in notes],
+            }
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 - surface parse failures to the client
+            raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
+        finally:
+            # This route ONLY ever serves uploads (unique temp path), so the parse memo
+            # can never be reused — drop it rather than pinning tens of MB per request.
+            clear_parsed_score_cache()
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    return await _run_bounded(_work)
 
 
 @api.post("/compare")
-def compare(
+async def compare(
     request: Request,
     audio: UploadFile = File(...),
     reference: UploadFile = File(...),
@@ -410,38 +463,41 @@ def compare(
     breakdown along the DTW warp path, and where you ran ahead of / behind the
     reference. No MusicXML needed — works straight from the two recordings.
 
-    Sync endpoint so the (blocking) librosa chroma + DTW runs in the threadpool.
+    The blocking librosa chroma + DTW runs on the bounded heavy pool (503 past the
+    timeout) rather than stalling the event loop.
     """
     _check_rate_limit(request)
-    paths: list[str] = []
-    _ANALYSIS_SLOTS.acquire()
-    try:
-        for up, what in ((audio, "your take"), (reference, "the reference recording")):
-            suffix = Path(up.filename or "").suffix or ".wav"
-            fd, p = tempfile.mkstemp(suffix=suffix)
-            with os.fdopen(fd, "wb") as f:
-                f.write(_read_upload(up, MAX_AUDIO_MB, what))
-            paths.append(p)
-        report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
-        return asdict(report)
-    except HTTPException:
-        raise
-    except Exception:  # noqa: BLE001 - log internals, return a generic error
-        logging.getLogger("tentacle").exception("comparison failed")
-        raise HTTPException(
-            status_code=400,
-            detail="comparison failed — check both files are readable audio recordings",
-        )
-    finally:
-        _ANALYSIS_SLOTS.release()
-        clear_decoded_audio_cache()
-        for p in paths:
-            if p and os.path.exists(p):
-                os.remove(p)
+
+    def _work() -> dict:
+        paths: list[str] = []
+        try:
+            for up, what in ((audio, "your take"), (reference, "the reference recording")):
+                suffix = Path(up.filename or "").suffix or ".wav"
+                fd, p = tempfile.mkstemp(suffix=suffix)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(_read_upload(up, MAX_AUDIO_MB, what))
+                paths.append(p)
+            report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
+            return asdict(report)
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - log internals, return a generic error
+            logging.getLogger("tentacle").exception("comparison failed")
+            raise HTTPException(
+                status_code=400,
+                detail="comparison failed — check both files are readable audio recordings",
+            )
+        finally:
+            clear_decoded_audio_cache()
+            for p in paths:
+                if p and os.path.exists(p):
+                    os.remove(p)
+
+    return await _run_bounded(_work)
 
 
 @api.post("/analyze")
-def analyze(
+async def analyze(
     request: Request,
     audio: UploadFile = File(...),
     score_id: str | None = Form(None),
@@ -486,10 +542,36 @@ def analyze(
     ``expressive=True`` grades with string-player sharp-leniency (still reporting
     true cents).
 
-    Defined as a sync endpoint so FastAPI runs the (blocking) librosa analysis in
-    its threadpool instead of stalling the event loop.
+    The blocking librosa analysis runs on the bounded heavy pool (503 past the
+    timeout) rather than stalling the event loop.
     """
     _check_rate_limit(request)
+    return await _run_bounded(lambda: _analyze_impl(
+        audio, score_id, score, library_source, library_id, tuning_a, expressive,
+        auto_tempo, lead_ms, graded_notes, pitch_engine, level,
+    ))
+
+
+def _analyze_impl(
+    audio: UploadFile,
+    score_id: str | None,
+    score: UploadFile | None,
+    library_source: str | None,
+    library_id: str | None,
+    tuning_a: float,
+    expressive: bool,
+    auto_tempo: bool,
+    lead_ms: float,
+    graded_notes: int | None,
+    pitch_engine: str | None,
+    level: str | None,
+) -> dict:
+    """The blocking body of POST /analyze — see analyze() for the parameter docs.
+
+    Runs entirely inside the bounded heavy pool (uploads read from the already-
+    spooled UploadFiles, temp files, librosa DSP), so a timeout in _run_bounded
+    frees the request while this finishes and cleans up in the background.
+    """
     if not score_id and score is None and not (library_source and library_id):
         raise HTTPException(
             status_code=400,
@@ -525,7 +607,6 @@ def analyze(
     # lead_ms). Kept distinct from audio_path so the playback-cursor anchor below
     # still measures the ORIGINAL take, and so both temp files get cleaned up.
     graded_path: str | None = None
-    _ANALYSIS_SLOTS.acquire()
     try:
         # User-input failures are 400s with a usable message; only genuinely
         # internal errors fall through to the generic 500 below.
@@ -616,7 +697,6 @@ def analyze(
         logging.getLogger("tentacle").exception("analysis failed")
         raise HTTPException(status_code=500, detail="analysis failed — see server logs")
     finally:
-        _ANALYSIS_SLOTS.release()
         clear_decoded_audio_cache()
         # An UPLOADED score parsed to a unique temp path can never be asked for again, but
         # the music21 Score (tens of MB) stayed pinned in the parse memo. Library/built-in

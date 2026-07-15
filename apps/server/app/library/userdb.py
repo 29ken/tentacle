@@ -81,11 +81,25 @@ def init_db(conn: db_pg.Conn) -> None:
             -- Size of `xml`, denormalised so the per-user quota is one SUM and not
             -- a scan that drags every score's full text through the DB.
             bytes       INTEGER NOT NULL DEFAULT 0,
+            -- Natural key for dedup: SHA-256 of `xml`. A double-submit (same file,
+            -- same user) collides here so it can't create a second row. Nullable so
+            -- rows that predate the column are grandfathered (see migration 0002).
+            content_sha256 TEXT,
             created_at  TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         );
         CREATE INDEX IF NOT EXISTS idx_user_scores_owner ON user_scores(user_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_user_scores_dedup
+            ON user_scores(user_id, content_sha256) WHERE content_sha256 IS NOT NULL;
         """
     )
+
+
+def content_hash(xml: str) -> str:
+    """The natural key for dedup — SHA-256 of the stored MusicXML. One definition so the
+    INSERT and the lookup-on-conflict agree on what "the same score" means."""
+    import hashlib
+
+    return hashlib.sha256(xml.encode("utf-8")).hexdigest()
 
 
 def usage(conn: db_pg.Conn, user_id: int) -> tuple[int, int]:

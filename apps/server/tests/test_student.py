@@ -662,6 +662,18 @@ def test_goals_notes_and_rec_status(client):
     assert rec_id not in [r_["id"] for r_ in still_open]
 
 
+def _poll_rebuild(client, job_id, auth, tries=100):
+    """Poll the async rebuild job until it leaves the queued/running state."""
+    import time
+
+    for _ in range(tries):
+        status = client.get(f"/student/rebuild/{job_id}", headers=auth).json()
+        if status["status"] in ("done", "error"):
+            return status
+        time.sleep(0.05)
+    raise AssertionError(f"rebuild job {job_id} did not finish: {status}")
+
+
 def test_rebuild_replays_to_same_state(client):
     auth = register(client, "rebuild")
     client.post("/student/sessions", json=session_body(), headers=auth)
@@ -669,8 +681,18 @@ def test_rebuild_replays_to_same_state(client):
                 json=session_body(analyses=[{"payload": report(pitch=75.0)}]), headers=auth)
 
     before = client.get("/student/model", headers=auth).json()
+
+    # Rebuild is async now: the POST returns 202 + a job id immediately, the
+    # replay runs in a background thread, and the client polls for the result.
     r = client.post("/student/rebuild", headers=auth)
-    assert r.json()["replayed_sessions"] == 2
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+
+    status = _poll_rebuild(client, job_id, auth)
+    assert status["status"] == "done", status
+    # Same count the old synchronous endpoint returned inline.
+    assert status["result"]["replayed_sessions"] == 2
+
     after = client.get("/student/model", headers=auth).json()
 
     assert after["technical"]["skills"]["intonation"]["level"] == \
