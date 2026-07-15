@@ -128,7 +128,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     runs-on: [self-hosted, macOS]
-    timeout-minutes: 25
+    # Generous because a requirements.txt change rebuilds the venv, and this
+    # runner is on home broadband: PyPI measured ~40KB/s, so llvmlite's 30MB
+    # wheel alone is ~15 minutes. Only the rebuild is slow — every other run
+    # reuses the cached venv and takes seconds. GitHub's datacenter network made
+    # this invisible; ours doesn't.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/server
