@@ -106,10 +106,19 @@ export function LibraryDetail({
     score.is_solo ? "Solo" : null,
     score.genre,
     score.n_notes ? `${score.n_notes} notes` : null,
+    score.difficulty_label
+      ? `${score.difficulty_label}${score.difficulty_grade ? ` (grade ${score.difficulty_grade})` : ""}`
+      : null,
     score.source,
   ]
     .filter(Boolean)
     .join(" · ");
+  // Functional verification view of the algorithmic difficulty (see difficulty.py):
+  // the 0-100 value + per-skill sub-scores, so the scorer can be eyeballed on real
+  // pieces in-app. Plain text on purpose — styling is deferred.
+  const diffScores = score.difficulty_subscores
+    ? Object.entries(score.difficulty_subscores)
+    : [];
 
   return (
     <div className="panel">
@@ -122,6 +131,13 @@ export function LibraryDetail({
 
       <h2 className="library-title">{score.title}</h2>
       {meta && <p className="hint">{meta}</p>}
+      {score.difficulty != null && (
+        <p className="hint">
+          Difficulty {score.difficulty}/100
+          {diffScores.length > 0 &&
+            " · " + diffScores.map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ")}
+        </p>
+      )}
 
       <SaveToRepertoire
         score={score}

@@ -377,6 +377,13 @@ export interface LibraryScore {
    *  the same work share `work_uid` and order by `movement_number`. */
   work_uid?: string | null;
   movement_number?: number | null;
+  /** Algorithmic difficulty (server difficulty.py): a 0-100 engine value plus a human
+   *  band. Null until the piece is scored (external PDFs, or a not-yet-backfilled row). */
+  difficulty?: number | null;
+  difficulty_grade?: number | null;         // 1-10, calibratable to RCM/ABRSM
+  difficulty_tier?: string | null;          // Beginner|Intermediate|Advanced|Professional
+  difficulty_label?: string | null;         // e.g. "Late Intermediate"
+  difficulty_subscores?: Record<string, number> | null;  // per-skill 0-100
 }
 
 export type LibrarySort = "relevance" | "composer" | "title";
