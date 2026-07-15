@@ -17,6 +17,7 @@ import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { deleteImport, importScore, listImports } from "../api/imports.ts";
+import { track } from "../analytics/track.ts";
 
 const PER_PAGE = 20;
 
@@ -100,6 +101,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const openScore = useCallback((score: LibraryScore) => {
     listScrollRef.current = window.scrollY;
     setSelected(score);
+    track("piece_opened", { source: score.source });
   }, []);
   // Restore before paint (not in a plain effect) so the list never flashes at the top.
   // The results are already in state, so the rows we're scrolling to exist by now.
@@ -308,6 +310,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         className="library-search"
         onSubmit={(e) => {
           e.preventDefault();
+          track("library_searched", { source, has_query: q.trim().length > 0 });
           void runSearch(q, 1, source, sort, filtersOf());
         }}
       >
