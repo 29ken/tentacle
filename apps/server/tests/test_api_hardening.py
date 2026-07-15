@@ -91,3 +91,42 @@ def test_rate_limit_disabled_at_zero(monkeypatch):
         files = {"audio": ("a.wav", io.BytesIO(b"junk")), "reference": ("b.wav", io.BytesIO(b"junk"))}
         for _ in range(3):
             assert client.post("/compare", files=files).status_code == 400
+
+
+# A minimal well-formed single-note score, enough to reach the parse (so the guard,
+# not a validation 400, is what's under test).
+_VALID_SCORE = b"""<?xml version="1.0"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+  </measure></part>
+</score-partwise>"""
+
+
+def test_score_notes_upload_is_rate_limited(monkeypatch):
+    """/score/notes runs an unauthenticated, CPU-bound music21 parse. It was the one
+    such upload route with neither the per-IP rate limit nor the analysis semaphore;
+    it now carries the same guards as /analyze. Budget of 1 -> the 2nd upload 429s."""
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    monkeypatch.setattr(main, "_rate_hits", {})
+    with _client() as client:
+        files = {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
+        assert client.post("/score/notes", files=files).status_code == 200
+        resp = client.post("/score/notes", files={"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))})
+        assert resp.status_code == 429
+        assert "try again" in resp.json()["detail"].lower()
+
+
+def test_cors_default_is_a_safe_allowlist_not_wildcard(monkeypatch):
+    """An unset TENTACLE_CORS_ORIGINS must fail closed to a curated list, never '*'."""
+    monkeypatch.delenv("TENTACLE_CORS_ORIGINS", raising=False)
+    import importlib
+
+    reloaded = importlib.reload(main)
+    try:
+        assert "*" not in reloaded._cors_origins
+        assert "capacitor://localhost" in reloaded._cors_origins
+    finally:
+        importlib.reload(main)  # restore module state for other tests
