@@ -186,8 +186,13 @@ def init_db(conn: db_pg.Conn) -> None:
         CREATE TABLE IF NOT EXISTS practice_state (
             user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             data       TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            -- Optimistic-concurrency counter: every accepted write bumps it, and a
+            -- write naming a stale version is rejected (409) rather than clobbering.
+            version    INTEGER NOT NULL DEFAULT 1
         );
+        -- Hand-migration for databases created before `version` existed (prod Aurora).
+        ALTER TABLE practice_state ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
         -- Studio practice TIME per user per local calendar day, mirrored from the
         -- device. Feeds the weekly leaderboard and the "hours practised" profile
         -- stat. `day` is the device's local "YYYY-MM-DD" (fixed-width, so a string
