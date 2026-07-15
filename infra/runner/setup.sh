@@ -16,6 +16,10 @@ set -euo pipefail
 REPO_URL="https://github.com/29ken/tentacle"
 PG_FORMULA="postgresql@16"
 TEST_DB="tentacle_test"
+# The toolchains CI tests against, installed on the host rather than downloaded
+# per run by actions/setup-*. Keep these in step with the versions ci.yml checks.
+NODE_FORMULA="node@20"
+PY_FORMULA="python@3.11"
 
 TOKEN="${1:-}"
 RUNNER_NAME="${2:-tentacle-mac}"
@@ -37,11 +41,17 @@ command -v brew >/dev/null 2>&1 || die "Homebrew not found. Install it from http
 #   postgresql://postgres:postgres@localhost:5432/tentacle_test
 # ---------------------------------------------------------------------------
 
-info "Installing $PG_FORMULA (skipped if already present)"
-brew list "$PG_FORMULA" >/dev/null 2>&1 || brew install "$PG_FORMULA"
+info "Installing $PG_FORMULA, $NODE_FORMULA, $PY_FORMULA (skipping any already present)"
+for f in "$PG_FORMULA" "$NODE_FORMULA" "$PY_FORMULA"; do
+  brew list "$f" >/dev/null 2>&1 || brew install "$f"
+done
 
 PG_BIN="$(brew --prefix "$PG_FORMULA")/bin"
-[ -d "$PG_BIN" ] || die "expected Postgres binaries at $PG_BIN but the directory is missing"
+NODE_BIN="$(brew --prefix "$NODE_FORMULA")/bin"
+PY_BIN="$(brew --prefix "$PY_FORMULA")/bin"
+for d in "$PG_BIN" "$NODE_BIN" "$PY_BIN"; do
+  [ -d "$d" ] || die "expected brew binaries at $d but the directory is missing"
+done
 export PATH="$PG_BIN:$PATH"
 
 wait_for_pg() {
@@ -114,15 +124,31 @@ configure_runner_env() {
     # "tar: command not found" while unpacking actions/checkout — long before any
     # of our own steps run. Keep the system paths in here: everything from
     # checkout onward needs tar and git.
-    local newpath="$PG_BIN:$(brew --prefix)/bin:$(brew --prefix)/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    #
+    # node@20 and python@3.11 are keg-only and MUST precede $(brew --prefix)/bin,
+    # which carries whatever Node the host uses day to day (26 at time of
+    # writing). CI has to test the version we ship, not that one. This ordering
+    # replaces actions/setup-node and setup-python, which can't work here — they
+    # install into /Users/runner/hostedtoolcache, a path that only exists on
+    # GitHub's own macOS images.
+    local newpath="$PG_BIN:$NODE_BIN:$PY_BIN:$(brew --prefix)/bin:$(brew --prefix)/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     printf '%s\n' "$newpath" > .path
 
-    # Fail loudly here rather than 20 minutes later inside a job.
+    # Fail loudly here rather than 20 minutes into a job.
     local t
-    for t in tar git psql pg_isready; do
+    for t in tar git psql pg_isready python3.11 node npm; do
       PATH="$newpath" command -v "$t" >/dev/null 2>&1 \
         || { echo "error: '$t' is not on the runner's PATH ($newpath)" >&2; return 1; }
     done
+
+    # Ordering is easy to get wrong and silently wrong — assert it.
+    local nv
+    nv="$(PATH="$newpath" node --version 2>/dev/null)"
+    case "$nv" in
+      v20.*) ;;
+      *) echo "error: runner PATH resolves node to $nv, expected v20 (is $(brew --prefix)/bin shadowing node@20?)" >&2
+         return 1 ;;
+    esac
 
     # actions/setup-python and setup-node install into $AGENT_TOOLSDIRECTORY,
     # falling back to $RUNNER_TOOL_CACHE — which resolves to
@@ -130,9 +156,34 @@ configure_runner_env() {
     # the account is literally named "runner". Here the account is $(whoami), so
     # the install dies with "mkdir: /Users/runner: Permission denied".
     mkdir -p "$TOOLS_DIR"
+
+    # .env only covers foreground `./run.sh`. The launchd service runs runsvc.sh,
+    # which exports .path and nothing else — it never reads .env — so as a
+    # service this is the only file that can carry the variable. It ships with a
+    # comment marking exactly this injection point.
     touch .env
     if ! grep -q '^AGENT_TOOLSDIRECTORY=' .env 2>/dev/null; then
       printf 'AGENT_TOOLSDIRECTORY=%s\n' "$TOOLS_DIR" >> .env
+    fi
+
+    if [ -f runsvc.sh ] && ! grep -q 'AGENT_TOOLSDIRECTORY' runsvc.sh; then
+      local hook='# insert anything to setup env when running as a service'
+      grep -qF "$hook" runsvc.sh || {
+        echo "error: runsvc.sh has no env hook — runner layout changed" >&2; return 1; }
+      # Insert the exports directly after the hook comment.
+      awk -v hook="$hook" -v tools="$TOOLS_DIR" '
+        index($0, hook) && !done {
+          print
+          print "export AGENT_TOOLSDIRECTORY=\"" tools "\""
+          print "export RUNNER_TOOL_CACHE=\"$AGENT_TOOLSDIRECTORY\""
+          print "mkdir -p \"$AGENT_TOOLSDIRECTORY\""
+          done = 1
+          next
+        }
+        { print }
+      ' runsvc.sh > runsvc.sh.tmp && mv runsvc.sh.tmp runsvc.sh
+      chmod +x runsvc.sh
+      bash -n runsvc.sh || { echo "error: patched runsvc.sh is not valid bash" >&2; return 1; }
     fi
   )
 }

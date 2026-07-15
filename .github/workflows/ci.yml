@@ -90,12 +90,27 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # Pinned to 20 so CI keeps testing the version we ship, independent of
-      # whatever Node the host Mac happens to have installed.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
+      # No actions/setup-node, for the same reason the server job drops
+      # setup-python: it installs into the hosted tool cache at
+      # /Users/runner/hostedtoolcache, which only exists on GitHub's own macOS
+      # images. Node 20 is a keg-only brew formula on the host, put on the
+      # runner's PATH by infra/runner/setup.sh — still pinned to the version we
+      # ship, just not downloaded per run.
+      - name: Check Node 20 is present
+        run: |
+          set -euo pipefail
+          if ! command -v node >/dev/null 2>&1; then
+            echo "::error::node is not on the runner's PATH."
+            echo "Install it on the host: brew install node@20, then re-run infra/runner/setup.sh"
+            exit 1
+          fi
+          ver="$(node --version)"
+          echo "node $ver"
+          case "$ver" in
+            v20.*) ;;
+            *) echo "::error::expected Node 20 (what we ship), got $ver. Check the runner's .path ordering."
+               exit 1 ;;
+          esac
       - name: Install (workspaces)
         run: npm ci
       - name: Typecheck
@@ -113,7 +128,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     runs-on: [self-hosted, macOS]
-    timeout-minutes: 25
+    # Generous because a requirements.txt change rebuilds the venv, and this
+    # runner is on home broadband: PyPI measured ~40KB/s, so llvmlite's 30MB
+    # wheel alone is ~15 minutes. Only the rebuild is slow — every other run
+    # reuses the cached venv and takes seconds. GitHub's datacenter network made
+    # this invisible; ours doesn't.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: apps/server
@@ -123,11 +143,24 @@ jobs:
     # service container exposed, so nothing else had to change.
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: apps/server/requirements.txt
+      # No actions/setup-python. It installs into $AGENT_TOOLSDIRECTORY, falling
+      # back to $RUNNER_TOOL_CACHE = /Users/runner/hostedtoolcache — the path on
+      # GitHub's macOS images, where the account is literally named "runner".
+      # Ours isn't, so it dies on "mkdir: /Users/runner: Permission denied", and
+      # the variable cannot be set from the runner side: .env is ignored in
+      # service mode, and exporting it in runsvc.sh reaches the listener but not
+      # the job (verified — the listener's environment carries it, the step's
+      # doesn't). Python 3.11 is a brew formula on the host instead, which is one
+      # fewer moving part and no download per run.
+      - name: Check Python 3.11 is present
+        run: |
+          set -euo pipefail
+          if ! command -v python3.11 >/dev/null 2>&1; then
+            echo "::error::python3.11 is not on the runner's PATH."
+            echo "Install it on the host: brew install python@3.11, then re-run infra/runner/setup.sh"
+            exit 1
+          fi
+          python3.11 --version
       # Self-healing rather than just asserting: macOS launchd sometimes accepts
       # the brew service but pends its RunAtLoad spawn forever (runs=0, no log,
       # `brew services start` still reports success). A reboot can leave Postgres
@@ -153,10 +186,26 @@ jobs:
             exit 1
           fi
           echo "Postgres is accepting connections."
+      # checkout wipes the workspace every run, so a venv inside it would mean
+      # reinstalling 35 packages each time. Keep it outside, keyed by the
+      # requirements hash: unchanged deps reuse it, changed deps build a fresh
+      # one. Simpler than actions/cache — there's one machine, so there's no
+      # cross-runner cache to restore or invalidate.
       - name: Install deps
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          set -euo pipefail
+          HASH="$(shasum -a 256 requirements.txt | cut -c1-12)"
+          VENV="$HOME/actions-runner/_venvs/server-$HASH"
+          if [ ! -x "$VENV/bin/pytest" ]; then
+            echo "Building a fresh venv for requirements $HASH"
+            rm -rf "$VENV"
+            python3.11 -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --quiet --upgrade pip
+            "$VENV/bin/pip" install --quiet -r requirements.txt
+          else
+            echo "Reusing venv for requirements $HASH"
+          fi
+          echo "VENV=$VENV" >> "$GITHUB_ENV"
       # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
       # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
       # installed, and those tests self-disable.
@@ -165,7 +214,7 @@ jobs:
           # Each pg_db-using test drops and recreates the `public` schema on this
           # DSN, so it must point at a scratch database — never a real one.
           TENTACLE_TEST_PG: postgresql://postgres:postgres@localhost:5432/tentacle_test
-        run: pytest
+        run: "$VENV/bin/pytest"
 
   # Single stable check for branch protection to require. The jobs above skip
   # themselves when their half of the repo is untouched, and a skipped job never

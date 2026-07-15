@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -172,6 +172,12 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
 
+# One router carries EVERY route — the six section routers plus the scoring/health
+# endpoints below. It is mounted twice at the bottom of this file (canonically under
+# /v1, and once more at the bare path for one deprecation cycle), so adding a route
+# or a router happens in exactly one place and is served under both automatically.
+api = APIRouter()
+
 # Compress JSON bodies — a long piece's /notes timeline runs to hundreds of KB
 # of highly repetitive JSON (~10-18x smaller gzipped). Added before CORS so CORS
 # stays outermost (its headers must reach error responses too).
@@ -195,23 +201,39 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Legacy bare paths (everything not under /v1) are kept for one deprecation cycle;
+# flag them with RFC 8594 `Deprecation: true` so clients see they should move to
+# /v1/*. ponytail: prefix check — the app's own docs/openapi are excluded so the
+# schema explorer doesn't read as deprecated. Delete with the bare mount next cycle.
+_DOC_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+
+@app.middleware("http")
+async def _flag_deprecated_paths(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if not path.startswith("/v1/") and path not in _DOC_PATHS:
+        response.headers["Deprecation"] = "true"
+    return response
+
+
 # Searchable sheet-music library (PDMX + future providers).
-app.include_router(library_router)
+api.include_router(library_router)
 
 # Community: profiles, follows, and the shared practice feed.
-app.include_router(community_router)
+api.include_router(community_router)
 
 # Product analytics: first-party event sink (separate DB, consent-enforced).
-app.include_router(analytics_router)
+api.include_router(analytics_router)
 
 # Student Model: sessions, skills, diagnosis, plans (separate DB, event-sourced).
-app.include_router(student_router)
+api.include_router(student_router)
 
 # Lessons: record a lesson, transcribe (multilingual) + summarize (Claude).
-app.include_router(lessons_router)
+api.include_router(lessons_router)
 
 # Instrument samples for the Listen preview (real recordings, not the oscillator synth).
-app.include_router(audio_router)
+api.include_router(audio_router)
 
 
 class HealthResponse(BaseModel):
@@ -220,7 +242,7 @@ class HealthResponse(BaseModel):
     version: str
 
 
-@app.get("/health", response_model=HealthResponse)
+@api.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     return HealthResponse(status="ok", service="tentacle-api", version=__version__)
 
@@ -241,7 +263,7 @@ def _score_path_for_id(score_id: str) -> Path:
     raise HTTPException(status_code=404, detail=f"no score with id '{score_id}'")
 
 
-@app.get("/scores")
+@api.get("/scores")
 def list_scores() -> dict:
     """List the built-in library pieces (every .musicxml in scores/)."""
     items = []
@@ -265,7 +287,7 @@ def list_scores() -> dict:
     return {"scores": items}
 
 
-@app.get("/scores/{score_id}/musicxml")
+@api.get("/scores/{score_id}/musicxml")
 def score_musicxml(score_id: str) -> FileResponse:
     """The raw MusicXML for a built-in piece — for OSMD notation during play-along."""
     path = _score_path_for_id(score_id)
@@ -274,7 +296,7 @@ def score_musicxml(score_id: str) -> FileResponse:
     )
 
 
-@app.get("/scores/{score_id}/notes")
+@api.get("/scores/{score_id}/notes")
 def score_notes(score_id: str, part: int | None = None, ornaments: bool = False) -> dict:
     """A built-in piece's note timeline (ExpectedNote[]) + tempo.
 
@@ -312,7 +334,7 @@ def score_notes(score_id: str, part: int | None = None, ornaments: bool = False)
     }
 
 
-@app.post("/score/notes")
+@api.post("/score/notes")
 def score_notes_from_upload(
     request: Request, score: UploadFile = File(...), part: int | None = None
 ) -> dict:
@@ -368,7 +390,7 @@ def score_notes_from_upload(
             os.remove(tmp)
 
 
-@app.post("/compare")
+@api.post("/compare")
 def compare(
     request: Request,
     audio: UploadFile = File(...),
@@ -412,7 +434,7 @@ def compare(
                 os.remove(p)
 
 
-@app.post("/analyze")
+@api.post("/analyze")
 def analyze(
     request: Request,
     audio: UploadFile = File(...),
@@ -601,3 +623,10 @@ def analyze(
         for p in cleanup:
             if p and os.path.exists(p):
                 os.remove(p)
+
+
+# Mount every route: /v1/* is canonical, the bare paths stay one deprecation cycle
+# (flagged by the Deprecation middleware above). Single include point — anything
+# added to `api` is served under both. Remove the bare mount next cycle.
+app.include_router(api, prefix="/v1")
+app.include_router(api)
