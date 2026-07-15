@@ -17,17 +17,24 @@ interface PracticeLockPlugin {
   ): Promise<PluginListenerHandle>;
 }
 
-let plugin: PracticeLockPlugin | null | undefined;
+// Cache the in-flight PROMISE, not the resolved value. get() is async and has an
+// `await import(...)` between the "not registered yet" check and the assignment, so
+// caching the value let concurrent first-callers all pass the check and each call
+// registerPlugin("PracticeLock") — which warns "already registered" on every call
+// after the first. useSessionLock fires several of these at once on mount (isLocked
+// + onLockChange, then begin/guided-access on activation), which is exactly that
+// race. Memoizing the promise means every caller awaits the same single registration.
+let pluginPromise: Promise<PracticeLockPlugin | null> | undefined;
 
-async function get(): Promise<PracticeLockPlugin | null> {
-  if (plugin === undefined) {
-    const { Capacitor, registerPlugin } = await import("@capacitor/core");
-    plugin =
+function get(): Promise<PracticeLockPlugin | null> {
+  if (pluginPromise === undefined) {
+    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) =>
       Capacitor.getPlatform() === "ios"
         ? registerPlugin<PracticeLockPlugin>("PracticeLock")
-        : null;
+        : null,
+    );
   }
-  return plugin ?? null;
+  return pluginPromise;
 }
 
 /** Enter Assessment Mode. Resolves true only if the lock actually began (needs
