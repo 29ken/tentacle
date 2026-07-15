@@ -16,6 +16,7 @@ import { measureRoundTripLatency } from "../live/latency.ts";
 import { useLatency } from "../live/useLatency.ts";
 import { A4_OPTIONS, loadA4, useA4 } from "../state/useA4.ts";
 import { canStore } from "../state/canStore.ts";
+import { track } from "../analytics/track.ts";
 
 const DONE_KEY = "tentacle.onboarded";
 
@@ -114,6 +115,7 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
 
   const finish = () => {
     markOnboarded();
+    track("onboarding_completed");
     mic.stop();
     onDone();
   };
