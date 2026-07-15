@@ -36,6 +36,7 @@ from .student.api import router as student_router
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
+from .student import jobs as student_jobs
 from .compare import compare_recordings
 from .library.api import router as library_router
 from .library.providers import get_provider
@@ -165,6 +166,19 @@ async def lifespan(_app: FastAPI):
             )
     except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
         logging.getLogger("tentacle").exception("lesson job reclaim failed")
+
+    # Same reconcile for background rebuild jobs: a rebuild interrupted by a
+    # restart is otherwise stuck "running", and the per-user coalescing would
+    # then block that user from starting a fresh one. student_jobs is imported
+    # at the top (via the student router), so there is nothing to defer here.
+    try:
+        reclaimed = student_jobs.reclaim_orphans()
+        if reclaimed:
+            logging.getLogger("tentacle").warning(
+                "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
+            )
+    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+        logging.getLogger("tentacle").exception("rebuild job reclaim failed")
 
     threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
