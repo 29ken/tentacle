@@ -108,7 +108,21 @@ configure_runner_env() {
 
     # The runner service starts from a minimal PATH that won't include keg-only
     # brew binaries, so pg_isready/psql would vanish inside a job.
-    printf '%s\n%s\n%s\n' "$PG_BIN" "$(brew --prefix)/bin" "/usr/bin:/bin:/usr/sbin:/sbin" > .path
+    #
+    # .path is ONE colon-separated PATH string, not one entry per line. Writing
+    # it line-per-entry silently drops /usr/bin, and the job then dies on
+    # "tar: command not found" while unpacking actions/checkout — long before any
+    # of our own steps run. Keep the system paths in here: everything from
+    # checkout onward needs tar and git.
+    local newpath="$PG_BIN:$(brew --prefix)/bin:$(brew --prefix)/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    printf '%s\n' "$newpath" > .path
+
+    # Fail loudly here rather than 20 minutes later inside a job.
+    local t
+    for t in tar git psql pg_isready; do
+      PATH="$newpath" command -v "$t" >/dev/null 2>&1 \
+        || { echo "error: '$t' is not on the runner's PATH ($newpath)" >&2; return 1; }
+    done
 
     # actions/setup-python and setup-node install into $AGENT_TOOLSDIRECTORY,
     # falling back to $RUNNER_TOOL_CACHE — which resolves to

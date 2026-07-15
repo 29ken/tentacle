@@ -148,10 +148,25 @@ because the runner's own service (`svc.sh install`) is a LaunchAgent too and can
 plausibly land in the same state — same fix, swapping in its label
 (`actions.runner.*`, see `launchctl list | grep actions`).
 
-**`psql: command not found` inside a job.** `postgresql@16` is keg-only, and the
-runner's launchd service starts from a minimal PATH. `setup.sh` writes the
-runner's `.path` file to fix this; if the runner was moved or re-registered by
-hand, re-run `setup.sh`.
+**`tar: command not found`** (or `git`, `psql`) — usually while unpacking
+`actions/checkout`, before any of our own steps run. The runner's `.path` file is
+wrong.
+
+`.path` is **one colon-separated PATH string**, not one entry per line:
+
+```
+/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+```
+
+Write it line-per-entry and the entries are silently unusable — `/usr/bin` drops
+off, and `tar` disappears even though `/usr/bin/tar` obviously exists. It must
+keep the system paths; `checkout` and everything after it needs `tar` and `git`.
+`setup.sh` now writes a single line and verifies `tar`, `git`, `psql` and
+`pg_isready` all resolve before it finishes. To repair:
+
+```bash
+./infra/runner/setup.sh unused-token
+```
 
 **`Error: mkdir: /Users/runner: Permission denied`** during `setup-python` or
 `setup-node`. Those actions install into `$AGENT_TOOLSDIRECTORY`, falling back to
