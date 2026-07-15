@@ -16,7 +16,9 @@ import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCac
 import { useConnectivity } from "../state/useConnectivity.ts";
 
 // The app always talks to the production cloud API — no localhost fallback.
-const DEFAULT_BASE_URL = "https://api.jointentacle.com";
+// Routes are versioned under /v1 (server keeps the bare paths one cycle w/ a
+// Deprecation header). A custom override in Settings should include /v1 too.
+const DEFAULT_BASE_URL = "https://api.jointentacle.com/v1";
 
 /** Settings can still point the app at a different server at runtime (persisted;
  *  essential on a phone, and the escape hatch for local dev). Empty = the default above. */
