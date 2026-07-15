@@ -64,6 +64,14 @@ class TentacleViewController: CAPBridgeViewController {
         }
     }
 
+    // Orientation is governed by the Info.plist allow-list (portrait + landscape on iPhone;
+    // all four on iPad) — the sheet-music reader turns into a two-page book spread in
+    // landscape, and the rest of the app reflows fine sideways. We do NOT override
+    // supportedInterfaceOrientations here: an override on the root view controller wins over
+    // Info.plist, and this one used to pin the whole app to .portrait, so rotating the device
+    // did nothing no matter what Info.plist said. Deleting it lets Info.plist govern (the
+    // default UIViewController mask is intersected with it), which is the documented behaviour.
+
     @available(iOS 15.0, *)
     private func applyUnderPageColor() {
         guard let webView else { return }
@@ -71,13 +79,6 @@ class TentacleViewController: CAPBridgeViewController {
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
         webView.underPageBackgroundColor = bg
-    }
-
-    // Lock the app to portrait. The Info.plist orientation keys are the app-wide
-    // allow-list, but pinning the root view controller too guarantees the WebView
-    // never rotates to landscape even if a plugin requests it at runtime.
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        .portrait
     }
 }
 
