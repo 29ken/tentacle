@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__, scorefile
+from .idempotency import IdempotencyMiddleware
 from .community.api import _client_ip, router as community_router
 from .analytics.api import router as analytics_router
 from .student.api import router as student_router
@@ -177,6 +178,11 @@ app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
 # /v1, and once more at the bare path for one deprecation cycle), so adding a route
 # or a router happens in exactly one place and is served under both automatically.
 api = APIRouter()
+
+# Idempotency: replay the stored response for a repeated Idempotency-Key so a retried
+# write runs once. Added FIRST so it sits innermost — it caches the raw route response
+# (before gzip) and the replay flows back out through gzip + CORS like any other.
+app.add_middleware(IdempotencyMiddleware)
 
 # Compress JSON bodies — a long piece's /notes timeline runs to hundreds of KB
 # of highly repetitive JSON (~10-18x smaller gzipped). Added before CORS so CORS
