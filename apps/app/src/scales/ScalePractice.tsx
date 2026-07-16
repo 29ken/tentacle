@@ -135,15 +135,38 @@ type Mode = "live" | "audio";
  * real-time note-by-note feedback or record a take for the server grader. Built on
  * the same timeline scorer as the library play-along.
  */
-export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
+/**
+ * Optional preset that drives a specific exercise — used by the cold-start
+ * diagnostic probes (see onboarding). It pre-selects the scale, tags each recorded
+ * take with `metadata.diagnostic_probe` (so completion can be tracked), and fires
+ * `onGraded` once a take is scored so a caller can advance to the next probe. Absent
+ * = the normal interactive scale screen, unchanged.
+ */
+export interface ScalePreset {
+  family?: ExerciseFamily;
+  rootName?: string;
+  typeId?: string;
+  interval?: DoubleStopInterval;
+  startOctave?: number;
+  octaves?: number;
+  direction?: ScaleDirection;
+  bpm?: number;
+  tag?: string;
+  onGraded?: () => void;
+}
+
+export function ScalePractice({
+  onStarted,
+  preset,
+}: { onStarted?: () => void; preset?: ScalePreset } = {}) {
   // Default the instrument + starting root to the player's app-wide choice, so a
   // cellist lands on cello-register C major, not violin A major.
   const defaultInstrument = useInstrument.getState().instrument;
-  const [rootName, setRootName] = useState(defaultInstrument.defaultRoot);
-  const [family, setFamily] = useState<ExerciseFamily>("scales");
-  const [typeId, setTypeId] = useState(DEFAULT_SCALE_TYPE);
+  const [rootName, setRootName] = useState(preset?.rootName ?? defaultInstrument.defaultRoot);
+  const [family, setFamily] = useState<ExerciseFamily>(preset?.family ?? "scales");
+  const [typeId, setTypeId] = useState(preset?.typeId ?? DEFAULT_SCALE_TYPE);
   // Family-specific parameters (read only by the family that uses them).
-  const [interval, setInterval] = useState<DoubleStopInterval>("thirds");
+  const [interval, setInterval] = useState<DoubleStopInterval>(preset?.interval ?? "thirds");
   const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
   const [pedalMidi, setPedalMidi] = useState<number | null>(null);
   // String, not InstrumentId — the scale picker also offers "any range".
@@ -152,14 +175,15 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
   // default root sits on (violin A→4, viola C→3, cello C→2, bass G→2), so a
   // cellist's first C major starts on the open C2, not a violin-register C4.
   const [startOctave, setStartOctave] = useState(() => {
+    if (preset?.startOctave != null) return preset.startOctave;
     const open = defaultInstrument.strings.find((s) =>
       s.name.startsWith(defaultInstrument.defaultRoot),
     );
     return open ? Math.floor(open.midi / 12) - 1 : 4;
   });
-  const [octaves, setOctaves] = useState(1);
-  const [direction, setDirection] = useState<ScaleDirection>("up");
-  const [bpm, setBpm] = useState(80);
+  const [octaves, setOctaves] = useState(preset?.octaves ?? 1);
+  const [direction, setDirection] = useState<ScaleDirection>(preset?.direction ?? "up");
+  const [bpm, setBpm] = useState(preset?.bpm ?? 80);
   // Shared persisted A4 (state/useA4) — the same reference every surface uses.
   const a4 = useA4((s) => s.a4);
   const setA4 = useA4((s) => s.setA4);
@@ -363,8 +387,10 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
           key_fifths: fifths,
           lead_ms: lead ?? null,
           tempo_bpm: rep.tempo_bpm ?? null,
+          ...(preset?.tag ? { diagnostic_probe: preset.tag } : {}),
         },
       });
+      preset?.onGraded?.(); // advance the diagnostic (no-op outside a probe)
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -398,8 +424,10 @@ export function ScalePractice({ onStarted }: { onStarted?: () => void } = {}) {
             expressive,
             key_fifths: fifths,
             tempo_bpm: rep.tempo_bpm ?? null,
+            ...(preset?.tag ? { diagnostic_probe: preset.tag } : {}),
           },
         });
+        preset?.onGraded?.(); // advance the diagnostic (no-op outside a probe)
         const date = new Date().toISOString();
         saveSheet(`scale:${label}`, displayXml);
         recordRun({
