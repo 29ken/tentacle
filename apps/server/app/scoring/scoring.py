@@ -63,6 +63,36 @@ def sharp_allowance(note_bonus: float, target_hz: float) -> float:
     return max(note_bonus, register_sharp_bonus(target_hz))
 
 
+# Just intonation for double stops. A violinist tunes the two stops beat-free, so the
+# correct INTERVAL between them is the pure (just) ratio, not equal temperament — a
+# just major third/sixth sits NARROW of ET, a minor third/sixth WIDE, a fifth a hair
+# wide. Grading a beatless dyad against the ET piano grid marked it flat (the audit's
+# credibility landmine). Signed cent offset of the just interval from its ET size, by
+# semitone class (0-11); consonances only — dissonant classes (2nds, tritone, 7ths)
+# are ambiguous so they stay at ET (offset 0). Compound intervals reuse the class (a
+# just 10th = octave + just 3rd, since the offset is added to the full semitone count).
+# These are the pedagogy values Developer A owns.
+JUST_INTERVAL_OFFSET_CENTS: dict[int, float] = {
+    0: 0.0,      # unison
+    3: 15.64,    # minor 3rd (6:5) — WIDE of ET
+    4: -13.69,   # major 3rd (5:4) — NARROW of ET
+    5: -1.96,    # perfect 4th (4:3)
+    7: 1.96,     # perfect 5th (3:2)
+    8: 13.69,    # minor 6th (8:5) — WIDE
+    9: -15.64,   # major 6th (5:3) — NARROW
+    12: 0.0,     # octave
+}
+# The anchor (lowest) voice is graded on DRIFT from concert pitch — a lesser fault
+# than a beating interval — so it gets a looser band (this multiple of the note band).
+DRIFT_BAND_MULT = 2.0
+
+
+def _just_interval_cents(semitones: int) -> float:
+    """The just size (cents) of an interval `semitones` above the reference: the ET
+    size plus the just offset for its class. Dissonant/unknown classes keep ET."""
+    return semitones * 100.0 + JUST_INTERVAL_OFFSET_CENTS.get(semitones % 12, 0.0)
+
+
 def effective_abs_cents(
     cents: float, target_hz: float, expressive: bool, note_bonus: float = 0.0
 ) -> float:
@@ -626,6 +656,7 @@ def score_chord(
     tuning_a: float = 440.0,
     expressive: bool = False,
     bands: tuple[float, float] = DEFAULT_BANDS,
+    just_double_stops: bool = True,
 ) -> NoteResult:
     """Grade a double stop / chord — every expected pitch measured from the spectrum.
 
@@ -637,6 +668,15 @@ def score_chord(
     start_ms, end_ms, timing_off = window
     targets = [hz * (tuning_a / 440.0) for hz in note.chord_hzs]
     measured = analyzer.measure(start_ms, end_ms, targets) if analyzer is not None else [None] * len(targets)
+
+    # Two-regime double-stop grading: the INTERVAL between stops is graded against the
+    # pure/just size (independent of absolute pitch — a beatless dyad is in tune however
+    # the pair is placed), and the pair's anchor DRIFT from concert pitch is graded
+    # separately with a looser band. Off (e.g. with fixed-pitch accompaniment) or when
+    # the lowest voice wasn't detected → strict absolute-ET grading, exactly as before.
+    det_bottom = snap_to_octave(measured[0], targets[0]) if measured and measured[0] is not None else None
+    use_just = just_double_stops and len(targets) > 1 and det_bottom is not None
+    drift_bands = (bands[0] * DRIFT_BAND_MULT, bands[1] * DRIFT_BAND_MULT)
 
     pitches: list[PitchResult] = []
     for i, (name, target_hz, det) in enumerate(zip(note.chord_names, targets, measured)):
@@ -657,10 +697,24 @@ def score_chord(
                                        played_cents=played_cents))
             continue
         det = snap_to_octave(det, target_hz)
-        cents = cents_between(det, target_hz)
+        if use_just and i == 0:
+            # Anchor (lowest) voice: grade how far the pair sits from concert pitch
+            # (drift) — a lesser fault than a beating interval → looser band.
+            cents = cents_between(det, target_hz)
+            grade = grade_cents(cents, target_hz, expressive, bands=drift_bands)
+        elif use_just:
+            # Upper voice: grade the INTERVAL against its just size above the DETECTED
+            # bottom, so a beatless just third scores ~0 wherever the pair is placed and
+            # an ET-wide third (which beats) is correctly penalised. Strict, tight band.
+            semis = round(1200.0 * math.log2(target_hz / targets[0]) / 100.0)
+            just_hz = det_bottom * 2.0 ** (_just_interval_cents(semis) / 1200.0)
+            cents = cents_between(det, just_hz)
+            grade = grade_cents(cents, just_hz, False, bands=bands)
+        else:
+            cents = cents_between(det, target_hz)
+            grade = grade_cents(cents, target_hz, expressive, bands=bands)
         pitches.append(
-            PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1),
-                        grade_cents(cents, target_hz, expressive, bands=bands))
+            PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1), grade)
         )
 
     overall_grade = max((p.grade for p in pitches), key=lambda g: _GRADE_RANK[g]) if pitches else "missing"
@@ -690,10 +744,11 @@ def build_report(
     expressive: bool = False,
     chord_analyzer: "ChordAnalyzer | None" = None,
     bands: tuple[float, float] = DEFAULT_BANDS,
+    just_double_stops: bool = True,
 ) -> PerformanceReport:
     windows = align_notes(expected, bpm, onsets or [], points)
     results = [
-        score_chord(n, w, chord_analyzer, tuning_a, expressive, bands)
+        score_chord(n, w, chord_analyzer, tuning_a, expressive, bands, just_double_stops)
         if n.is_chord
         else score_note(n, w, points, tuning_a, expressive, chord_analyzer, bands)
         for n, w in zip(expected, windows)
