@@ -9343,3 +9343,37 @@ html.dark {
     animation-delay: 0ms !important;
   }
 }
+
+/* Skeleton loaders — shimmering placeholders shown while async views fetch */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container-high);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--md-on-surface) 8%, transparent),
+    transparent
+  );
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    animation: none;
+  }
+}

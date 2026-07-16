@@ -25,6 +25,7 @@ import { ACHIEVEMENTS, type AchievementDef, type Tier } from "../state/achieveme
 import { levelFromXp } from "../state/quests.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
+import { Skeleton } from "../ui/Skeleton.tsx";
 import { type SelectOption } from "../ui/Select.tsx";
 import { MultiSelect } from "../ui/MultiSelect.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
@@ -301,9 +302,16 @@ function FeedView({
       )}
       {loading && (
         <div className="panel">
-          <p className="hint" style={{ margin: 0 }}>
-            <span className="spinner" /> Loading your feed…
-          </p>
+          {[0, 1, 2].map((i) => (
+            <div key={i} style={{ display: "flex", gap: 12, padding: "12px 0" }}>
+              <Skeleton style={{ width: 40, height: 40, borderRadius: "50%", flex: "none" }} />
+              <div style={{ flex: 1, display: "grid", gap: 8, alignContent: "start" }}>
+                <Skeleton style={{ height: 12, width: "40%" }} />
+                <Skeleton style={{ height: 12, width: "85%" }} />
+                <Skeleton style={{ height: 12, width: "65%" }} />
+              </div>
+            </div>
+          ))}
         </div>
       )}
       {posts && posts.length > 0 && (
