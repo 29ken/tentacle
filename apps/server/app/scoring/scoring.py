@@ -368,7 +368,28 @@ def _pitch_warp(expected, bpm, points):
     np.minimum.at(mapped, ri, perf_ms[pj])
     valid = np.isfinite(mapped)
     wm = np.maximum.accumulate(mapped[valid])  # monotone in time
-    return np.interp(starts_b, ref_beats[valid], wm)
+    warp = np.interp(starts_b, ref_beats[valid], wm)
+
+    # Repeated adjacent notes (a re-articulated same pitch class — Twinkle's D D / A A,
+    # or a two-note sustained-vibrato take D5 D5) are invisible to a pitch-only warp: the
+    # ref contour is one contiguous block, so the DTW can't place the internal boundary
+    # and the 2nd note's window collapses to a sliver (or the 1st swallows it), dragging
+    # in the neighbour's pitch → false wrong/octave verdicts and a spurious 'note not
+    # detected' when the sliver holds no frames. The warp is trustworthy only at pitch
+    # CHANGES; recompute every under-determined note by interpolating between those
+    # reliable anchors, plus a virtual end-of-piece anchor so a run that reaches the last
+    # note (a whole-take repeat) still gets subdivided by its nominal durations rather
+    # than clamped. Distinct-pitch runs (scales, stepwise passages) are left untouched —
+    # every value stays bit-identical.
+    pcs = [12 if n.is_rest else _pitch_class(n.target_hz) for n in expected]
+    reliable = [0] + [i for i in range(1, len(expected)) if pcs[i] != pcs[i - 1]]
+    if len(reliable) < len(expected):
+        sb = np.asarray(starts_b, dtype=float)
+        end_t = float(np.interp(total_beats, ref_beats[valid], wm))  # end-of-piece time
+        anchor_b = np.append(sb[reliable], total_beats)
+        anchor_t = np.append(warp[reliable], end_t)
+        warp = np.interp(sb, anchor_b, anchor_t)
+    return warp
 
 
 def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
