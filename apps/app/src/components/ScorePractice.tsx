@@ -18,6 +18,7 @@ import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { Heatmap } from "../scoring/Heatmap.tsx";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
 
@@ -269,6 +270,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
           overall: r.overall_score,
           pitch: r.pitch_score,
           rhythm: r.rhythm_score,
+          ...currentGraderStamp(expressive),
           grades: countGrades(r.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
           detail: {
             notes: slimNotes(r.notes),

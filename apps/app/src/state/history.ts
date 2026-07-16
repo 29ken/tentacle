@@ -45,6 +45,11 @@ export interface PracticeRun {
   overall: number;
   pitch?: number | null;
   rhythm?: number | null;
+  /** Version + content-hash of the effective grader config that produced this
+   *  score (scoring/grade graderStamp) — lets grader changes segment/invalidate
+   *  old results. Absent on runs recorded before stamping existed. */
+  graderVersion?: number;
+  graderHash?: string;
   grades: GradeCounts;
   /** Per-note results + sheet reference for the history detail view. */
   detail?: RunDetail;

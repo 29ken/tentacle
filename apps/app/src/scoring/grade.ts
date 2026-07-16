@@ -49,8 +49,12 @@ export const round1 = (x: number): number => Math.round(x * 10) / 10;
  * no onset was measurable). Both must ALREADY be rounded to 1dp, because the server rounds
  * them before combining — rounding only at the end would drift by up to 0.1.
  */
+/** Overall = PITCH_WEIGHT·pitch + RHYTHM_WEIGHT·rhythm (server: build_report). */
+export const PITCH_WEIGHT = 0.8;
+export const RHYTHM_WEIGHT = 0.2;
+
 export function overallScore(pitchPart: number, rhythm: number | null): number {
-  return round1(rhythm == null ? pitchPart : 0.8 * pitchPart + 0.2 * rhythm);
+  return round1(rhythm == null ? pitchPart : PITCH_WEIGHT * pitchPart + RHYTHM_WEIGHT * rhythm);
 }
 
 /**
@@ -141,6 +145,40 @@ export function gradeCents(
   if (a <= bands.green) return "green";
   if (a <= bands.yellow) return "yellow";
   return "red";
+}
+
+/** Bump when grading SEMANTICS change in a way the knobs below can't express
+ *  (new formula, new credit curve) — it feeds the hash, so old stamps segment out. */
+export const GRADER_VERSION = 1;
+
+/**
+ * Version + content-hash of the EFFECTIVE grader config: every knob that shaped
+ * this score (bands, tolerances, weights, expressive allowances). Stamped onto
+ * stored PracticeRuns so results stay tied to the config that produced them —
+ * a grader change means a new hash, letting history segment or invalidate old
+ * scores instead of comparing apples to oranges. The expressive allowance
+ * constants only count when expressive mode was on (off, they can't affect the
+ * score, so tweaking them must not dirty strict-mode stamps).
+ */
+export function graderStamp(
+  bands: Bands = DEFAULT_BANDS,
+  expressive = false,
+): { graderVersion: number; graderHash: string } {
+  const cfg = {
+    v: GRADER_VERSION,
+    bands: [bands.green, bands.yellow],
+    zeroCredit: ZERO_CREDIT_CENTS,
+    timing: [TIMING_GOOD_MS, TIMING_BAD_MS],
+    weights: [PITCH_WEIGHT, RHYTHM_WEIGHT],
+    expressive: expressive
+      ? [EXPRESSIVE_SHARP_BONUS_LOW, EXPRESSIVE_SHARP_BONUS_HIGH, EXPRESSIVE_LOW_HZ, EXPRESSIVE_HIGH_HZ]
+      : false,
+  };
+  // ponytail: FNV-1a 32-bit — a segmentation id, not crypto; swap in SHA-256 if collisions ever matter.
+  const s = JSON.stringify(cfg);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return { graderVersion: GRADER_VERSION, graderHash: (h >>> 0).toString(16).padStart(8, "0") };
 }
 
 /** 0–100 closeness credit for a cents deviation (ZERO_CREDIT_CENTS = 0). */

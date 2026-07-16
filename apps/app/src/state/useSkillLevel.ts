@@ -9,7 +9,7 @@
  * (no-ops under Node/vitest), same pattern as state/useInstrument and state/useA4.
  */
 import { create } from "zustand";
-import { bandsForLevel, type Bands, type SkillLevel } from "../scoring/grade.ts";
+import { bandsForLevel, graderStamp, type Bands, type SkillLevel } from "../scoring/grade.ts";
 import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.skillLevel";
@@ -56,3 +56,9 @@ export const useSkillLevel = create<SkillLevelState>((set) => {
     },
   };
 });
+
+/** graderStamp() for the CURRENT strictness setting — spread into a PracticeRun
+ *  at record time so the stored score carries the config that produced it. */
+export function currentGraderStamp(expressive = false): ReturnType<typeof graderStamp> {
+  return graderStamp(useSkillLevel.getState().bands, expressive);
+}

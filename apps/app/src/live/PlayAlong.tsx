@@ -15,6 +15,7 @@ import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { A4_OPTIONS } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
 
@@ -200,6 +201,7 @@ export function PlayAlong({
       bpm: bpm ?? undefined,
       a4: live.a4,
       overall: live.overall,
+      ...currentGraderStamp(expressive),
       grades: countGrades(live.notes.map((n) => n.grade)),
       detail: play
         ? {

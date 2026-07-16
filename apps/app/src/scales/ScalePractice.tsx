@@ -39,6 +39,7 @@ import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { ROUTINE_CLEAR, ROUTINES, routineProgress, stepKey, stepTitle } from "./routines.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { instrumentSpec, useInstrument } from "../state/useInstrument.ts";
@@ -320,6 +321,7 @@ export function ScalePractice({
       bpm,
       a4,
       overall: live.overall,
+      ...currentGraderStamp(expressive),
       grades: countGrades(live.notes.map((n) => n.grade)),
       detail: {
         notes: liveNoteResults(live.notes, timeline.notes, a4),
@@ -441,6 +443,7 @@ export function ScalePractice({
           overall: rep.overall_score,
           pitch: rep.pitch_score,
           rhythm: rep.rhythm_score,
+          ...currentGraderStamp(expressive),
           grades: countGrades(rep.notes.map((n) => (n.pitch_name === "rest" ? null : n.grade))),
           detail: {
             notes: slimNotes(rep.notes),
