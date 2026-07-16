@@ -128,6 +128,34 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
 
+# Piece-difficulty adjustment. Without it a flawless Twinkle and a flawless concerto
+# move a skill estimate identically (the audit's #1 defect). A graded take's value is
+# shifted by how hard the piece is — playing a hard piece well is stronger evidence of
+# skill than playing an easy one well, and struggling on a hard piece is more
+# forgivable than struggling on an easy one. Deliberately a BOUNDED nudge, not a full
+# ability/IRT model, so the number stays interpretable as "how well you play, adjusted
+# for difficulty". DIFF_REF is "par" difficulty (no shift); DIFF_BONUS is the total
+# swing across the difficulty range (so +/- DIFF_BONUS/2 at the extremes). Both are
+# tunable knobs, like library difficulty's GRADE_BOUNDARIES. Degrades to a no-op when a
+# take carries no piece difficulty (scales, generated exercises, older clients).
+DIFF_REF = 50.0
+DIFF_BONUS = 30.0
+
+
+def _difficulty_adjust(value: float, difficulty: float) -> float:
+    """Shift a 0-100 take value by a 0-100 piece difficulty (± up to DIFF_BONUS/2)."""
+    return _clamp(value + DIFF_BONUS * (difficulty - DIFF_REF) / 100.0)
+
+
+def _piece_difficulty(session: PracticeSession) -> float | None:
+    """The 0-100 difficulty of the piece a take was on, when the client supplied it
+    (``session.piece['difficulty']``); None otherwise (no adjustment applied)."""
+    d = (getattr(session, "piece", None) or {}).get("difficulty")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and 0.0 <= float(d) <= 100.0:
+        return float(d)
+    return None
+
+
 def _day(iso: str) -> str:
     return (iso or "")[:10]
 
@@ -190,8 +218,13 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
     lack newer fields. Weight ~ amount of evidence (note count)."""
 
     obs: dict[str, list[tuple[float, float, str]]] = {}
+    piece_difficulty = _piece_difficulty(session)
 
     def add(skill: str, value: float, weight: float, source: str) -> None:
+        # Graded takes are difficulty-adjusted (a hard piece played well means more);
+        # passive/teacher evidence isn't piece-scored, so it is left as-is.
+        if source == "graded_take" and piece_difficulty is not None:
+            value = _difficulty_adjust(value, piece_difficulty)
         obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1), source))
 
     for rec in session.analyses:
