@@ -57,6 +57,21 @@ function note(over: Partial<NoteResult> = {}): NoteResult {
   };
 }
 
+describe("grader stamp on stored runs", () => {
+  it("carries graderVersion/graderHash through addRun, the detail window, and JSON", () => {
+    const stamped = run({ graderVersion: 1, graderHash: "a1b2c3d4", detail: { notes: [] } });
+    let runs = addRun([], stamped);
+    // Push it past the detail window — the stamp must outlive the detail strip.
+    for (let i = 0; i <= MAX_DETAILED; i++) {
+      runs = addRun(runs, run({ date: `2026-06-${String((i % 28) + 1).padStart(2, "0")}T10:00:00.000Z`, overall: i }));
+    }
+    const kept = JSON.parse(JSON.stringify(runs)).find((r: PracticeRun) => r.id === stamped.id)!;
+    expect(kept.detail).toBeUndefined();
+    expect(kept.graderVersion).toBe(1);
+    expect(kept.graderHash).toBe("a1b2c3d4");
+  });
+});
+
 describe("runTendency", () => {
   it("prefers the server's pitch tendency when the run kept an analysis (uploads)", () => {
     const r = run({
