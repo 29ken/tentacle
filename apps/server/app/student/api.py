@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..community.api import consented_user, current_user
 from .. import db_pg
-from . import jobs, store
+from . import diagnostic, jobs, store
 from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
 from .interfaces import ExerciseSpec, PlanConstraints
 from .model import Goal, LearningProfile, TeacherNote
@@ -161,6 +161,22 @@ def get_skills(user=Depends(current_user), svc: StudentModelService = Depends(ge
              "estimate": estimates.get(s.id).presented()}
             for s in all_skills()
         ]
+    }
+
+
+@router.get("/diagnostic")
+def get_diagnostic(user=Depends(current_user), svc: StudentModelService = Depends(get_service)):
+    """The cold-start placement probe sequence + how far this user has got through it.
+    The client renders each probe with its scale/double-stop generators, grades it, and
+    POSTs it as a session tagged metadata.diagnostic_probe; skills seed via the normal
+    ingest. See student/diagnostic.py. A precise LEVEL comes later from an adaptive pass."""
+    sessions = svc.sessions(user["id"], limit=50)
+    return {
+        "probes": diagnostic.probes(),
+        "completed_probe_ids": sorted(diagnostic.completed_probe_ids(sessions)),
+        "is_complete": diagnostic.is_complete(sessions),
+        "provisional_level": diagnostic.inferred_level(svc.get_model(user["id"])),
+        "note": "Seeds the 6 audio-measurable skills; a precise level comes later from an adaptive pass.",
     }
 
 
