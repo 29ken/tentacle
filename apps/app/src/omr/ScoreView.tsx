@@ -11,6 +11,7 @@ import {
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
+import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 
@@ -675,11 +676,7 @@ export function ScoreView({
         }}
         title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
       >
-        {loading && (
-          <div className="omr-status">
-            <span className="spinner" /> Rendering notation…
-          </div>
-        )}
+        {loading && <NotationSkeleton />}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
         <div className="score-host" ref={hostRef} />
         {previewOnly && !loading && !error && (

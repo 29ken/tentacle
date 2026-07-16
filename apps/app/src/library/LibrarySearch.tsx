@@ -10,6 +10,7 @@ import type { ScoreMode } from "./useActiveScore.ts";
 import { groupMovements, movementLabel, type WorkGroup } from "./groupMovements.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
 import { Select } from "../ui/Select.tsx";
+import { Skeleton } from "../ui/Skeleton.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -429,6 +430,17 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       </div>
 
       {error && <p className="status-bad mono">{error}</p>}
+
+      {loading && results.length === 0 && (
+        <div style={{ display: "grid", gap: 8 }}>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="library-card" style={{ pointerEvents: "none" }}>
+              <Skeleton style={{ height: 14, width: "55%" }} />
+              <Skeleton style={{ height: 10, width: "80%", marginTop: 6 }} />
+            </div>
+          ))}
+        </div>
+      )}
 
       <ul className="library-list">
         {groupMovements(results).map((item) => {

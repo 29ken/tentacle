@@ -6,6 +6,7 @@ import { useDownloads } from "../state/useDownloads.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { useSwipeBack } from "../ui/useSwipeBack.ts";
+import { NotationSkeleton } from "../ui/Skeleton.tsx";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
 const ScoreView = lazy(() =>
@@ -189,13 +190,7 @@ export function LibraryDetail({
               <span className="hint">Open full screen to view — it renders once, then it&apos;s cached.</span>
             </button>
           ) : (
-            <Suspense
-              fallback={
-                <div className="omr-status">
-                  <span className="spinner" /> Loading notation…
-                </div>
-              }
-            >
+            <Suspense fallback={<NotationSkeleton />}>
               <ScoreView
                 musicXmlUrl={url}
                 flaggedMeasures={[]}
