@@ -52,6 +52,7 @@ import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
+import { DiagnosticNudge } from "./onboarding/Diagnostic.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
@@ -500,6 +501,7 @@ export function App() {
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
+            {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
