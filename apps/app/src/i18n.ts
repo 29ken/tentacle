@@ -477,6 +477,13 @@ function translateNow(locale: Locale): void {
 export function startI18n(): void {
   if (typeof document === "undefined" || observer) return;
   const now = () => useLocale.getState().locale;
+  const opts: MutationObserverInit = {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ATTRS,
+  };
   translateNow(now());
   observer = new MutationObserver((muts) => {
     const l = now();
@@ -490,11 +497,17 @@ export function startI18n(): void {
       }
     }
   });
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ATTRS,
+  observer.observe(document.body, opts);
+  // Live grading re-renders the score every frame, and every render is a burst of
+  // mutations this observer would re-walk — so pause it for the run and do one
+  // catch-up pass when it ends. Karaoke signals start/end over a window event
+  // rather than an import, so the two sections' PRs stay independently mergeable.
+  window.addEventListener("tentacle:live-grading", (e) => {
+    if (!observer) return;
+    if ((e as CustomEvent).detail) observer.disconnect();
+    else {
+      observer.observe(document.body, opts); // re-observe while observing is a no-op
+      translateNow(now());
+    }
   });
 }
