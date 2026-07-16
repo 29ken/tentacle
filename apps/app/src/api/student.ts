@@ -149,6 +149,42 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
   }
 }
 
+// --- Cold-start diagnostic (GET /student/diagnostic; see server diagnostic.py) ---
+
+export interface DiagnosticProbe {
+  id: string;
+  title: string;
+  instructions: string;
+  kind: "scale" | "double_stops";
+  focus?: string;
+  params?: Record<string, unknown>;
+  reveals: string[]; // skills this probe seeds
+}
+
+export interface DiagnosticInfo {
+  probes: DiagnosticProbe[];
+  completed_probe_ids: string[];
+  is_complete: boolean;
+  provisional_level: string; // rough quality hint; "" until a probe is done
+  note?: string;
+}
+
+/** The signed-in user's cold-start placement: which probes to play + how far
+ *  they've got. null when signed out, offline, or a server without /student. */
+export async function fetchDiagnostic(): Promise<DiagnosticInfo | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/diagnostic`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as DiagnosticInfo;
+  } catch {
+    return null;
+  }
+}
+
 // --- Diagnosis (GET /student/diagnosis) — what's weak, and the likely cause ---
 
 /** One hypothesized underlying cause of a finding. `evidence` is plain words. */
