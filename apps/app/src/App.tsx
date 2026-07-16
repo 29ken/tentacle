@@ -501,9 +501,7 @@ export function App() {
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
-            {NUDGE_PUSHES.includes(pushed) && (
-              <DiagnosticNudge onOpenScales={() => push("scales")} />
-            )}
+            {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
