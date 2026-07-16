@@ -277,6 +277,18 @@ export function useLiveScore(): UseLiveScore {
     setState((s) => ({ ...s, ...patch }));
   }, []);
 
+  // The i18n live translator re-walks the DOM on every mutation, and a graded run
+  // mutates it every frame — tell it to pause for the run. A window event, not an
+  // import, so the karaoke and ui-theme changes merge independently (see i18n.ts).
+  const grading = state.phase === "countin" || state.phase === "playing";
+  useEffect(() => {
+    if (!grading) return;
+    window.dispatchEvent(new CustomEvent("tentacle:live-grading", { detail: true }));
+    return () => {
+      window.dispatchEvent(new CustomEvent("tentacle:live-grading", { detail: false }));
+    };
+  }, [grading]);
+
   // Per-reading cents go to the dedicated readout store (setLiveCents), NOT
   // React state — readings arrive ~47×/sec and must not re-render the play view.
   // Each reading is stamped with its position on the grading clock (same formula
