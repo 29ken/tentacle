@@ -185,6 +185,48 @@ export async function fetchDiagnostic(): Promise<DiagnosticInfo | null> {
   }
 }
 
+// --- Diagnosis (GET /student/diagnosis) — what's weak, and the likely cause ---
+
+/** One hypothesized underlying cause of a finding. `evidence` is plain words. */
+export interface StudentCause {
+  skill_id: string;
+  confidence: number; // 0–1, kept honest (heuristics stay low)
+  evidence: string;
+}
+
+/** One diagnosed problem: a symptom (what the data shows) + ranked causes. */
+export interface StudentFinding {
+  id: string;
+  summary: string; // human, e.g. "Double stops run consistently flat"
+  symptom_skills: string[];
+  causes: StudentCause[]; // best first
+  severity: number; // 0–1
+  evidence: string;
+}
+
+export interface StudentDiagnosis {
+  findings: StudentFinding[]; // most severe first
+  generated_at: string;
+  engine: string;
+}
+
+/** The model's "what to work on and why" — weak skills plus likely root causes.
+ *  Computed server-side (baseline diagnosis engine); null when signed out /
+ *  offline / older server. */
+export async function fetchDiagnosis(): Promise<StudentDiagnosis | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/diagnosis`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as StudentDiagnosis;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Mark a recommendation done or dismissed. Completing one feeds the
  * feedback loop (the server stamps completed_at and re-evaluates whether that

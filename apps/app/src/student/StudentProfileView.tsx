@@ -17,11 +17,13 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import {
+  fetchDiagnosis,
   fetchSkillHistory,
   fetchStudentModel,
   setRecommendationStatus,
   setSkillFocusGoal,
   type SkillHistoryPoint,
+  type StudentDiagnosis,
   type StudentModelOut,
   type StudentSkillEstimate,
 } from "../api/student.ts";
@@ -217,15 +219,18 @@ export function StudentProfileView({
   onLaunchRef?: (ref: string, title?: string) => void;
 } = {}) {
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
+  const [diagnosis, setDiagnosis] = useState<StudentDiagnosis | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(() => {
     fetchStudentModel().then(setModel);
+    fetchDiagnosis().then(setDiagnosis);
   }, []);
 
   useEffect(() => {
     let live = true;
     fetchStudentModel().then((m) => live && setModel(m));
+    fetchDiagnosis().then((d) => live && setDiagnosis(d));
     return () => {
       live = false;
     };
@@ -316,6 +321,27 @@ export function StudentProfileView({
           </div>
         )}
       </section>
+
+      {/* The "why": weak skills + the likely root cause the diagnosis engine
+          inferred (computed server-side; this is the first surface to show it). */}
+      {diagnosis && diagnosis.findings.length > 0 && (
+        <section className="feed-section">
+          <div className="feed-section-head">
+            <h2>What to work on</h2>
+            <span className="hint">likely reasons behind your weak spots</span>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {diagnosis.findings.map((f) => (
+              <div key={f.id} className="panel" style={{ display: "grid", gap: 4 }}>
+                <strong>{f.summary}</strong>
+                {f.causes.length > 0 && (
+                  <span className="hint">Likely cause: {f.causes[0].evidence}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {openRecs.length > 0 && (
         <section className="feed-section">
