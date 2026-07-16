@@ -52,6 +52,7 @@ OCTAVE_FOLD_RATIO = 1.9
 # real attacks (even a shallow 12 ms note transition) measure >1.15x.
 ONSET_HOP = 512               # librosa onset default (frames are in these units)
 ONSET_ENERGY_RATIO = 1.12     # attack peak must be >= this x the local energy floor
+ONSET_ABS_FLOOR = 0.10        # ...AND >= this x the take's loudest frame (kills decay-tail false onsets)
 ONSET_ATTACK_MS = 70          # window after the onset to look for the attack peak
 ONSET_PREROLL_MS = 100        # silent pad so the FIRST onset can backtrack (see detect_onsets)
 
@@ -502,13 +503,22 @@ def detect_onsets(wav_path: str) -> list[float]:
     env_pad = librosa.onset.onset_strength(y=y_pad, sr=sr, hop_length=ONSET_HOP)
     onset_frames = librosa.onset.onset_backtrack(onset_frames + pad_frames, env_pad)
     rms = librosa.feature.rms(y=y_pad, frame_length=2 * ONSET_HOP, hop_length=ONSET_HOP)[0]
+    # Absolute floor: an onset's attack must also reach a fraction of the take's
+    # loudest frame. The RELATIVE ratio above rides on the local floor, so on a
+    # near-silent decay tail (real detached playing, ~1s of ringdown between notes)
+    # a tiny bump still clears 1.12x its own low floor and fires a false onset — the
+    # dominant false-positive on real detached takes (14 onsets for 8 notes; the
+    # rejected bumps sit 7-150x below a real attack). Requiring >= 10% of the peak
+    # kills those without touching real attacks. Validated on the real onset take
+    # and tests/rhythm_bench (F1 and recall unchanged, incl. soft-crescendo notes).
+    gpeak = float(rms.max()) if rms.size else 0.0
     win = max(2, int(ONSET_ATTACK_MS / 1000.0 * sr / ONSET_HOP))
     kept = []
     for f in (int(f) for f in onset_frames):
         fr = min(f, len(rms) - 1)                              # guard frame-count off-by-one
         base = rms[max(0, fr - 2):fr + 3].min()               # backtracked energy floor (±2 frames)
         peak = rms[fr:fr + win + 1].max()                      # attack peak just after
-        if peak >= base * ONSET_ENERGY_RATIO:
+        if peak >= base * ONSET_ENERGY_RATIO and peak >= ONSET_ABS_FLOOR * gpeak:
             kept.append(f)
     onset_times = librosa.frames_to_time(np.asarray(kept), sr=sr, hop_length=ONSET_HOP)
     pad_ms = pad_frames * ONSET_HOP / sr * 1000.0
