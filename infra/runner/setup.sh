@@ -46,6 +46,14 @@ for f in "$PG_FORMULA" "$NODE_FORMULA" "$PY_FORMULA"; do
   brew list "$f" >/dev/null 2>&1 || brew install "$f"
 done
 
+# Google Chrome for the in-browser pitch bench (apps/app/eval/pitch — playwright
+# launches it via channel:"chrome"). One cask, instead of playwright downloading
+# a ~120MB chromium per version bump, which this network takes ~an hour over.
+if [ ! -d "/Applications/Google Chrome.app" ] && ! brew list --cask google-chrome >/dev/null 2>&1; then
+  info "Installing Google Chrome (cask) for the in-browser pitch bench"
+  brew install --cask google-chrome
+fi
+
 PG_BIN="$(brew --prefix "$PG_FORMULA")/bin"
 NODE_BIN="$(brew --prefix "$NODE_FORMULA")/bin"
 PY_BIN="$(brew --prefix "$PY_FORMULA")/bin"
