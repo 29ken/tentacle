@@ -46,8 +46,12 @@ from .scoring import (
 # don't give the oscillation room to develop).
 VIBRATO_MIN_MS = 350.0
 # A believable violin vibrato sits roughly in this band; outside it we treat the
-# wobble as bow noise / pitch instability rather than intentional vibrato.
-VIBRATO_MIN_RATE_HZ = 3.5
+# wobble as bow noise / pitch instability rather than intentional vibrato. The floor is
+# pinned to STEADINESS_MAX_HZ (3.0) so the two meet with no gap: a genuine slow vibrato
+# (~3.0-3.5 Hz, wide and regular — real, if unfashionable) used to fall in a dead zone,
+# credited as NEITHER vibrato nor steadiness wobble. Steadiness already low-passes ≥3.0 Hz
+# out of its measurement, so nothing that was flagged unsteady becomes exempt.
+VIBRATO_MIN_RATE_HZ = 3.0
 VIBRATO_MAX_RATE_HZ = 9.0
 # Below this peak-to-peak swing there's no real vibrato to report.
 VIBRATO_MIN_EXTENT_CENTS = 8.0
