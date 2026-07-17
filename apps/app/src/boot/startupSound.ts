@@ -9,8 +9,9 @@
  * reverb. Synthesised with the Web Audio API (no asset, works offline).
  *
  * Autoplay policy: a cold launch has no user gesture yet, so the very first
- * play may be silenced by the browser. We resume the context on the first
- * gesture, so replays (after the boot animation re-fires on return) will sound.
+ * play may be silenced by the browser. We resume the context on any gesture and
+ * again before each play, so replays (the boot animation re-fires when the app
+ * returns to the foreground) sound even after iOS has taken the session away.
  */
 import { gatedDestination } from "../audio/silentGate.ts";
 
@@ -30,14 +31,21 @@ function getCtx(): AudioContext | null {
   }
 }
 
-// Unlock the audio context on the first user gesture so later plays are heard.
+// Unlock the audio context on a user gesture so later plays are heard.
+//
+// Not `once`, and not only when "suspended": iOS parks a context at "interrupted"
+// when the app is backgrounded or something takes the audio session (a call, Siri,
+// the screen sleeping), and a context that comes back interrupted has to be resumed
+// again. A one-shot listener spent its single chance on the first launch, so the
+// chime after a resume stayed silent for the rest of the process. Keep listening,
+// and resume from any non-running state.
 if (typeof window !== "undefined") {
   const unlock = () => {
     const c = getCtx();
-    if (c && c.state === "suspended") void c.resume().catch(() => {});
+    if (c && c.state !== "running") void c.resume().catch(() => {});
   };
   for (const ev of ["pointerdown", "touchstart", "keydown"] as const) {
-    window.addEventListener(ev, unlock, { once: true, passive: true });
+    window.addEventListener(ev, unlock, { passive: true });
   }
 }
 
@@ -69,8 +77,24 @@ const INHARMONICITY = 0.0007; // gentle string stretch, for warmth
 export function playStartupSound(): void {
   const c = getCtx();
   if (!c) return;
-  if (c.state === "suspended") void c.resume().catch(() => {});
+  if (c.state === "running") {
+    render(c);
+    return;
+  }
+  // Parked — "suspended" before the first gesture, or "interrupted" after iOS took the
+  // audio session (backgrounded, screen asleep, a call). Resume BEFORE scheduling: a
+  // parked context's currentTime is frozen, so notes scheduled against it now would all
+  // land in the past and never be heard. Re-check the state, since a resume with no
+  // gesture behind it can settle without actually starting the context.
+  void c
+    .resume()
+    .then(() => {
+      if (c.state === "running") render(c);
+    })
+    .catch(() => {});
+}
 
+function render(c: AudioContext): void {
   const t0 = c.currentTime + 0.05;
 
   // Soft master: a gentle limiter, then a low overall level, to destination.
