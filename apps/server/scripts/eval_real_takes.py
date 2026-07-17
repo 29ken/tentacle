@@ -167,7 +167,7 @@ def _reffree(wav: str) -> dict:
     for seg in raw_segs:
         target = float(np.median([p.detected_hz for p in seg]))
         t, c = _cents_series(seg, target)
-        rate, extent = _vibrato(t, c)  # lab min-rate default (3.5 Hz)
+        rate, extent = _vibrato(t, c)  # min-rate default (3.0 Hz) + slow-band evenness guard
         if rate is not None:
             rates.append(rate)
             exts.append(extent)
