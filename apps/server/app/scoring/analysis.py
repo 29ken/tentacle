@@ -234,9 +234,12 @@ def classify_gesture(
         if float(np.std(body - np.polyval(bcoef, body_t))) > GESTURE_BODY_STEADY_MAX:
             return _NO_GESTURE
 
-        # Vibrato / oscillation veto → steady (never a slide). Reuse the validated
-        # helper (SECONDS); the mean-crossing count also catches sub-8¢ wobble it skips.
-        if _vibrato(t / 1000.0, c)[0] is not None:
+        # Vibrato / oscillation veto → steady (never a slide). Run it on the SETTLED
+        # BODY only: a hold-then-fall (or scoop-then-settle) makes the WHOLE-note contour
+        # fake a low-rate "vibrato" (measured 4.47 Hz on a clean release fall), vetoing a
+        # real gesture; the body alone is flat for a gesture but still oscillates for
+        # genuine vibrato. Reuse the validated helper (SECONDS).
+        if _vibrato(body_t / 1000.0, body)[0] is not None:
             return GestureResult("steady", None, onset_c, body_c)
         # Count crossings on the SETTLED BODY only. A discrete entry/exit gesture (a big
         # land-then-correct) detrends the WHOLE note into one large swing that fakes
