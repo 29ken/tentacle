@@ -234,11 +234,20 @@ def classify_gesture(
         if float(np.std(body - np.polyval(bcoef, body_t))) > GESTURE_BODY_STEADY_MAX:
             return _NO_GESTURE
 
-        # Vibrato / oscillation veto → steady (never a slide). Reuse the validated
-        # helper (SECONDS); the mean-crossing count also catches sub-8¢ wobble it skips.
-        if _vibrato(t / 1000.0, c)[0] is not None:
+        # Vibrato / oscillation veto → steady (never a slide). Run it on the SETTLED
+        # BODY only: a hold-then-fall (or scoop-then-settle) makes the WHOLE-note contour
+        # fake a low-rate "vibrato" (measured 4.47 Hz on a clean release fall), vetoing a
+        # real gesture; the body alone is flat for a gesture but still oscillates for
+        # genuine vibrato. Reuse the validated helper (SECONDS).
+        if _vibrato(body_t / 1000.0, body)[0] is not None:
             return GestureResult("steady", None, onset_c, body_c)
-        detr = c - np.polyval(np.polyfit(t, c, 1), t)
+        # Count crossings on the SETTLED BODY only. A discrete entry/exit gesture (a big
+        # land-then-correct) detrends the WHOLE note into one large swing that fakes
+        # ≥XING crossings and vetoes the very scoop we want to report; the body alone is
+        # flat for a real gesture but still oscillates for genuine tremolo/vibrato (a
+        # slow ~3.4 Hz wobble still crosses ≥XING times across the body, so it stays
+        # vetoed). Measured: gesture_land3 body crossings 3/2 vs whole-note 4/4.
+        detr = body - np.polyval(np.polyfit(body_t, body, 1), body_t)
         # Only count crossings when there's a real oscillation to count: a near-linear
         # slide detrends to ~0, whose sign is pure float noise and would otherwise
         # fake ≥XING crossings and veto a genuine scoop. Gate on the same extent floor
