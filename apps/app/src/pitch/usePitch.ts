@@ -48,6 +48,15 @@ export interface PitchFrame {
   hz: number;
   /** True when the frame passed the display gate (clarity ≥ CLARITY_MIN). */
   voiced: boolean;
+  /** The raw time-domain analysis window (WINDOW samples), or null on a silent
+   *  frame (below RMS_MIN — the worklet skips the copy). Exposed so a consumer can
+   *  run its own frequency-domain read of the same hop — the live scorer's
+   *  score-informed double-stop reader (live/chordReader.ts) FFTs this to grade the
+   *  second voice. The single-pitch monophonic path never needs it. */
+  samples: Float32Array | null;
+  /** Sample rate (Hz) of `samples` — the device/AudioContext rate, needed to turn
+   *  FFT bins into frequencies. Constant for the session. */
+  sampleRate: number;
 }
 
 export interface UsePitchOptions {
@@ -282,6 +291,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
           rms,
           hz: estimate ? estimate.hz : 0,
           voiced: !!estimate && estimate.clarity >= CLARITY_MIN,
+          samples,
+          sampleRate: ctx.sampleRate,
         });
         if (estimate && estimate.clarity >= CLARITY_MIN) {
           silenceRef.current = 0;
