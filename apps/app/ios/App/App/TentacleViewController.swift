@@ -102,6 +102,20 @@ public class SilentModePlugin: CAPPlugin, CAPBridgedPlugin {
     private var soundId: SystemSoundID = 0
 
     @objc func check(_ call: CAPPluginCall) {
+        // The timing trick only means anything while we're frontmost: a system sound
+        // played by a backgrounded app — or one whose session iOS deactivated while it
+        // was away — completes instantly, which is indistinguishable from "on silent".
+        // A false "silent" here is expensive: it latches audio/silentGate.ts to muted and
+        // gags every sound in the app. So when we can't trust the reading, decline to make
+        // one and report "not silent" — the worst case is a sound the user expected anyway.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.check(call) }
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else {
+            call.resolve(["silent": false])
+            return
+        }
         if soundId == 0 {
             guard let url = Self.silentSoundURL(),
                   AudioServicesCreateSystemSoundID(url as CFURL, &soundId) == kAudioServicesNoError
