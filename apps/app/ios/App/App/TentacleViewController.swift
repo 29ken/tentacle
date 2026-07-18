@@ -24,6 +24,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AudioSessionPlugin())
         bridge?.registerPluginInstance(PracticeLockPlugin())
         bridge?.registerPluginInstance(AudioExtractPlugin())
+        bridge?.registerPluginInstance(ImslpCapturePlugin())
     }
 
     /**
@@ -620,6 +621,204 @@ public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewContro
             guard self.pendingCall === call else { return }
             self.pendingCall = nil
             complete(call)
+        }
+    }
+}
+
+/**
+ * Presents IMSLP's own page in a native WKWebView so a player can pull a public-domain
+ * scan straight into Tentacle. The web layer already frames IMSLP in a sandboxed
+ * <iframe> (library/ExternalScoreView.tsx) that can VIEW but never CAPTURE a download —
+ * a cross-origin sandboxed frame's download is invisible to JS. A native WKWebView is
+ * the WKDownloadDelegate, so it CAN catch the file the user starts and hand it to the
+ * app with no local round-trip ("Save to Tentacle"), or to the system share sheet
+ * ("Save to Files").
+ *
+ * Compliant, not scraping: the user themselves clears IMSLP's disclaimer/timer and taps
+ * IMSLP's own download link inside the webview; we merely receive the resulting
+ * user-initiated download, exactly like Safari's "save to app". We never fetch the
+ * direct file URL or bypass the gate. Lives in this already-compiled file, so it needs
+ * no Xcode/pbxproj change. iOS floor is 15 (WKDownload is 14.5+), so no availability guard.
+ */
+@objc(ImslpCapturePlugin)
+public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelegate, WKDownloadDelegate {
+    public let identifier = "ImslpCapturePlugin"
+    public let jsName = "ImslpCapture"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "present", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var pendingCall: CAPPluginCall?      // single-slot, like AudioExtractPlugin
+    private weak var webVC: UIViewController?     // retained by the presentation while up
+    private var downloadURL: URL?
+    private var downloadName = "score.pdf"
+
+    /// Present IMSLP's page. Resolves once with { status }: "saved" (carries base64 +
+    /// filename), "files" (handed to the share sheet), or "cancelled" (closed).
+    @objc func present(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"), let url = URL(string: urlStr) else {
+            call.reject("a url is required")
+            return
+        }
+        DispatchQueue.main.async {
+            guard self.pendingCall == nil else {
+                call.reject("a capture is already in progress")
+                return
+            }
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("no view controller to present from")
+                return
+            }
+            call.keepAlive = true
+            self.pendingCall = call
+
+            let web = WKWebView(frame: .zero)
+            web.navigationDelegate = self
+            web.allowsBackForwardNavigationGestures = true
+
+            let vc = UIViewController()
+            vc.view.backgroundColor = .systemBackground
+            vc.modalPresentationStyle = .fullScreen
+
+            let bar = UIView()
+            bar.backgroundColor = .secondarySystemBackground
+            let close = UIButton(type: .system)
+            close.setTitle("✕  Done", for: .normal)
+            close.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+            close.addTarget(self, action: #selector(self.closeTapped), for: .touchUpInside)
+            let hint = UILabel()
+            hint.text = "Open a score, then tap its download"
+            hint.font = .systemFont(ofSize: 12)
+            hint.textColor = .secondaryLabel
+
+            for v in [bar, web, close, hint] { v.translatesAutoresizingMaskIntoConstraints = false }
+            vc.view.addSubview(web)
+            vc.view.addSubview(bar)
+            bar.addSubview(close)
+            bar.addSubview(hint)
+            NSLayoutConstraint.activate([
+                bar.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor),
+                bar.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+                bar.heightAnchor.constraint(equalToConstant: 44),
+                close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
+                close.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+                hint.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14),
+                hint.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+                web.topAnchor.constraint(equalTo: bar.bottomAnchor),
+                web.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+                web.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+                web.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+            ])
+            web.load(URLRequest(url: url))
+            self.webVC = vc
+            presenter.present(vc, animated: true)
+        }
+    }
+
+    @objc private func closeTapped() {
+        finish(["status": "cancelled"])
+    }
+
+    // MARK: - WKNavigationDelegate — turn a file response into a download
+
+    public func webView(_ webView: WKWebView,
+                        decidePolicyFor navigationResponse: WKNavigationResponse,
+                        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        // Download what the webview can't render inline (PDFs, .mxl/.zip); everything
+        // else (IMSLP's own disclaimer/timer pages) renders so the user can drive it.
+        if navigationResponse.response.mimeType == "application/pdf" || !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
+
+    public func webView(_ webView: WKWebView,
+                        navigationResponse: WKNavigationResponse,
+                        didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    public func webView(_ webView: WKWebView,
+                        navigationAction: WKNavigationAction,
+                        didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    // MARK: - WKDownloadDelegate
+
+    public func download(_ download: WKDownload,
+                        decideDestinationUsing response: URLResponse,
+                        suggestedFilename: String,
+                        completionHandler: @escaping (URL?) -> Void) {
+        let name = suggestedFilename.isEmpty ? "score.pdf" : suggestedFilename
+        downloadName = name
+        // WKDownload refuses an existing path, so a UUID makes it certainly free.
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imslp-\(UUID().uuidString)-\(name)")
+        downloadURL = dest
+        completionHandler(dest)
+    }
+
+    public func downloadDidFinish(_ download: WKDownload) {
+        DispatchQueue.main.async { self.offerSaveChoice() }
+    }
+
+    public func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        DispatchQueue.main.async {
+            // Keep the webview open so the player can retry; don't resolve yet.
+            let alert = UIAlertController(title: "Download failed",
+                                          message: error.localizedDescription, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            self.webVC?.present(alert, animated: true)
+        }
+    }
+
+    // MARK: - Save choice (Ken's two options: into the app, or to Files)
+
+    private func offerSaveChoice() {
+        guard let vc = webVC, let fileURL = downloadURL else { return }
+        let sheet = UIAlertController(title: downloadName, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Save to Tentacle", style: .default) { _ in
+            guard let data = try? Data(contentsOf: fileURL) else {
+                self.finish(["status": "cancelled"])
+                return
+            }
+            self.finish([
+                "status": "saved",
+                "base64": data.base64EncodedString(),
+                "filename": self.downloadName,
+                "mimeType": "application/pdf",
+            ])
+        })
+        sheet.addAction(UIAlertAction(title: "Save to Files", style: .default) { _ in
+            let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+            share.completionWithItemsHandler = { _, _, _, _ in self.finish(["status": "files"]) }
+            share.popoverPresentationController?.sourceView = vc.view
+            share.popoverPresentationController?.sourceRect =
+                CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 0, height: 0)
+            vc.present(share, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "Keep browsing", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = vc.view
+        sheet.popoverPresentationController?.sourceRect =
+            CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 0, height: 0)
+        vc.present(sheet, animated: true)
+    }
+
+    /// Resolve the JS call exactly once, dismiss the webview, and delete the temp file.
+    private func finish(_ result: [String: Any]) {
+        DispatchQueue.main.async {
+            guard let call = self.pendingCall else { return }
+            self.pendingCall = nil
+            self.webVC?.dismiss(animated: true)
+            self.webVC = nil
+            if let url = self.downloadURL {
+                try? FileManager.default.removeItem(at: url)
+                self.downloadURL = nil
+            }
+            call.resolve(result)
         }
     }
 }
