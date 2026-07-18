@@ -11,8 +11,8 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
  * scroll-snap pages, tap-to-toggle chrome, page counter, Escape + body-scroll-lock)
  * but rendering pdf.js canvases instead of notation.
  *
- * Pages render LAZILY as they scroll near the viewport (IntersectionObserver), and
- * far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
+ * Pages near the one on screen are rendered and the rest reduced to placeholders by
+ * an idempotent reconcile pass (see reconcile), and far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
  * hundreds of MB and crash the tab on a phone. Wrappers are created up front at each
  * page's true aspect so the scrollbar length and page counter are correct before any
  * page has drawn.
@@ -71,19 +71,18 @@ export function PdfReader({
   // render and wipe a page that had just drawn — leaving it white for good. Chaining
   // each page's work means the previous render fully unwinds before the next starts.
   const chainRef = useRef<Map<number, Promise<void>>>(new Map());
-  const ioRef = useRef<IntersectionObserver | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
-  // Mirror of `page` for the IntersectionObserver callback. The callback closes over
-  // the render in which the effect ran, so reading the `page` STATE there pinned it at
-  // 1 forever — releaseFarPages then treated every page past 3 as "far" and wiped its
-  // canvas moments after drawing it, blanking pages as you scrolled.
+  // Last known page. Only a fallback for before the layout has been measured —
+  // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
   // Geometry of the current layout, so the scroll handler can turn a scroll offset into
   // a page number without re-deriving the layout.
   const perScreenRef = useRef(1);
   const screenSizeRef = useRef(1);
   const axisHorizontalRef = useRef(false);
+  const dprRef = useRef(1);
+  const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -144,7 +143,6 @@ export function PdfReader({
     })();
     return () => {
       cancelled = true;
-      ioRef.current?.disconnect();
       // Stop every in-flight render before tearing the document down — a render that
       // outlives its document throws on objects that no longer exist.
       tasksRef.current.forEach((t) => t.cancel());
@@ -161,7 +159,6 @@ export function PdfReader({
     const doc = docRef.current;
     if (!host || !doc || numPages === 0) return;
     let cancelled = false;
-    ioRef.current?.disconnect();
     // A size change rebuilds every wrapper, so anything still drawing is rendering into
     // a canvas that is about to be thrown away — and would collide with the re-render.
     tasksRef.current.forEach((t) => t.cancel());
@@ -181,6 +178,8 @@ export function PdfReader({
     perScreenRef.current = perScreen;
     screenSizeRef.current = horizontal ? hostW : hostH;
     axisHorizontalRef.current = horizontal;
+    dprRef.current = dpr;
+    slotWRef.current = slotW;
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -236,30 +235,12 @@ export function PdfReader({
       }
       if (cancelled) return;
 
-      const io = new IntersectionObserver(
-        (entries) => {
-          // Rendering only. The page NUMBER is derived from scroll position instead:
-          // rootMargin deliberately reports pages a screen away, so using this to say
-          // which page you are on made the counter jump around as you flicked.
-          for (const e of entries) {
-            if (!e.isIntersecting) continue;
-            const el = e.target as HTMLDivElement;
-            const n = Number(el.dataset.page);
-            void renderPage(n, el, Number(el.dataset.cssw) || slotW, dpr);
-          }
-          releaseFarPages();
-        },
-        // Render a screen ahead/behind so a page is drawn before it's scrolled to —
-        // along the axis actually being scrolled.
-        { root: host, rootMargin: horizontal ? "0px 120%" : "120% 0px" },
-      );
-      wrappersRef.current.forEach((w) => io.observe(w));
-      ioRef.current = io;
+      // Draw what belongs on screen now; every scroll re-runs the same pass.
+      reconcile();
     })();
 
     return () => {
       cancelled = true;
-      ioRef.current?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [numPages, viewport.w, viewport.h, horizontal]);
@@ -280,7 +261,7 @@ export function PdfReader({
   };
 
   /** Whether a page is close enough to the one on screen to deserve a full canvas. */
-  const isNear = (n: number): boolean => Math.abs(n - currentPage()) <= KEEP_WINDOW;
+  const isNear = (n: number, cur: number): boolean => Math.abs(n - cur) <= KEEP_WINDOW;
 
   /** Run a page's work after whatever was already queued for that page. */
   const queue = (n: number, job: () => Promise<void>): void => {
@@ -291,20 +272,18 @@ export function PdfReader({
     );
   };
 
-  const renderPage = (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number): void => {
-    if (!docRef.current || renderedRef.current.has(n)) return;
+  const renderPage = (n: number): void => {
+    const wrapper = wrappersRef.current[n - 1];
+    if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
+    const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
+    const dpr = dprRef.current;
     renderedRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
-      if (!doc) return;
-      // Judge by where the reader is NOW, not by a marker some other pass may have
-      // cleared. Aborting on the marker meant a page queued and then released in the
-      // same tick never rendered at all — pages past the keep window stayed blank, and
-      // a page that fell back to its placeholder never regained a sharp render.
-      if (!isNear(n)) {
-        renderedRef.current.delete(n); // let it render when it is actually approached
-        return;
-      }
+      // Bail ONLY if the document went away or this wrapper belongs to a superseded
+      // layout. Never bail on "it looks far now": reconcile owns that decision, and a
+      // request dropped here would have nothing left to re-issue it.
+      if (!doc || wrappersRef.current[n - 1] !== wrapper) return;
       try {
         const pg = await doc.getPage(n);
         // pdf.js's decoded image objects do not survive a previous render, so a re-render
@@ -374,20 +353,41 @@ export function PdfReader({
   };
 
   /** Drop canvases for pages far from the current one, so memory stays bounded. */
-  const releaseFarPages = () => {
-    for (const n of [...renderedRef.current]) {
-      if (!isNear(n)) {
-        // Stop an in-flight render BEFORE removing its canvas, so it can't come back
-        // and re-render this page alongside a later one (see tasksRef).
-        tasksRef.current.get(n)?.cancel();
-        tasksRef.current.delete(n);
-        renderedRef.current.delete(n);
-        // Leave a low-res copy behind instead of an empty box — see shrinkToPlaceholder.
-        // cleanup() is NOT called here: it is asynchronous, so it could land inside a
-        // later render and blank it. renderPage does it, in order, before drawing.
-        shrinkToPlaceholder(wrappersRef.current[n - 1]);
-      }
+  /** Give up a page's full canvas, leaving its placeholder in place. */
+  const release = (n: number): void => {
+    // Stop an in-flight render BEFORE removing its canvas, so it can't come back and
+    // re-render this page alongside a later one (see tasksRef). cleanup() is NOT called
+    // here: it is asynchronous, so it could land inside a later render and blank it.
+    // renderPage does it, in order, immediately before drawing.
+    tasksRef.current.get(n)?.cancel();
+    tasksRef.current.delete(n);
+    renderedRef.current.delete(n);
+    shrinkToPlaceholder(wrappersRef.current[n - 1]);
+  };
+
+  /**
+   * Make the rendered set match where the reader is, in one idempotent pass.
+   *
+   * This replaces an IntersectionObserver, and the difference is the whole point. An
+   * observer is EDGE-triggered: it reports a page only when its visibility CHANGES. So
+   * a render request dropped for any reason was never re-issued — and because the
+   * read-ahead margin left nearby pages permanently "intersecting", no further event
+   * ever came for them. Those pages stayed blank, or stuck at their placeholder, for
+   * good. Declaring "these pages should be sharp" instead can be run as often as we
+   * like and converges from any state, however it was reached.
+   */
+  const reconcile = (): void => {
+    const total = wrappersRef.current.length;
+    if (!total) return;
+    const cur = currentPage();
+    const want: number[] = [];
+    for (let n = 1; n <= total; n++) {
+      if (isNear(n, cur)) want.push(n);
+      else if (renderedRef.current.has(n)) release(n);
     }
+    // Nearest first: the page being read draws before the ones read ahead.
+    want.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur));
+    for (const n of want) renderPage(n);
   };
 
   /**
@@ -401,19 +401,28 @@ export function PdfReader({
   useEffect(() => {
     const host = hostRef.current;
     if (!host || numPages === 0) return;
-    const onScroll = () => {
-      const step = screenSizeRef.current || 1;
-      const pos = horizontal ? host.scrollLeft : host.scrollTop;
-      const n = Math.min(
-        numPages,
-        Math.max(1, Math.round(pos / step) * perScreenRef.current + 1),
-      );
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));
+      // Re-derive what should be sharp on EVERY scroll. It is cheap when nothing
+      // changed (renderPage returns at once for pages already rendered), and it is what
+      // guarantees a page can never be left blank or stuck blurry: whatever state the
+      // reader ends up in, the next scroll puts it right.
+      reconcile();
     };
-    onScroll();
+    // Coalesce a burst of scroll events into one pass per frame.
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(apply);
+    };
+    apply();
     host.addEventListener("scroll", onScroll, { passive: true });
-    return () => host.removeEventListener("scroll", onScroll);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      host.removeEventListener("scroll", onScroll);
+    };
   }, [numPages, horizontal, viewport.w, viewport.h]);
 
   // Esc to close; lock the background scroll while the overlay is up.
