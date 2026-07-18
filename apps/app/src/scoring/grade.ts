@@ -147,6 +147,70 @@ export function gradeCents(
   return "red";
 }
 
+// --- Just-intonation double-stop grading (mirrors server scoring.py score_chord) ---
+//
+// A double stop is in tune when the INTERVAL between its voices is beatless (pure /
+// just), independent of where the pair sits absolutely — so the upper voice is graded
+// against its just size above the DETECTED bottom, and the pair's drift from concert
+// pitch is graded separately on the anchor with a looser band. Kept in exact sync with
+// the server's JUST_INTERVAL_OFFSET_CENTS / DRIFT_BAND_MULT so live agrees with the
+// deep report. See apps/server/app/scoring/scoring.py.
+
+/** Just size of each interval class minus its ET size, cents. Dissonant/unknown
+ *  classes stay ET (0). Keyed by semitones mod 12. */
+export const JUST_INTERVAL_OFFSET_CENTS: Record<number, number> = {
+  0: 0, // unison
+  3: 15.64, // minor 3rd (6:5) — wide of ET
+  4: -13.69, // major 3rd (5:4) — narrow of ET
+  5: -1.96, // perfect 4th (4:3)
+  7: 1.96, // perfect 5th (3:2)
+  8: 13.69, // minor 6th (8:5) — wide
+  9: -15.64, // major 6th (5:3) — narrow
+  12: 0, // octave
+};
+
+/** The anchor (lowest) voice is graded on DRIFT from concert pitch — a lesser fault
+ *  than a beating interval — so it gets this multiple of the note band. */
+export const DRIFT_BAND_MULT = 2.0;
+
+/** Just size (cents) of an interval `semitones` above the reference: ET size plus the
+ *  just offset for its class (dissonant/unknown classes keep ET). */
+export function justIntervalCents(semitones: number): number {
+  return semitones * 100 + (JUST_INTERVAL_OFFSET_CENTS[((semitones % 12) + 12) % 12] ?? 0);
+}
+
+/** Loosen bands by {@link DRIFT_BAND_MULT} for grading anchor drift. */
+export function driftBands(bands: Bands): Bands {
+  return { green: bands.green * DRIFT_BAND_MULT, yellow: bands.yellow * DRIFT_BAND_MULT };
+}
+
+/**
+ * Per-voice cents for a detected double-stop reading, mirroring server `score_chord`.
+ * `detectedHz`/`targetsHz` are low→high; a null detection (masked/absent voice) passes
+ * through as null. The anchor (i=0) reports DRIFT from concert pitch; each upper voice
+ * reports its INTERVAL against the just size above the DETECTED anchor — so a beatless
+ * just third reads ~0¢ wherever the pair is placed, and an ET-wide third (which beats)
+ * is penalised. When the anchor wasn't detected, upper voices fall back to absolute ET.
+ * Grade the anchor with {@link driftBands} and the upper voices with the tight bands.
+ */
+export function chordVoiceCents(
+  detectedHz: readonly (number | null)[],
+  targetsHz: readonly number[],
+): (number | null)[] {
+  const detBottom = detectedHz[0] ?? null;
+  const useJust = detBottom != null && targetsHz.length > 1;
+  return detectedHz.map((det, i) => {
+    if (det == null || targetsHz[i] == null) return null;
+    if (i === 0) return centsBetween(det, targetsHz[0]); // anchor drift
+    if (useJust) {
+      const semis = Math.round((1200 * Math.log2(targetsHz[i] / targetsHz[0])) / 100);
+      const justHz = detBottom * Math.pow(2, justIntervalCents(semis) / 1200);
+      return centsBetween(det, justHz); // interval vs just
+    }
+    return centsBetween(det, targetsHz[i]); // ET fallback (anchor undetected)
+  });
+}
+
 /** Bump when grading SEMANTICS change in a way the knobs below can't express
  *  (new formula, new credit curve) — it feeds the hash, so old stamps segment out. */
 export const GRADER_VERSION = 1;
