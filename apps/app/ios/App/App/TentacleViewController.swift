@@ -650,7 +650,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
     private var pendingCall: CAPPluginCall?      // single-slot, like AudioExtractPlugin
     private weak var webVC: UIViewController?     // retained by the presentation while up
-    private weak var webView: WKWebView?         // the IMSLP webview (for the Save button)
+    private weak var captureWeb: WKWebView?      // the IMSLP webview (for the Save button)
     private weak var hintLabel: UILabel?         // top-bar status ("Loading…" / host / error)
     private var downloadURL: URL?
     private var downloadName = "score.pdf"
@@ -678,7 +678,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             web.navigationDelegate = self
             web.uiDelegate = self // follow IMSLP's target=_blank links in place (createWebViewWith)
             web.allowsBackForwardNavigationGestures = true
-            self.webView = web
+            self.captureWeb = web
 
             let vc = UIViewController()
             vc.view.backgroundColor = .systemBackground
@@ -737,7 +737,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
     /// Download whatever score is on screen right now → WKDownloadDelegate → save choice.
     @objc private func saveTapped() {
-        guard let web = webView, let url = web.url else { return }
+        guard let web = captureWeb, let url = web.url else { return }
         hintLabel?.text = "Downloading…"
         web.startDownload(using: URLRequest(url: url)) { download in
             download.delegate = self
