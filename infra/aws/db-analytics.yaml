@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Tentacle analytics database: a SECOND Aurora Serverless v2 (PostgreSQL) cluster,
+  separate from the main tentacle DB, so write-heavy append-only event ingest can't
+  contend for the user-facing cluster's compute. Same auto-pause-to-zero discipline
+  as db.yaml (pauses after 5 idle min; nothing may poll it while idle). Reuses the
+  master password in SSM (/tentacle/db-password). Expected ~$0-a-few/mo (mostly idle).
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to place the DB in (the account's default VPC) - same as tentacle-db.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two subnets in different AZs (default-VPC subnets) - same as tentacle-db.
+  AllowedCidr:
+    Type: String
+    Default: 116.67.189.108/32
+    Description: >
+      Dev IP allowed to reach Postgres (to create/inspect the DB). ECS task access is
+      added by ecs.yaml via the exported SG, exactly like the main DB (DbIngressFromTask).
+  EngineVersion:
+    Type: String
+    Default: '16.6'
+    Description: aurora-postgresql version (auto-pause needs >= 16.3).
+  MaxAcu:
+    Type: Number
+    Default: 1
+    Description: Ceiling while awake (1 ACU ~= $0.12/hr max burn).
+
+Resources:
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Tentacle analytics Aurora - Postgres from the allowed address only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: !Ref AllowedCidr
+          Description: developer IP (dev phase)
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Tentacle analytics Aurora subnets (default VPC)
+      SubnetIds: !Ref SubnetIds
+
+  DbCluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: !Ref EngineVersion
+      DatabaseName: analytics
+      MasterUsername: tentacle
+      # Same static SSM password as the main cluster (not RDS-managed rotation - see db.yaml).
+      MasterUserPassword: '{{resolve:ssm-secure:/tentacle/db-password}}'
+      StorageEncrypted: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: 0                  # pause completely when idle
+        MaxCapacity: !Ref MaxAcu
+        SecondsUntilAutoPause: 300      # pause after 5 quiet minutes
+      VpcSecurityGroupIds:
+        - !GetAtt DbSecurityGroup.GroupId
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      BackupRetentionPeriod: 7
+      DeletionProtection: true
+
+  DbInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: aurora-postgresql
+      DBClusterIdentifier: !Ref DbCluster
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: true          # dev phase: reachable only from AllowedCidr
+
+Outputs:
+  Endpoint:
+    Description: Host to connect to (goes in /tentacle/analytics-database-url).
+    Value: !GetAtt DbCluster.Endpoint.Address
+  Port:
+    Value: !GetAtt DbCluster.Endpoint.Port
+  DbSecurityGroupId:
+    Description: Pass to ecs.yaml (new AnalyticsDbSecurityGroupId param) so the task can reach it.
+    Value: !GetAtt DbSecurityGroup.GroupId
+  AnalyticsDatabaseUrlShape:
+    Value: !Sub 'postgresql://tentacle:<password-from-ssm>@${DbCluster.Endpoint.Address}:5432/analytics'
