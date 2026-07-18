@@ -62,6 +62,11 @@ export function PdfReader({
   // no scan on it — no exception, so it looks exactly like an empty sheet. Keeping the
   // task lets us refuse a second render and cancel one before dropping its canvas.
   const tasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
+  // Per-page work queue. Cancelling a render and calling pdf.js's cleanup() are both
+  // asynchronous, so flicking back and forth could land a cleanup INSIDE the next
+  // render and wipe a page that had just drawn — leaving it white for good. Chaining
+  // each page's work means the previous render fully unwinds before the next starts.
+  const chainRef = useRef<Map<number, Promise<void>>>(new Map());
   const ioRef = useRef<IntersectionObserver | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -253,45 +258,86 @@ export function PdfReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [numPages, viewport.w, viewport.h, horizontal]);
 
-  const renderPage = async (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number) => {
-    const doc = docRef.current;
-    // tasksRef guards the window between "render started" and "render finished":
-    // renderedRef alone was not enough, because releaseFarPages could drop the page
-    // from it mid-flight and let a second, concurrent render start on the same page.
-    if (!doc || renderedRef.current.has(n) || tasksRef.current.has(n)) return;
+  /** Run a page's work after whatever was already queued for that page. */
+  const queue = (n: number, job: () => Promise<void>): void => {
+    const prev = chainRef.current.get(n) ?? Promise.resolve();
+    chainRef.current.set(
+      n,
+      prev.then(job, job).catch(() => {}),
+    );
+  };
+
+  const renderPage = (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number): void => {
+    if (!docRef.current || renderedRef.current.has(n)) return;
     renderedRef.current.add(n);
-    try {
-      const pg = await doc.getPage(n);
-      const base = pg.getViewport({ scale: 1 });
-      // Fit the page to the chosen width, then back off if that would exceed the
-      // platform's canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
-      let scale = (cssW / base.width) * dpr;
-      const px = base.width * scale * (base.height * scale);
-      if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
-      const vp = pg.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(vp.width);
-      canvas.height = Math.ceil(vp.height);
-      Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no 2d context");
-      wrapper.replaceChildren(canvas);
-      const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-      tasksRef.current.set(n, task);
-      await task.promise;
-    } catch (e) {
-      renderedRef.current.delete(n); // let it retry when it scrolls back into view
-      // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
-      // that's routine bookkeeping, not a failure worth showing anyone.
-      const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
-      if (!cancelled) {
-        // Don't fail silently: a swallowed error here is indistinguishable from a blank
-        // page, which is precisely what made the empty-scan bug so hard to place.
-        console.warn(`[PdfReader] page ${n} failed to render`, e);
-        setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+    queue(n, async () => {
+      const doc = docRef.current;
+      // Released again (or torn down) while this was waiting its turn.
+      if (!doc || !renderedRef.current.has(n)) return;
+      try {
+        const pg = await doc.getPage(n);
+        // pdf.js's decoded image objects do not survive a previous render, so a re-render
+        // must start from a clean page state or it draws a blank white page. Sequenced
+        // inside the queue, so this can never land on top of a live render.
+        pg.cleanup();
+        const base = pg.getViewport({ scale: 1 });
+        // Fit the page to its slot, then back off if that would exceed the platform's
+        // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
+        let scale = (cssW / base.width) * dpr;
+        const px = base.width * scale * (base.height * scale);
+        if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+        const vp = pg.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(vp.width);
+        canvas.height = Math.ceil(vp.height);
+        Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no 2d context");
+        const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+        tasksRef.current.set(n, task);
+        await task.promise;
+        // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
+        // page showed an empty white rectangle for as long as the scan took to decode.
+        wrapper.replaceChildren(canvas);
+      } catch (e) {
+        renderedRef.current.delete(n); // let it retry when it scrolls back into view
+        // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
+        // routine bookkeeping, not a failure worth showing anyone.
+        const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
+        if (!cancelled) {
+          // Don't fail silently: a swallowed error here is indistinguishable from a blank
+          // page, which is precisely what made the empty-scan bug so hard to place.
+          console.warn(`[PdfReader] page ${n} failed to render`, e);
+          setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+        }
+      } finally {
+        tasksRef.current.delete(n);
       }
-    } finally {
-      tasksRef.current.delete(n);
+    });
+  };
+
+  /**
+   * Swap a page's full-resolution canvas for a small copy of what it was showing.
+   *
+   * A fitted page is ~20MB of backing store, so they cannot all stay resident — but a
+   * page must NEVER go blank. At quarter scale it costs a sixteenth of the memory and
+   * still shows the music (softly) until the sharp render comes back. If the copy fails
+   * for any reason we keep the full canvas: spending memory beats showing nothing.
+   */
+  const shrinkToPlaceholder = (wrapper: HTMLDivElement | undefined): void => {
+    const full = wrapper?.querySelector("canvas");
+    if (!wrapper || !full) return;
+    const small = document.createElement("canvas");
+    small.width = Math.max(1, Math.round(full.width * 0.25));
+    small.height = Math.max(1, Math.round(full.height * 0.25));
+    Object.assign(small.style, { width: "100%", height: "100%", display: "block" });
+    try {
+      const sctx = small.getContext("2d");
+      if (!sctx) return;
+      sctx.drawImage(full, 0, 0, small.width, small.height);
+      wrapper.replaceChildren(small);
+    } catch {
+      /* keep the full canvas rather than risk emptying the page */
     }
   };
 
@@ -303,13 +349,11 @@ export function PdfReader({
         // and re-render this page alongside a later one (see tasksRef).
         tasksRef.current.get(n)?.cancel();
         tasksRef.current.delete(n);
-        wrappersRef.current[n - 1]?.replaceChildren();
         renderedRef.current.delete(n);
-        // Reset the page in pdf.js as well. Its decoded image objects do not survive
-        // being rendered and dropped, so scrolling away and back re-rendered a page
-        // whose image was already spent — which came back BLANK WHITE. cleanup() makes
-        // the next render decode the image again from scratch.
-        void docRef.current?.getPage(n).then((pg) => pg.cleanup()).catch(() => {});
+        // Leave a low-res copy behind instead of an empty box — see shrinkToPlaceholder.
+        // cleanup() is NOT called here: it is asynchronous, so it could land inside a
+        // later render and blank it. renderPage does it, in order, before drawing.
+        shrinkToPlaceholder(wrappersRef.current[n - 1]);
       }
     }
   };
