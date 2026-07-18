@@ -43,3 +43,6 @@ apps/app/android/capacitor.settings.gradle
 apps/app/android/app/src/main/assets/capacitor.plugins.json
 apps/app/android/app/src/main/res/xml/config.xml
 apps/app/android/capacitor-cordova-android-plugins/
+
+# Staged from node_modules by apps/app/scripts/copy-pdfjs-wasm.mjs (pdf.js WASM decoders)
+apps/app/public/pdfjs/
