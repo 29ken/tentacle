@@ -60,21 +60,16 @@ export type PdfMetaFn = (
 ) => Promise<{ pageCount: number; intrinsicW: number; intrinsicH: number }>;
 
 /**
- * Capture one file into the app. `pdfMeta` is only invoked for PDFs. Never throws for
- * an expected outcome — a bad file or a failed server import comes back as
- * `result.error` (a message safe to show).
+ * Capture raw bytes into the app (used by the native IMSLP capture, which hands back
+ * bytes, not a File). `pdfMeta` is only invoked for PDFs. Never throws for an expected
+ * outcome — a bad file or a failed server import comes back as `result.error`.
  */
-export async function captureFile(
-  file: File,
+export async function captureBytes(
+  bytes: Uint8Array,
+  filename: string,
   meta: CaptureMeta,
   pdfMeta: PdfMetaFn,
 ): Promise<CaptureResult> {
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await file.arrayBuffer());
-  } catch {
-    return { format: "unknown", error: "Couldn't read that file." };
-  }
   const format = sniffFormat(bytes);
 
   if (format === "pdf") {
@@ -110,7 +105,8 @@ export async function captureFile(
 
   if (format === "xml" || format === "mxl") {
     try {
-      const score = await importScore(file, {
+      const name = filename || (format === "mxl" ? "score.mxl" : "score.musicxml");
+      const score = await importScore(new File([bytes as BlobPart], name), {
         title: meta.title,
         composer: meta.composer ?? undefined,
       });
@@ -121,4 +117,19 @@ export async function captureFile(
   }
 
   return { format, error: "That file isn't a PDF or a MusicXML score." };
+}
+
+/** Capture a picked File — reads its bytes, then routes exactly like captureBytes. */
+export async function captureFile(
+  file: File,
+  meta: CaptureMeta,
+  pdfMeta: PdfMetaFn,
+): Promise<CaptureResult> {
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return { format: "unknown", error: "Couldn't read that file." };
+  }
+  return captureBytes(bytes, file.name, meta, pdfMeta);
 }
