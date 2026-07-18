@@ -267,8 +267,12 @@ export function ScalePractice({
   }, []);
 
   const params = useMemo<ExerciseParams>(
-    () => ({ root, type, startOctave, octaves, direction, interval, shiftPattern, pedalMidi: pedal }),
-    [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal],
+    () => ({
+      root, type, startOctave, octaves, direction, interval, shiftPattern,
+      pedalMidi: pedal,
+      maxMidi: instrument.high, // keep generated double stops / broken 3rds physically playable
+    }),
+    [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high],
   );
   const label = useMemo(() => exerciseLabel(family, params), [family, params]);
 
@@ -515,6 +519,11 @@ export function ScalePractice({
                   setRootName(st.rootName);
                   setOctaves(st.octaves);
                   setStartOctave(st.startOctave);
+                  // Pin the step's family-specific params (else a double-stop step would
+                  // launch with whatever interval was last selected).
+                  setInterval(st.interval ?? "thirds");
+                  setShiftPattern(st.shiftPattern ?? "shiftReturn");
+                  setPedalMidi(st.pedalMidi ?? null);
                 }}
               >
                 {progress.cleared[i] ? "✓ " : i === progress.next ? "▶ " : ""}
