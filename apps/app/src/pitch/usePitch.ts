@@ -48,12 +48,14 @@ export interface PitchFrame {
   hz: number;
   /** True when the frame passed the display gate (clarity ≥ CLARITY_MIN). */
   voiced: boolean;
-  /** Raw analysis-window samples for this hop, or null on silent frames (the
-   *  worklet skips the copy below RMS_MIN). The monophonic detector already ran
-   *  on these; they're re-exposed here so score-informed polyphonic analysis
-   *  (double-stop grading) can re-read the spectrum for the upper voice. */
+  /** The raw time-domain analysis window (WINDOW samples), or null on a silent
+   *  frame (below RMS_MIN — the worklet skips the copy). Exposed so a consumer can
+   *  run its own frequency-domain read of the same hop — the live scorer's
+   *  score-informed double-stop reader (live/chordReader.ts) FFTs this to grade the
+   *  second voice. The single-pitch monophonic path never needs it. */
   samples: Float32Array | null;
-  /** AudioContext sample rate (Hz) for the samples above. */
+  /** Sample rate (Hz) of `samples` — the device/AudioContext rate, needed to turn
+   *  FFT bins into frequencies. Constant for the session. */
   sampleRate: number;
 }
 

@@ -54,6 +54,14 @@ EVENT_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# Funnels: ordered chains of event names, counted over the event_firsts
+# read-model (see db.init_db). An actor advances to stage k only if it reached
+# every earlier stage first (non-decreasing first-seen times).
+FUNNELS: dict[str, tuple[str, ...]] = {
+    # #22 — acquisition → activation, over the events wired in the onboarding flow.
+    "onboarding": ("app_open", "signup", "onboarding_completed"),
+}
+
 MAX_BATCH = 100  # events per request
 MAX_PROPS_BYTES = 2048  # serialized props ceiling
 MAX_PROP_KEYS = 20
@@ -193,19 +201,23 @@ def ingest(
     return {"accepted": len(rows), "skipped": skipped}
 
 
-@router.get("/summary")
-def summary(
-    x_analytics_admin: str | None = Header(default=None),
-    conn: db_pg.Conn = Depends(get_analytics_db),
-) -> dict:
-    """Owner-only at-a-glance metrics. Disabled (404) unless
-    ``TENTACLE_ANALYTICS_ADMIN_TOKEN`` is set and the request presents it via the
-    ``X-Analytics-Admin`` header. Intentionally tiny — real dashboards are SQL."""
+def _require_admin(x_analytics_admin: str | None) -> None:
+    """Owner gate: 404 unless ``TENTACLE_ANALYTICS_ADMIN_TOKEN`` is set, 401
+    unless the request presents it via the ``X-Analytics-Admin`` header."""
     admin = os.environ.get("TENTACLE_ANALYTICS_ADMIN_TOKEN")
     if not admin:
         raise HTTPException(status_code=404, detail="not found")
     if x_analytics_admin != admin:
         raise HTTPException(status_code=401, detail="bad admin token")
+
+
+@router.get("/summary")
+def summary(
+    x_analytics_admin: str | None = Header(default=None),
+    conn: db_pg.Conn = Depends(get_analytics_db),
+) -> dict:
+    """Owner-only at-a-glance metrics. Intentionally tiny — real dashboards are SQL."""
+    _require_admin(x_analytics_admin)
 
     total = conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()["n"]
     by_name = {
@@ -221,3 +233,46 @@ def summary(
         (today,),
     ).fetchone()["n"]
     return {"total_events": total, "by_name": by_name, "dau_signed_in": dau}
+
+
+@router.get("/funnels/{name}")
+def funnel(
+    name: str,
+    x_analytics_admin: str | None = Header(default=None),
+    conn: db_pg.Conn = Depends(get_analytics_db),
+) -> dict:
+    """Stage counts for a named funnel, owner-only (same gate as /summary).
+
+    Refreshes the read-model first: REFRESH MATERIALIZED VIEW is a full
+    recompute, so repeated calls are idempotent and there's no scheduler to feed.
+    """
+    _require_admin(x_analytics_admin)
+    stages = FUNNELS.get(name)
+    if stages is None:
+        raise HTTPException(status_code=404, detail="unknown funnel")
+
+    conn.execute("REFRESH MATERIALIZED VIEW event_firsts")
+    marks = ",".join("?" * len(stages))
+    rows = conn.execute(
+        f"SELECT actor, name, first_ts FROM event_firsts WHERE name IN ({marks})",
+        stages,
+    ).fetchall()
+
+    # ponytail: pivot + count in Python — fine at owner-dashboard scale; push into
+    # SQL conditional aggregation if actors ever number in the millions.
+    firsts: dict[str, dict[str, str]] = {}
+    for r in rows:
+        firsts.setdefault(r["actor"], {})[r["name"]] = r["first_ts"]
+    counts = [0] * len(stages)
+    for reached in firsts.values():
+        prev = ""  # server_ts is fixed-width ISO UTC, so string order = time order
+        for i, stage in enumerate(stages):
+            ts = reached.get(stage)
+            if ts is None or ts < prev:  # never reached, or reached out of order
+                break
+            counts[i] += 1
+            prev = ts
+    return {
+        "funnel": name,
+        "stages": [{"name": s, "count": c} for s, c in zip(stages, counts)],
+    }

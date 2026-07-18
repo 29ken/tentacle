@@ -10,6 +10,7 @@ import type { ScoreMode } from "./useActiveScore.ts";
 import { groupMovements, movementLabel, type WorkGroup } from "./groupMovements.ts";
 import { LibraryDetail } from "./LibraryDetail.tsx";
 import { Select } from "../ui/Select.tsx";
+import { Skeleton } from "../ui/Skeleton.tsx";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCache.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
@@ -430,6 +431,17 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
 
       {error && <p className="status-bad mono">{error}</p>}
 
+      {loading && results.length === 0 && (
+        <div style={{ display: "grid", gap: 8 }}>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="library-card" style={{ pointerEvents: "none" }}>
+              <Skeleton style={{ height: 14, width: "55%" }} />
+              <Skeleton style={{ height: 10, width: "80%", marginTop: 6 }} />
+            </div>
+          ))}
+        </div>
+      )}
+
       <ul className="library-list">
         {groupMovements(results).map((item) => {
           if (item.kind === "single") {
@@ -578,13 +590,13 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   return (
     <section className="feed-section" style={{ marginTop: 8 }}>
       <div className="feed-section-head">
-        <h2 style={{ fontSize: "0.95rem" }}>Your scores</h2>
+        <h2 style={{ fontSize: "0.95rem" }}>Your own music</h2>
         <button
-          className="chip"
+          className="tonal"
           disabled={busy}
           onClick={() => fileRef.current?.click()}
         >
-          {busy ? "Importing…" : "Import a score"}
+          {busy ? "Importing…" : "Import"}
         </button>
       </div>
 
@@ -600,10 +612,21 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       {error && <p className="form-error">{error}</p>}
 
       {mine === null ? null : mine.length === 0 ? (
-        <p className="hint" style={{ margin: 0 }}>
-          MusicXML or .mxl. Imported scores are yours — save them to repertoire, or
-          set one as a class assignment.
-        </p>
+        // A prominent invitation, not a footnote — bringing your own repertoire (a
+        // teacher's assignment, a competition piece) is a primary reason to be here.
+        <button
+          className="tonal"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          style={{ width: "100%", padding: "14px 16px", textAlign: "left", display: "block" }}
+        >
+          <strong>Import your own sheet music</strong>
+          <div className="hint" style={{ margin: "3px 0 0" }}>
+            Add a MusicXML or .mxl file — your teacher&apos;s assignment, a competition piece,
+            anything you&apos;re working on — then play along and get it graded like any library
+            piece.
+          </div>
+        </button>
       ) : (
         <div style={{ display: "grid", gap: 6 }}>
           {mine.map((s) => (
