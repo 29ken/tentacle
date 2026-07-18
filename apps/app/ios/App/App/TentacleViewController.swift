@@ -650,6 +650,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
     private var pendingCall: CAPPluginCall?      // single-slot, like AudioExtractPlugin
     private weak var webVC: UIViewController?     // retained by the presentation while up
+    private weak var webView: WKWebView?         // the IMSLP webview (for the Save button)
     private weak var hintLabel: UILabel?         // top-bar status ("Loading…" / host / error)
     private var downloadURL: URL?
     private var downloadName = "score.pdf"
@@ -675,9 +676,9 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
             let web = WKWebView(frame: .zero)
             web.navigationDelegate = self
-            web.uiDelegate = self // catch IMSLP's target=_blank / window.open download links
+            web.uiDelegate = self // follow IMSLP's target=_blank links in place (createWebViewWith)
             web.allowsBackForwardNavigationGestures = true
-            web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+            self.webView = web
 
             let vc = UIViewController()
             vc.view.backgroundColor = .systemBackground
@@ -686,29 +687,39 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             let bar = UIView()
             bar.backgroundColor = .secondarySystemBackground
             let close = UIButton(type: .system)
-            close.setTitle("✕  Done", for: .normal)
-            close.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+            close.setTitle("✕", for: .normal)
+            close.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
             close.addTarget(self, action: #selector(self.closeTapped), for: .touchUpInside)
+            let save = UIButton(type: .system)
+            save.setTitle("⬇ Save", for: .normal)
+            save.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+            save.addTarget(self, action: #selector(self.saveTapped), for: .touchUpInside)
             let hint = UILabel()
-            hint.text = "Open a score, then tap its download"
+            hint.text = "Open a score, then tap Save"
             hint.font = .systemFont(ofSize: 12)
             hint.textColor = .secondaryLabel
+            hint.textAlignment = .center
             self.hintLabel = hint
 
-            for v in [bar, web, close, hint] { v.translatesAutoresizingMaskIntoConstraints = false }
+            for v in [bar, web, close, save, hint] { v.translatesAutoresizingMaskIntoConstraints = false }
             vc.view.addSubview(web)
             vc.view.addSubview(bar)
             bar.addSubview(close)
+            bar.addSubview(save)
             bar.addSubview(hint)
             NSLayoutConstraint.activate([
                 bar.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor),
                 bar.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
                 bar.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
                 bar.heightAnchor.constraint(equalToConstant: 44),
-                close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
+                close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
                 close.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-                hint.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14),
+                save.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+                save.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+                hint.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
                 hint.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+                hint.leadingAnchor.constraint(greaterThanOrEqualTo: close.trailingAnchor, constant: 8),
+                hint.trailingAnchor.constraint(lessThanOrEqualTo: save.leadingAnchor, constant: -8),
                 web.topAnchor.constraint(equalTo: bar.bottomAnchor),
                 web.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
                 web.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
@@ -724,6 +735,15 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         finish(["status": "cancelled"])
     }
 
+    /// Download whatever score is on screen right now → WKDownloadDelegate → save choice.
+    @objc private func saveTapped() {
+        guard let web = webView, let url = web.url else { return }
+        hintLabel?.text = "Downloading…"
+        web.startDownload(using: URLRequest(url: url)) { download in
+            download.delegate = self
+        }
+    }
+
     // MARK: - WKNavigationDelegate — turn a file response into a download
 
     public func webView(_ webView: WKWebView,
@@ -731,11 +751,9 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
                         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         // Download what the webview can't render inline (PDFs, .mxl/.zip); everything
         // else (IMSLP's own disclaimer/timer pages) renders so the user can drive it.
-        if navigationResponse.response.mimeType == "application/pdf" || !navigationResponse.canShowMIMEType {
-            decisionHandler(.download)
-        } else {
-            decisionHandler(.allow)
-        }
+        // Let PDFs (and pages) DISPLAY so you can see the score; only auto-download what
+        // the webview can't render (e.g. a .mxl / zip). The ⬇ Save button downloads on demand.
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
