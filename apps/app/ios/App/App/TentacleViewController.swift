@@ -641,7 +641,7 @@ public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewContro
  * no Xcode/pbxproj change. iOS floor is 15 (WKDownload is 14.5+), so no availability guard.
  */
 @objc(ImslpCapturePlugin)
-public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelegate, WKDownloadDelegate {
+public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate {
     public let identifier = "ImslpCapturePlugin"
     public let jsName = "ImslpCapture"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -650,6 +650,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
     private var pendingCall: CAPPluginCall?      // single-slot, like AudioExtractPlugin
     private weak var webVC: UIViewController?     // retained by the presentation while up
+    private weak var hintLabel: UILabel?         // top-bar status ("Loading…" / host / error)
     private var downloadURL: URL?
     private var downloadName = "score.pdf"
 
@@ -674,7 +675,9 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
 
             let web = WKWebView(frame: .zero)
             web.navigationDelegate = self
+            web.uiDelegate = self // catch IMSLP's target=_blank / window.open download links
             web.allowsBackForwardNavigationGestures = true
+            web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
 
             let vc = UIViewController()
             vc.view.backgroundColor = .systemBackground
@@ -690,6 +693,7 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             hint.text = "Open a score, then tap its download"
             hint.font = .systemFont(ofSize: 12)
             hint.textColor = .secondaryLabel
+            self.hintLabel = hint
 
             for v in [bar, web, close, hint] { v.translatesAutoresizingMaskIntoConstraints = false }
             vc.view.addSubview(web)
@@ -734,6 +738,21 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         }
     }
 
+    public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        hintLabel?.text = "Loading…"
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hintLabel?.text = webView.url?.host ?? "Tap a score to download"
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // Cancelled (-999) is normal when we convert a navigation into a download.
+        if (error as NSError).code != NSURLErrorCancelled {
+            hintLabel?.text = "Couldn't load: \(error.localizedDescription)"
+        }
+    }
+
     public func webView(_ webView: WKWebView,
                         navigationResponse: WKNavigationResponse,
                         didBecome download: WKDownload) {
@@ -744,6 +763,22 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
                         navigationAction: WKNavigationAction,
                         didBecome download: WKDownload) {
         download.delegate = self
+    }
+
+    // MARK: - WKUIDelegate — follow new-window links in place
+
+    public func webView(_ webView: WKWebView,
+                        createWebViewWith configuration: WKWebViewConfiguration,
+                        for navigationAction: WKNavigationAction,
+                        windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // IMSLP opens its download / score links in a new tab (target=_blank). A bare
+        // WKWebView silently drops new-window requests, so the tap does nothing and the
+        // page just spins. Load the request in THIS webview instead — then its response
+        // is intercepted as a download like any other.
+        if let url = navigationAction.request.url, navigationAction.targetFrame == nil {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
     }
 
     // MARK: - WKDownloadDelegate
