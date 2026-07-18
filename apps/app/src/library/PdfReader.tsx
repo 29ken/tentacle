@@ -25,6 +25,17 @@ const SIZES = [
 /** Cap the backing-store resolution: past 2× the extra pixels cost memory for no
  *  visible gain on a scan. */
 const DPR_CAP = 2;
+/**
+ * Hard ceiling on a canvas's backing store, in pixels.
+ *
+ * iOS/WKWebView refuses to allocate a canvas past roughly 16.7M px — and it does so
+ * SILENTLY: getContext() still hands back a context, drawing reports no error, and the
+ * page comes out BLANK. At the "AAA" preset on a 2× screen an A4 page works out to
+ * ~4500×6400 ≈ 29M px, which is exactly how a saved scan renders as empty white pages.
+ * Staying under the limit costs a little sharpness at the largest preset and is the
+ * difference between a soft page and no page at all.
+ */
+const MAX_CANVAS_PX = 12_000_000;
 /** Keep a canvas for pages within this many of the one on screen; release the rest. */
 const KEEP_WINDOW = 2;
 
@@ -44,6 +55,12 @@ export function PdfReader({
   const ioRef = useRef<IntersectionObserver | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
+  // Mirror of `page` for the IntersectionObserver callback. The callback closes over
+  // the render in which the effect ran, so reading the `page` STATE there pinned it at
+  // 1 forever — releaseFarPages then treated every page past 3 as "far" and wiped its
+  // canvas moments after drawing it, blanking pages as you scrolled.
+  const pageRef = useRef(1);
+  const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +71,7 @@ export function PdfReader({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setRenderError(null);
     void (async () => {
       const b64 = await useImports.getState().readBase64(importId);
       if (cancelled) return;
@@ -139,6 +157,7 @@ export function PdfReader({
             const n = Number((e.target as HTMLElement).dataset.page);
             if (e.isIntersecting) {
               void renderPage(n, e.target as HTMLDivElement, cssW, dpr);
+              pageRef.current = n;
               setPage((p) => (p === n ? p : n));
             }
           }
@@ -165,24 +184,33 @@ export function PdfReader({
     try {
       const pg = await doc.getPage(n);
       const base = pg.getViewport({ scale: 1 });
-      const vp = pg.getViewport({ scale: (cssW / base.width) * dpr });
+      // Fit the page to the chosen width, then back off if that would exceed the
+      // platform's canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
+      let scale = (cssW / base.width) * dpr;
+      const px = base.width * scale * (base.height * scale);
+      if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+      const vp = pg.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(vp.width);
       canvas.height = Math.ceil(vp.height);
       Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
       const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      if (!ctx) throw new Error("no 2d context");
       wrapper.replaceChildren(canvas);
       await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
-    } catch {
+    } catch (e) {
       renderedRef.current.delete(n); // let it retry when it scrolls back into view
+      // Don't fail silently: a swallowed error here is indistinguishable from a blank
+      // page, which is precisely what made the empty-scan bug so hard to place.
+      console.warn(`[PdfReader] page ${n} failed to render`, e);
+      setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
     }
   };
 
   /** Drop canvases for pages far from the current one, so memory stays bounded. */
   const releaseFarPages = () => {
     for (const n of [...renderedRef.current]) {
-      if (Math.abs(n - page) > KEEP_WINDOW) {
+      if (Math.abs(n - pageRef.current) > KEEP_WINDOW) {
         wrappersRef.current[n - 1]?.replaceChildren();
         renderedRef.current.delete(n);
       }
@@ -218,6 +246,12 @@ export function PdfReader({
       {error && (
         <p style={centerStyle} className="status-bad mono">
           {error}
+        </p>
+      )}
+      {/* A page that fails to draw would otherwise just look like an empty sheet. */}
+      {!error && renderError && (
+        <p style={hide(renderErrorStyle)} className="mono">
+          Couldn’t draw a page: {renderError}
         </p>
       )}
 
@@ -316,6 +350,21 @@ const scaleBtnStyle: CSSProperties = {
   left: "calc(env(safe-area-inset-left, 0px) + 10px)",
   fontWeight: 700,
   letterSpacing: 1,
+};
+const renderErrorStyle: CSSProperties = {
+  position: "absolute",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 1001,
+  maxWidth: "88%",
+  fontSize: 12,
+  color: "#fff",
+  background: "rgba(140,0,0,.75)",
+  padding: "6px 12px",
+  borderRadius: 8,
+  textAlign: "center",
+  transition: "opacity .2s",
 };
 const pageCountStyle: CSSProperties = {
   position: "absolute",
