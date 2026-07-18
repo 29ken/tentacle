@@ -19,6 +19,9 @@ const D = rootByName("D");
 const C = rootByName("C");
 const MAJOR = scaleTypeById("ionian");
 
+const hiMidi = (slots: { pitches: { midi: number }[] }[]): number =>
+  Math.max(...slots.flatMap((s) => s.pitches.map((p) => p.midi)));
+
 function strip(display: string): string {
   return display.replace(/♯/g, "#").replace(/♭/g, "b");
 }
@@ -68,6 +71,38 @@ describe("buildDoubleStops", () => {
     const updown = buildDoubleStops(D, MAJOR, 4, 1, "thirds", "updown");
     expect(updown).toHaveLength(up.length * 2 - 1);
     expect(dyads(updown)[updown.length - 1]).toEqual(dyads(up)[0]); // ends back at the start
+  });
+});
+
+describe("playable-range clamp (maxMidi)", () => {
+  it("truncates double stops whose upper voice runs past the instrument top", () => {
+    const cap = 79; // ~G5
+    const capped = buildDoubleStops(D, MAJOR, 4, 3, "octaves", "up", cap);
+    expect(capped.length).toBeGreaterThan(0);
+    expect(hiMidi(capped)).toBeLessThanOrEqual(cap);
+    // Without a cap the same drill notes higher than the cap (so the clamp did work).
+    expect(hiMidi(buildDoubleStops(D, MAJOR, 4, 3, "octaves"))).toBeGreaterThan(cap);
+  });
+
+  it("truncates broken thirds past the top", () => {
+    const cap = 79;
+    const capped = buildBrokenThirds(D, MAJOR, 4, 3, "up", cap);
+    expect(capped.length).toBeGreaterThan(0);
+    expect(hiMidi(capped)).toBeLessThanOrEqual(cap);
+  });
+
+  it("is a no-op when the cap is above the whole drill", () => {
+    expect(buildDoubleStops(D, MAJOR, 4, 2, "thirds", "up", 200)).toEqual(
+      buildDoubleStops(D, MAJOR, 4, 2, "thirds"),
+    );
+  });
+
+  it("buildExercise threads maxMidi to double stops", () => {
+    const cap = 79;
+    const slots = buildExercise("doubleStops", {
+      root: D, type: MAJOR, startOctave: 4, octaves: 3, direction: "up", interval: "octaves", maxMidi: cap,
+    } as ExerciseParams);
+    expect(hiMidi(slots)).toBeLessThanOrEqual(cap);
   });
 });
 
