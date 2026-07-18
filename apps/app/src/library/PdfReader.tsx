@@ -2,14 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
-import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
  * a scan carries no note data, so there's no cursor, playback or grading here; it's
  * the picture-book cousin of FullscreenScore, sharing its shell (portal overlay,
- * scroll-snap pages, tap-to-toggle chrome, size presets, page counter, Escape +
- * body-scroll-lock) but rendering pdf.js canvases instead of notation.
+ * scroll-snap pages, tap-to-toggle chrome, page counter, Escape + body-scroll-lock)
+ * but rendering pdf.js canvases instead of notation.
  *
  * Pages render LAZILY as they scroll near the viewport (IntersectionObserver), and
  * far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
@@ -17,11 +16,16 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
  * page's true aspect so the scrollbar length and page counter are correct before any
  * page has drawn.
  */
-const SIZES = [
-  { label: "A", mul: 1.0 }, // fit-width
-  { label: "AA", mul: 1.5 },
-  { label: "AAA", mul: 2.2 },
-];
+/**
+ * Pages are laid out to READ, not to zoom: one page filling the screen upright, and a
+ * two-page spread turned sideways — the way music actually sits on a stand. Each screen
+ * is a scroll-snap target, so a swipe turns the page (or the spread) rather than
+ * scrolling into an arbitrary position. That replaces the old A/AA/AAA size presets,
+ * which only ever produced a page too big or too small for the screen you were on.
+ */
+const pagesPerScreen = (landscape: boolean): number => (landscape ? 2 : 1);
+/** Breathing room between the two pages of a spread, and around a single page. */
+const PAGE_GAP = 8;
 /** Cap the backing-store resolution: past 2× the extra pixels cost memory for no
  *  visible gain on a scan. */
 const DPR_CAP = 2;
@@ -30,10 +34,9 @@ const DPR_CAP = 2;
  *
  * iOS/WKWebView refuses to allocate a canvas past roughly 16.7M px — and it does so
  * SILENTLY: getContext() still hands back a context, drawing reports no error, and the
- * page comes out BLANK. At the "AAA" preset on a 2× screen an A4 page works out to
- * ~4500×6400 ≈ 29M px, which is exactly how a saved scan renders as empty white pages.
- * Staying under the limit costs a little sharpness at the largest preset and is the
- * difference between a soft page and no page at all.
+ * page comes out BLANK. Pages are fitted to the screen now so this is headroom rather
+ * than a limit we expect to reach, but a very large page on a 3× screen could still
+ * cross it — and a slightly soft page beats no page at all.
  */
 const MAX_CANVAS_PX = 12_000_000;
 /** Keep a canvas for pages within this many of the one on screen; release the rest. */
@@ -70,7 +73,23 @@ export function PdfReader({
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [sizeIdx, setSizeIdx] = useState(() => useSheetPrefs.getState().sizeIdx);
+  // Re-laid out whenever the window changes: rotating the iPad switches between a single
+  // page and a two-page spread, so the page geometry is derived from the viewport rather
+  // than from a stored zoom level.
+  const [viewport, setViewport] = useState(() => ({
+    w: typeof window === "undefined" ? 0 : window.innerWidth,
+    h: typeof window === "undefined" ? 0 : window.innerHeight,
+  }));
+
+  useEffect(() => {
+    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
 
   // --- load the document from the local pin -------------------------------------
   useEffect(() => {
@@ -130,12 +149,17 @@ export function PdfReader({
     host.replaceChildren();
     wrappersRef.current = [];
 
-    const cssW = (host.clientWidth || window.innerWidth) * SIZES[sizeIdx].mul;
+    const hostW = host.clientWidth || viewport.w;
+    const hostH = host.clientHeight || viewport.h;
+    const perScreen = pagesPerScreen(hostW > hostH);
+    // Space one page may occupy once the gaps are removed. A page is fitted INSIDE this
+    // slot preserving its aspect, so nothing is ever cropped or stretched.
+    const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
+    const slotH = hostH - PAGE_GAP * 2;
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
 
     void (async () => {
-      // Size every page's wrapper to its true aspect up front, so the scroll length
-      // is right immediately (before any page has rendered).
+      let screen: HTMLDivElement | null = null;
       for (let n = 1; n <= doc.numPages; n++) {
         if (cancelled) return;
         let aspect = Math.SQRT2; // A4 fallback if a page's size can't be read
@@ -146,21 +170,41 @@ export function PdfReader({
           /* keep the fallback */
         }
         if (cancelled) return;
+
+        // Start a new screenful every `perScreen` pages. The SCREEN is the snap target,
+        // not the page, so sideways a swipe turns the whole spread at once.
+        if ((n - 1) % perScreen === 0) {
+          screen = document.createElement("div");
+          Object.assign(screen.style, {
+            width: "100%",
+            height: `${hostH}px`,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: `${PAGE_GAP}px`,
+            scrollSnapAlign: "start",
+            scrollSnapStop: "always",
+          } as CSSProperties);
+          host.appendChild(screen);
+        }
+
+        const pw = Math.min(slotW, slotH / aspect);
         const w = document.createElement("div");
         w.dataset.page = String(n);
+        // renderPage reads its target width from here: pages may differ in aspect, so
+        // there is no longer one width that describes the whole document.
+        w.dataset.cssw = String(pw);
         Object.assign(w.style, {
-          width: `${cssW}px`,
-          height: `${cssW * aspect}px`,
-          margin: "0 auto 10px",
+          width: `${pw}px`,
+          height: `${pw * aspect}px`,
+          flex: "0 0 auto",
           background: "#fff",
-          scrollSnapAlign: "start",
-          scrollSnapStop: "always",
           position: "relative",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
         } as CSSProperties);
-        host.appendChild(w);
+        screen?.appendChild(w);
         wrappersRef.current.push(w);
       }
       if (cancelled) return;
@@ -175,7 +219,8 @@ export function PdfReader({
           for (const e of entries) {
             const n = Number((e.target as HTMLElement).dataset.page);
             if (e.isIntersecting) {
-              void renderPage(n, e.target as HTMLDivElement, cssW, dpr);
+              const el = e.target as HTMLDivElement;
+              void renderPage(n, el, Number(el.dataset.cssw) || slotW, dpr);
               if (n < top) top = n;
             }
           }
@@ -197,7 +242,7 @@ export function PdfReader({
       ioRef.current?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, sizeIdx]);
+  }, [numPages, viewport.w, viewport.h]);
 
   const renderPage = async (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number) => {
     const doc = docRef.current;
@@ -293,20 +338,6 @@ export function PdfReader({
         </p>
       )}
 
-      <button
-        aria-label="Notation size"
-        title="Size"
-        style={hide(scaleBtnStyle)}
-        onClick={(e) => {
-          e.stopPropagation();
-          const next = (sizeIdx + 1) % SIZES.length;
-          setSizeIdx(next);
-          useSheetPrefs.getState().setSizeIdx(next);
-        }}
-      >
-        {SIZES[sizeIdx].label}
-      </button>
-
       {numPages > 1 && (
         <span style={hide(pageCountStyle)}>
           {page} / {numPages}
@@ -343,7 +374,7 @@ const pagesStyle: CSSProperties = {
   height: "100%",
   overflowX: "hidden",
   overflowY: "auto",
-  scrollSnapType: "y proximity",
+  scrollSnapType: "y mandatory",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
@@ -381,13 +412,6 @@ const closeStyle: CSSProperties = {
   top: "calc(env(safe-area-inset-top, 0px) + 10px)",
   right: "calc(env(safe-area-inset-right, 0px) + 10px)",
   fontSize: 20,
-};
-const scaleBtnStyle: CSSProperties = {
-  ...roundBtn,
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  left: "calc(env(safe-area-inset-left, 0px) + 10px)",
-  fontWeight: 700,
-  letterSpacing: 1,
 };
 const renderErrorStyle: CSSProperties = {
   position: "absolute",
