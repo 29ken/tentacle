@@ -662,12 +662,15 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             call.reject("a url is required")
             return
         }
+        NSLog("[ImslpCapture] present url=%@", urlStr)
         DispatchQueue.main.async {
             guard self.pendingCall == nil else {
+                NSLog("[ImslpCapture] rejected: already in progress")
                 call.reject("a capture is already in progress")
                 return
             }
             guard let presenter = self.bridge?.viewController else {
+                NSLog("[ImslpCapture] rejected: no viewController")
                 call.reject("no view controller to present from")
                 return
             }
@@ -727,7 +730,15 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             ])
             web.load(URLRequest(url: url))
             self.webVC = vc
-            presenter.present(vc, animated: true)
+            // Present from the TOP-MOST controller: if bridge.viewController already has
+            // something presented over it, presenting from it is a silent no-op — which
+            // looks exactly like "nothing opened, stuck on Opening…".
+            var top: UIViewController = presenter
+            while let above = top.presentedViewController { top = above }
+            NSLog("[ImslpCapture] presenting over %@", String(describing: type(of: top)))
+            top.present(vc, animated: true) {
+                NSLog("[ImslpCapture] presented ✓")
+            }
         }
     }
 
