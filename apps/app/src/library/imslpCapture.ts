@@ -13,6 +13,7 @@
  * Off iOS the plugin is absent and this resolves null, so the caller falls back to the
  * in-app iframe (ExternalScoreView) + manual file import.
  */
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { bytesFromBase64 } from "../state/useImports.ts";
 
 export type ImslpCaptureStatus = "saved" | "files" | "cancelled";
@@ -29,24 +30,31 @@ interface ImslpCapturePlugin {
   present(options: { url: string; title?: string }): Promise<NativeResult>;
 }
 
-// Memoize the PROMISE, not the value: get() awaits a dynamic import, so caching the
-// value would let concurrent first-callers each registerPlugin (which warns). Mirrors
-// state/practiceLock.ts.
-let pluginPromise: Promise<ImslpCapturePlugin | null> | undefined;
-function get(): Promise<ImslpCapturePlugin | null> {
-  if (pluginPromise === undefined) {
-    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) =>
+// Resolve the plugin SYNCHRONOUSLY, off a static import of @capacitor/core.
+//
+// This used to lazy-load the core via `await import("@capacitor/core")`. Inside a
+// lazily-loaded chunk that dynamic import never SETTLES in the iOS WKWebView — it
+// neither resolves nor rejects — so `await get()` deadlocked and present() was never
+// reached: the button sat on "Opening…" forever while the native bridge saw zero
+// traffic (the native plugin was fine all along). Because the promise was memoized,
+// the deadlock was permanent for the rest of the session.
+//
+// @capacitor/core is already in the app's main bundle, so importing it statically
+// costs nothing and removes the failure mode outright.
+let cached: ImslpCapturePlugin | null | undefined;
+function get(): ImslpCapturePlugin | null {
+  if (cached === undefined) {
+    cached =
       Capacitor.getPlatform() === "ios"
         ? registerPlugin<ImslpCapturePlugin>("ImslpCapture")
-        : null,
-    );
+        : null;
   }
-  return pluginPromise;
+  return cached;
 }
 
 /** True on iOS, where the native capture exists (elsewhere the caller uses the iframe). */
-export async function nativeCaptureAvailable(): Promise<boolean> {
-  return (await get()) !== null;
+export function nativeCaptureAvailable(): boolean {
+  return get() !== null;
 }
 
 export interface CaptureOutcome {
@@ -62,7 +70,7 @@ export async function presentImslpCapture(
   url: string,
   title?: string,
 ): Promise<CaptureOutcome | null> {
-  const plugin = await get();
+  const plugin = get();
   if (!plugin) return null;
   const res = await plugin.present({ url, title });
   if (res.status === "saved" && res.base64) {
