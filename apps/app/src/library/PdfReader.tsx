@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -69,6 +70,10 @@ export function PdfReader({
   // 1 forever — releaseFarPages then treated every page past 3 as "far" and wiped its
   // canvas moments after drawing it, blanking pages as you scrolled.
   const pageRef = useRef(1);
+  // Geometry of the current layout, so the scroll handler can turn a scroll offset into
+  // a page number without re-deriving the layout.
+  const perScreenRef = useRef(1);
+  const screenSizeRef = useRef(1);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -76,6 +81,12 @@ export function PdfReader({
   // Re-laid out whenever the window changes: rotating the iPad switches between a single
   // page and a two-page spread, so the page geometry is derived from the viewport rather
   // than from a stored zoom level.
+  // The page-turn axis the player chose (onboarding / settings). The store has held
+  // this since onboarding but no reader honoured it; ←→ turns pages sideways, ↕ turns
+  // them up-down. It drives the scroll axis AND the snap axis so a swipe turns exactly
+  // one screenful either way.
+  const direction = useSheetPrefs((s) => s.direction);
+  const horizontal = direction === "horizontal";
   const [viewport, setViewport] = useState(() => ({
     w: typeof window === "undefined" ? 0 : window.innerWidth,
     h: typeof window === "undefined" ? 0 : window.innerHeight,
@@ -157,6 +168,8 @@ export function PdfReader({
     const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
     const slotH = hostH - PAGE_GAP * 2;
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    perScreenRef.current = perScreen;
+    screenSizeRef.current = horizontal ? hostW : hostH;
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -176,8 +189,11 @@ export function PdfReader({
         if ((n - 1) % perScreen === 0) {
           screen = document.createElement("div");
           Object.assign(screen.style, {
-            width: "100%",
+            // One full screenful, sized on the scroll axis so exactly one lands per
+            // swipe; `flex: 0 0 auto` stops the flex row from squeezing them together.
+            width: `${hostW}px`,
             height: `${hostH}px`,
+            flex: "0 0 auto",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -211,27 +227,20 @@ export function PdfReader({
 
       const io = new IntersectionObserver(
         (entries) => {
-          // rootMargin below reports a whole screenful of pages at once, so "the page
-          // you're on" is the LOWEST-numbered visible one — not the last entry in the
-          // batch. Taking the last made the current page jump ahead on open, which then
-          // made releaseFarPages judge the page actually on screen "far" and wipe it.
-          let top = Infinity;
+          // Rendering only. The page NUMBER is derived from scroll position instead:
+          // rootMargin deliberately reports pages a screen away, so using this to say
+          // which page you are on made the counter jump around as you flicked.
           for (const e of entries) {
-            const n = Number((e.target as HTMLElement).dataset.page);
-            if (e.isIntersecting) {
-              const el = e.target as HTMLDivElement;
-              void renderPage(n, el, Number(el.dataset.cssw) || slotW, dpr);
-              if (n < top) top = n;
-            }
-          }
-          if (top !== Infinity) {
-            pageRef.current = top;
-            setPage((p) => (p === top ? p : top));
+            if (!e.isIntersecting) continue;
+            const el = e.target as HTMLDivElement;
+            const n = Number(el.dataset.page);
+            void renderPage(n, el, Number(el.dataset.cssw) || slotW, dpr);
           }
           releaseFarPages();
         },
-        // Render a screen ahead/behind so a page is drawn before it's scrolled to.
-        { root: host, rootMargin: "120% 0px" },
+        // Render a screen ahead/behind so a page is drawn before it's scrolled to —
+        // along the axis actually being scrolled.
+        { root: host, rootMargin: horizontal ? "0px 120%" : "120% 0px" },
       );
       wrappersRef.current.forEach((w) => io.observe(w));
       ioRef.current = io;
@@ -242,7 +251,7 @@ export function PdfReader({
       ioRef.current?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h]);
+  }, [numPages, viewport.w, viewport.h, horizontal]);
 
   const renderPage = async (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number) => {
     const doc = docRef.current;
@@ -296,9 +305,40 @@ export function PdfReader({
         tasksRef.current.delete(n);
         wrappersRef.current[n - 1]?.replaceChildren();
         renderedRef.current.delete(n);
+        // Reset the page in pdf.js as well. Its decoded image objects do not survive
+        // being rendered and dropped, so scrolling away and back re-rendered a page
+        // whose image was already spent — which came back BLANK WHITE. cleanup() makes
+        // the next render decode the image again from scratch.
+        void docRef.current?.getPage(n).then((pg) => pg.cleanup()).catch(() => {});
       }
     }
   };
+
+  /**
+   * The page number, taken from how far the reader has scrolled.
+   *
+   * Each screenful is exactly one scroll "step", so the current screen is the offset
+   * divided by that step — rounded, so the number flips when a page is more than half
+   * way across rather than the instant its edge appears. Sideways that is the first
+   * page of the spread, which is what a reader means by "the page I'm on".
+   */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || numPages === 0) return;
+    const onScroll = () => {
+      const step = screenSizeRef.current || 1;
+      const pos = horizontal ? host.scrollLeft : host.scrollTop;
+      const n = Math.min(
+        numPages,
+        Math.max(1, Math.round(pos / step) * perScreenRef.current + 1),
+      );
+      pageRef.current = n;
+      setPage((prev) => (prev === n ? prev : n));
+    };
+    onScroll();
+    host.addEventListener("scroll", onScroll, { passive: true });
+    return () => host.removeEventListener("scroll", onScroll);
+  }, [numPages, horizontal, viewport.w, viewport.h]);
 
   // Esc to close; lock the background scroll while the overlay is up.
   useEffect(() => {
@@ -319,7 +359,7 @@ export function PdfReader({
 
   return createPortal(
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle} />
+      <div ref={hostRef} style={pagesStyle(horizontal)} />
 
       {loading && !error && (
         <div style={centerStyle}>
@@ -369,16 +409,18 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 12px)",
 };
 
-const pagesStyle: CSSProperties = {
+/** The scroll container, laid out along whichever axis the player turns pages on. */
+const pagesStyle = (horizontal: boolean): CSSProperties => ({
   width: "100%",
   height: "100%",
-  overflowX: "hidden",
-  overflowY: "auto",
-  scrollSnapType: "y mandatory",
+  display: horizontal ? "flex" : "block",
+  overflowX: horizontal ? "auto" : "hidden",
+  overflowY: horizontal ? "hidden" : "auto",
+  scrollSnapType: horizontal ? "x mandatory" : "y mandatory",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
-};
+});
 
 const centerStyle: CSSProperties = {
   position: "absolute",
