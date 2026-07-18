@@ -371,8 +371,9 @@ export interface LibraryScore {
   n_notes?: number | null;
   tempo_bpm?: number | null;
   license?: string | null;
-  /** "musicxml" = renderable/scoreable here; "external" = links out (e.g. IMSLP PDF). */
-  kind?: "musicxml" | "external";
+  /** "musicxml" = renderable/scoreable here; "pdf" = a scan read in-app (imported from
+   *  IMSLP, view-only — never graded); "external" = links out (e.g. an IMSLP work page). */
+  kind?: "musicxml" | "pdf" | "external";
   external_url?: string | null;
   musicxml_url: string;
   /** When this score is one movement of a split multi-movement work: movements of
