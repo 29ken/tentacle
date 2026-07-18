@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useState, type CSSProperties } from "react";
+import { Capacitor } from "@capacitor/core";
 import { api, type LibraryScore } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -79,9 +80,8 @@ export function LibraryDetail({
   const tempo = useTempo();
   const [fullscreen, setFullscreen] = useState(false);
   const [externalOpen, setExternalOpen] = useState(false);
-  // Native "Save to Tentacle" capture (iOS only) — pulls an IMSLP scan straight into
-  // the app and reads it here, no local round-trip. `readingImport` opens the reader.
-  const [canNativeCapture, setCanNativeCapture] = useState(false);
+  // Native "Save to Tentacle" capture — pulls an IMSLP scan straight into the app and
+  // reads it here, no local round-trip. `readingImport` opens the reader.
   const [readingImport, setReadingImport] = useState<SavedImport | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -96,19 +96,6 @@ export function LibraryDetail({
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
 
-  // The native capture only exists on iOS; elsewhere the iframe "Read on IMSLP" +
-  // manual import stay the path.
-  useEffect(() => {
-    if (!isExternal) return;
-    let live = true;
-    void import("./imslpCapture.ts").then(({ nativeCaptureAvailable }) =>
-      nativeCaptureAvailable().then((ok) => live && setCanNativeCapture(ok)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [isExternal]);
-
   /** Open IMSLP in the native capture webview; if the player saves a file, pull it in
    *  (PDF → local reader, MusicXML → gradeable) and open it. */
   const onSaveToTentacle = async () => {
@@ -121,7 +108,12 @@ export function LibraryDetail({
         import("./pdfjs.ts"),
       ]);
       const outcome = await presentImslpCapture(url, score.title);
-      if (!outcome || outcome.status !== "saved" || !outcome.bytes) return; // saved-to-Files / cancelled
+      if (outcome === null) {
+        // Native capture isn't available (not iOS, or the plugin isn't in the build).
+        setSaveError(`Save to Tentacle needs the iPhone app — platform is "${Capacitor.getPlatform()}".`);
+        return;
+      }
+      if (outcome.status !== "saved" || !outcome.bytes) return; // saved-to-Files / cancelled
       const res = await captureBytes(
         outcome.bytes,
         outcome.filename ?? `${score.title}.pdf`,
@@ -212,18 +204,17 @@ export function LibraryDetail({
           <button className="primary download-link" onClick={() => setExternalOpen(true)}>
             📄 Read on {score.source.toUpperCase()}
           </button>
-          {canNativeCapture && (
-            // iOS: pull the scan straight into Tentacle (you clear IMSLP's own download,
-            // we catch it) — then read it here and keep it in "Your own music".
-            <button
-              className="tonal"
-              disabled={saving}
-              style={{ marginTop: 6 }}
-              onClick={() => void onSaveToTentacle()}
-            >
-              {saving ? "Opening…" : "⬇ Save to Tentacle"}
-            </button>
-          )}
+          {/* Pull the scan straight into Tentacle (you clear IMSLP's own download, we
+              catch it) — then read it here. On iOS this uses the native capture; off iOS
+              the handler explains it needs the app. */}
+          <button
+            className="tonal"
+            disabled={saving}
+            style={{ marginTop: 6 }}
+            onClick={() => void onSaveToTentacle()}
+          >
+            {saving ? "Opening…" : "⬇ Save to Tentacle"}
+          </button>
           <p className="hint">
             {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
             one can be read, but not played or scored.
