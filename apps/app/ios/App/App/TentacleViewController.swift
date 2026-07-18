@@ -652,6 +652,11 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     private weak var webVC: UIViewController?     // retained by the presentation while up
     private weak var captureWeb: WKWebView?      // the IMSLP webview (for the Save button)
     private weak var hintLabel: UILabel?         // top-bar status ("Loading…" / host / error)
+    private weak var saveBtn: UIButton?          // hidden until an actual score is on screen
+    /// Whether what's currently loaded is a saveable score rather than one of IMSLP's
+    /// browse/disclaimer pages. Set from the navigation RESPONSE (the only place the
+    /// content type is known) and applied when the load finishes.
+    private var scoreOnScreen = false
     private var downloadURL: URL?
     private var downloadName = "score.pdf"
 
@@ -697,8 +702,14 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             save.setTitle("⬇ Save", for: .normal)
             save.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
             save.addTarget(self, action: #selector(self.saveTapped), for: .touchUpInside)
+            // Nothing is saveable until the player has actually opened a score, so the
+            // button stays hidden while they're still browsing IMSLP's pages — offering
+            // "Save" on a search result or a disclaimer page just saves that page.
+            save.isHidden = true
+            self.saveBtn = save
+            self.scoreOnScreen = false
             let hint = UILabel()
-            hint.text = "Open a score, then tap Save"
+            hint.text = "Find a score to save"
             hint.font = .systemFont(ofSize: 12)
             hint.textColor = .secondaryLabel
             hint.textAlignment = .center
@@ -764,15 +775,31 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         // else (IMSLP's own disclaimer/timer pages) renders so the user can drive it.
         // Let PDFs (and pages) DISPLAY so you can see the score; only auto-download what
         // the webview can't render (e.g. a .mxl / zip). The ⬇ Save button downloads on demand.
+        //
+        // This response is also the only place the CONTENT TYPE is known, so it decides
+        // whether the Save button belongs on screen: a score is a PDF (shown inline) or
+        // anything the webview can't render (a .mxl/zip, which downloads anyway). An
+        // ordinary IMSLP HTML page is neither, and must not offer "Save".
+        if navigationResponse.isForMainFrame {
+            let mime = navigationResponse.response.mimeType ?? ""
+            scoreOnScreen = mime == "application/pdf" || !navigationResponse.canShowMIMEType
+        }
         decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         hintLabel?.text = "Loading…"
+        // Assume "not a score" until this navigation's response says otherwise, so the
+        // button can't linger from the previous page.
+        scoreOnScreen = false
+        saveBtn?.isHidden = true
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        hintLabel?.text = webView.url?.host ?? "Tap a score to download"
+        saveBtn?.isHidden = !scoreOnScreen
+        hintLabel?.text = scoreOnScreen
+            ? "Tap Save to keep this score"
+            : (webView.url?.host ?? "Find a score to save")
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
