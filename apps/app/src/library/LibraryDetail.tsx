@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useState, type CSSProperties } from "react";
-import { Capacitor } from "@capacitor/core";
 import { api, type LibraryScore } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -95,9 +94,14 @@ export function LibraryDetail({
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
 
-  /** Open IMSLP in the native capture webview; if the player saves a file, pull it in
-   *  (PDF → local reader, MusicXML → gradeable) and open it. */
-  const onSaveToTentacle = async () => {
+  /** The single entry point for an external (IMSLP) score.
+   *
+   *  On iOS this opens IMSLP inside the native capture webview: the player clears
+   *  IMSLP's own gate and picks a score, and the download comes straight back into the
+   *  app (PDF → local reader, MusicXML → gradeable) with no trip through Files. Off
+   *  iOS there's no native capture, so it falls back to reading IMSLP in the sandboxed
+   *  iframe — one button either way, rather than making the player choose. */
+  const onOpenImslp = async () => {
     setSaving(true);
     setSaveError(null);
     try {
@@ -108,8 +112,7 @@ export function LibraryDetail({
       ]);
       const outcome = await presentImslpCapture(url, score.title);
       if (outcome === null) {
-        // Native capture isn't available (not iOS, or the plugin isn't in the build).
-        setSaveError(`Save to Tentacle needs the iPhone app — platform is "${Capacitor.getPlatform()}".`);
+        setExternalOpen(true); // no native capture on this platform — read it in-page
         return;
       }
       if (outcome.status !== "saved" || !outcome.bytes) return; // saved-to-Files / cancelled
@@ -200,23 +203,20 @@ export function LibraryDetail({
         // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
         // READ without being thrown out of the app into Safari.
         <div className="external-score">
-          <button className="primary download-link" onClick={() => setExternalOpen(true)}>
-            📄 Read on {score.source.toUpperCase()}
-          </button>
-          {/* Pull the scan straight into Tentacle (you clear IMSLP's own download, we
-              catch it) — then read it here. On iOS this uses the native capture; off iOS
-              the handler explains it needs the app. */}
+          {/* ONE button. Browsing IMSLP and saving from it are the same journey — you
+              can't save a score you haven't found yet — so splitting them into "read"
+              and "save" only made the player pick before they had anything to pick. */}
           <button
-            className="tonal"
+            className="primary download-link"
             disabled={saving}
-            style={{ marginTop: 6 }}
-            onClick={() => void onSaveToTentacle()}
+            onClick={() => void onOpenImslp()}
           >
-            {saving ? "Opening…" : "⬇ Save to Tentacle"}
+            {saving ? "Opening…" : `Open ${score.source.toUpperCase()}`}
           </button>
           <p className="hint">
-            {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
-            one can be read, but not played or scored.
+            Find the score you want on {score.source.toUpperCase()} — once it's open you can save
+            it into Tentacle to read here, or to your device. These are public-domain scans, not
+            digital notation, so they can be read but not played or scored.
           </p>
           {saveError && <p className="form-error">{saveError}</p>}
           {externalOpen && (
