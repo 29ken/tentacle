@@ -40,8 +40,12 @@ const DPR_CAP = 2;
  * cross it — and a slightly soft page beats no page at all.
  */
 const MAX_CANVAS_PX = 12_000_000;
-/** Keep a canvas for pages within this many of the one on screen; release the rest. */
-const KEEP_WINDOW = 2;
+/**
+ * Keep a full-resolution canvas for pages within this many of the one on screen.
+ * Wide enough that flicking between neighbouring pages never drops one to the low-res
+ * placeholder — that read as "the page went blurry".
+ */
+const KEEP_WINDOW = 3;
 
 export function PdfReader({
   importId,
@@ -79,6 +83,7 @@ export function PdfReader({
   // a page number without re-deriving the layout.
   const perScreenRef = useRef(1);
   const screenSizeRef = useRef(1);
+  const axisHorizontalRef = useRef(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -175,6 +180,7 @@ export function PdfReader({
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     perScreenRef.current = perScreen;
     screenSizeRef.current = horizontal ? hostW : hostH;
+    axisHorizontalRef.current = horizontal;
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -258,6 +264,24 @@ export function PdfReader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [numPages, viewport.w, viewport.h, horizontal]);
 
+  /**
+   * The page currently on screen, computed from the live scroll offset.
+   *
+   * Everything that decides what to keep must read this rather than the `page` state or
+   * pageRef: the observer and the scroll listener fire in either order, so a stale value
+   * made releaseFarPages judge the page you had just arrived at "far" and drop it.
+   */
+  const currentPage = (): number => {
+    const host = hostRef.current;
+    if (!host) return pageRef.current;
+    const step = screenSizeRef.current || 1;
+    const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
+    return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /** Whether a page is close enough to the one on screen to deserve a full canvas. */
+  const isNear = (n: number): boolean => Math.abs(n - currentPage()) <= KEEP_WINDOW;
+
   /** Run a page's work after whatever was already queued for that page. */
   const queue = (n: number, job: () => Promise<void>): void => {
     const prev = chainRef.current.get(n) ?? Promise.resolve();
@@ -272,8 +296,15 @@ export function PdfReader({
     renderedRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
-      // Released again (or torn down) while this was waiting its turn.
-      if (!doc || !renderedRef.current.has(n)) return;
+      if (!doc) return;
+      // Judge by where the reader is NOW, not by a marker some other pass may have
+      // cleared. Aborting on the marker meant a page queued and then released in the
+      // same tick never rendered at all — pages past the keep window stayed blank, and
+      // a page that fell back to its placeholder never regained a sharp render.
+      if (!isNear(n)) {
+        renderedRef.current.delete(n); // let it render when it is actually approached
+        return;
+      }
       try {
         const pg = await doc.getPage(n);
         // pdf.js's decoded image objects do not survive a previous render, so a re-render
@@ -320,16 +351,17 @@ export function PdfReader({
    * Swap a page's full-resolution canvas for a small copy of what it was showing.
    *
    * A fitted page is ~20MB of backing store, so they cannot all stay resident — but a
-   * page must NEVER go blank. At quarter scale it costs a sixteenth of the memory and
-   * still shows the music (softly) until the sharp render comes back. If the copy fails
+   * page must NEVER go blank. At half scale it costs a quarter of the memory and
+   * still reads as the same page until the sharp render returns. Only pages beyond
+ * KEEP_WINDOW are ever reduced. If the copy fails
    * for any reason we keep the full canvas: spending memory beats showing nothing.
    */
   const shrinkToPlaceholder = (wrapper: HTMLDivElement | undefined): void => {
     const full = wrapper?.querySelector("canvas");
     if (!wrapper || !full) return;
     const small = document.createElement("canvas");
-    small.width = Math.max(1, Math.round(full.width * 0.25));
-    small.height = Math.max(1, Math.round(full.height * 0.25));
+    small.width = Math.max(1, Math.round(full.width * 0.5));
+    small.height = Math.max(1, Math.round(full.height * 0.5));
     Object.assign(small.style, { width: "100%", height: "100%", display: "block" });
     try {
       const sctx = small.getContext("2d");
@@ -344,7 +376,7 @@ export function PdfReader({
   /** Drop canvases for pages far from the current one, so memory stays bounded. */
   const releaseFarPages = () => {
     for (const n of [...renderedRef.current]) {
-      if (Math.abs(n - pageRef.current) > KEEP_WINDOW) {
+      if (!isNear(n)) {
         // Stop an in-flight render BEFORE removing its canvas, so it can't come back
         // and re-render this page alongside a later one (see tasksRef).
         tasksRef.current.get(n)?.cancel();
