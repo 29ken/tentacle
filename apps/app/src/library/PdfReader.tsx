@@ -52,6 +52,12 @@ export function PdfReader({
   const docRef = useRef<PdfDoc | null>(null);
   const wrappersRef = useRef<HTMLDivElement[]>([]);
   const renderedRef = useRef<Set<number>>(new Set()); // 1-based pages with a live canvas
+  // In-flight pdf.js render tasks, by page. pdf.js hands out ONE PDFPageProxy per page,
+  // and rendering it twice concurrently makes the second render lose its image objects:
+  // it warns "Dependent image isn't ready yet" and paints the page background WHITE with
+  // no scan on it — no exception, so it looks exactly like an empty sheet. Keeping the
+  // task lets us refuse a second render and cancel one before dropping its canvas.
+  const tasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
   const ioRef = useRef<IntersectionObserver | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
@@ -99,6 +105,10 @@ export function PdfReader({
     return () => {
       cancelled = true;
       ioRef.current?.disconnect();
+      // Stop every in-flight render before tearing the document down — a render that
+      // outlives its document throws on objects that no longer exist.
+      tasksRef.current.forEach((t) => t.cancel());
+      tasksRef.current.clear();
       void docRef.current?.loadingTask.destroy();
       docRef.current = null;
       renderedRef.current.clear();
@@ -112,6 +122,10 @@ export function PdfReader({
     if (!host || !doc || numPages === 0) return;
     let cancelled = false;
     ioRef.current?.disconnect();
+    // A size change rebuilds every wrapper, so anything still drawing is rendering into
+    // a canvas that is about to be thrown away — and would collide with the re-render.
+    tasksRef.current.forEach((t) => t.cancel());
+    tasksRef.current.clear();
     renderedRef.current.clear();
     host.replaceChildren();
     wrappersRef.current = [];
@@ -153,13 +167,21 @@ export function PdfReader({
 
       const io = new IntersectionObserver(
         (entries) => {
+          // rootMargin below reports a whole screenful of pages at once, so "the page
+          // you're on" is the LOWEST-numbered visible one — not the last entry in the
+          // batch. Taking the last made the current page jump ahead on open, which then
+          // made releaseFarPages judge the page actually on screen "far" and wipe it.
+          let top = Infinity;
           for (const e of entries) {
             const n = Number((e.target as HTMLElement).dataset.page);
             if (e.isIntersecting) {
               void renderPage(n, e.target as HTMLDivElement, cssW, dpr);
-              pageRef.current = n;
-              setPage((p) => (p === n ? p : n));
+              if (n < top) top = n;
             }
+          }
+          if (top !== Infinity) {
+            pageRef.current = top;
+            setPage((p) => (p === top ? p : top));
           }
           releaseFarPages();
         },
@@ -179,7 +201,10 @@ export function PdfReader({
 
   const renderPage = async (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number) => {
     const doc = docRef.current;
-    if (!doc || renderedRef.current.has(n)) return;
+    // tasksRef guards the window between "render started" and "render finished":
+    // renderedRef alone was not enough, because releaseFarPages could drop the page
+    // from it mid-flight and let a second, concurrent render start on the same page.
+    if (!doc || renderedRef.current.has(n) || tasksRef.current.has(n)) return;
     renderedRef.current.add(n);
     try {
       const pg = await doc.getPage(n);
@@ -197,13 +222,22 @@ export function PdfReader({
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("no 2d context");
       wrapper.replaceChildren(canvas);
-      await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+      const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+      tasksRef.current.set(n, task);
+      await task.promise;
     } catch (e) {
       renderedRef.current.delete(n); // let it retry when it scrolls back into view
-      // Don't fail silently: a swallowed error here is indistinguishable from a blank
-      // page, which is precisely what made the empty-scan bug so hard to place.
-      console.warn(`[PdfReader] page ${n} failed to render`, e);
-      setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+      // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
+      // that's routine bookkeeping, not a failure worth showing anyone.
+      const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
+      if (!cancelled) {
+        // Don't fail silently: a swallowed error here is indistinguishable from a blank
+        // page, which is precisely what made the empty-scan bug so hard to place.
+        console.warn(`[PdfReader] page ${n} failed to render`, e);
+        setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+      }
+    } finally {
+      tasksRef.current.delete(n);
     }
   };
 
@@ -211,6 +245,10 @@ export function PdfReader({
   const releaseFarPages = () => {
     for (const n of [...renderedRef.current]) {
       if (Math.abs(n - pageRef.current) > KEEP_WINDOW) {
+        // Stop an in-flight render BEFORE removing its canvas, so it can't come back
+        // and re-render this page alongside a later one (see tasksRef).
+        tasksRef.current.get(n)?.cancel();
+        tasksRef.current.delete(n);
         wrappersRef.current[n - 1]?.replaceChildren();
         renderedRef.current.delete(n);
       }
