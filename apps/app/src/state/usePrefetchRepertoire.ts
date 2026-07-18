@@ -35,10 +35,13 @@ function maybeOnline(): boolean {
   }
 }
 
-/** Only MusicXML-backed pieces are renderable/playable here; PDF-only (external)
- *  repertoire entries link out and can't be cached for offline play. */
+/** Only MusicXML-backed pieces are renderable/playable here; PDF scans (imported
+ *  `pdf`) and PDF-only `external` links can't be rendered on a staff or cached for
+ *  offline play. */
 export function playableRepertoire(items: RepertoireItem[]): RepertoireItem[] {
-  return items.filter((it) => it.kind !== "external" && Boolean(it.musicxml_url));
+  return items.filter(
+    (it) => it.kind !== "external" && it.kind !== "pdf" && Boolean(it.musicxml_url),
+  );
 }
 
 /** Pull a piece's timeline + MusicXML into the durable caches if not already

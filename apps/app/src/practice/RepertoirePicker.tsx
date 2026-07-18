@@ -111,7 +111,8 @@ export function RepertoirePicker({ onPick, onClose }: RepertoirePickerProps) {
         {items && items.length > 0 && (
           <ul className="picker-list">
             {items.map((item) => {
-              const external = item.kind === "external";
+              // A PDF import is non-gradeable too — treat it like an external link here.
+              const external = item.kind === "external" || item.kind === "pdf";
               return (
                 <li key={item.id}>
                   <button
