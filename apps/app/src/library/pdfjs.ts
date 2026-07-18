@@ -11,13 +11,27 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
+/**
+ * Where pdf.js fetches its WASM image decoders from (trailing slash required).
+ *
+ * Scans are the whole point here, and pdf.js decodes JPEG2000 (openjpeg) and JBIG2
+ * images in WebAssembly — which almost every IMSLP scan uses. With no wasmUrl the
+ * decoder never loads, so the image never becomes ready and the page paints WHITE with
+ * pdf.js only logging "Dependent image isn't ready yet": a blank sheet, no error.
+ *
+ * Served from public/ (staged by scripts/copy-pdfjs-wasm.mjs) because pdf.js requests
+ * these by exact filename, which rules out Vite's content-hashed asset pipeline. Same
+ * reasoning as the worker above: same-origin, so the reader still works offline.
+ */
+const WASM_URL = "/pdfjs/wasm/";
+
 export { pdfjsLib };
 export type PdfDoc = Awaited<ReturnType<typeof loadPdf>>;
 
 /** Load a PDF from raw bytes. Copies into a fresh buffer because pdf.js detaches (and
  *  transfers) the ArrayBuffer it is handed — reusing the original elsewhere would fail. */
 export function loadPdf(bytes: Uint8Array) {
-  return pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+  return pdfjsLib.getDocument({ data: new Uint8Array(bytes), wasmUrl: WASM_URL }).promise;
 }
 
 /** Page count + first-page intrinsic size (PDF points). Recorded at import time as the

@@ -12,7 +12,9 @@
     "sync": "npm run build && cap sync",
     "ios:live": "concurrently -k -n vite,ios -c green,blue \"vite\" \"cap run ios --live-reload --host $(ipconfig getifaddr en0) --port 5173\"",
     "ios": "npm run build && cap sync ios && cap open ios",
-    "android": "npm run build && cap sync android && cap open android"
+    "android": "npm run build && cap sync android && cap open android",
+    "prebuild": "node scripts/copy-pdfjs-wasm.mjs",
+    "predev": "node scripts/copy-pdfjs-wasm.mjs"
   },
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "^8.0.0",
