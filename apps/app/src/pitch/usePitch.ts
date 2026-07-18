@@ -48,6 +48,13 @@ export interface PitchFrame {
   hz: number;
   /** True when the frame passed the display gate (clarity ≥ CLARITY_MIN). */
   voiced: boolean;
+  /** Raw analysis-window samples for this hop, or null on silent frames (the
+   *  worklet skips the copy below RMS_MIN). The monophonic detector already ran
+   *  on these; they're re-exposed here so score-informed polyphonic analysis
+   *  (double-stop grading) can re-read the spectrum for the upper voice. */
+  samples: Float32Array | null;
+  /** AudioContext sample rate (Hz) for the samples above. */
+  sampleRate: number;
 }
 
 export interface UsePitchOptions {
@@ -282,6 +289,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
           rms,
           hz: estimate ? estimate.hz : 0,
           voiced: !!estimate && estimate.clarity >= CLARITY_MIN,
+          samples,
+          sampleRate: ctx.sampleRate,
         });
         if (estimate && estimate.clarity >= CLARITY_MIN) {
           silenceRef.current = 0;
