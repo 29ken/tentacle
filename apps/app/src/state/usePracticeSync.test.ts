@@ -100,4 +100,25 @@ describe("snapshotSignature", () => {
     expect(snapshotSignature(base)).toBe(snapshotSignature(snap({ runs: [run()], gamify: gamify({ xp: 100 }) })));
     expect(snapshotSignature(base)).not.toBe(snapshotSignature(snap({ runs: [run()], gamify: gamify({ xp: 200 }) })));
   });
+
+  it("changes when a run's note is written, edited or cleared", () => {
+    // Editing a note leaves every run id untouched, so an id-only signature
+    // would read as "nothing changed" and the note would never reach the
+    // account — the one way a note can be lost while every store holds it.
+    const bare = snapshotSignature(snap({ runs: [run()] }));
+    const noted = snapshotSignature(snap({ runs: [run({ note: "shift was late" })] }));
+    const edited = snapshotSignature(snap({ runs: [run({ note: "shift was early" })] }));
+    expect(noted).not.toBe(bare);
+    expect(edited).not.toBe(noted);
+    expect(snapshotSignature(snap({ runs: [run()] }))).toBe(bare); // cleared → back to bare
+  });
+});
+
+describe("mergeSnapshots", () => {
+  it("keeps a note the account backup has and the device does not", () => {
+    const device = snap({ runs: [run()] });
+    const account = snap({ runs: [run({ note: "watch the bow hold" })] });
+    expect(mergeSnapshots(device, account).runs[0].note).toBe("watch the bow hold");
+    expect(mergeSnapshots(account, device).runs[0].note).toBe("watch the bow hold");
+  });
 });
