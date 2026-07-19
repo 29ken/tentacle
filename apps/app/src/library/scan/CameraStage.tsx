@@ -785,9 +785,12 @@ export function CameraStage({
         // The stage is a viewfinder, not a document: a stray drag must not rubber-band
         // the page out from under the shutter button.
         touchAction: "none",
-        // Above the scrim it replaces, so nothing from the card shows through the
-        // letterbox bars.
-        zIndex: 40,
+        // Same layer as the editor shell (and the .cropper-scrim it replaces). This has
+        // to clear the bottom tab bar, which sits at z-index 50: the stage is returned
+        // INSTEAD of the shell rather than nested inside it, so it gets no stacking
+        // context from above and competes with the app chrome directly — at a lower
+        // value the nav paints over the shutter and Cancel buttons.
+        zIndex: 1100,
       }}
     >
       <video
