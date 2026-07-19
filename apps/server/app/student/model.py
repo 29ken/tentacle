@@ -276,6 +276,46 @@ class Goal:
 
 
 @dataclass
+class StudentEvent:
+    """A dated fact about the player's musical life that changes what we plan.
+
+    Three kinds, with deliberately different planner semantics:
+
+    - ``commitment`` — a recurring obligation (weekly lesson, orchestra rehearsal).
+      Sets a *rhythm*: practice should peak in the days before it, and the evening
+      of it is not a good moment to nag someone to practice.
+    - ``milestone`` — a one-off date being worked toward (audition, recital, exam,
+      competition). Sets a *countdown*: build -> polish -> taper (see
+      ``baseline.milestone_phase``).
+    - ``blackout`` — a stretch with no expected practice (travel, exam week,
+      injury). *Suppresses*: no nagging, and the streak shouldn't punish it.
+
+    Deliberately NOT a calendar. Recurrence is weekly-on-a-weekday only
+    (``weekday``), which covers essentially all of music life; anything else is
+    entered as individual dates. Building RRULE here would be rebuilding a
+    calendar app badly.
+    """
+
+    id: str
+    kind: str = "commitment"             # "commitment" | "milestone" | "blackout"
+    title: str = ""
+    starts_on: str = ""                  # "YYYY-MM-DD"; for weekly, the first occurrence
+    ends_on: str | None = None           # inclusive last day (blackouts span); None = one day
+    weekday: int | None = None           # 0=Mon..6=Sun; set => repeats weekly
+    target: dict = field(default_factory=dict)   # {"piece_id":…} / {"skill_ids":[…]}
+    status: str = "active"               # "active" | "done" | "abandoned"
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: dict) -> "StudentEvent":
+        return _from(StudentEvent, data)
+
+
+@dataclass
 class TeacherNote:
     id: str
     author_id: int
@@ -381,6 +421,7 @@ class StudentModel:
     stats: PerformanceStatistics = field(default_factory=PerformanceStatistics)
     hypotheses: list[LearningHypothesis] = field(default_factory=list)  # behavioral beliefs
     goals: list[Goal] = field(default_factory=list)                 # active first
+    events: list[StudentEvent] = field(default_factory=list)        # active, soonest first
     teacher_notes: list[TeacherNote] = field(default_factory=list)  # newest first
     recommendations: list[Recommendation] = field(default_factory=list)  # open only
     progress: list[ProgressSnapshot] = field(default_factory=list)  # newest first
@@ -395,6 +436,7 @@ class StudentModel:
             "stats": self.stats.to_dict(),
             "hypotheses": [h.to_dict() for h in self.hypotheses],
             "goals": [g.to_dict() for g in self.goals],
+            "events": [e.to_dict() for e in self.events],
             "teacher_notes": [n.to_dict() for n in self.teacher_notes],
             "recommendations": [r.to_dict() for r in self.recommendations],
             "progress": [p.to_dict() for p in self.progress],

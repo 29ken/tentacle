@@ -44,6 +44,7 @@ from .model import (
     ProgressSnapshot,
     Recommendation,
     SkillEstimate,
+    StudentEvent,
     TeacherNote,
     now_iso,
 )
@@ -130,6 +131,22 @@ def init_db(conn: db_pg.Conn) -> None:
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_student_goals_user ON student_goals(user_id, status);
+
+        CREATE TABLE IF NOT EXISTS student_events (
+            id         TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL,
+            kind       TEXT NOT NULL,
+            starts_on  TEXT NOT NULL,
+            ends_on    TEXT,
+            weekday    INTEGER,
+            status     TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        -- Indexed by DATE, not just status: the planner's question is always
+        -- "what's coming up", which a (user_id, status) index can't answer.
+        CREATE INDEX IF NOT EXISTS idx_student_events_user
+            ON student_events(user_id, starts_on);
 
         CREATE TABLE IF NOT EXISTS student_teacher_notes (
             id         TEXT PRIMARY KEY,
@@ -435,6 +452,43 @@ def list_goals(conn: db_pg.Conn, user_id: int, status: str | None = None) -> lis
     return [Goal.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
 
 
+def put_event(conn: db_pg.Conn, user_id: int, event: StudentEvent) -> None:
+    conn.execute(
+        "INSERT INTO student_events"
+        " (id, user_id, kind, starts_on, ends_on, weekday, status, payload, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (id) DO UPDATE SET kind = excluded.kind,"
+        " starts_on = excluded.starts_on, ends_on = excluded.ends_on,"
+        " weekday = excluded.weekday, status = excluded.status,"
+        " payload = excluded.payload, updated_at = excluded.updated_at",
+        (event.id, user_id, event.kind, event.starts_on, event.ends_on, event.weekday,
+         event.status, json.dumps(event.to_dict()), now_iso()),
+    )
+
+
+def get_event(conn: db_pg.Conn, user_id: int, event_id: str) -> StudentEvent | None:
+    row = conn.execute(
+        "SELECT payload FROM student_events WHERE id = ? AND user_id = ?", (event_id, user_id)
+    ).fetchone()
+    return StudentEvent.from_dict(json.loads(row["payload"])) if row else None
+
+
+def list_events(
+    conn: db_pg.Conn, user_id: int, status: str | None = None, kind: str | None = None
+) -> list[StudentEvent]:
+    """Events soonest-first. Recurring ones sort by their first occurrence, which
+    is fine — the planner resolves the *next* occurrence from ``weekday``."""
+    q, args = "SELECT payload FROM student_events WHERE user_id = ?", [user_id]
+    if status:
+        q += " AND status = ?"
+        args.append(status)
+    if kind:
+        q += " AND kind = ?"
+        args.append(kind)
+    q += " ORDER BY starts_on ASC"
+    return [StudentEvent.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
+
+
 def insert_teacher_note(conn: db_pg.Conn, user_id: int, note: TeacherNote) -> None:
     conn.execute(
         "INSERT INTO student_teacher_notes (id, user_id, created_at, payload) VALUES (?, ?, ?, ?)",
@@ -491,7 +545,7 @@ def list_recommendations(
 
 def clear_projections(conn: db_pg.Conn, user_id: int) -> None:
     """Drop everything derivable from the session log (keeps sessions, goals,
-    notes, and the learning profile — those are not projections)."""
+    events, notes, and the learning profile — those are not projections)."""
     conn.execute("DELETE FROM student_skill_state WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM student_skill_history WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM student_progress_snapshots WHERE user_id = ?", (user_id,))
@@ -507,6 +561,6 @@ def delete_user_data(conn: db_pg.Conn, user_id: int) -> None:
     """Full erase for account deletion / privacy requests."""
     for table in ("student_sessions", "student_skill_state", "student_skill_history",
                   "student_progress_snapshots", "student_hypotheses", "student_assignments",
-                  "student_meta", "student_goals", "student_teacher_notes",
-                  "student_recommendations"):
+                  "student_meta", "student_goals", "student_events",
+                  "student_teacher_notes", "student_recommendations"):
         conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))  # noqa: S608

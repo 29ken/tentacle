@@ -84,6 +84,29 @@ export interface StudentGoal {
   title: string;
   kind: string; // "piece" | "skill" | "habit" | "event"
   target: Record<string, unknown>; // e.g. { skill_id: "shifting", level: 75 }
+  target_date?: string | null; // "YYYY-MM-DD" — scales how hard the goal reprioritizes
+  status: string;
+}
+
+/** What a dated event does to the plan. Not a calendar — only facts that change
+ *  a recommendation belong here. */
+export type StudentEventKind = "commitment" | "milestone" | "blackout";
+
+/**
+ * A dated fact about the player's musical life.
+ *
+ * - `commitment` — recurring (weekly lesson, rehearsal); `weekday` 0=Mon..6=Sun
+ * - `milestone` — a one-off date worked toward (audition, exam, recital)
+ * - `blackout` — a stretch with no expected practice (travel, injury)
+ */
+export interface StudentEvent {
+  id: string;
+  kind: StudentEventKind;
+  title: string;
+  starts_on: string; // "YYYY-MM-DD"
+  ends_on?: string | null; // inclusive; blackouts span
+  weekday?: number | null; // set => repeats weekly
+  target: Record<string, unknown>;
   status: string;
 }
 
@@ -122,6 +145,8 @@ export interface StudentModelOut {
   recommendations: StudentRecommendation[];
   /** Active goals (objectives that reprioritize recommendations). */
   goals?: StudentGoal[];
+  /** Active dated events, soonest first. Absent on servers without /student/events. */
+  events?: StudentEvent[];
   /** Absent on servers that predate the behavior engine. */
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
@@ -263,6 +288,59 @@ export async function setSkillFocusGoal(skillId: string, label: string): Promise
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ title: `Focus: ${label}`, kind: "skill", target: { skill_id: skillId } }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Declare a dated event. The plan reshapes around it (technique further out,
+ * play-throughs as the date nears), so this is a planning input, not a diary.
+ * Resolves the created event, or null if it couldn't be saved.
+ */
+export async function createStudentEvent(input: {
+  kind: StudentEventKind;
+  title: string;
+  startsOn: string;
+  endsOn?: string;
+  weekday?: number;
+  target?: Record<string, unknown>;
+}): Promise<StudentEvent | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        kind: input.kind,
+        title: input.title,
+        starts_on: input.startsOn,
+        ends_on: input.endsOn ?? null,
+        weekday: input.weekday ?? null,
+        target: input.target ?? {},
+      }),
+    });
+    return res.ok ? ((await res.json()) as StudentEvent) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Retire an event (a lesson that stopped, a milestone that passed). */
+export async function setStudentEventStatus(
+  eventId: string,
+  status: "active" | "done" | "abandoned",
+): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(`${apiBaseUrl()}/student/events/${encodeURIComponent(eventId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status }),
     });
     return res.ok;
   } catch {
