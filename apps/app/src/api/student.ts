@@ -16,6 +16,7 @@
 import { apiBaseUrl, isCleartextBase } from "./client.ts";
 import type { PerformanceReport } from "./client.ts";
 import { getToken } from "../state/secureToken.ts";
+import { cacheStudentEvents } from "../state/useStudentEvents.ts";
 
 export interface StudentAnalysisIn {
   kind?: string; // defaults to "performance_report" server-side
@@ -168,7 +169,12 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;
-    return (await res.json()) as StudentModelOut;
+    const model = (await res.json()) as StudentModelOut;
+    // Refresh the offline mirror here rather than at each call site: local
+    // reminders are scheduled on-device with no network, so "is tonight a
+    // lesson night?" must be answerable after the app goes offline.
+    cacheStudentEvents(model.events ?? []);
+    return model;
   } catch {
     return null;
   }
