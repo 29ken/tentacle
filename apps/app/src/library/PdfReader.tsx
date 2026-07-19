@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -10,8 +11,8 @@ import { loadPdf, type PdfDoc } from "./pdfjs.ts";
  * scroll-snap pages, tap-to-toggle chrome, page counter, Escape + body-scroll-lock)
  * but rendering pdf.js canvases instead of notation.
  *
- * Pages render LAZILY as they scroll near the viewport (IntersectionObserver), and
- * far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
+ * Pages near the one on screen are rendered and the rest reduced to placeholders by
+ * an idempotent reconcile pass (see reconcile), and far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
  * hundreds of MB and crash the tab on a phone. Wrappers are created up front at each
  * page's true aspect so the scrollbar length and page counter are correct before any
  * page has drawn.
@@ -39,7 +40,22 @@ const DPR_CAP = 2;
  * cross it — and a slightly soft page beats no page at all.
  */
 const MAX_CANVAS_PX = 12_000_000;
-/** Keep a canvas for pages within this many of the one on screen; release the rest. */
+/**
+ * Run work once the main thread is free, so it can never stall a swipe.
+ * requestIdleCallback only reached Safari recently, hence the timeout fallback.
+ */
+const idle = (fn: () => void): void => {
+  const ric = (window as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  if (typeof ric === "function") ric(fn, { timeout: 2000 });
+  else window.setTimeout(fn, 200);
+};
+/**
+ * Keep a full-resolution canvas for pages within this many of the one on screen.
+ * Wide enough that flicking between neighbouring pages never drops one to the low-res
+ * placeholder — that read as "the page went blurry".
+ */
 const KEEP_WINDOW = 2;
 
 export function PdfReader({
@@ -61,14 +77,39 @@ export function PdfReader({
   // no scan on it — no exception, so it looks exactly like an empty sheet. Keeping the
   // task lets us refuse a second render and cancel one before dropping its canvas.
   const tasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
-  const ioRef = useRef<IntersectionObserver | null>(null);
+  // Per-page work queue. Cancelling a render and calling pdf.js's cleanup() are both
+  // asynchronous, so flicking back and forth could land a cleanup INSIDE the next
+  // render and wipe a page that had just drawn — leaving it white for good. Chaining
+  // each page's work means the previous render fully unwinds before the next starts.
+  const chainRef = useRef<Map<number, Promise<void>>>(new Map());
+  /**
+   * Raster cache: a page's finished pixels, as a compressed JPEG, keyed by page.
+   *
+   * A live canvas is ~20MB, so only a few can stay resident — but re-rendering from the
+   * PDF costs a full JPEG2000 decode (pdf.js does it in WASM, and pg.cleanup() forces it
+   * to start over), which is the ~second-long gap that showed as a blank or soft page.
+   * A JPEG of the same pixels is ~300KB, so EVERY page a reader has opened can be kept
+   * for the whole session and restored in a frame or two, without ever touching the PDF
+   * again. This is what a normal PDF viewer does: decode once, then page from cache.
+   *
+   * Invalidated whenever the layout changes, since the pixels are resolution-specific.
+   */
+  const rasterRef = useRef<Map<number, Blob>>(new Map());
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
-  // Mirror of `page` for the IntersectionObserver callback. The callback closes over
-  // the render in which the effect ran, so reading the `page` STATE there pinned it at
-  // 1 forever — releaseFarPages then treated every page past 3 as "far" and wiped its
-  // canvas moments after drawing it, blanking pages as you scrolled.
+  // Last known page. Only a fallback for before the layout has been measured —
+  // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
+  // Geometry of the current layout, so the scroll handler can turn a scroll offset into
+  // a page number without re-deriving the layout.
+  const perScreenRef = useRef(1);
+  const screenSizeRef = useRef(1);
+  const axisHorizontalRef = useRef(false);
+  // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
+  // encoding) is held back until it settles, so nothing can stall the gesture.
+  const scrollingRef = useRef(false);
+  const dprRef = useRef(1);
+  const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -76,6 +117,12 @@ export function PdfReader({
   // Re-laid out whenever the window changes: rotating the iPad switches between a single
   // page and a two-page spread, so the page geometry is derived from the viewport rather
   // than from a stored zoom level.
+  // The page-turn axis the player chose (onboarding / settings). The store has held
+  // this since onboarding but no reader honoured it; ←→ turns pages sideways, ↕ turns
+  // them up-down. It drives the scroll axis AND the snap axis so a swipe turns exactly
+  // one screenful either way.
+  const direction = useSheetPrefs((s) => s.direction);
+  const horizontal = direction === "horizontal";
   const [viewport, setViewport] = useState(() => ({
     w: typeof window === "undefined" ? 0 : window.innerWidth,
     h: typeof window === "undefined" ? 0 : window.innerHeight,
@@ -123,7 +170,6 @@ export function PdfReader({
     })();
     return () => {
       cancelled = true;
-      ioRef.current?.disconnect();
       // Stop every in-flight render before tearing the document down — a render that
       // outlives its document throws on objects that no longer exist.
       tasksRef.current.forEach((t) => t.cancel());
@@ -131,6 +177,7 @@ export function PdfReader({
       void docRef.current?.loadingTask.destroy();
       docRef.current = null;
       renderedRef.current.clear();
+      rasterRef.current.clear();
     };
   }, [importId]);
 
@@ -140,12 +187,14 @@ export function PdfReader({
     const doc = docRef.current;
     if (!host || !doc || numPages === 0) return;
     let cancelled = false;
-    ioRef.current?.disconnect();
     // A size change rebuilds every wrapper, so anything still drawing is rendering into
     // a canvas that is about to be thrown away — and would collide with the re-render.
     tasksRef.current.forEach((t) => t.cancel());
     tasksRef.current.clear();
     renderedRef.current.clear();
+    // Cached pixels are tied to the resolution they were drawn at, so a re-layout
+    // (rotation, size change) retires them.
+    rasterRef.current.clear();
     host.replaceChildren();
     wrappersRef.current = [];
 
@@ -157,6 +206,11 @@ export function PdfReader({
     const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
     const slotH = hostH - PAGE_GAP * 2;
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    perScreenRef.current = perScreen;
+    screenSizeRef.current = horizontal ? hostW : hostH;
+    axisHorizontalRef.current = horizontal;
+    dprRef.current = dpr;
+    slotWRef.current = slotW;
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -176,14 +230,20 @@ export function PdfReader({
         if ((n - 1) % perScreen === 0) {
           screen = document.createElement("div");
           Object.assign(screen.style, {
-            width: "100%",
+            // One full screenful, sized on the scroll axis so exactly one lands per
+            // swipe; `flex: 0 0 auto` stops the flex row from squeezing them together.
+            width: `${hostW}px`,
             height: `${hostH}px`,
+            flex: "0 0 auto",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             gap: `${PAGE_GAP}px`,
             scrollSnapAlign: "start",
-            scrollSnapStop: "always",
+            // NO scrollSnapStop: "always" here. That forbids momentum from passing a
+            // snap point, so a flick could never travel more than one page — it read as
+            // the swipe freezing and needing a second flick. Snapping still lands the
+            // scroll on a page; it just no longer blocks the gesture.
           } as CSSProperties);
           host.appendChild(screen);
         }
@@ -209,96 +269,248 @@ export function PdfReader({
       }
       if (cancelled) return;
 
-      const io = new IntersectionObserver(
-        (entries) => {
-          // rootMargin below reports a whole screenful of pages at once, so "the page
-          // you're on" is the LOWEST-numbered visible one — not the last entry in the
-          // batch. Taking the last made the current page jump ahead on open, which then
-          // made releaseFarPages judge the page actually on screen "far" and wipe it.
-          let top = Infinity;
-          for (const e of entries) {
-            const n = Number((e.target as HTMLElement).dataset.page);
-            if (e.isIntersecting) {
-              const el = e.target as HTMLDivElement;
-              void renderPage(n, el, Number(el.dataset.cssw) || slotW, dpr);
-              if (n < top) top = n;
-            }
-          }
-          if (top !== Infinity) {
-            pageRef.current = top;
-            setPage((p) => (p === top ? p : top));
-          }
-          releaseFarPages();
-        },
-        // Render a screen ahead/behind so a page is drawn before it's scrolled to.
-        { root: host, rootMargin: "120% 0px" },
-      );
-      wrappersRef.current.forEach((w) => io.observe(w));
-      ioRef.current = io;
+      // Draw what belongs on screen now; every scroll re-runs the same pass.
+      reconcile();
     })();
 
     return () => {
       cancelled = true;
-      ioRef.current?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h]);
+  }, [numPages, viewport.w, viewport.h, horizontal]);
 
-  const renderPage = async (n: number, wrapper: HTMLDivElement, cssW: number, dpr: number) => {
-    const doc = docRef.current;
-    // tasksRef guards the window between "render started" and "render finished":
-    // renderedRef alone was not enough, because releaseFarPages could drop the page
-    // from it mid-flight and let a second, concurrent render start on the same page.
-    if (!doc || renderedRef.current.has(n) || tasksRef.current.has(n)) return;
+  /**
+   * The page currently on screen, computed from the live scroll offset.
+   *
+   * Everything that decides what to keep must read this rather than the `page` state or
+   * pageRef: the observer and the scroll listener fire in either order, so a stale value
+   * made releaseFarPages judge the page you had just arrived at "far" and drop it.
+   */
+  const currentPage = (): number => {
+    const host = hostRef.current;
+    if (!host) return pageRef.current;
+    const step = screenSizeRef.current || 1;
+    const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
+    return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /** Whether a page is close enough to the one on screen to deserve a full canvas. */
+  const isNear = (n: number, cur: number): boolean => Math.abs(n - cur) <= KEEP_WINDOW;
+
+  /** Run a page's work after whatever was already queued for that page. */
+  const queue = (n: number, job: () => Promise<void>): void => {
+    const prev = chainRef.current.get(n) ?? Promise.resolve();
+    chainRef.current.set(
+      n,
+      prev.then(job, job).catch(() => {}),
+    );
+  };
+
+  const renderPage = (n: number): void => {
+    const wrapper = wrappersRef.current[n - 1];
+    if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
+    const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
+    const dpr = dprRef.current;
+    // Restoring cached pixels is a couple of milliseconds, so it can happen mid-swipe.
+    // A first render is a JPEG2000 decode — starting one during a gesture is what made
+    // the scroll stutter. Leave it unclaimed; the pass that runs when scrolling settles
+    // will pick it up (reconcile is idempotent, so nothing is lost by skipping).
+    if (!rasterRef.current.has(n) && scrollingRef.current) return;
     renderedRef.current.add(n);
-    try {
-      const pg = await doc.getPage(n);
-      const base = pg.getViewport({ scale: 1 });
-      // Fit the page to the chosen width, then back off if that would exceed the
-      // platform's canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
-      let scale = (cssW / base.width) * dpr;
-      const px = base.width * scale * (base.height * scale);
-      if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
-      const vp = pg.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(vp.width);
-      canvas.height = Math.ceil(vp.height);
-      Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("no 2d context");
-      wrapper.replaceChildren(canvas);
-      const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-      tasksRef.current.set(n, task);
-      await task.promise;
-    } catch (e) {
-      renderedRef.current.delete(n); // let it retry when it scrolls back into view
-      // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
-      // that's routine bookkeeping, not a failure worth showing anyone.
-      const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
-      if (!cancelled) {
-        // Don't fail silently: a swallowed error here is indistinguishable from a blank
-        // page, which is precisely what made the empty-scan bug so hard to place.
-        console.warn(`[PdfReader] page ${n} failed to render`, e);
-        setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+    queue(n, async () => {
+      const doc = docRef.current;
+      // Bail ONLY if the document went away or this wrapper belongs to a superseded
+      // layout. Never bail on "it looks far now": reconcile owns that decision, and a
+      // request dropped here would have nothing left to re-issue it.
+      if (!doc || wrappersRef.current[n - 1] !== wrapper) return;
+      try {
+        // FAST PATH: this page has been drawn before, so restore its pixels instead of
+        // decoding the PDF again. Identical resolution, a fraction of the time.
+        const cachedRaster = rasterRef.current.get(n);
+        if (cachedRaster) {
+          const bmp = await createImageBitmap(cachedRaster);
+          if (wrappersRef.current[n - 1] !== wrapper) {
+            bmp.close();
+            return;
+          }
+          const cv = document.createElement("canvas");
+          cv.width = bmp.width;
+          cv.height = bmp.height;
+          Object.assign(cv.style, { width: "100%", height: "100%", display: "block" });
+          const cctx = cv.getContext("2d");
+          if (cctx) {
+            cctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            wrapper.replaceChildren(cv);
+            return;
+          }
+          bmp.close(); // no context — fall through and re-render from the PDF
+        }
+        const pg = await doc.getPage(n);
+        // pdf.js's decoded image objects do not survive a previous render, so a FIRST
+        // render must start from a clean page state or it draws a blank white page.
+        // Sequenced inside the queue, so this can never land on top of a live render.
+        pg.cleanup();
+        const base = pg.getViewport({ scale: 1 });
+        // Fit the page to its slot, then back off if that would exceed the platform's
+        // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
+        let scale = (cssW / base.width) * dpr;
+        const px = base.width * scale * (base.height * scale);
+        if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+        const vp = pg.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(vp.width);
+        canvas.height = Math.ceil(vp.height);
+        Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("no 2d context");
+        const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+        tasksRef.current.set(n, task);
+        await task.promise;
+        // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
+        // page showed an empty white rectangle for as long as the scan took to decode.
+        wrapper.replaceChildren(canvas);
+        // Keep the pixels so this page never has to be decoded again this session.
+        // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
+        // quiet moment: the page is already on screen, and the cache only pays off the
+        // NEXT time this page is visited.
+        idle(() => {
+          canvas.toBlob(
+            (blob) => {
+              if (blob) rasterRef.current.set(n, blob);
+            },
+            "image/jpeg",
+            0.92,
+          );
+        });
+      } catch (e) {
+        renderedRef.current.delete(n); // let it retry when it scrolls back into view
+        // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
+        // routine bookkeeping, not a failure worth showing anyone.
+        const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
+        if (!cancelled) {
+          // Don't fail silently: a swallowed error here is indistinguishable from a blank
+          // page, which is precisely what made the empty-scan bug so hard to place.
+          console.warn(`[PdfReader] page ${n} failed to render`, e);
+          setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+        }
+      } finally {
+        tasksRef.current.delete(n);
       }
-    } finally {
-      tasksRef.current.delete(n);
+    });
+  };
+
+  /**
+   * Swap a page's full-resolution canvas for a small copy of what it was showing.
+   *
+   * A fitted page is ~20MB of backing store, so they cannot all stay resident — but a
+   * page must NEVER go blank. At a third scale it costs a tenth of the memory and
+   * holds the page's place until the cached pixels are restored — which now takes a
+ * frame or two rather than a full JPEG2000 decode (see rasterRef), so this is a guard
+ * against a blank flash rather than something a reader should ever get a look at. If the copy fails
+   * for any reason we keep the full canvas: spending memory beats showing nothing.
+   */
+  const shrinkToPlaceholder = (wrapper: HTMLDivElement | undefined): void => {
+    const full = wrapper?.querySelector("canvas");
+    if (!wrapper || !full) return;
+    const small = document.createElement("canvas");
+    small.width = Math.max(1, Math.round(full.width * 0.3));
+    small.height = Math.max(1, Math.round(full.height * 0.3));
+    Object.assign(small.style, { width: "100%", height: "100%", display: "block" });
+    try {
+      const sctx = small.getContext("2d");
+      if (!sctx) return;
+      sctx.drawImage(full, 0, 0, small.width, small.height);
+      wrapper.replaceChildren(small);
+    } catch {
+      /* keep the full canvas rather than risk emptying the page */
     }
   };
 
   /** Drop canvases for pages far from the current one, so memory stays bounded. */
-  const releaseFarPages = () => {
-    for (const n of [...renderedRef.current]) {
-      if (Math.abs(n - pageRef.current) > KEEP_WINDOW) {
-        // Stop an in-flight render BEFORE removing its canvas, so it can't come back
-        // and re-render this page alongside a later one (see tasksRef).
-        tasksRef.current.get(n)?.cancel();
-        tasksRef.current.delete(n);
-        wrappersRef.current[n - 1]?.replaceChildren();
-        renderedRef.current.delete(n);
-      }
-    }
+  /** Give up a page's full canvas, leaving its placeholder in place. */
+  const release = (n: number): void => {
+    // Stop an in-flight render BEFORE removing its canvas, so it can't come back and
+    // re-render this page alongside a later one (see tasksRef). cleanup() is NOT called
+    // here: it is asynchronous, so it could land inside a later render and blank it.
+    // renderPage does it, in order, immediately before drawing.
+    tasksRef.current.get(n)?.cancel();
+    tasksRef.current.delete(n);
+    renderedRef.current.delete(n);
+    shrinkToPlaceholder(wrappersRef.current[n - 1]);
   };
+
+  /**
+   * Make the rendered set match where the reader is, in one idempotent pass.
+   *
+   * This replaces an IntersectionObserver, and the difference is the whole point. An
+   * observer is EDGE-triggered: it reports a page only when its visibility CHANGES. So
+   * a render request dropped for any reason was never re-issued — and because the
+   * read-ahead margin left nearby pages permanently "intersecting", no further event
+   * ever came for them. Those pages stayed blank, or stuck at their placeholder, for
+   * good. Declaring "these pages should be sharp" instead can be run as often as we
+   * like and converges from any state, however it was reached.
+   */
+  const reconcile = (): void => {
+    const total = wrappersRef.current.length;
+    if (!total) return;
+    const cur = currentPage();
+    const want: number[] = [];
+    for (let n = 1; n <= total; n++) {
+      if (isNear(n, cur)) want.push(n);
+      else if (renderedRef.current.has(n)) release(n);
+    }
+    // Nearest first: the page being read draws before the ones read ahead.
+    want.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur));
+    for (const n of want) renderPage(n);
+  };
+
+  /**
+   * The page number, taken from how far the reader has scrolled.
+   *
+   * Each screenful is exactly one scroll "step", so the current screen is the offset
+   * divided by that step — rounded, so the number flips when a page is more than half
+   * way across rather than the instant its edge appears. Sideways that is the first
+   * page of the spread, which is what a reader means by "the page I'm on".
+   */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || numPages === 0) return;
+    let frame = 0;
+    let settle = 0;
+    const apply = () => {
+      frame = 0;
+      const n = Math.min(numPages, currentPage());
+      pageRef.current = n;
+      setPage((prev) => (prev === n ? prev : n));
+      // Re-derive what should be sharp on EVERY scroll. It is cheap when nothing
+      // changed (renderPage returns at once for pages already rendered), and it is what
+      // guarantees a page can never be left blank or stuck blurry: whatever state the
+      // reader ends up in, the next scroll puts it right.
+      reconcile();
+    };
+    // Coalesce a burst of scroll events into one pass per frame, and mark the gesture
+    // as in-flight so no heavy work starts underneath it. Once the scroll has been quiet
+    // briefly, run one more pass — that is the one allowed to render fresh pages.
+    const onScroll = () => {
+      scrollingRef.current = true;
+      if (!frame) frame = requestAnimationFrame(apply);
+      if (settle) clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        settle = 0;
+        scrollingRef.current = false;
+        reconcile();
+      }, 90);
+    };
+    apply();
+    host.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      if (settle) clearTimeout(settle);
+      scrollingRef.current = false;
+      host.removeEventListener("scroll", onScroll);
+    };
+  }, [numPages, horizontal, viewport.w, viewport.h]);
 
   // Esc to close; lock the background scroll while the overlay is up.
   useEffect(() => {
@@ -319,7 +531,7 @@ export function PdfReader({
 
   return createPortal(
     <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle} />
+      <div ref={hostRef} style={pagesStyle(horizontal)} />
 
       {loading && !error && (
         <div style={centerStyle}>
@@ -369,16 +581,18 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 12px)",
 };
 
-const pagesStyle: CSSProperties = {
+/** The scroll container, laid out along whichever axis the player turns pages on. */
+const pagesStyle = (horizontal: boolean): CSSProperties => ({
   width: "100%",
   height: "100%",
-  overflowX: "hidden",
-  overflowY: "auto",
-  scrollSnapType: "y mandatory",
+  display: horizontal ? "flex" : "block",
+  overflowX: horizontal ? "auto" : "hidden",
+  overflowY: horizontal ? "hidden" : "auto",
+  scrollSnapType: horizontal ? "x mandatory" : "y mandatory",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
-};
+});
 
 const centerStyle: CSSProperties = {
   position: "absolute",
