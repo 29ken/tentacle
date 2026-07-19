@@ -26,6 +26,12 @@ import { track } from "../analytics/track.ts";
 // opened — lazy-load it so it never touches the eager Library bundle.
 const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
 
+// Same reasoning for the camera scanner: it pulls in the whole warp/PDF-encode
+// pipeline and is only reachable from an explicit tap.
+const ScanCapture = lazy(() =>
+  import("./scan/ScanCapture.tsx").then((m) => ({ default: m.ScanCapture })),
+);
+
 const PER_PAGE = 20;
 
 /** Minimal LibraryScore from a saved offline piece, enough for LibraryDetail to open
@@ -550,9 +556,10 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
  * import is a real LibraryScore (`source: "user"`), so everything that already
  * works on one works on it.
  *
- * Hidden entirely when signed out: an import belongs to someone, and an empty
- * section prompting a stranger to sign in is noise on a screen that works fine
- * without it.
+ * The server-backed MusicXML list is hidden when signed out — an import belongs to
+ * someone, and an empty section prompting a stranger to sign in is noise. Scanning
+ * is the exception: a photographed page is warped, encoded and pinned entirely on
+ * the device, so it needs no account and stays offered either way.
  */
 function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode) => void }) {
   const [mine, setMine] = useState<LibraryScore[] | null>(null);
@@ -565,6 +572,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   const pdfs = useImports((s) => s.list);
   const removePdf = useImports((s) => s.remove);
   const [reading, setReading] = useState<SavedImport | null>(null);
+  const [scanning, setScanning] = useState(false);
 
   useEffect(() => {
     if (!signedIn) return setMine([]);
@@ -575,9 +583,9 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
     };
   }, [signedIn]);
 
-  // Show the section whenever there's an import path to offer: signed-in (server
-  // MusicXML) OR any saved PDF (device-local, no account needed).
-  if (!signedIn && pdfs.length === 0) return null;
+  // Always shown: Scan needs no account, so there is now an import path to offer
+  // every visitor. (Before scanning existed this returned null when signed out,
+  // because the only paths on offer were server-backed.)
 
   const onPick = async (file: File | undefined) => {
     if (!file) return;
@@ -609,13 +617,22 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
     <section className="feed-section" style={{ marginTop: 8 }}>
       <div className="feed-section-head">
         <h2 style={{ fontSize: "0.95rem" }}>Your own music</h2>
-        <button
-          className="tonal"
-          disabled={busy}
-          onClick={() => fileRef.current?.click()}
-        >
-          {busy ? "Importing…" : "Import"}
-        </button>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            className="tonal"
+            disabled={busy}
+            onClick={() => setScanning(true)}
+          >
+            Scan
+          </button>
+          <button
+            className="tonal"
+            disabled={busy}
+            onClick={() => fileRef.current?.click()}
+          >
+            {busy ? "Importing…" : "Import"}
+          </button>
+        </div>
       </div>
 
       <input
@@ -642,7 +659,8 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
           <div className="hint" style={{ margin: "3px 0 0" }}>
             Add a MusicXML or .mxl file — your teacher&apos;s assignment, a competition piece,
             anything you&apos;re working on — then play along and get it graded like any library
-            piece.
+            piece. Only have it on paper? Tap Scan to photograph the page and keep it here to
+            read (view-only — a photo isn&apos;t notation, so it can&apos;t be graded).
           </div>
         </button>
       ) : (
@@ -694,6 +712,18 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
             </div>
           ))}
         </div>
+      )}
+
+      {scanning && (
+        <Suspense fallback={null}>
+          <ScanCapture
+            onCancel={() => setScanning(false)}
+            onSaved={(saved) => {
+              setScanning(false);
+              setReading(saved); // straight into the reader, like a picked PDF
+            }}
+          />
+        </Suspense>
       )}
 
       {reading && (
