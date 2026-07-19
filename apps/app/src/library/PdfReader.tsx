@@ -494,23 +494,36 @@ export function PdfReader({
     // Coalesce a burst of scroll events into one pass per frame, and mark the gesture
     // as in-flight so no heavy work starts underneath it. Once the scroll has been quiet
     // briefly, run one more pass — that is the one allowed to render fresh pages.
+    const done = () => {
+      if (settle) {
+        clearTimeout(settle);
+        settle = 0;
+      }
+      scrollingRef.current = false;
+      reconcile();
+    };
+    // `scrollend` fires once scrolling AND the snap animation have finished, which is
+    // the only moment it is safe to touch the DOM: mutating while the scroller is still
+    // settling makes Safari re-snap, which quietly undid a gentle swipe and made it look
+    // like the first swipe back never registered. Timer fallback where it is missing —
+    // it must be long enough to outlast a snap animation, not just the finger.
+    const hasScrollEnd = "onscrollend" in window;
     const onScroll = () => {
       scrollingRef.current = true;
       if (!frame) frame = requestAnimationFrame(apply);
+      if (hasScrollEnd) return;
       if (settle) clearTimeout(settle);
-      settle = window.setTimeout(() => {
-        settle = 0;
-        scrollingRef.current = false;
-        reconcile();
-      }, 90);
+      settle = window.setTimeout(done, 260);
     };
     apply();
     host.addEventListener("scroll", onScroll, { passive: true });
+    if (hasScrollEnd) host.addEventListener("scrollend", done);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       if (settle) clearTimeout(settle);
       scrollingRef.current = false;
       host.removeEventListener("scroll", onScroll);
+      if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
   }, [numPages, horizontal, viewport.w, viewport.h]);
 
