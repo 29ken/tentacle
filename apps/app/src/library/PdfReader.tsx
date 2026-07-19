@@ -41,6 +41,17 @@ const DPR_CAP = 2;
  */
 const MAX_CANVAS_PX = 12_000_000;
 /**
+ * Run work once the main thread is free, so it can never stall a swipe.
+ * requestIdleCallback only reached Safari recently, hence the timeout fallback.
+ */
+const idle = (fn: () => void): void => {
+  const ric = (window as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  if (typeof ric === "function") ric(fn, { timeout: 2000 });
+  else window.setTimeout(fn, 200);
+};
+/**
  * Keep a full-resolution canvas for pages within this many of the one on screen.
  * Wide enough that flicking between neighbouring pages never drops one to the low-res
  * placeholder — that read as "the page went blurry".
@@ -94,6 +105,9 @@ export function PdfReader({
   const perScreenRef = useRef(1);
   const screenSizeRef = useRef(1);
   const axisHorizontalRef = useRef(false);
+  // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
+  // encoding) is held back until it settles, so nothing can stall the gesture.
+  const scrollingRef = useRef(false);
   const dprRef = useRef(1);
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -226,7 +240,10 @@ export function PdfReader({
             justifyContent: "center",
             gap: `${PAGE_GAP}px`,
             scrollSnapAlign: "start",
-            scrollSnapStop: "always",
+            // NO scrollSnapStop: "always" here. That forbids momentum from passing a
+            // snap point, so a flick could never travel more than one page — it read as
+            // the swipe freezing and needing a second flick. Snapping still lands the
+            // scroll on a page; it just no longer blocks the gesture.
           } as CSSProperties);
           host.appendChild(screen);
         }
@@ -294,6 +311,11 @@ export function PdfReader({
     if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
+    // Restoring cached pixels is a couple of milliseconds, so it can happen mid-swipe.
+    // A first render is a JPEG2000 decode — starting one during a gesture is what made
+    // the scroll stutter. Leave it unclaimed; the pass that runs when scrolling settles
+    // will pick it up (reconcile is idempotent, so nothing is lost by skipping).
+    if (!rasterRef.current.has(n) && scrollingRef.current) return;
     renderedRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
@@ -349,13 +371,18 @@ export function PdfReader({
         // page showed an empty white rectangle for as long as the scan took to decode.
         wrapper.replaceChildren(canvas);
         // Keep the pixels so this page never has to be decoded again this session.
-        canvas.toBlob(
-          (blob) => {
-            if (blob) rasterRef.current.set(n, blob);
-          },
-          "image/jpeg",
-          0.92,
-        );
+        // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
+        // quiet moment: the page is already on screen, and the cache only pays off the
+        // NEXT time this page is visited.
+        idle(() => {
+          canvas.toBlob(
+            (blob) => {
+              if (blob) rasterRef.current.set(n, blob);
+            },
+            "image/jpeg",
+            0.92,
+          );
+        });
       } catch (e) {
         renderedRef.current.delete(n); // let it retry when it scrolls back into view
         // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
@@ -450,6 +477,7 @@ export function PdfReader({
     const host = hostRef.current;
     if (!host || numPages === 0) return;
     let frame = 0;
+    let settle = 0;
     const apply = () => {
       frame = 0;
       const n = Math.min(numPages, currentPage());
@@ -461,14 +489,25 @@ export function PdfReader({
       // reader ends up in, the next scroll puts it right.
       reconcile();
     };
-    // Coalesce a burst of scroll events into one pass per frame.
+    // Coalesce a burst of scroll events into one pass per frame, and mark the gesture
+    // as in-flight so no heavy work starts underneath it. Once the scroll has been quiet
+    // briefly, run one more pass — that is the one allowed to render fresh pages.
     const onScroll = () => {
+      scrollingRef.current = true;
       if (!frame) frame = requestAnimationFrame(apply);
+      if (settle) clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        settle = 0;
+        scrollingRef.current = false;
+        reconcile();
+      }, 90);
     };
     apply();
     host.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      if (settle) clearTimeout(settle);
+      scrollingRef.current = false;
       host.removeEventListener("scroll", onScroll);
     };
   }, [numPages, horizontal, viewport.w, viewport.h]);
