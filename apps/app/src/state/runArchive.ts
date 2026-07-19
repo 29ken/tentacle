@@ -23,7 +23,7 @@
  * sign in.
  */
 import { accountScope } from "./accountScope.ts";
-import type { PracticeRun } from "./history.ts";
+import { mergeRunCopies, type PracticeRun } from "./history.ts";
 
 const DB_NAME = "tentacle-history";
 const STORE = "runs";
@@ -52,11 +52,13 @@ function ownerKey(): string {
  * re-archive after a sync/merge would otherwise *erase* detail the archive
  * already holds — turning the archive into the same lossy list it exists to
  * outlive. Detail is therefore never downgraded: a copy that has it always
- * wins over one that doesn't.
+ * wins over one that doesn't. The player's `note` rides the same rule (it can
+ * reach the archive from a device that has it and be re-fed by one that
+ * doesn't) — hence the shared history.mergeRunCopies. `incoming` is the fresher
+ * copy, so it is the base and the archive only fills in what it dropped.
  */
 export function preferRicher(stored: PracticeRun, incoming: PracticeRun): PracticeRun {
-  if (stored.detail && !incoming.detail) return { ...incoming, detail: stored.detail };
-  return incoming;
+  return mergeRunCopies(incoming, stored);
 }
 
 function factory(): IDBFactory | null {
@@ -194,6 +196,48 @@ export async function countArchivedRuns(): Promise<number> {
   });
   db.close();
   return n;
+}
+
+/**
+ * Set (or clear) one archived run's note.
+ *
+ * This deliberately does NOT go through archiveRuns: that path never downgrades
+ * a stored copy (preferRicher), which is right for data the grader produced but
+ * would make *clearing* a note impossible — the archive would keep handing the
+ * old text back. A note is an explicit edit by the player to one specific run,
+ * so it gets a read-modify-write that says exactly that.
+ *
+ * A run with no archived row (IndexedDB was unavailable when it was recorded)
+ * is left alone rather than resurrected, so the archive never gains a row that
+ * skipped the normal recording path.
+ */
+export async function annotateArchivedRun(id: string, note: string | undefined): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  const owner = ownerKey();
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const get = store.get([owner, id]);
+      get.onsuccess = () => {
+        const stored = get.result as ArchivedRun | undefined;
+        if (!stored) return;
+        const { note: _drop, ...rest } = stored;
+        try {
+          store.put(note ? { ...rest, note } : rest);
+        } catch {
+          /* a failed write must not abort the transaction */
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  db.close();
 }
 
 /**

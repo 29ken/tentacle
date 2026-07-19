@@ -51,15 +51,30 @@ describe("preferRicher", () => {
     expect(merged.detail).toBe(DETAIL);
   });
 
-  it("survives a strip/re-merge cycle without losing detail", () => {
+  it("keeps an archived note when the incoming copy predates it", () => {
+    // The sync/merge path re-feeds runs from a device (or an account backup)
+    // that never saw the note; the archive must not be talked out of it.
+    const stored = run({ note: "third finger flat on the shift" });
+    const merged = preferRicher(stored, run({ overall: 91 }));
+    expect(merged.note).toBe("third finger flat on the shift");
+    expect(merged.overall).toBe(91);
+  });
+
+  it("takes a rewritten note from the incoming copy", () => {
+    const merged = preferRicher(run({ note: "old" }), run({ note: "rewritten" }));
+    expect(merged.note).toBe("rewritten");
+  });
+
+  it("survives a strip/re-merge cycle without losing detail or the note", () => {
     // What actually happens: run is archived with detail, the display cache
     // ages it past MAX_DETAILED and drops `detail`, then a sync merge re-feeds
     // the stripped copy back to the archive.
-    let archived = run({ detail: DETAIL });
+    let archived = run({ detail: DETAIL, note: "keep me" });
     for (let i = 0; i < 5; i++) {
-      const { detail: _dropped, ...stripped } = archived;
+      const { detail: _dropped, note: _alsoDropped, ...stripped } = archived;
       archived = preferRicher(archived, stripped as PracticeRun);
     }
     expect(archived.detail).toBe(DETAIL);
+    expect(archived.note).toBe("keep me");
   });
 });

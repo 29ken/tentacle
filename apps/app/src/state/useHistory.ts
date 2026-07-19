@@ -16,7 +16,7 @@ import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
-import { archiveRuns, clearArchive, deleteArchivedRun } from "./runArchive.ts";
+import { annotateArchivedRun, archiveRuns, clearArchive, deleteArchivedRun } from "./runArchive.ts";
 import {
   addRun,
   MAX_RUNS,
@@ -24,6 +24,7 @@ import {
   mergeSheets,
   pruneSheets,
   putSheet,
+  withNote,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -98,6 +99,11 @@ interface HistoryState {
   record: (run: PracticeRun) => void;
   /** Keep a piece's MusicXML so history can re-render its annotated sheet. */
   saveSheet: (key: string, xml: string) => void;
+  /** Attach or clear the player's note on one run (already clamped — see
+   *  history.clampNote). Takes the run, not just its id, because the history
+   *  screen can also annotate a run paged in from the archive that the capped
+   *  cache no longer holds. */
+  annotate: (run: PracticeRun, note: string | undefined) => void;
   remove: (id: string) => void;
   /** Replace runs + sheets wholesale (used by account sync after a merge). */
   hydrate: (runs: PracticeRun[], sheets: SheetMap) => void;
@@ -125,6 +131,18 @@ export const useHistory = create<HistoryState>((set) => ({
       if (sheets === s.sheets) return s;
       saveSheets(sheets);
       return { sheets };
+    }),
+  annotate: (run, note) =>
+    set((s) => {
+      // The archive write is unconditional and comes first: the note may belong
+      // to a run that only exists there (older than the display cap), and it is
+      // the copy that has to outlive this device's cache either way.
+      void annotateArchivedRun(run.id, note);
+      const i = s.runs.findIndex((r) => r.id === run.id);
+      if (i < 0) return s; // archive-only run — the write above is the whole update
+      const runs = s.runs.map((r, at) => (at === i ? withNote(r, note) : r));
+      save(runs);
+      return { runs };
     }),
   remove: (id) =>
     set((s) => {
