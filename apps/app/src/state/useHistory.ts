@@ -4,11 +4,19 @@
  *
  * Two keys: the run list, and a piece-key → MusicXML map so history can
  * re-render annotated sheets for client-side-only pieces (own uploads, scales).
+ *
+ * This store is a DISPLAY CACHE, not the record: it is capped at MAX_RUNS with
+ * detail for only the newest MAX_DETAILED, because localStorage is ~5 MB and
+ * shared with the sheets. Every write here also feeds state/runArchive, an
+ * uncapped IndexedDB archive, so hitting the cap trims what's *shown* without
+ * destroying what happened. Archive writes are fire-and-forget: they must never
+ * delay or fail a practice flow.
  */
 import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
+import { archiveRuns, clearArchive, deleteArchivedRun } from "./runArchive.ts";
 import {
   addRun,
   MAX_RUNS,
@@ -102,6 +110,9 @@ export const useHistory = create<HistoryState>((set) => ({
   record: (run) =>
     set((s) => {
       track("score_recorded", { kind: run.kind, score: Math.round(run.overall) });
+      // Archive BEFORE the cap: addRun may drop the oldest run and strip detail
+      // past MAX_DETAILED, and this full-fidelity copy is what outlives that.
+      void archiveRuns([run]);
       const runs = addRun(s.runs, run);
       const sheets = pruneSheets(runs, s.sheets);
       save(runs);
@@ -117,6 +128,9 @@ export const useHistory = create<HistoryState>((set) => ({
     }),
   remove: (id) =>
     set((s) => {
+      // Deleting a run is an explicit act — the archived copy goes too, or the
+      // archive would resurrect takes the player asked to forget.
+      void deleteArchivedRun(id);
       const runs = s.runs.filter((r) => r.id !== id);
       const sheets = pruneSheets(runs, s.sheets);
       save(runs);
@@ -125,6 +139,9 @@ export const useHistory = create<HistoryState>((set) => ({
     }),
   hydrate: (runs, sheets) =>
     set(() => {
+      // The account backup is itself capped, so this is also where runs from
+      // ANOTHER device first reach this one — archive them before trimming.
+      void archiveRuns(runs);
       const trimmed = pruneSheets(runs, sheets);
       save(runs);
       saveSheets(trimmed);
@@ -132,6 +149,7 @@ export const useHistory = create<HistoryState>((set) => ({
     }),
   clear: () =>
     set(() => {
+      void clearArchive();
       save([]);
       saveSheets({});
       return { runs: [], sheets: {} };
