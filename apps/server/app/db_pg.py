@@ -191,8 +191,17 @@ def connect(dsn: str, init: Callable[["Conn"], None]) -> "Conn":
         # lock only bites on the cold-start race (see note above the lock).
         with _init_lock:
             if key not in _initialized:
-                init(conn)
-                conn.commit()
+                try:
+                    init(conn)
+                    conn.commit()
+                except BaseException:
+                    # Hand the connection back before propagating. Without this a failing
+                    # init leaks one pooled connection PER REQUEST, so POOL_MAX failures
+                    # exhaust the pool and every later request -- including ones that
+                    # would now succeed -- blocks until PoolTimeout. That turned a
+                    # missing column into a total outage that outlived the schema fix.
+                    conn.close()
+                    raise
                 _initialized.add(key)
     return conn
 

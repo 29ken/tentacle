@@ -41,3 +41,28 @@ def test_pool_wait_outlasts_an_aurora_resume(pool):
 def test_bogus_dsn_never_dialled(pool):
     """Proof the pool is lazy: an unreachable DSN costs nothing until you ask."""
     assert pool.get_stats().get("connections_num", 0) == 0
+
+
+def test_failing_init_hands_the_connection_back(pg_db, monkeypatch):
+    """A raising init_db must return its connection to the pool.
+
+    Without this the pool bleeds one connection per failed request. POOL_MAX failures
+    later it is empty, and EVERY subsequent request blocks until PoolTimeout -- including
+    requests that would now succeed. That is how a missing column became an outage that
+    survived the schema fix: the pool stayed dead until the task restarted.
+    """
+    monkeypatch.setattr(db_pg, "POOL_TIMEOUT", 5)  # fail fast if the leak is back
+    db_pg._pools.pop(pg_db, None)
+    db_pg.reset_init_cache()
+
+    def boom(conn):
+        conn.execute("SELECT no_such_column_xyz")
+
+    for _ in range(db_pg.POOL_MAX + 2):  # more failures than the pool can hold
+        with pytest.raises(Exception):
+            db_pg.connect(pg_db, boom)
+
+    conn = db_pg.connect(pg_db, lambda c: None)  # pool must still serve
+    assert conn.execute("SELECT 1").fetchone()[0] == 1
+    conn.close()
+    db_pg._pools.pop(pg_db, None)
