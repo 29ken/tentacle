@@ -8,9 +8,11 @@
  * opening Settings. Inert on web / in tests: applyPlan no-ops off native.
  */
 import { useEffect } from "react";
+import { calendarQuiet } from "../student/eventDates.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useNotificationPrefs } from "../state/useNotificationPrefs.ts";
 import { useGamification } from "../state/useGamification.ts";
+import { useStudentEvents } from "../state/useStudentEvents.ts";
 import { planNotifications } from "./schedule.ts";
 import { applyPlan } from "./localNotifications.ts";
 
@@ -19,13 +21,18 @@ export function useNotificationScheduler(): void {
   // One scalar that changes iff any local-reminder opt-in flips → re-runs the
   // effect without depending on the store's method identities.
   const prefsTick = useNotificationPrefs((s) => `${s.practiceReminders}|${s.streakReminders}`);
+  // Re-plan when the player's dated events change (a lesson day added, a
+  // holiday declared) — otherwise the queue keeps yesterday's assumptions.
+  const eventsTick = useStudentEvents((s) => s.events.length);
 
   useEffect(() => {
     const reschedule = () => {
       const prefs = useNotificationPrefs.getState();
       const frozen = new Set(useGamification.getState().frozenDays);
+      const now = new Date();
+      const calendar = calendarQuiet(useStudentEvents.getState().events, now);
       void applyPlan(
-        planNotifications(prefs, useHistory.getState().runs, new Date(), undefined, frozen),
+        planNotifications(prefs, useHistory.getState().runs, now, undefined, frozen, calendar),
       );
     };
     reschedule();
@@ -36,5 +43,5 @@ export function useNotificationScheduler(): void {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [runs, prefsTick]);
+  }, [runs, prefsTick, eventsTick]);
 }
