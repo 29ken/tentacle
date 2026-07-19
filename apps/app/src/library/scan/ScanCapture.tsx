@@ -81,7 +81,9 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { acquireImage, type ImageSource } from "../../ui/pickImage.ts";
 import { captureBytes } from "../importCapture.ts";
 import type { SavedImport } from "../../state/useImports.ts";
@@ -300,6 +302,22 @@ interface FlatPreview {
   dataUrl: string;
   width: number;
   height: number;
+}
+
+/**
+ * Render the scanner at the document root instead of where it sits in the tree.
+ *
+ * `main` is `position: relative; z-index: 1` (styles.css), which makes it a STACKING
+ * CONTEXT: every descendant is flattened into that one level however high its own z-index,
+ * so the bottom nav — z-index 50, a SIBLING of `main` — painted over the scanner's shutter
+ * and Cancel buttons even with the stage at 1100. The giveaway was that the scanner still
+ * covered the whole screen while losing the layer fight: `position: fixed` escapes the
+ * ancestor for LAYOUT but not for STACKING, and those are separate containments. Raising
+ * the z-index inside the context therefore cannot fix it at any value; leaving the context
+ * is the only fix.
+ */
+function AtRoot({ children }: { children: ReactNode }) {
+  return createPortal(children, document.body);
 }
 
 /**
@@ -814,6 +832,7 @@ export function ScanCapture({
    */
   if (phase === "camera") {
     return (
+      <AtRoot>
       <div role="dialog" aria-label="Scan a page">
         <CameraStage
           onCapture={onLiveCapture}
@@ -854,10 +873,12 @@ export function ScanCapture({
           }
         />
       </div>
+      </AtRoot>
     );
   }
 
   return (
+    <AtRoot>
     <div
       role="dialog"
       aria-label="Scan a page"
@@ -1271,5 +1292,6 @@ export function ScanCapture({
         {cancelAndSave}
       </div>
     </div>
+    </AtRoot>
   );
 }
