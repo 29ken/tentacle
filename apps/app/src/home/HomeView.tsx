@@ -6,9 +6,11 @@ import { community, type Post } from "../api/community.ts";
 import {
   fetchPracticePlan,
   fetchStudentModel,
+  type StudentEvent,
   type StudentModelOut,
   type StudentPlanOut,
 } from "../api/student.ts";
+import { nextCommitment, nextMilestone } from "../student/eventDates.ts";
 import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
@@ -603,6 +605,27 @@ function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string)
  * signed out / offline (the model lives server-side); shows a starter hint
  * when signed in but no graded take has been ingested yet.
  */
+/**
+ * The next date that matters, as one quiet line: "🎯 Conservatoire audition —
+ * in 12 days". A milestone outranks the weekly lesson (it's the thing being
+ * worked toward); the lesson shows only inside its run-up, so a Tuesday lesson
+ * isn't a permanent fixture on Wednesday morning.
+ */
+function CountdownChip({ events }: { events: StudentEvent[] }) {
+  const milestone = nextMilestone(events);
+  const lesson = nextCommitment(events);
+  const show = milestone ?? (lesson && lesson.days <= 2 ? lesson : null);
+  if (!show) return null;
+  const icon = milestone ? "🎯" : "🎓";
+  const when =
+    show.days === 0 ? "today" : show.days === 1 ? "tomorrow" : `in ${show.days} days`;
+  return (
+    <p className="hint" style={{ margin: "0 0 8px" }}>
+      {icon} {show.event.title} — <strong>{when}</strong>
+    </p>
+  );
+}
+
 function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
   // undefined = loading, null = signed out / unreachable (render nothing).
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
@@ -636,6 +659,7 @@ function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
           </button>
         )}
       </div>
+      <CountdownChip events={model.events ?? []} />
       {skills.length === 0 ? (
         <p className="hint" style={{ margin: 0 }}>
           Play a graded take (karaoke, a piece, or a scale) to start your skill map.

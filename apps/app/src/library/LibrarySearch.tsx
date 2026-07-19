@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   type LibraryFilters,
@@ -17,8 +17,14 @@ import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { deleteImport, importScore, listImports } from "../api/imports.ts";
+import { deleteImport, listImports } from "../api/imports.ts";
+import { captureFile } from "./importCapture.ts";
+import { useImports, type SavedImport } from "../state/useImports.ts";
 import { track } from "../analytics/track.ts";
+
+// The PDF reader (and pdf.js behind it) is heavy and only needed once a scan is
+// opened — lazy-load it so it never touches the eager Library bundle.
+const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
 
 const PER_PAGE = 20;
 
@@ -554,6 +560,11 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const signedIn = Boolean(useCommunityAuth((s) => s.user));
+  // Local PDF scans (view-only) live client-side, separate from the server MusicXML
+  // imports above — they never need an account or a round-trip.
+  const pdfs = useImports((s) => s.list);
+  const removePdf = useImports((s) => s.remove);
+  const [reading, setReading] = useState<SavedImport | null>(null);
 
   useEffect(() => {
     if (!signedIn) return setMine([]);
@@ -564,17 +575,24 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
     };
   }, [signedIn]);
 
-  if (!signedIn) return null;
+  // Show the section whenever there's an import path to offer: signed-in (server
+  // MusicXML) OR any saved PDF (device-local, no account needed).
+  if (!signedIn && pdfs.length === 0) return null;
 
   const onPick = async (file: File | undefined) => {
     if (!file) return;
     setBusy(true);
     setError(null);
     try {
-      const score = await importScore(file);
-      setMine((xs) => [score, ...(xs ?? [])]);
+      // One capture, routed by content: a PDF scan is stored locally and opened in the
+      // reader; a MusicXML/.mxl goes to the server and becomes a gradeable piece.
+      const { pdfMeta } = await import("./pdfjs.ts");
+      const title = file.name.replace(/\.[^.]+$/, "");
+      const res = await captureFile(file, { title, source: "file" }, pdfMeta);
+      if (res.error) setError(res.error);
+      else if (res.score) setMine((xs) => [res.score!, ...(xs ?? [])]);
+      else if (res.savedImport) setReading(res.savedImport); // open the scan right away
     } catch (e) {
-      // The server writes these to be read ("that doesn't look like MusicXML").
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -590,13 +608,13 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   return (
     <section className="feed-section" style={{ marginTop: 8 }}>
       <div className="feed-section-head">
-        <h2 style={{ fontSize: "0.95rem" }}>Your scores</h2>
+        <h2 style={{ fontSize: "0.95rem" }}>Your own music</h2>
         <button
-          className="chip"
+          className="tonal"
           disabled={busy}
           onClick={() => fileRef.current?.click()}
         >
-          {busy ? "Importing…" : "Import a score"}
+          {busy ? "Importing…" : "Import"}
         </button>
       </div>
 
@@ -612,10 +630,21 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       {error && <p className="form-error">{error}</p>}
 
       {mine === null ? null : mine.length === 0 ? (
-        <p className="hint" style={{ margin: 0 }}>
-          MusicXML or .mxl. Imported scores are yours — save them to repertoire, or
-          set one as a class assignment.
-        </p>
+        // A prominent invitation, not a footnote — bringing your own repertoire (a
+        // teacher's assignment, a competition piece) is a primary reason to be here.
+        <button
+          className="tonal"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          style={{ width: "100%", padding: "14px 16px", textAlign: "left", display: "block" }}
+        >
+          <strong>Import your own sheet music</strong>
+          <div className="hint" style={{ margin: "3px 0 0" }}>
+            Add a MusicXML or .mxl file — your teacher&apos;s assignment, a competition piece,
+            anything you&apos;re working on — then play along and get it graded like any library
+            piece.
+          </div>
+        </button>
       ) : (
         <div style={{ display: "grid", gap: 6 }}>
           {mine.map((s) => (
@@ -639,6 +668,38 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
             </div>
           ))}
         </div>
+      )}
+
+      {pdfs.length > 0 && (
+        <div style={{ display: "grid", gap: 6, marginTop: mine && mine.length ? 10 : 0 }}>
+          <div className="hint" style={{ fontSize: "0.78rem" }}>Saved scans — read in-app (view-only)</div>
+          {pdfs.map((p) => (
+            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                className="chip"
+                style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                onClick={() => setReading(p)}
+                title={p.composer ?? undefined}
+              >
+                📄 {p.title}
+              </button>
+              <button
+                className="chip"
+                style={{ opacity: 0.7 }}
+                aria-label={`Delete ${p.title}`}
+                onClick={() => void removePdf(p.id)}
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {reading && (
+        <Suspense fallback={null}>
+          <PdfReader importId={reading.id} title={reading.title} onClose={() => setReading(null)} />
+        </Suspense>
       )}
     </section>
   );

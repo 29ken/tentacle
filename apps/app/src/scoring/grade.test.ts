@@ -6,6 +6,8 @@ import {
   DEFAULT_BANDS,
   effectiveAbsCents,
   gradeCents,
+  GRADER_VERSION,
+  graderStamp,
   LEVEL_BANDS,
 } from "./grade.ts";
 import { hzFromName, midiFromName } from "../pitch/notes.ts";
@@ -119,6 +121,24 @@ describe("per-level tolerance bands", () => {
     expect(gradeCents(16)).toBe("yellow");
     expect(gradeCents(35)).toBe("yellow");
     expect(gradeCents(36)).toBe("red");
+  });
+
+  it("stamps a version + a hash that is stable for the same config", () => {
+    const a = graderStamp(DEFAULT_BANDS, false);
+    expect(a.graderVersion).toBe(GRADER_VERSION);
+    expect(a.graderHash).toMatch(/^[0-9a-f]{8}$/);
+    expect(graderStamp(DEFAULT_BANDS, false)).toEqual(a);
+    expect(graderStamp()).toEqual(a); // defaults = historical bands, strict mode
+  });
+
+  it("changes the hash when any grading knob changes", () => {
+    const seen = new Set([graderStamp(DEFAULT_BANDS, false).graderHash]);
+    for (const level of ["beginner", "intermediate", "advanced"] as const) {
+      seen.add(graderStamp(bandsForLevel(level), false).graderHash);
+      seen.add(graderStamp(bandsForLevel(level), true).graderHash);
+    }
+    seen.add(graderStamp(DEFAULT_BANDS, true).graderHash);
+    expect(seen.size).toBe(8); // every distinct config hashed distinctly
   });
 
   it("applies expressive leniency on top of the level bands", () => {

@@ -49,6 +49,22 @@ export const STREAK_REMINDER_ID = 1002;
  *  stale time or body never lingers in the OS queue. */
 export const MANAGED_IDS: readonly number[] = [PRACTICE_REMINDER_ID, STREAK_REMINDER_ID];
 
+/**
+ * Days the player has told us about, as plain YYYY-MM-DD sets — deliberately
+ * not the event objects, so this module stays ignorant of the student API and
+ * remains a pure function of dates.
+ *
+ * `skipAll` is declared time away (say nothing). `skipNudge` is a lesson or
+ * rehearsal evening: skip the gentle nudge, but still warn about a streak that
+ * is genuinely about to reset.
+ */
+export interface CalendarQuiet {
+  skipNudge: ReadonlySet<string>;
+  skipAll: ReadonlySet<string>;
+}
+
+const NO_QUIET: CalendarQuiet = { skipNudge: new Set(), skipAll: new Set() };
+
 /** A copy of `now` set to today at `hour:00:00.000` local. */
 function atHour(now: Date, hour: number): Date {
   const d = new Date(now);
@@ -60,6 +76,27 @@ function addDays(d: Date, n: number): Date {
   const x = new Date(d);
   x.setDate(x.getDate() + n);
   return x;
+}
+
+/**
+ * The next practice-nudge slot on a day the player hasn't blocked out.
+ *
+ * Bounded to a week: past that we'd be scheduling into a future the app will
+ * have re-planned several times over anyway (every foreground tick re-plans).
+ * Null means "the whole horizon is blocked" — schedule nothing.
+ */
+function nextOpenSlot(
+  now: Date,
+  cfg: ScheduleConfig,
+  calendar: CalendarQuiet,
+): Date | null {
+  for (let i = 1; i <= 7; i++) {
+    const day = addDays(now, i);
+    const key = dayOf(day.toISOString());
+    if (calendar.skipAll.has(key) || calendar.skipNudge.has(key)) continue;
+    return atHour(day, cfg.practiceHour);
+  }
+  return null;
 }
 
 function practicedOn(runs: PracticeRun[], day: string): boolean {
@@ -78,6 +115,7 @@ export function planNotifications(
   now: Date = new Date(),
   cfg: ScheduleConfig = DEFAULT_SCHEDULE,
   frozen: ReadonlySet<string> = new Set(),
+  calendar: CalendarQuiet = NO_QUIET,
 ): PlannedNotification[] {
   const out: PlannedNotification[] = [];
   const today = dayOf(now.toISOString());
@@ -87,7 +125,7 @@ export function planNotifications(
   // streakDays() anchors on yesterday when today is unplayed, so a positive
   // value here means "you practiced through yesterday and today is the gap".
   let streakWarnsToday = false;
-  if (prefs.streakReminders && !playedToday) {
+  if (prefs.streakReminders && !playedToday && !calendar.skipAll.has(today)) {
     const streak = streakDays(runs, now, frozen);
     const warnAt = atHour(now, cfg.streakHour);
     if (streak >= 1 && warnAt > now) {
@@ -106,15 +144,20 @@ export function planNotifications(
   // streak warning the same evening (that would be two pings within hours).
   if (prefs.practiceReminders) {
     const slot = atHour(now, cfg.practiceHour);
-    const todaysSlotUsable = !playedToday && slot > now && !streakWarnsToday;
-    const at = todaysSlotUsable ? slot : atHour(addDays(now, 1), cfg.practiceHour);
-    out.push({
-      id: PRACTICE_REMINDER_ID,
-      kind: "practice",
-      title: "Time to practice 🎻",
-      body: "A few minutes on your instrument keeps you sharp — tap to pick a piece.",
-      at,
-    });
+    const quietToday = calendar.skipNudge.has(today) || calendar.skipAll.has(today);
+    const todaysSlotUsable = !playedToday && slot > now && !streakWarnsToday && !quietToday;
+    // Fall through to the next day the player hasn't blocked out, so a week away
+    // doesn't just move the nudge to the first morning of the holiday.
+    const at = todaysSlotUsable ? slot : nextOpenSlot(now, cfg, calendar);
+    if (at) {
+      out.push({
+        id: PRACTICE_REMINDER_ID,
+        kind: "practice",
+        title: "Time to practice 🎻",
+        body: "A few minutes on your instrument keeps you sharp — tap to pick a piece.",
+        at,
+      });
+    }
   }
 
   return out;

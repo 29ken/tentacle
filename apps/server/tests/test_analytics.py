@@ -148,3 +148,74 @@ def test_limit_of_zero_disables_the_brake(client, monkeypatch):
     capi._reset_rate_limits()
     for _ in range(20):
         assert client.post("/analytics/events", json=_events(1)).status_code == 200
+
+
+def _admin(monkeypatch):
+    monkeypatch.setenv("TENTACLE_ANALYTICS_ADMIN_TOKEN", "sekrit")
+    return {"X-Analytics-Admin": "sekrit"}
+
+
+def test_onboarding_funnel_counts_stages_from_real_events(client, monkeypatch):
+    hdr = _admin(monkeypatch)
+    # Session A: anonymous app_open, then signs up and finishes onboarding. The
+    # pre-signup app_open only chains to the signup because the read-model
+    # stitches the anonymous session to the user it later signed into.
+    r = client.post(
+        "/analytics/events", json={"events": [{"name": "app_open", "session_id": "sa"}]}
+    )
+    assert r.json()["accepted"] == 1
+    auth = _register(client, "fay")
+    r = client.post(
+        "/analytics/events",
+        json={
+            "events": [
+                {"name": "signup", "session_id": "sa"},
+                {"name": "onboarding_completed", "session_id": "sa"},
+            ]
+        },
+        headers=auth,
+    )
+    assert r.json()["accepted"] == 2
+    # Session B: opened the app and bounced.
+    client.post("/analytics/events", json={"events": [{"name": "app_open", "session_id": "sb"}]})
+
+    r = client.get("/analytics/funnels/onboarding", headers=hdr)
+    assert r.status_code == 200, r.text
+    assert r.json()["stages"] == [
+        {"name": "app_open", "count": 2},
+        {"name": "signup", "count": 1},
+        {"name": "onboarding_completed", "count": 1},
+    ]
+
+    # The refresh is a full recompute — asking again changes nothing.
+    assert client.get("/analytics/funnels/onboarding", headers=hdr).json() == r.json()
+
+
+def test_stage_reached_out_of_order_does_not_advance_the_funnel(client, monkeypatch):
+    hdr = _admin(monkeypatch)
+    # signup strictly BEFORE app_open (explicit server_ts to be deterministic —
+    # HTTP-inserted rows could land in the same millisecond).
+    from app.analytics import db as adb
+
+    conn = adb.connect()
+    conn.executemany(
+        "INSERT INTO events (user_id, session_id, name, server_ts) VALUES (?, ?, ?, ?)",
+        [
+            (None, "sz", "signup", "2026-07-16T00:00:00.000Z"),
+            (None, "sz", "app_open", "2026-07-16T00:00:01.000Z"),
+        ],
+    )
+    conn.commit()  # close() rolls back anything uncommitted
+    conn.close()
+
+    r = client.get("/analytics/funnels/onboarding", headers=hdr)
+    assert [s["count"] for s in r.json()["stages"]] == [1, 0, 0]
+
+
+def test_funnel_gate_and_unknown_name(client, monkeypatch):
+    monkeypatch.delenv("TENTACLE_ANALYTICS_ADMIN_TOKEN", raising=False)
+    assert client.get("/analytics/funnels/onboarding").status_code == 404  # gate unset
+    hdr = _admin(monkeypatch)
+    bad = {"X-Analytics-Admin": "wrong"}
+    assert client.get("/analytics/funnels/onboarding", headers=bad).status_code == 401
+    assert client.get("/analytics/funnels/nope", headers=hdr).status_code == 404

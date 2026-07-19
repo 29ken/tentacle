@@ -46,11 +46,25 @@ from .scoring import (
 # don't give the oscillation room to develop).
 VIBRATO_MIN_MS = 350.0
 # A believable violin vibrato sits roughly in this band; outside it we treat the
-# wobble as bow noise / pitch instability rather than intentional vibrato.
-VIBRATO_MIN_RATE_HZ = 3.5
+# wobble as bow noise / pitch instability rather than intentional vibrato. The floor is
+# pinned to STEADINESS_MAX_HZ (3.0) so the two meet with no gap: a genuine slow vibrato
+# (~3.0-3.5 Hz, wide and regular — real, if unfashionable) used to fall in a dead zone,
+# credited as NEITHER vibrato nor steadiness wobble. Steadiness already low-passes ≥3.0 Hz
+# out of its measurement, so nothing that was flagged unsteady becomes exempt.
+VIBRATO_MIN_RATE_HZ = 3.0
 VIBRATO_MAX_RATE_HZ = 9.0
 # Below this peak-to-peak swing there's no real vibrato to report.
 VIBRATO_MIN_EXTENT_CENTS = 8.0
+# Evenness guard for the SLOW band. The floor above was lowered to 3.0 to credit a genuine
+# slow vibrato, but the rate test alone can't tell a slow vibrato from an uneven bow wobble
+# that happens to AVERAGE into 3.0-3.5 Hz. So below VIBRATO_SLOW_STRICT_HZ a candidate must
+# also be REGULAR — the coefficient of variation of its half-period crossing gaps under
+# VIBRATO_SLOW_MAX_CV. A real slow vibrato is even (measured vib_slow3 CV 0.43); cross-note /
+# wobble artifacts in-band run 0.62-1.10. ONLY the slow band is gated, so no established
+# (>=3.5 Hz) vibrato is touched — including a legitimately irregular one (val_vib_narrow CV
+# 0.90 at 4.9 Hz still registers).
+VIBRATO_SLOW_STRICT_HZ = 3.5
+VIBRATO_SLOW_MAX_CV = 0.55
 # Steadiness measures the SLOW wobble of the pitch centre; everything at or above
 # this frequency is the vibrato band (see VIBRATO_MIN_RATE_HZ) and is removed
 # before measuring, so intentional vibrato can never read as "unsteady".
@@ -234,11 +248,20 @@ def classify_gesture(
         if float(np.std(body - np.polyval(bcoef, body_t))) > GESTURE_BODY_STEADY_MAX:
             return _NO_GESTURE
 
-        # Vibrato / oscillation veto → steady (never a slide). Reuse the validated
-        # helper (SECONDS); the mean-crossing count also catches sub-8¢ wobble it skips.
-        if _vibrato(t / 1000.0, c)[0] is not None:
+        # Vibrato / oscillation veto → steady (never a slide). Run it on the SETTLED
+        # BODY only: a hold-then-fall (or scoop-then-settle) makes the WHOLE-note contour
+        # fake a low-rate "vibrato" (measured 4.47 Hz on a clean release fall), vetoing a
+        # real gesture; the body alone is flat for a gesture but still oscillates for
+        # genuine vibrato. Reuse the validated helper (SECONDS).
+        if _vibrato(body_t / 1000.0, body)[0] is not None:
             return GestureResult("steady", None, onset_c, body_c)
-        detr = c - np.polyval(np.polyfit(t, c, 1), t)
+        # Count crossings on the SETTLED BODY only. A discrete entry/exit gesture (a big
+        # land-then-correct) detrends the WHOLE note into one large swing that fakes
+        # ≥XING crossings and vetoes the very scoop we want to report; the body alone is
+        # flat for a real gesture but still oscillates for genuine tremolo/vibrato (a
+        # slow ~3.4 Hz wobble still crosses ≥XING times across the body, so it stays
+        # vetoed). Measured: gesture_land3 body crossings 3/2 vs whole-note 4/4.
+        detr = body - np.polyval(np.polyfit(body_t, body, 1), body_t)
         # Only count crossings when there's a real oscillation to count: a near-linear
         # slide detrends to ~0, whose sign is pure float noise and would otherwise
         # fake ≥XING crossings and veto a genuine scoop. Gate on the same extent floor
@@ -310,10 +333,10 @@ def _vibrato(
 
     Rate comes from the median gap between interpolated mean-crossings; extent is
     a robust peak-to-peak (5th..95th percentile) of the oscillation. Returns
-    (None, None) when there's no believable vibrato. ``min_rate_hz`` exists for a
-    controlled long-tone context (the vibrato lab), where a learner's slow ~3 Hz
-    vibrato is real signal — piece reports keep the stricter default so slow bow
-    wobble is never reported as vibrato.
+    (None, None) when there's no believable vibrato. The floor (``min_rate_hz``,
+    default 3.0 Hz) reaches down to a learner's genuinely slow vibrato; below
+    VIBRATO_SLOW_STRICT_HZ the evenness guard then requires a REGULAR oscillation so a
+    slow bow wobble that merely averages into the band is not miscalled vibrato.
     """
     n = len(cents)
     if n < 6 or times_s[-1] <= times_s[0]:
@@ -346,6 +369,13 @@ def _vibrato(
     rate = 1.0 / (2.0 * float(np.median(gaps)))
     if not (min_rate_hz <= rate <= VIBRATO_MAX_RATE_HZ):
         return None, None
+    # Slow-band evenness guard: a slow candidate must be REGULAR (near-even crossing gaps)
+    # to count as vibrato rather than an uneven bow wobble. Established >=3.5 Hz detection
+    # is untouched.
+    if rate < VIBRATO_SLOW_STRICT_HZ and len(gaps) > 1:
+        mean_gap = float(np.mean(gaps))
+        if mean_gap > 0 and float(np.std(gaps)) / mean_gap > VIBRATO_SLOW_MAX_CV:
+            return None, None
     return round(rate, 2), round(extent, 1)
 
 

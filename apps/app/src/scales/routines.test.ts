@@ -29,6 +29,28 @@ describe("routines catalog", () => {
   });
 });
 
+describe("technique routine", () => {
+  const tech = ROUTINES.find((r) => r.id === "technique");
+
+  it("exposes every generated technique family, not just scales", () => {
+    expect(tech).toBeTruthy();
+    const families = tech!.steps.map((st) => st.family as string);
+    for (const f of ["doubleStops", "brokenThirds", "shifting", "stringCrossing"]) {
+      expect(families).toContain(f);
+    }
+  });
+
+  it("threads the double-stop interval into the history key and chip title", () => {
+    const sixths = tech!.steps.find((st) => st.family === "doubleStops" && st.interval === "sixths");
+    expect(sixths).toBeTruthy();
+    expect(stepKey(sixths!)).toContain("6ths");
+    expect(stepTitle(sixths!)).toContain("6ths");
+    // Distinct interval steps must key distinctly so their progress doesn't collide.
+    const thirds = tech!.steps.find((st) => st.family === "doubleStops" && st.interval === "thirds");
+    expect(stepKey(sixths!)).not.toBe(stepKey(thirds!));
+  });
+});
+
 describe("routineProgress", () => {
   const level1 = ROUTINES[0];
 

@@ -1847,7 +1847,7 @@ function repertoireToScore(item: RepertoireItem): LibraryScore {
     title: item.title,
     composer: item.composer,
     instrument: item.instrument,
-    kind: item.kind === "external" ? "external" : "musicxml",
+    kind: item.kind === "external" ? "external" : item.kind === "pdf" ? "pdf" : "musicxml",
     musicxml_url: item.musicxml_url,
   };
 }

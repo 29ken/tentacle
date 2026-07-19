@@ -16,6 +16,7 @@
 import { apiBaseUrl, isCleartextBase } from "./client.ts";
 import type { PerformanceReport } from "./client.ts";
 import { getToken } from "../state/secureToken.ts";
+import { cacheStudentEvents } from "../state/useStudentEvents.ts";
 
 export interface StudentAnalysisIn {
   kind?: string; // defaults to "performance_report" server-side
@@ -84,6 +85,29 @@ export interface StudentGoal {
   title: string;
   kind: string; // "piece" | "skill" | "habit" | "event"
   target: Record<string, unknown>; // e.g. { skill_id: "shifting", level: 75 }
+  target_date?: string | null; // "YYYY-MM-DD" — scales how hard the goal reprioritizes
+  status: string;
+}
+
+/** What a dated event does to the plan. Not a calendar — only facts that change
+ *  a recommendation belong here. */
+export type StudentEventKind = "commitment" | "milestone" | "blackout";
+
+/**
+ * A dated fact about the player's musical life.
+ *
+ * - `commitment` — recurring (weekly lesson, rehearsal); `weekday` 0=Mon..6=Sun
+ * - `milestone` — a one-off date worked toward (audition, exam, recital)
+ * - `blackout` — a stretch with no expected practice (travel, injury)
+ */
+export interface StudentEvent {
+  id: string;
+  kind: StudentEventKind;
+  title: string;
+  starts_on: string; // "YYYY-MM-DD"
+  ends_on?: string | null; // inclusive; blackouts span
+  weekday?: number | null; // set => repeats weekly
+  target: Record<string, unknown>;
   status: string;
 }
 
@@ -122,6 +146,8 @@ export interface StudentModelOut {
   recommendations: StudentRecommendation[];
   /** Active goals (objectives that reprioritize recommendations). */
   goals?: StudentGoal[];
+  /** Active dated events, soonest first. Absent on servers without /student/events. */
+  events?: StudentEvent[];
   /** Absent on servers that predate the behavior engine. */
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
@@ -143,7 +169,12 @@ export async function fetchStudentModel(): Promise<StudentModelOut | null> {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;
-    return (await res.json()) as StudentModelOut;
+    const model = (await res.json()) as StudentModelOut;
+    // Refresh the offline mirror here rather than at each call site: local
+    // reminders are scheduled on-device with no network, so "is tonight a
+    // lesson night?" must be answerable after the app goes offline.
+    cacheStudentEvents(model.events ?? []);
+    return model;
   } catch {
     return null;
   }
@@ -180,6 +211,48 @@ export async function fetchDiagnostic(): Promise<DiagnosticInfo | null> {
     });
     if (!res.ok) return null;
     return (await res.json()) as DiagnosticInfo;
+  } catch {
+    return null;
+  }
+}
+
+// --- Diagnosis (GET /student/diagnosis) — what's weak, and the likely cause ---
+
+/** One hypothesized underlying cause of a finding. `evidence` is plain words. */
+export interface StudentCause {
+  skill_id: string;
+  confidence: number; // 0–1, kept honest (heuristics stay low)
+  evidence: string;
+}
+
+/** One diagnosed problem: a symptom (what the data shows) + ranked causes. */
+export interface StudentFinding {
+  id: string;
+  summary: string; // human, e.g. "Double stops run consistently flat"
+  symptom_skills: string[];
+  causes: StudentCause[]; // best first
+  severity: number; // 0–1
+  evidence: string;
+}
+
+export interface StudentDiagnosis {
+  findings: StudentFinding[]; // most severe first
+  generated_at: string;
+  engine: string;
+}
+
+/** The model's "what to work on and why" — weak skills plus likely root causes.
+ *  Computed server-side (baseline diagnosis engine); null when signed out /
+ *  offline / older server. */
+export async function fetchDiagnosis(): Promise<StudentDiagnosis | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/diagnosis`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as StudentDiagnosis;
   } catch {
     return null;
   }
@@ -229,59 +302,53 @@ export async function setSkillFocusGoal(skillId: string, label: string): Promise
 }
 
 /**
- * A dated thing in the student's life that the app cannot observe: a recital or
- * audition ("milestone"), or a standing weekly lesson ("commitment").
- *
- * A commitment carries the weekday (the durable fact) AND the next occurrence,
- * so date-only surfaces work without re-deriving the recurrence.
+ * Declare a dated event. The plan reshapes around it (technique further out,
+ * play-throughs as the date nears), so this is a planning input, not a diary.
+ * Resolves the created event, or null if it couldn't be saved.
  */
-export interface StudentEventIn {
-  kind: "milestone" | "commitment";
+export async function createStudentEvent(input: {
+  kind: StudentEventKind;
   title: string;
-  /** "YYYY-MM-DD" — the milestone itself, or the commitment's next occurrence. */
-  date?: string;
-  /** commitment only: 0 = Sunday … 6 = Saturday. */
+  startsOn: string;
+  endsOn?: string;
   weekday?: number;
+  target?: Record<string, unknown>;
+}): Promise<StudentEvent | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(`${apiBaseUrl()}/student/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        kind: input.kind,
+        title: input.title,
+        starts_on: input.startsOn,
+        ends_on: input.endsOn ?? null,
+        weekday: input.weekday ?? null,
+        target: input.target ?? {},
+      }),
+    });
+    return res.ok ? ((await res.json()) as StudentEvent) : null;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Persist a student event. Best-effort like the rest of this file: resolves
- * false when signed out, offline, or the server rejects it — the caller's job
- * is to say "not saved", never to block.
- *
- * Two paths on purpose. `/student/events` is the home for these; servers that
- * predate it answer 404/405, and we fall back to POST /student/goals with the
- * already-supported kind "event" (target_date + a target blob) so the answer
- * still lands somewhere durable rather than being thrown away. Asking twice is
- * worse than a slightly awkward row.
- */
-export async function createStudentEvent(event: StudentEventIn): Promise<boolean> {
+/** Retire an event (a lesson that stopped, a milestone that passed). */
+export async function setStudentEventStatus(
+  eventId: string,
+  status: "active" | "done" | "abandoned",
+): Promise<boolean> {
   try {
     const token = await getToken();
     if (!token) return false;
-    const headers = {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    };
-    const res = await fetch(`${apiBaseUrl()}/student/events`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(event),
+    const res = await fetch(`${apiBaseUrl()}/student/events/${encodeURIComponent(eventId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ status }),
     });
-    if (res.ok) return true;
-    if (res.status !== 404 && res.status !== 405) return false;
-
-    const legacy = await fetch(`${apiBaseUrl()}/student/goals`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        title: event.title,
-        kind: "event",
-        target: { event_kind: event.kind, weekday: event.weekday },
-        target_date: event.date,
-      }),
-    });
-    return legacy.ok;
+    return res.ok;
   } catch {
     return false;
   }

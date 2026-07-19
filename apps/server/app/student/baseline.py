@@ -32,6 +32,7 @@ from .model import (
     PracticeSession,
     Recommendation,
     SkillEstimate,
+    StudentEvent,
     StudentModel,
     now_iso,
 )
@@ -128,6 +129,34 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
 
+# Piece-difficulty adjustment. Without it a flawless Twinkle and a flawless concerto
+# move a skill estimate identically (the audit's #1 defect). A graded take's value is
+# shifted by how hard the piece is — playing a hard piece well is stronger evidence of
+# skill than playing an easy one well, and struggling on a hard piece is more
+# forgivable than struggling on an easy one. Deliberately a BOUNDED nudge, not a full
+# ability/IRT model, so the number stays interpretable as "how well you play, adjusted
+# for difficulty". DIFF_REF is "par" difficulty (no shift); DIFF_BONUS is the total
+# swing across the difficulty range (so +/- DIFF_BONUS/2 at the extremes). Both are
+# tunable knobs, like library difficulty's GRADE_BOUNDARIES. Degrades to a no-op when a
+# take carries no piece difficulty (scales, generated exercises, older clients).
+DIFF_REF = 50.0
+DIFF_BONUS = 30.0
+
+
+def _difficulty_adjust(value: float, difficulty: float) -> float:
+    """Shift a 0-100 take value by a 0-100 piece difficulty (± up to DIFF_BONUS/2)."""
+    return _clamp(value + DIFF_BONUS * (difficulty - DIFF_REF) / 100.0)
+
+
+def _piece_difficulty(session: PracticeSession) -> float | None:
+    """The 0-100 difficulty of the piece a take was on, when the client supplied it
+    (``session.piece['difficulty']``); None otherwise (no adjustment applied)."""
+    d = (getattr(session, "piece", None) or {}).get("difficulty")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and 0.0 <= float(d) <= 100.0:
+        return float(d)
+    return None
+
+
 def _day(iso: str) -> str:
     return (iso or "")[:10]
 
@@ -190,8 +219,13 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
     lack newer fields. Weight ~ amount of evidence (note count)."""
 
     obs: dict[str, list[tuple[float, float, str]]] = {}
+    piece_difficulty = _piece_difficulty(session)
 
     def add(skill: str, value: float, weight: float, source: str) -> None:
+        # Graded takes are difficulty-adjusted (a hard piece played well means more);
+        # passive/teacher evidence isn't piece-scored, so it is left as-is.
+        if source == "graded_take" and piece_difficulty is not None:
+            value = _difficulty_adjust(value, piece_difficulty)
         obs.setdefault(skill, []).append((_clamp(value), max(weight, 0.1), source))
 
     for rec in session.analyses:
@@ -549,19 +583,226 @@ _REPERTOIRE_LADDER: list[tuple[str, str, float]] = [
 def _goal_skills(model: StudentModel) -> dict[str, Goal]:
     """skill_id -> the active goal targeting it, so recommendations serving a
     stated objective (an audition, an exam) can be prioritized over generic
-    weaknesses. Keeps the first (most recently updated) goal per skill."""
+    weaknesses. Keeps the first (most recently updated) goal per skill.
+
+    Accepts both ``target["skill_id"]`` (one skill) and ``target["skill_ids"]``
+    (several) — an event-shaped goal like "audition" legitimately spans skills.
+    """
     out: dict[str, Goal] = {}
     for g in model.goals:
         if g.status != "active":
             continue
-        sid = (g.target or {}).get("skill_id")
-        if isinstance(sid, str) and sid:
+        target = g.target or {}
+        ids: list[str] = []
+        one = target.get("skill_id")
+        if isinstance(one, str) and one:
+            ids.append(one)
+        many = target.get("skill_ids")
+        if isinstance(many, list):
+            ids.extend(s for s in many if isinstance(s, str) and s)
+        for sid in ids:
             out.setdefault(sid, g)
     return out
 
 
 # How much an active goal lifts a recommendation that serves it (priority is 0-1).
+# This is the boost for a goal with NO date; a dated goal scales it by urgency so
+# an audition next week outranks an open-ended aspiration. See _goal_boost().
 _GOAL_BOOST = 0.3
+
+# --- Dates: urgency and milestone phasing ------------------------------------
+#
+# TUNABLE PEDAGOGY. These boundaries and mixes are a deliberate, defensible
+# default, not a measured result — the same kind of knob as the diagnostic probe
+# spec. Change the numbers here to change the coaching; no logic depends on the
+# particular values.
+
+# A dated goal/milestone this far out (or further) gets no urgency lift at all;
+# at 0 days remaining it gets the full lift.
+_URGENCY_HORIZON_DAYS = 56          # 8 weeks
+
+# Milestone phases by days remaining. "build" is everything beyond polish.
+_PHASE_POLISH_DAYS = 21             # <= 21 days out: polish
+_PHASE_TAPER_DAYS = 7               # <= 7 days out: taper
+
+# Share of the session spent on warmup / targeted exercises / repertoire, per
+# phase. Further out favours technique; closer favours playing the actual piece
+# through. Each row must leave the remainder for repertoire.
+_PHASE_MIX: dict[str, tuple[float, float]] = {
+    # phase:    (warmup, exercises)   -- repertoire gets the rest
+    "build":    (0.15, 0.55),         # the historical default mix
+    "polish":   (0.15, 0.35),
+    "taper":    (0.15, 0.20),
+}
+
+# Practice is expected to peak in the days before a recurring commitment (the
+# weekly lesson): inside this window the plan leans the same way "polish" does.
+_LESSON_RUNUP_DAYS = 2
+
+
+def _parse_day(day: str | None) -> "datetime | None":
+    """A ``YYYY-MM-DD`` (or ISO timestamp) prefix as a date, or None if unusable."""
+    if not day or not isinstance(day, str):
+        return None
+    try:
+        return datetime.strptime(day[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def days_until(day: str | None, today: str | None = None) -> int | None:
+    """Whole days from ``today`` to ``day``. Negative when already past."""
+    target = _parse_day(day)
+    if target is None:
+        return None
+    ref = _parse_day(today) or _parse_day(now_iso())
+    if ref is None:
+        return None
+    return (target - ref).days
+
+
+def next_occurrence_days(event: StudentEvent, today: str | None = None) -> int | None:
+    """Days until this event next happens.
+
+    One-off events answer from ``starts_on``. Weekly ones answer from
+    ``weekday`` (0=Mon..6=Sun): 0 when it is today, else 1..7. A weekly event
+    whose first occurrence is still in the future answers from that date, so a
+    lesson starting next month doesn't claim to be "in 3 days" today.
+    """
+    ref = _parse_day(today) or _parse_day(now_iso())
+    if ref is None:
+        return None
+    start = _parse_day(event.starts_on)
+    if event.weekday is None:
+        return None if start is None else (start - ref).days
+    if not isinstance(event.weekday, int) or not 0 <= event.weekday <= 6:
+        return None
+    if start is not None and start > ref:
+        return (start - ref).days
+    return (event.weekday - ref.weekday()) % 7
+
+
+def _urgency(days: int | None) -> float:
+    """0..1 lift factor from days remaining. Past-due stays at full urgency —
+    an overdue goal is not less important, it's more."""
+    if days is None:
+        return 0.0
+    if days <= 0:
+        return 1.0
+    if days >= _URGENCY_HORIZON_DAYS:
+        return 0.0
+    return 1.0 - (days / _URGENCY_HORIZON_DAYS)
+
+
+def _goal_boost(goal: Goal, today: str | None = None) -> float:
+    """How much this goal lifts a recommendation serving it.
+
+    Undated goals keep the historical flat boost. A dated goal ranges from half
+    that (far out) to double (due now), so stated deadlines actually reorder the
+    plan instead of merely being stored.
+    """
+    if not goal.target_date:
+        return _GOAL_BOOST
+    return _GOAL_BOOST * (0.5 + 1.5 * _urgency(days_until(goal.target_date, today)))
+
+
+def milestone_phase(days: int | None) -> str:
+    """"build" | "polish" | "taper" from days remaining before a milestone."""
+    if days is None:
+        return "build"
+    if days <= _PHASE_TAPER_DAYS:
+        return "taper"
+    if days <= _PHASE_POLISH_DAYS:
+        return "polish"
+    return "build"
+
+
+def next_milestone(model: StudentModel, today: str | None = None) -> tuple[StudentEvent | None, int | None]:
+    """The soonest active milestone still ahead (or today), with days remaining.
+
+    Past milestones are ignored: the audition you already played shouldn't keep
+    shaping the plan.
+    """
+    best: tuple[StudentEvent | None, int | None] = (None, None)
+    for ev in model.events:
+        if ev.status != "active" or ev.kind != "milestone":
+            continue
+        days = days_until(ev.starts_on, today)
+        if days is None or days < 0:
+            continue
+        if best[1] is None or days < best[1]:
+            best = (ev, days)
+    return best
+
+
+def days_to_commitment(model: StudentModel, today: str | None = None) -> int | None:
+    """Days until the soonest active recurring commitment (e.g. the weekly lesson)."""
+    best: int | None = None
+    for ev in model.events:
+        if ev.status != "active" or ev.kind != "commitment":
+            continue
+        days = next_occurrence_days(ev, today)
+        if days is None or days < 0:
+            continue
+        if best is None or days < best:
+            best = days
+    return best
+
+
+def in_blackout(model: StudentModel, today: str | None = None) -> bool:
+    """True when ``today`` falls inside an active blackout (travel, exam week)."""
+    ref = _parse_day(today) or _parse_day(now_iso())
+    if ref is None:
+        return False
+    for ev in model.events:
+        if ev.status != "active" or ev.kind != "blackout":
+            continue
+        start = _parse_day(ev.starts_on)
+        if start is None or start > ref:
+            continue
+        end = _parse_day(ev.ends_on) or start
+        if ref <= end:
+            return True
+    return False
+
+
+def plan_phase(model: StudentModel, today: str | None = None) -> str:
+    """The phase the session plan should use.
+
+    A milestone countdown wins outright. Absent one, the run-up to a recurring
+    commitment (the weekly lesson) leans "polish" — you play things through
+    before a lesson rather than starting new technique.
+    """
+    _, days = next_milestone(model, today)
+    if days is not None:
+        return milestone_phase(days)
+    lesson = days_to_commitment(model, today)
+    if lesson is not None and lesson <= _LESSON_RUNUP_DAYS:
+        return "polish"
+    return "build"
+
+
+def _repertoire_why(model: StudentModel, phase: str, today: str | None = None) -> str:
+    """Say WHY today's mix looks like it does, naming the date responsible.
+
+    The plan is meant to be legible: if an audition just shrank the technique
+    block, the player should be told that, not left to notice it.
+    """
+    event, days = next_milestone(model, today)
+    if event is not None and days is not None and phase in ("polish", "taper"):
+        when = "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
+        if phase == "taper":
+            return (f"{event.title} is {when} — run it through as a performance. "
+                    "Nothing new this close; trust what's already in the hands.")
+        return (f"{event.title} is {when} — more playing through, less new technique, "
+                "so the piece settles.")
+    lesson = days_to_commitment(model, today)
+    if lesson is not None and lesson <= _LESSON_RUNUP_DAYS and phase == "polish":
+        when = "today" if lesson == 0 else "tomorrow" if lesson == 1 else f"in {lesson} days"
+        return f"Your lesson is {when} — play it through so you arrive ready to be heard."
+    return "Apply today's technical work inside real music."
+
+
 # How much a proven-effective ref (feedback loop) lifts its recommendation.
 _EFFECT_BOOST = 0.2
 
@@ -595,8 +836,15 @@ class BaselineRecommendationEngine(RecommendationEngine):
                     priority = finding.severity
                     goal = next((goal_skills[s] for s in ex.target_skills if s in goal_skills), None)
                     if goal is not None:
-                        priority = min(1.0, priority + _GOAL_BOOST)
+                        priority = min(1.0, priority + _goal_boost(goal))
                         why += f" · supports your goal “{goal.title}”"
+                        left = days_until(goal.target_date)
+                        if left is not None:
+                            why += (
+                                " (due today)" if left == 0
+                                else f" ({abs(left)} days overdue)" if left < 0
+                                else f" (in {left} days)"
+                            )
                     if ex.id in effective:
                         priority = min(1.0, priority + _EFFECT_BOOST)
                         why += " · has historically preceded your gains here"
@@ -685,14 +933,19 @@ class BaselinePracticePlanner(PracticePlanner):
             exercises.sort(key=lambda r: -r.priority)
         exercises = exercises[:3]
 
-        warmup = max(3, round(total * 0.15))
+        # Dates reshape the mix: further from a milestone favours technique,
+        # closer favours playing the piece through. See _PHASE_MIX.
+        phase = plan_phase(model)
+        warmup_share, exercise_share = _PHASE_MIX.get(phase, _PHASE_MIX["build"])
+
+        warmup = max(3, round(total * warmup_share))
         segments.append(PlanSegment(
             activity="warmup", title="Slow scale with drone", minutes=warmup,
             why="Ears on before fingers fast — tune the hand frame for everything after.",
             ref="ex_scale_long_tones", target_skills=["intonation", "note_steadiness"],
         ))
 
-        exercise_budget = round(total * 0.55) if exercises else 0
+        exercise_budget = round(total * exercise_share) if exercises else 0
         for i, rec in enumerate(exercises):
             share = exercise_budget // len(exercises) + (1 if i < exercise_budget % len(exercises) else 0)
             if share >= 2:
@@ -708,7 +961,7 @@ class BaselinePracticePlanner(PracticePlanner):
                 activity="repertoire",
                 title=rep.title if rep else "Current piece",
                 minutes=total - used,
-                why="Apply today's technical work inside real music.",
+                why=_repertoire_why(model, phase),
                 ref=rep.ref if rep else "",
             ))
         else:

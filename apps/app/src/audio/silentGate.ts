@@ -29,6 +29,8 @@ let muted = false; // last known silent state (cached; false until first probe)
 let probing = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 const POLL_MS = 1500;
+/** How long to wait before re-reading the switch to confirm a flip TO silent. */
+const CONFIRM_MS = 400;
 
 /** Push the current state to every registered gain / media element. */
 function applyAll(): void {
@@ -53,28 +55,43 @@ function applyAll(): void {
   for (const el of mediaEls) el.muted = muted;
 }
 
-/** Re-read the switch; on a change, apply to audio and notify subscribers (coalesced). */
-function probe(): void {
+/**
+ * Re-read the switch; on a change, apply to audio and notify subscribers (coalesced).
+ *
+ * Muting is **confirmed**, un-muting is immediate. The native probe can only infer the
+ * switch from timing — it plays a silent clip and asks whether it finished early
+ * (ios/App/App/TentacleViewController.swift) — so anything else that makes a system
+ * sound finish early reads exactly like "on silent". The big one is a just-resumed app
+ * whose audio session iOS hasn't handed back yet: acting on that single reading gags
+ * every sound in the app, and since `muted` is cached here it stays gagged. So a flip TO
+ * silent has to survive a second look a beat later, while a flip back applies at once —
+ * being wrongly audible costs one unexpected sound, being wrongly silent costs the app.
+ */
+async function probe(): Promise<void> {
   if (probing) return;
   probing = true;
-  void isSilentMode()
-    .then((m) => {
-      probing = false;
-      if (m !== muted) {
-        muted = m;
-        applyAll();
-        for (const fn of subscribers) fn(muted);
-      }
-    })
-    .catch(() => {
-      probing = false;
-    });
+  try {
+    let m = await isSilentMode();
+    if (m && !muted) {
+      await new Promise((r) => setTimeout(r, CONFIRM_MS));
+      m = await isSilentMode();
+    }
+    if (m !== muted) {
+      muted = m;
+      applyAll();
+      for (const fn of subscribers) fn(muted);
+    }
+  } catch {
+    /* probe failed — keep the last known state rather than guessing */
+  } finally {
+    probing = false;
+  }
 }
 
 function ensurePolling(): void {
   if (timer || subscribers.size === 0) return;
-  probe(); // probe now so the first reading isn't a full interval away
-  timer = setInterval(probe, POLL_MS);
+  void probe(); // probe now so the first reading isn't a full interval away
+  timer = setInterval(() => void probe(), POLL_MS);
 }
 
 function stopPollingIfIdle(): void {
@@ -114,7 +131,7 @@ export function gatedDestination(ctx: AudioContext): AudioNode {
     gains.set(ctx, g);
     liveGains.add(g);
   }
-  probe();
+  void probe();
   return g;
 }
 
@@ -133,7 +150,7 @@ export function registerMediaElement(el: HTMLMediaElement): () => void {
   };
   subscribers.add(sub);
   ensurePolling();
-  probe();
+  void probe();
   return () => {
     mediaEls.delete(el);
     subscribers.delete(sub);

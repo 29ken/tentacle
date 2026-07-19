@@ -720,3 +720,79 @@ def test_delete_data_erases_everything(client):
     assert model["technical"]["skills"] == {}
     assert model["stats"]["sessions_count"] == 0
     assert client.get("/student/sessions", headers=auth).json()["sessions"] == []
+
+
+# --- dated events ------------------------------------------------------------
+
+
+def test_event_crud_and_model_exposure(client):
+    auth = register(client, "planner")
+
+    r = client.post("/student/events", headers=auth, json={
+        "kind": "commitment", "title": "Tuesday lesson",
+        "starts_on": "2026-07-21", "weekday": 1})
+    assert r.status_code == 201, r.text
+    event_id = r.json()["id"]
+    assert r.json()["weekday"] == 1
+
+    listed = client.get("/student/events", headers=auth).json()["events"]
+    assert [e["id"] for e in listed] == [event_id]
+
+    # Active events ride along on the model the client already fetches.
+    assert [e["id"] for e in client.get("/student/model", headers=auth).json()["events"]] == [event_id]
+
+    # Filters
+    assert client.get("/student/events?kind=milestone", headers=auth).json()["events"] == []
+
+    done = client.patch(f"/student/events/{event_id}", headers=auth, json={"status": "done"})
+    assert done.json()["status"] == "done"
+    # ...and a non-active event drops off the model.
+    assert client.get("/student/model", headers=auth).json()["events"] == []
+    assert client.patch("/student/events/nope", headers=auth,
+                        json={"status": "done"}).status_code == 404
+
+
+def test_event_input_is_validated(client):
+    auth = register(client, "validator")
+
+    def post(**kw):
+        body = {"kind": "milestone", "title": "Audition", "starts_on": "2026-09-01"}
+        body.update(kw)
+        return client.post("/student/events", headers=auth, json=body)
+
+    assert post(kind="party").status_code == 422              # unknown kind
+    assert post(starts_on="01-09-2026").status_code == 422    # not YYYY-MM-DD
+    assert post(weekday=9).status_code == 422                 # outside 0-6
+    assert post(title="").status_code == 422                  # empty title
+    assert post(ends_on="2026-08-01").status_code == 422      # ends before it starts
+    assert post().status_code == 201
+
+
+def test_milestone_reshapes_the_practice_plan(client):
+    auth = register(client, "tapering")
+    for _ in range(2):
+        client.post("/student/sessions", headers=auth,
+                    json=session_body(analyses=[{"payload": report(pitch=40.0)}]))
+
+    before = client.get("/student/plan?minutes=60", headers=auth).json()
+    ex_before = sum(s["minutes"] for s in before["segments"] if s["activity"] == "exercise")
+
+    today = now_iso()[:10]
+    assert client.post("/student/events", headers=auth, json={
+        "kind": "milestone", "title": "Conservatoire audition",
+        "starts_on": today}).status_code == 201
+
+    after = client.get("/student/plan?minutes=60", headers=auth).json()
+    ex_after = sum(s["minutes"] for s in after["segments"] if s["activity"] == "exercise")
+    rep = next(s for s in after["segments"] if s["activity"] == "repertoire")
+
+    assert ex_after < ex_before                       # technique yields to the piece
+    assert "Conservatoire audition" in rep["why"]     # and the plan says why
+
+
+def test_delete_data_erases_events(client):
+    auth = register(client, "eventeraser")
+    client.post("/student/events", headers=auth,
+                json={"kind": "milestone", "title": "Recital", "starts_on": "2026-12-01"})
+    assert client.delete("/student/data", headers=auth).json()["deleted"] is True
+    assert client.get("/student/events", headers=auth).json()["events"] == []

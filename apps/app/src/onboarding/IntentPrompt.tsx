@@ -24,13 +24,8 @@ import { canStore } from "../state/canStore.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDiagnostic, shouldShowDiagnostic } from "../state/useDiagnostic.ts";
 import { useHistory } from "../state/useHistory.ts";
-import {
-  shouldAskIntent,
-  toISODate,
-  validateIntent,
-  WEEKDAY_LABELS,
-  type IntentKind,
-} from "./intent.ts";
+import { mondayIndex, todayISO } from "../student/eventDates.ts";
+import { shouldAskIntent, validateIntent, WEEKDAY_LABELS, type IntentKind } from "./intent.ts";
 
 /** Same recipe as Sound Check's / the tour's seen flag. Device-local on purpose:
  *  it only suppresses the ASK — the answer itself lives on the account. */
@@ -78,8 +73,10 @@ export function IntentPrompt() {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<IntentKind>("commitment");
   const [title, setTitle] = useState("Lesson");
-  const [date, setDate] = useState(() => toISODate(new Date()));
-  const [weekday, setWeekday] = useState(() => new Date().getDay());
+  const [date, setDate] = useState(() => todayISO());
+  // Monday-first, like the stored event — NOT getDay(), which would offer
+  // "Sunday" and store Monday.
+  const [weekday, setWeekday] = useState(() => mondayIndex(new Date()));
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -109,9 +106,9 @@ export function IntentPrompt() {
     }
     setError("");
     setSaving(true);
-    const ok = await createStudentEvent(check.event);
+    const saved = await createStudentEvent(check.event);
     setSaving(false);
-    if (!ok) {
+    if (!saved) {
       // Never lose the answer to a bad connection — leave the sheet open so
       // Save can be retried, rather than silently pretending it landed.
       setError("Couldn't save that just now — check your connection and try again.");

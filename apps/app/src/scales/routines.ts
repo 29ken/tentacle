@@ -8,7 +8,13 @@
  * describe difficulty; they are not affiliated with any publisher.
  */
 import { rootByName, SCALE_TYPES, type ScaleType } from "./scales.ts";
-import { exerciseLabel, type ExerciseFamily, type ExerciseParams } from "./exercises.ts";
+import {
+  exerciseLabel,
+  type DoubleStopInterval,
+  type ExerciseFamily,
+  type ExerciseParams,
+  type ShiftPattern,
+} from "./exercises.ts";
 import type { PracticeRun } from "../state/history.ts";
 
 /** Score at/above which a routine step counts as cleared. */
@@ -20,6 +26,11 @@ export interface RoutineStep {
   typeId: string;
   octaves: number;
   startOctave: number;
+  /** Family-specific parameters, read only by the family that uses them — so a step
+   *  can pin "double stops in 6ths" or "shift & return" rather than the defaults. */
+  interval?: DoubleStopInterval; // doubleStops
+  shiftPattern?: ShiftPattern; // shifting
+  pedalMidi?: number; // stringCrossing
 }
 
 export interface Routine {
@@ -35,7 +46,8 @@ const s = (
   octaves: number,
   startOctave: number,
   family: ExerciseFamily = "scales",
-): RoutineStep => ({ family, rootName, typeId, octaves, startOctave });
+  extra: Partial<Pick<RoutineStep, "interval" | "shiftPattern" | "pedalMidi">> = {},
+): RoutineStep => ({ family, rootName, typeId, octaves, startOctave, ...extra });
 
 export const ROUTINES: Routine[] = [
   {
@@ -82,6 +94,20 @@ export const ROUTINES: Routine[] = [
       s("G", "minor-arp", 3, 3, "arpeggios"),
     ],
   },
+  {
+    id: "technique",
+    title: "Technique · beyond scales",
+    blurb:
+      "The daily technique the generators already build — double stops, broken thirds, shifting and bariolage — not just scales.",
+    steps: [
+      s("D", "ionian", 1, 4, "doubleStops", { interval: "thirds" }),
+      s("D", "ionian", 1, 4, "doubleStops", { interval: "sixths" }),
+      s("G", "ionian", 1, 3, "doubleStops", { interval: "octaves" }),
+      s("C", "ionian", 2, 4, "brokenThirds"),
+      s("G", "ionian", 2, 3, "shifting", { shiftPattern: "shiftReturn" }),
+      s("D", "ionian", 1, 4, "stringCrossing"),
+    ],
+  },
 ];
 
 function typeOf(step: RoutineStep): ScaleType {
@@ -100,13 +126,34 @@ export function stepKey(step: RoutineStep): string {
     startOctave: step.startOctave,
     octaves: step.octaves,
     direction: "up",
+    interval: step.interval,
+    shiftPattern: step.shiftPattern,
+    pedalMidi: step.pedalMidi,
   } as ExerciseParams;
   return `scale:${exerciseLabel(step.family, params)}`;
 }
 
-/** Short chip label, e.g. "A Major (Ionian) · 2 oct". */
+/** Compact family tag for the chip, so a double-stop or shifting step reads distinctly
+ *  from a plain scale (empty for scales/arpeggios — the base name already says it). */
+function familyTag(step: RoutineStep): string {
+  switch (step.family) {
+    case "doubleStops":
+      return { thirds: " 3rds", sixths: " 6ths", octaves: " 8ves" }[step.interval ?? "thirds"];
+    case "brokenThirds":
+      return " broken 3rds";
+    case "shifting":
+      return step.shiftPattern === "oneFinger" ? " 1-finger" : " shift & return";
+    case "stringCrossing":
+      return " bariolage";
+    default:
+      return "";
+  }
+}
+
+/** Short chip label, e.g. "A Major · 2 oct" or "D Major 3rds". */
 export function stepTitle(step: RoutineStep): string {
-  return `${step.rootName} ${typeOf(step).name}${step.octaves > 1 ? ` · ${step.octaves} oct` : ""}`;
+  const oct = step.octaves > 1 ? ` · ${step.octaves} oct` : "";
+  return `${step.rootName} ${typeOf(step).name}${familyTag(step)}${oct}`;
 }
 
 export interface RoutineProgress {

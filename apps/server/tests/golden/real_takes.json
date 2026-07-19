@@ -1,0 +1,205 @@
+{
+ "val_ds_detune": {
+  "ds_worst": 44.8,
+  "max_hz": 295,
+  "mean_abs_cents": 7.7,
+  "missing": 0,
+  "notes": 2,
+  "octave": 0,
+  "rhythm": 99.2,
+  "tendency": 24.9,
+  "wrong": 0
+ },
+ "val_ds_octave": {
+  "ds_worst": 13.0,
+  "max_hz": 295,
+  "mean_abs_cents": 6.6,
+  "missing": 0,
+  "notes": 2,
+  "octave": 0,
+  "rhythm": 72.5,
+  "tendency": 4.8,
+  "wrong": 0
+ },
+ "val_ds_open": {
+  "ds_worst": 10.1,
+  "max_hz": 443,
+  "mean_abs_cents": 8.2,
+  "missing": 0,
+  "notes": 4,
+  "octave": 0,
+  "rhythm": 100.0,
+  "tendency": 5.1,
+  "wrong": 0
+ },
+ "val_highreg": {
+  "ds_worst": 0.0,
+  "max_hz": 2674,
+  "mean_abs_cents": 20.5,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 94.2,
+  "tendency": 20.5,
+  "wrong": 0
+ },
+ "val_int_clean": {
+  "ds_worst": 0.0,
+  "max_hz": 591,
+  "mean_abs_cents": 9.9,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 64.4,
+  "tendency": 9.6,
+  "wrong": 0
+ },
+ "val_int_sharp3": {
+  "ds_worst": 0.0,
+  "max_hz": 592,
+  "mean_abs_cents": 17.4,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 100.0,
+  "tendency": 12.0,
+  "wrong": 0
+ },
+ "val_notes_octaveslip": {
+  "ds_worst": 0.0,
+  "max_hz": 495,
+  "mean_abs_cents": 7.2,
+  "missing": 0,
+  "notes": 14,
+  "octave": 1,
+  "rhythm": 96.8,
+  "tendency": 5.8,
+  "wrong": 0
+ },
+ "val_notes_skip": {
+  "ds_worst": 0.0,
+  "max_hz": 497,
+  "mean_abs_cents": 10.7,
+  "missing": 1,
+  "notes": 14,
+  "octave": 0,
+  "rhythm": 99.1,
+  "tendency": 8.1,
+  "wrong": 0
+ },
+ "val_notes_wrong": {
+  "ds_worst": 0.0,
+  "max_hz": 568,
+  "mean_abs_cents": 26.7,
+  "missing": 0,
+  "notes": 14,
+  "octave": 0,
+  "rhythm": 100.0,
+  "tendency": 26.4,
+  "wrong": 1
+ },
+ "val_rhythm_rush": {
+  "ds_worst": 0.0,
+  "max_hz": 593,
+  "mean_abs_cents": 8.9,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 85.4,
+  "tendency": 8.3,
+  "wrong": 0
+ },
+ "val_rhythm_rush2": {
+  "ds_worst": 0.0,
+  "max_hz": 596,
+  "mean_abs_cents": 18.6,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 98.8,
+  "tendency": 18.6,
+  "wrong": 0
+ },
+ "val_rhythm_steady": {
+  "ds_worst": 0.0,
+  "max_hz": 591,
+  "mean_abs_cents": 7.6,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 100.0,
+  "tendency": 6.7,
+  "wrong": 0
+ },
+ "val_rhythm_uneven": {
+  "ds_worst": 0.0,
+  "max_hz": 592,
+  "mean_abs_cents": 8.7,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 76.7,
+  "tendency": 8.7,
+  "wrong": 0
+ },
+ "val_steady_clean": {
+  "notes": 4,
+  "steadiness": 1.2,
+  "vib_coverage": 0.0,
+  "vib_extent": null,
+  "vib_rate": null
+ },
+ "val_steady_wobble": {
+  "notes": 6,
+  "steadiness": 3.1,
+  "vib_coverage": 0.67,
+  "vib_extent": 26.7,
+  "vib_rate": 6.98
+ },
+ "val_tempo_fast": {
+  "ds_worst": 0.0,
+  "max_hz": 593,
+  "mean_abs_cents": 10.8,
+  "missing": 0,
+  "notes": 15,
+  "octave": 0,
+  "rhythm": 100.0,
+  "tendency": 10.8,
+  "wrong": 0
+ },
+ "val_vib_fast_wide": {
+  "notes": 1,
+  "steadiness": 8.0,
+  "vib_coverage": 1.0,
+  "vib_extent": 51.2,
+  "vib_rate": 5.67
+ },
+ "val_vib_narrow": {
+  "notes": 1,
+  "steadiness": 4.5,
+  "vib_coverage": 1.0,
+  "vib_extent": 19.0,
+  "vib_rate": 4.87
+ },
+ "val_vib_none": {
+  "notes": 1,
+  "steadiness": 2.8,
+  "vib_coverage": 0.0,
+  "vib_extent": null,
+  "vib_rate": null
+ },
+ "val_vib_normal": {
+  "notes": 1,
+  "steadiness": 7.3,
+  "vib_coverage": 1.0,
+  "vib_extent": 33.8,
+  "vib_rate": 4.65
+ },
+ "val_vib_slow_narrow2": {
+  "notes": 1,
+  "steadiness": 4.5,
+  "vib_coverage": 1.0,
+  "vib_extent": 20.2,
+  "vib_rate": 4.38
+ }
+}

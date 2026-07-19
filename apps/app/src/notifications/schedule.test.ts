@@ -134,3 +134,63 @@ describe("planNotifications", () => {
     for (const n of plan) expect(MANAGED_IDS).toContain(n.id);
   });
 });
+
+describe("planNotifications — dated events", () => {
+  const quiet = (skipNudge: string[] = [], skipAll: string[] = []) => ({
+    skipNudge: new Set(skipNudge),
+    skipAll: new Set(skipAll),
+  });
+  const find = (plan: ReturnType<typeof planNotifications>, id: number) =>
+    plan.find((n) => n.id === id);
+
+  it("skips tonight's nudge on a lesson evening but still guards the streak", () => {
+    // Practiced through yesterday, nothing today: the streak is genuinely at risk.
+    const runs = [dayBack(1), dayBack(2)];
+    const plan = planNotifications(ALL_ON, runs, NOW, DEFAULT_SCHEDULE, new Set(), quiet([TODAY]));
+
+    const practice = find(plan, PRACTICE_REMINDER_ID);
+    expect(practice).toBeDefined();
+    expect(dayString(practice!.at)).not.toBe(TODAY); // pushed past the lesson
+    // The streak warning is deliberately NOT suppressed: until a recorded lesson
+    // counts as practice, silencing it could cost a streak.
+    expect(find(plan, STREAK_REMINDER_ID)).toBeDefined();
+  });
+
+  it("says nothing at all on a declared day away", () => {
+    const runs = [dayBack(1), dayBack(2)];
+    const plan = planNotifications(ALL_ON, runs, NOW, DEFAULT_SCHEDULE, new Set(), quiet([], [TODAY]));
+
+    expect(find(plan, STREAK_REMINDER_ID)).toBeUndefined();
+    const practice = find(plan, PRACTICE_REMINDER_ID);
+    expect(practice && dayString(practice.at)).not.toBe(TODAY);
+  });
+
+  it("steps over a whole blocked-out stretch rather than nudging on day one", () => {
+    const away: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      away.push(dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + i)));
+    }
+    const plan = planNotifications(PRACTICE_ONLY, [], NOW, DEFAULT_SCHEDULE, new Set(), quiet([], away));
+    const practice = find(plan, PRACTICE_REMINDER_ID);
+    expect(practice).toBeDefined();
+    expect(away).not.toContain(dayString(practice!.at));
+  });
+
+  it("schedules nothing when the entire horizon is blocked out", () => {
+    const away: string[] = [];
+    for (let i = 0; i <= 8; i++) {
+      away.push(dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + i)));
+    }
+    const plan = planNotifications(PRACTICE_ONLY, [], NOW, DEFAULT_SCHEDULE, new Set(), quiet([], away));
+    expect(find(plan, PRACTICE_REMINDER_ID)).toBeUndefined();
+  });
+
+  it("is unchanged when no events are declared", () => {
+    const runs = [dayBack(1)];
+    const withOut = planNotifications(ALL_ON, runs, NOW, DEFAULT_SCHEDULE, new Set());
+    const withEmpty = planNotifications(ALL_ON, runs, NOW, DEFAULT_SCHEDULE, new Set(), quiet());
+    expect(withEmpty.map((n) => [n.id, n.at.getTime()])).toEqual(
+      withOut.map((n) => [n.id, n.at.getTime()]),
+    );
+  });
+});

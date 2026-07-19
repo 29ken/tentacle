@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { daysUntilNext, todayISO } from "../student/eventDates.ts";
+import type { StudentEvent } from "../api/student.ts";
 import {
   ASK_AFTER_RUNS,
   daysUntil,
   fromISODate,
   nextWeekdayISO,
   shouldAskIntent,
-  toISODate,
   validateIntent,
+  WEEKDAY_LABELS,
   type IntentAnswer,
 } from "./intent.ts";
 
@@ -52,8 +54,8 @@ describe("local calendar dates", () => {
   it("formats the LOCAL day, not the UTC one", () => {
     // 23:30 local on the 15th is already the 16th in UTC east of Greenwich and
     // still the 15th west of it — the student's calendar is what counts.
-    expect(toISODate(new Date(2026, 6, 15, 23, 30))).toBe("2026-07-15");
-    expect(toISODate(new Date(2026, 0, 1, 0, 5))).toBe("2026-01-01");
+    expect(todayISO(new Date(2026, 6, 15, 23, 30))).toBe("2026-07-15");
+    expect(todayISO(new Date(2026, 0, 1, 0, 5))).toBe("2026-01-01");
   });
 
   it("parses YYYY-MM-DD at local midnight", () => {
@@ -79,31 +81,66 @@ describe("local calendar dates", () => {
 });
 
 describe("next lesson day", () => {
+  // Weekdays are Monday-first (0=Mon..6=Sun), matching Python's date.weekday()
+  // on the server. WED (2026-07-15) is therefore index 2.
+  it("labels days Monday-first, so the index IS the stored weekday", () => {
+    expect(WEEKDAY_LABELS[0]).toBe("Monday");
+    expect(WEEKDAY_LABELS[2]).toBe("Wednesday");
+    expect(WEEKDAY_LABELS[6]).toBe("Sunday");
+  });
+
   it("treats today as this week's lesson, not next week's", () => {
     // Set up a Wednesday lesson on a Wednesday: the lesson is today.
-    expect(nextWeekdayISO(3, WED)).toBe("2026-07-15");
+    expect(nextWeekdayISO(2, WED)).toBe("2026-07-15");
   });
 
   it("finds the next occurrence, wrapping the week", () => {
-    expect(nextWeekdayISO(5, WED)).toBe("2026-07-17"); // Friday, 2 days on
-    expect(nextWeekdayISO(2, WED)).toBe("2026-07-21"); // Tuesday, wraps to next week
+    expect(nextWeekdayISO(4, WED)).toBe("2026-07-17"); // Friday, 2 days on
+    expect(nextWeekdayISO(1, WED)).toBe("2026-07-21"); // Tuesday, wraps to next week
+  });
+
+  it("agrees with the consumer that reads the event back", () => {
+    // The bug this guards: a Sunday-first index here is stored as Monday-first
+    // by the server, so every downstream countdown fires a day early. Pick the
+    // weekday the way the form does, then ask eventDates — which mirrors
+    // baseline.next_occurrence_days — when it next happens.
+    for (let wd = 0; wd < 7; wd++) {
+      const check = validateIntent({ kind: "commitment", title: "Lesson", weekday: wd }, WED);
+      expect(check.ok).toBe(true);
+      if (!check.ok) continue;
+      const stored: StudentEvent = {
+        id: "e1",
+        kind: "commitment",
+        title: check.event.title,
+        starts_on: check.event.startsOn,
+        weekday: check.event.weekday,
+        target: {},
+        status: "active",
+      };
+      // The next occurrence the client derived must be the same day the reader
+      // counts down to — 0 days off, for every weekday.
+      expect(daysUntilNext(stored, WED)).toBe(daysUntil(check.event.startsOn, WED));
+    }
   });
 });
 
 describe("validating an answer", () => {
+  // The shape is exactly createStudentEvent's input — startsOn, not date, or
+  // the server rejects the body with a 422 for a missing starts_on.
   it("shapes a dated goal into a milestone event", () => {
     const a: IntentAnswer = { kind: "milestone", title: "  Spring recital ", date: "2026-09-12" };
     expect(validateIntent(a, WED)).toEqual({
       ok: true,
-      event: { kind: "milestone", title: "Spring recital", date: "2026-09-12" },
+      event: { kind: "milestone", title: "Spring recital", startsOn: "2026-09-12" },
     });
   });
 
   it("shapes a weekly lesson into a commitment carrying the next occurrence", () => {
+    // weekday 5 is Saturday Monday-first; from Wednesday the 15th that's the 18th.
     const a: IntentAnswer = { kind: "commitment", title: "Lesson", weekday: 5 };
     expect(validateIntent(a, WED)).toEqual({
       ok: true,
-      event: { kind: "commitment", title: "Lesson", weekday: 5, date: "2026-07-17" },
+      event: { kind: "commitment", title: "Lesson", weekday: 5, startsOn: "2026-07-18" },
     });
   });
 

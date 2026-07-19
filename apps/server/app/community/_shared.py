@@ -437,7 +437,13 @@ class NewRepertoireItem(BaseModel):
     # so it needs the same width as title/composer — not the short name cap.
     instrument: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=20)
-    musicxml_url: str = Field(min_length=1, max_length=500)
+    # Empty for a piece that has no MusicXML at all: an `external` IMSLP work or an
+    # imported `pdf` scan, which the library serves with musicxml_url="" (see
+    # library/api.py). Requiring min_length=1 made saving any scan to the repertoire
+    # fail validation outright, so scans could never be saved. The column is NOT NULL,
+    # so "" — not None — is the right empty value, and clients already skip pieces of
+    # kind pdf/external when prefetching playable scores.
+    musicxml_url: str = Field(default="", max_length=500)
 
 
 # --- Row -> payload helpers ---------------------------------------------------

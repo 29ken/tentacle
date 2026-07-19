@@ -10,14 +10,17 @@
  * student's head: a recital, an audition, a Tuesday lesson.
  *
  * It earns its keep immediately — the server practice planner phases
- * build → polish → taper as a milestone nears, Home counts down to it, and the
- * reminder scheduler can stay quiet on lesson nights.
+ * build → polish → taper as a milestone nears (baseline.plan_phase), Home's
+ * "Coming up" counts down to it, and calendarQuiet() keeps the practice nudge
+ * quiet on lesson nights.
  *
  * This is the pure half (when to ask, what a valid answer is, when the next
- * lesson falls); the banner + form live in IntentPrompt.tsx and the persistence
- * in api/student.ts createStudentEvent.
+ * lesson falls); the banner + form live in IntentPrompt.tsx, and persistence is
+ * api/student.ts createStudentEvent — the existing client for POST
+ * /student/events. Nothing here defines its own event schema or transport.
  */
-import type { StudentEventIn } from "../api/student.ts";
+import type { StudentEventKind } from "../api/student.ts";
+import { mondayIndex, todayISO, WEEKDAYS } from "../student/eventDates.ts";
 
 /**
  * PRODUCT KNOB — how many graded runs before we ask.
@@ -37,7 +40,10 @@ export const ASK_AFTER_RUNS = 1;
  */
 export const MAX_MILESTONE_DAYS = 730;
 
-export type IntentKind = "milestone" | "commitment";
+/** The two shapes this question collects. A subset of StudentEventKind on
+ *  purpose — "blackout" is declared time away, which nobody volunteers on
+ *  their first graded run. */
+export type IntentKind = Extract<StudentEventKind, "milestone" | "commitment">;
 
 /** What the prompt collects. One question, two shapes. */
 export interface IntentAnswer {
@@ -45,20 +51,13 @@ export interface IntentAnswer {
   title: string;
   /** milestone only — "YYYY-MM-DD", as an <input type="date"> yields it. */
   date?: string;
-  /** commitment only — 0 = Sunday … 6 = Saturday. */
+  /** commitment only — 0 = Monday … 6 = Sunday, matching the server's
+   *  Python `date.weekday()`. Convert from JS `getDay()` with mondayIndex(). */
   weekday?: number;
 }
 
-/** Sunday-first, matching Date#getDay so the index IS the weekday. */
-export const WEEKDAY_LABELS = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
-] as const;
+/** Monday-first, so the index IS the event's weekday (see eventDates.WEEKDAYS). */
+export const WEEKDAY_LABELS = WEEKDAYS;
 
 /**
  * Whether to show the ask. Signed-in only — events live behind the student
@@ -84,21 +83,15 @@ export function shouldAskIntent(s: {
   );
 }
 
-/** Local-calendar "YYYY-MM-DD". Local, not UTC: an evening lesson west of
- *  Greenwich must not roll onto tomorrow's date. */
-export function toISODate(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 /** Parse "YYYY-MM-DD" as a LOCAL midnight (new Date(str) would parse it as UTC
- *  and land on the previous day for anyone west of Greenwich). */
+ *  and land on the previous day for anyone west of Greenwich). Stricter than
+ *  eventDates.daysFromToday: this one is the input validator, so it must reject
+ *  "2026-02-31" rather than let Date roll it forward to March. */
 export function fromISODate(iso: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return null;
   const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const d = new Date(y, mo - 1, da);
-  // Rejects "2026-02-31" and friends, which Date silently rolls forward.
   if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) return null;
   return d;
 }
@@ -114,23 +107,35 @@ export function daysUntil(iso: string, from: Date): number {
 /**
  * The next date this weekday falls on, TODAY INCLUDED — someone setting up a
  * Tuesday lesson on a Tuesday means today's lesson, not next week's.
+ *
+ * `weekday` is Monday-first (0=Mon..6=Sun), so `from` is converted through
+ * mondayIndex rather than compared against JS getDay() directly.
  */
 export function nextWeekdayISO(weekday: number, from: Date): string {
-  const delta = (weekday - from.getDay() + 7) % 7;
+  const delta = (weekday - mondayIndex(from) + 7) % 7;
   const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + delta);
-  return toISODate(d);
+  return todayISO(d);
+}
+
+/** Exactly the input api/student.ts createStudentEvent takes. */
+export interface IntentEvent {
+  kind: IntentKind;
+  title: string;
+  startsOn: string;
+  weekday?: number;
 }
 
 export type IntentValidation =
-  | { ok: true; event: StudentEventIn }
+  | { ok: true; event: IntentEvent }
   | { ok: false; reason: string };
 
 /**
  * Validate an answer and shape it into the event the server stores.
  *
  * A commitment carries BOTH the weekday (the recurrence, which is the real
- * fact) and the next occurrence as `date`, so surfaces that only understand
- * dates — a countdown, "record today's lesson" — work without re-deriving it.
+ * fact) and the next occurrence as `startsOn`, because the server treats
+ * starts_on as required and as the date the recurrence begins — a weekly event
+ * dated in the future is reported as "starts then", not "in 2 days".
  */
 export function validateIntent(answer: IntentAnswer, now: Date): IntentValidation {
   const title = answer.title.trim();
@@ -143,7 +148,7 @@ export function validateIntent(answer: IntentAnswer, now: Date): IntentValidatio
     }
     return {
       ok: true,
-      event: { kind: "commitment", title, weekday: wd, date: nextWeekdayISO(wd, now) },
+      event: { kind: "commitment", title, weekday: wd, startsOn: nextWeekdayISO(wd, now) },
     };
   }
 
@@ -154,5 +159,5 @@ export function validateIntent(answer: IntentAnswer, now: Date): IntentValidatio
   if (days > MAX_MILESTONE_DAYS) {
     return { ok: false, reason: "That's more than two years out — check the year." };
   }
-  return { ok: true, event: { kind: "milestone", title, date: iso } };
+  return { ok: true, event: { kind: "milestone", title, startsOn: iso } };
 }
