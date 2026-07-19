@@ -1,19 +1,101 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+/**
+ * The MusicXML reader: one frozen engraving, zoomed by a viewport transform.
+ *
+ * WHAT CHANGED AND WHY (this is the load-bearing part of the file). Until now every zoom did
+ * `osmd.zoom = z; osmd.render()`. OSMD derives its page width from the container —
+ * `pageWidth = containerPx / zoom / UnitInPixels` — so that line re-laid-out the entire score
+ * on every pinch, every zoom button, and every rotation: measures moved between systems,
+ * systems moved between pages, and every coordinate in the layout changed. Three separate
+ * costs followed from it. Zooming a large score was a multi-second blocking frame. An
+ * over-aggressive auto-fit could push OSMD into a pathologically narrow page and leave a blank
+ * sheet, which is why this file grew a retry loop and a blank-guard. And nothing could be
+ * anchored to the engraving, because the engraving was never the same twice.
+ *
+ * So the layout is now FROZEN (see `library/layout/frozenLayout.ts`): the host has an explicit
+ * pixel width, which makes the page width in engraving units a constant we choose rather than
+ * a consequence of the device, and OSMD gets a concrete `pageFormat` so it genuinely paginates
+ * instead of producing one endless strip. Zoom is a CSS transform over that fixed surface.
+ * Panning and pinching cost nothing, a mark cannot drift relative to its note (both scale by
+ * the same factor), and the auto-fit is one division instead of a render-measure-bisect loop.
+ *
+ * WHAT WAS PRESERVED, deliberately, because each was hard-won:
+ *   - the progressive/chunked first render (`renderProgressively`) — content first, so a
+ *     thousand-measure piece is readable in a frame or two;
+ *   - the instant-reopen snapshot and the XML/render caches;
+ *   - the blank-sheet retry guard. It fires far less often now (only a real render can fail,
+ *     and zoom no longer triggers one) but the live-stage takeover can still hand OSMD a
+ *     zero-sized container mid-transition, so it stays;
+ *   - the playback cursor, tap-a-note seeking, drag-the-line seeking, and the live-stage
+ *     auto-fit — the last of which now fits the DRAWN CONTENT rather than the page, which is
+ *     what keeps a two-bar scale filling the stage instead of sitting in the corner of an A4
+ *     sheet.
+ *
+ * WHAT REGRESSED, stated rather than hidden: the score no longer reflows to the device width.
+ * A phone shows an A4 page scaled to fit its width — which at the old phone default zoom was
+ * within a few percent of the same note size, so reading is largely unchanged — but a desktop
+ * now gets a page-shaped engraving instead of one very wide line per system. That is the
+ * trade the whole feature rests on, and it is the same one every PDF-based reader this
+ * audience uses has already made.
+ */
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
-  defaultZoom,
-  fitZoomFor,
+  applyCursorStyle,
+  applyPageMargins,
   hideCursor,
   placeCursorAtBeat,
   renderProgressively,
-  useOsmdResize,
-  usePinchZoom,
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
+import {
+  CANONICAL_SCALE,
+  FROZEN_PAGE_FORMAT,
+  MAX_VIEW_FACTOR,
+  MIN_VIEW_FACTOR,
+  OSMD_UNIT_PX,
+  clampView,
+  fitContentScale,
+  fitPageScale,
+  frozenPageWidthPx,
+  frozenStaffSpacePx,
+  liveStageScale,
+  scrollForZoom,
+  viewPercent,
+} from "../library/layout/frozenLayout.ts";
+import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
+import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
+import {
+  analysePublisherLayout,
+  heuristicBreaks,
+  injectBreaks,
+  publisherBreaks,
+  resolveBreaks,
+  type BreakOverrides,
+} from "../library/layout/pageBreaks.ts";
+import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
+import { BreakEditor } from "../library/layout/BreakEditor.tsx";
+import {
+  EMPTY_OVERRIDES,
+  loadOverrides,
+  saveOverrides,
+  type BreakContext,
+} from "../library/layout/breakOverrides.ts";
+import { StampPalette } from "../library/annot/StampPalette.tsx";
+import type { RenderGeometry } from "../library/layout/markRender.ts";
+import type { AnnotTool } from "../library/layout/penRouting.ts";
+import type { Mark, StampSymbol } from "../library/annot/types.ts";
 
 interface Overlay {
   left: number;
@@ -21,6 +103,35 @@ interface Overlay {
   width: number;
   height: number;
   measure: number;
+}
+
+/** Everything the marks layer needs. Absent = a plain read-only reader, as before. */
+export interface AnnotationProps {
+  marks: readonly Mark[];
+  tool: AnnotTool;
+  stampSymbol: StampSymbol;
+  inkColor: string;
+  layer?: "student" | "teacher";
+  onAdd: (mark: Mark) => void;
+  onErase: (ids: string[]) => void;
+  /** Marks the current layout cannot place. Surfaced so they are never silently missing. */
+  onSkippedChange?: (count: number) => void;
+  /**
+   * Tool-bar controls. ALL THREE PRESENT means "render the shared `StampPalette` for me";
+   * omit them and the caller is expected to supply its own chrome and drive `tool`,
+   * `stampSymbol` and `inkColor` itself — which is what the props above already allow.
+   *
+   * Grouped as an opt-in rather than made required because the palette is a full-screen
+   * overlay: a caller embedding a small annotated preview wants the marks without a tool bar
+   * floating over its layout.
+   */
+  onToolChange?: (tool: AnnotTool) => void;
+  onStampChange?: (symbol: StampSymbol) => void;
+  onInkColorChange?: (color: string) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 interface ScoreViewProps {
@@ -42,15 +153,12 @@ interface ScoreViewProps {
    */
   onSeekBeat?: (beat: number) => void;
   /**
-   * Auto-fit the engraving to fill the available section instead of holding the
-   * manual zoom. Turned on while a piece plays live (the notation takes over the
-   * screen — `.live-stage`): the sheet scales up so a short etude is readable rather
-   * than sitting tiny at the top. We scale to fill the section's LIMITING dimension —
-   * for a short one-line scale that's the width, so it spreads across the screen as a
-   * single readable line instead of being blown up until OSMD wraps it into cramped
-   * multi-line just to fill the height; for taller content the height bounds it. The
-   * pre-fit zoom is restored when this turns back off (the run ends). Long scores that
-   * already overflow at their zoom are left alone and scroll, cursor-followed.
+   * Scale the engraving to fill the available section instead of holding the manual zoom.
+   * Turned on while a piece plays live (the notation takes over the screen — `.live-stage`).
+   * Now a pure transform fit over the frozen layout, computed from the DRAWN CONTENT's
+   * bounding box: a short scale spreads across the stage, a long score comes out below the
+   * page-fit scale and is left to scroll, cursor-followed, exactly as before. The pre-fit
+   * zoom is restored when this turns back off.
    */
   autoFit?: boolean;
   /**
@@ -60,39 +168,66 @@ interface ScoreViewProps {
    */
   previewOnly?: boolean;
   onRequestFullscreen?: () => void;
+  /** User's manual page-break edits, applied over whatever source `pageBreaks` chose. */
+  breakOverrides?: BreakOverrides;
+  /** Turn the sheet into an annotation surface. */
+  annotation?: AnnotationProps;
 }
 
-// Stable default so callers passing nothing don't churn the load effect.
+// Stable defaults so callers passing nothing don't churn the load effect.
 const NO_FLAGS: number[] = [];
+const NO_OVERRIDES: BreakOverrides = { added: [], removed: [] };
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 2.0;
-const ZOOM_STEP = 0.2;
-// Phones start further out — the desktop default oversizes the engraving there.
-const DEFAULT_ZOOM = defaultZoom(0.5, 0.35);
-const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
+/**
+ * What one pagination pass produced: whether the renderer must redraw, and the layout facts
+ * behind the decision.
+ *
+ * The context is returned even when nothing was reflowed — a score that already breaks exactly
+ * where we would still has a publisher/computed/user story the editor has to be able to tell,
+ * and that story is only knowable here, where the XML and OSMD's parsed sheet are both in hand.
+ */
+interface PaginationResult {
+  reflowed: boolean;
+  context: BreakContext | null;
+  /** The XML now loaded into OSMD, when this pass replaced it. */
+  loaded: string | null;
+}
+const NO_PAGINATION: PaginationResult = { reflowed: false, context: null, loaded: null };
 
-// Auto-fit (live stage) can zoom past the manual MAX so a tiny score (a one-octave
-// scale, 2-bar Twinkle) grows large enough to spread across the screen — its own
-// ceiling and clamp. FIT_MAX_STEPS bounds the proportional scale-to-fit passes,
-// FIT_BISECT_STEPS the refine passes that settle on the largest zoom that fits
-// without scrolling if a jump overshoots; both only multiply for the short scores
-// that are cheap to lay out (a long score that already overflows stops at once).
-const FIT_MAX_ZOOM = 4.0;
-const FIT_MAX_STEPS = 6;
-const FIT_BISECT_STEPS = 4;
-const clampFit = (z: number) =>
-  Math.min(FIT_MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
+/** Identity of an override set, for "has the user changed the pagination since we applied it?". */
+const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.removed.join(",")}`;
 
-// A single OSMD render can momentarily fail or come out empty during the live-stage
-// takeover — an over-aggressive auto-fit zoom can make OSMD draw into a pathologically
-// narrow page (page-units = containerPx / zoom / 10 shrinks as zoom grows) and clear
-// the canvas without redrawing, or the section may not have finished laying out yet.
-// `render()` clears the SVG up front, so a failed pass leaves a BLANK sheet that
-// nothing re-draws — only the playback cursor keeps moving over it (its position comes
-// from OSMD's in-memory layout, which survives). Rather than freeze on that blank, the
-// viewer re-runs the layout on the next few frames; this bounds the retries so a
-// genuinely un-renderable score can't loop forever.
+/**
+ * Zoom presets, as multiples of "the page fits the width".
+ *
+ * The old viewer stepped an OSMD zoom by 0.2 and clamped it to 2.0 because each step cost a
+ * whole re-layout, so the range had to be small enough to be usable. A transform costs
+ * nothing, so the step is now a RATIO — the same perceived jump at every scale, which a fixed
+ * additive step is not — and the range is whatever is useful (see MIN/MAX_VIEW_FACTOR).
+ */
+const ZOOM_STEP_RATIO = 1.25;
+
+/**
+ * Above this many measures, skip the page-break reflow pass.
+ *
+ * Choosing our own breaks costs a second `osmd.load` + `render` when the chosen set differs
+ * from what is already in the file. That is nothing on a scale or a minuet and a multi-second
+ * blocking frame on a symphony movement — and the longer the score, the more likely it came
+ * from a publisher with real engraved layout that we honour without any reflow at all. 400
+ * measures is comfortably past the etudes and sonata movements this audience reads, so the
+ * cap only ever fires on material where OSMD's own capacity-based pagination is the right
+ * answer anyway.
+ */
+const BREAK_REFLOW_MAX_MEASURES = 400;
+
+// A single OSMD render can momentarily fail or come out empty during the live-stage takeover:
+// the section may not have finished laying out, so the container is zero-sized and OSMD draws
+// blank. `render()` clears the SVG up front, so a failed pass leaves a BLANK sheet that
+// nothing re-draws — only the playback cursor keeps moving over it (its position comes from
+// OSMD's in-memory layout, which survives). Rather than freeze on that blank, the viewer
+// re-runs the layout on the next few frames; this bounds the retries so a genuinely
+// un-renderable score can't loop forever. (Far rarer now that zoom never re-renders — the
+// pathological-narrow-page failure this originally guarded is structurally gone.)
 const RENDER_MAX_RETRIES = 10;
 
 /**
@@ -142,14 +277,23 @@ function loadMusicXml(url: string): Promise<string> {
  * Cache the RENDERED sheet (OSMD's SVG markup) by URL, so reopening a score paints
  * instantly instead of re-parsing + re-laying-out on the phone (the ~1-2s "rerender").
  * Visual only: OSMD still spins up behind the snapshot to restore interactivity
- * (tap-a-note, cursor), then we drop it. A stale zoom/width is corrected by the live
- * render a beat later. LRU-bounded — rendered SVGs are large.
+ * (tap-a-note, cursor), then we drop it. LRU-bounded — rendered SVGs are large.
+ *
+ * The natural SIZE is cached alongside the markup now that the sheet sits inside a scaled
+ * layer: the layer has to be sized before the snapshot can be positioned, and without the
+ * remembered size the instant paint would appear at the wrong scale for a frame — which
+ * defeats the point of having it.
  */
-const renderCache = new Map<string, string>();
+interface RenderSnapshot {
+  html: string;
+  width: number;
+  height: number;
+}
+const renderCache = new Map<string, RenderSnapshot>();
 const RENDER_CACHE_MAX = 20;
-function cacheRender(key: string, svg: string): void {
+function cacheRender(key: string, snap: RenderSnapshot): void {
   renderCache.delete(key);
-  renderCache.set(key, svg);
+  renderCache.set(key, snap);
   if (renderCache.size > RENDER_CACHE_MAX) {
     const oldest = renderCache.keys().next().value;
     if (oldest !== undefined) renderCache.delete(oldest);
@@ -157,13 +301,11 @@ function cacheRender(key: string, svg: string): void {
 }
 
 /**
- * Renders MusicXML with OpenSheetMusicDisplay, with zoom controls and an overlay
- * highlight on flagged measures (callers may pass []).
- * Highlighting is best-effort from OSMD geometry; the page renders on a white
- * canvas regardless of app theme so notation stays legible.
+ * Renders MusicXML with OpenSheetMusicDisplay onto a frozen, paginated page, with a
+ * transform-based zoom, an overlay highlight on flagged measures, an optional playback
+ * cursor + tap-to-seek, and an optional marks layer.
  *
- * With `cursorBeat`/`onSeekBeat` it also shows a playback line and lets the user
- * tap the sheet (or drag the line) to seek.
+ * The page renders on a white canvas regardless of app theme so notation stays legible.
  */
 export function ScoreView({
   musicXmlUrl,
@@ -174,6 +316,8 @@ export function ScoreView({
   autoFit = false,
   previewOnly = false,
   onRequestFullscreen,
+  breakOverrides = NO_OVERRIDES,
+  annotation,
 }: ScoreViewProps) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
@@ -183,47 +327,91 @@ export function ScoreView({
   const wrapRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   const loadedRef = useRef(false);
-  const [overlays, setOverlays] = useState<Overlay[]>([]);
-  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Latest props/state as refs, so the one render path below can stay stable
-  // (identity-wise) and be shared by load, zoom and resize without re-wiring.
-  const zoomRef = useRef(zoom);
+  // The frozen rendering's own pixel size — what the scaled layer is sized from.
+  const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
+  // The engraved geometry, rebuilt once per real render (never per zoom — that is the point).
+  const [frozen, setFrozen] = useState<FrozenSnapshot | null>(null);
+  const frozenRef = useRef<FrozenSnapshot | null>(null);
+  // Transform scale, and the scale at which the page exactly fits the container's width.
+  const [view, setView] = useState(1);
+  const [fit, setFit] = useState(1);
+  const viewRef = useRef(1);
+  const fitRef = useRef(1);
+  /**
+   * The user's zoom, remembered as a MULTIPLE of page-fit rather than as an absolute scale.
+   * That is what makes a rotation or a split-screen resize keep the zoom the user chose:
+   * the container changes, the page-fit scale changes with it, and "1.5x page width" still
+   * means the same thing on screen. Storing an absolute scale would re-zoom the sheet every
+   * time the window moved.
+   */
+  const userFactorRef = useRef(1);
+  const preFitFactorRef = useRef<number | null>(null);
+  const [pageSizePx, setPageSizePx] = useState({ width: frozenPageWidthPx(), height: 0 });
+
+  /**
+   * The page-break editor, keyed by the score's own URL.
+   *
+   * No new prop, deliberately: `musicXmlUrl` already identifies the piece, is stable across
+   * sessions, and is absent exactly where the editor makes no sense — a generated scale
+   * (`musicXml`) has nowhere to persist an edit TO and no user who would want one. So the
+   * editor turns itself on for library pieces and stays out of the way everywhere else.
+   *
+   * It is also suppressed on the live stage (`autoFit`) and in previews: repaginating the
+   * score under a player mid-performance is the one moment this feature must not fire.
+   */
+  const breakScoreId = !previewOnly && !autoFit ? (musicXmlUrl ?? null) : null;
+  const [showBreaks, setShowBreaks] = useState(false);
+  const [breakContext, setBreakContext] = useState<BreakContext | null>(null);
+  const [storedOverrides, setStoredOverrides] = useState<BreakOverrides>(EMPTY_OVERRIDES);
+  useEffect(() => {
+    setStoredOverrides(breakScoreId ? loadOverrides(breakScoreId) : EMPTY_OVERRIDES);
+    setShowBreaks(false);
+  }, [breakScoreId]);
+  // The editor's stored edits win where it is available; the prop remains the way a caller
+  // that manages its own pagination (tests, a future teacher view) drives this.
+  const effectiveOverrides = breakScoreId ? storedOverrides : breakOverrides;
+
+  // Latest props as refs, so the one render path below can stay stable (identity-wise).
   const flaggedRef = useRef(flaggedMeasures);
   flaggedRef.current = flaggedMeasures;
   const cursorBeatRef = useRef(cursorBeat);
   cursorBeatRef.current = cursorBeat;
-  // Host width the sheet was last laid out for — lets the resize handler skip
-  // re-renders when the width is back unchanged (rotate → rotate back).
-  const renderedWidthRef = useRef(-1);
-  // In-flight progressive (chunked) render of the initial load, so a zoom/resize
-  // render or an unmount can supersede it instead of racing it.
+  const overridesRef = useRef(effectiveOverrides);
+  overridesRef.current = effectiveOverrides;
+  /** The XML this render came from, so re-paginating never re-fetches. */
+  const xmlRef = useRef<string | null>(null);
+  /** Which override set the current pagination reflects — see the repaginate effect. */
+  const appliedBreaksRef = useRef<string | null>(null);
+  /** The document OSMD is actually holding, which is not the pristine XML once we inject. */
+  const loadedXmlRef = useRef<string | null>(null);
+  // In-flight progressive (chunked) render of the initial load, so an unmount can supersede
+  // it instead of racing it.
   const progressiveRef = useRef<ProgressiveRender | null>(null);
-  // Auto-fit (live stage): read live so the resize handler picks the fit path, and
-  // remember the manual zoom from before the stage so it can be restored after.
   const autoFitRef = useRef(autoFit);
   const prevAutoFitRef = useRef(autoFit);
-  const preFitZoomRef = useRef<number | null>(null);
 
-  // Self-healing render retry. A render that throws or comes out empty leaves a blank
-  // sheet that only the moving cursor sits on (see RENDER_MAX_RETRIES) — nothing
-  // re-draws it, because the per-frame cursor updates don't re-render. When that
-  // happens we re-run the layout on a later frame (bounded), so a transient bad layout
-  // during the stage takeover heals instead of sticking blank.
+  // Self-healing render retry — see RENDER_MAX_RETRIES.
   const renderRetryRef = useRef<{ raf: number; tries: number } | null>(null);
-  // Latest relayout (fit-or-plain), read by the retry below so it doesn't capture a
-  // stale closure or create a dependency cycle with the render callbacks.
   const relayoutRef = useRef<() => void>(() => {});
+  // Scroll position to apply after the scaled layer has been re-sized by React (see the
+  // layout effect below). Set by the pinch handler, which changes the scale and the scroll
+  // offset together and must not have the browser clamp the offset against a stale size.
+  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const pinchActiveRef = useRef(false);
 
   /** Has OSMD actually drawn notation into the host — a sized SVG — as opposed to a
    * cleared/degenerate render that shows as a blank sheet? */
   const hasRenderedContent = useCallback((): boolean => {
-    const svg = hostRef.current?.querySelector("svg");
-    if (!svg) return false;
-    const r = svg.getBoundingClientRect();
-    return r.width > 1 && r.height > 1;
+    const host = hostRef.current;
+    if (!host) return false;
+    // offsetHeight, not getBoundingClientRect: the host sits inside a CSS-scaled layer, so a
+    // client rect would report the ZOOMED size and a heavily zoomed-out but perfectly good
+    // render could measure under a pixel and be mistaken for a blank sheet. Layout metrics
+    // ignore transforms, which is exactly the question being asked here.
+    return host.querySelector("svg") !== null && host.offsetHeight > 1;
   }, []);
 
   const clearRetry = useCallback(() => {
@@ -231,9 +419,6 @@ export function ScoreView({
     renderRetryRef.current = null;
   }, []);
 
-  /** Re-run the layout on the next frame after a blank/failed render, up to
-   * RENDER_MAX_RETRIES times — enough frames for the stage layout to settle or a
-   * transient OSMD failure to clear, without ever looping forever. */
   const scheduleRetry = useCallback(() => {
     const prev = renderRetryRef.current;
     const tries = (prev?.tries ?? 0) + 1;
@@ -246,21 +431,84 @@ export function ScoreView({
     renderRetryRef.current = { raf, tries };
   }, []);
 
-  /** Geometry-dependent decoration applied after any render: flag overlays + the
-   * cursor line. Both read OSMD's laid-out geometry, so they must run post-render. */
-  const decorate = useCallback(() => {
+  /** Commit a transform scale, clamped to the factor range around the page-fit scale. */
+  const applyView = useCallback((scale: number) => {
+    const v = clampView(scale, fitRef.current);
+    viewRef.current = v;
+    setView(v);
+  }, []);
+
+  /**
+   * Recompute the page-fit scale for the current container, and re-derive the view from it.
+   *
+   * This is what a resize now costs: two `clientWidth` reads and a division. The old code ran
+   * a full OSMD re-layout here (via `useOsmdResize`) because the layout depended on the
+   * container width; it no longer does.
+   */
+  const refit = useCallback(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const cs = window.getComputedStyle(wrap);
+    const availW =
+      wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const availH =
+      wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    const pageFit = fitPageScale(availW);
+    if (pageFit == null) return;
+    fitRef.current = pageFit;
+    setFit(pageFit);
+    if (autoFitRef.current) {
+      const content = fitContentScale(availW, availH, frozenRef.current?.firstPageContent ?? null);
+      // Only ever ENLARGES — see `liveStageScale`. A long score stays at reading size and
+      // scrolls under the cursor rather than being shrunk to fit the stage.
+      applyView(liveStageScale(pageFit, content));
+      return;
+    }
+    applyView(pageFit * userFactorRef.current);
+  }, [applyView]);
+
+  /**
+   * Everything that depends on the engraved geometry, run once after each real render:
+   * measure the pages out of the DOM, rebuild the snapshot, re-fit, and replace the cursor.
+   *
+   * Page origins come from the DOM rather than from OSMD because OSMD's own page coordinates
+   * restart at each page's origin (the wrong-page bug `osmdGeom` documents) and it is the
+   * browser that decides where the per-page SVG elements actually sit. `offsetLeft`/`offsetTop`
+   * are layout values and are NOT affected by the enclosing CSS transform, which is exactly
+   * what we want: the frozen rendering's own coordinates.
+   */
+  const afterRender = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host) return;
-    renderedWidthRef.current = host.clientWidth;
-    setOverlays(computeOverlays(osmd, flaggedRef.current));
+    const svgs = Array.from(host.querySelectorAll("svg")) as unknown as HTMLElement[];
+    const pageOrigins = svgs.map((el) => ({ x: el.offsetLeft ?? 0, y: el.offsetTop ?? 0 }));
+    const first = svgs[0];
+    const pageBox = {
+      width: frozenPageWidthPx(),
+      height: first?.offsetHeight ?? host.offsetHeight,
+    };
+    const built = buildSnapshot({
+      graphic:
+        (osmd as unknown as { GraphicSheet?: unknown; graphic?: unknown }).GraphicSheet ??
+        (osmd as unknown as { graphic?: unknown }).graphic,
+      pxPerUnit: frozenStaffSpacePx(),
+      pageOrigins,
+      pageSizePx: pageBox,
+    });
+    frozenRef.current = built;
+    setFrozen(built);
+    setPageSizePx(pageBox);
+    setNatural({ width: frozenPageWidthPx(), height: host.offsetHeight });
+    refit();
     if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, []);
+  }, [refit]);
 
-  /** The single synchronous OSMD render path (zoom, resize): layout at the current
-   * zoom, then re-derive everything that depends on geometry. Supersedes any
-   * in-flight progressive load render so the two don't fight over the canvas. */
-  const renderSheet = useCallback(() => {
+  /**
+   * The single OSMD render path. Renders ONCE at the canonical scale into the fixed-width
+   * host — no zoom argument, because zoom is no longer a layout input.
+   */
+  const renderFrozen = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host || !loadedRef.current) return;
@@ -268,192 +516,101 @@ export function ScoreView({
     progressiveRef.current = null;
     let ok = false;
     try {
-      osmd.zoom = zoomRef.current;
+      osmd.zoom = CANONICAL_SCALE;
       osmd.render();
       ok = true;
     } catch {
       // a render during teardown is harmless; fall through to the blank-guard
     }
-    // A render that threw or came out empty (a cleared SVG) would otherwise leave a
-    // blank sheet that nothing re-draws — retry on a later frame so a transient bad
-    // layout (e.g. mid stage transition) heals instead of sticking blank.
     if (!ok || !hasRenderedContent()) {
       scheduleRetry();
       return;
     }
     clearRetry();
-    decorate();
-  }, [decorate, hasRenderedContent, scheduleRetry, clearRetry]);
+    afterRender();
+  }, [afterRender, hasRenderedContent, scheduleRetry, clearRetry]);
 
-  /** Scale the engraving up to spread across the section it's in (live stage).
-   * Grow the zoom (driven by the height slack — see nextFitZoom) until the drawn
-   * notation is about to overflow EITHER dimension, then binary-search back to the
-   * largest zoom that still fits both without scrolling. The width bound is what
-   * lets a 2-bar piece blow up to fill the screen (its one short system can't wrap,
-   * so height alone would never stop it short of comically huge); the height bound
-   * stops a taller score. Only ever ENLARGES — a score that already overflows at
-   * its entry zoom is long, so we leave it and it scrolls, cursor-followed, as
-   * before. Synchronous re-renders, but bounded and only multiplied for the short
-   * scores that are cheap to lay out (a long one stops on the first measurement). */
-  const fitToSection = useCallback(() => {
-    const osmd = osmdRef.current;
-    const host = hostRef.current;
+  relayoutRef.current = renderFrozen;
+
+  // Land a real fit scale BEFORE the first paint. Without this the layer sits at scale 1 for
+  // a frame, which on a phone means a 2000px-wide page briefly overflowing a 390px container —
+  // and it would defeat the instant-reopen snapshot entirely, since that paints immediately.
+  useLayoutEffect(() => {
+    refit();
+    // Mount only: every later change comes through the observer below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-fit on a settled container size change (rotation, split-screen, the live-stage
+  // takeover). No OSMD work at all — the engraving is frozen; only the transform changes.
+  //
+  // WITH ONE EXCEPTION, which is the blank-sheet self-heal. `scheduleRetry` gives up for good
+  // after RENDER_MAX_RETRIES frames (~166ms), and if the container was still zero-sized for all
+  // of them — a cold, throttled iPad entering the 220ms live-stage animation — nothing else
+  // ever calls `renderFrozen` again for the life of the mount, leaving a permanently blank
+  // sheet with the cursor sliding over it and no way back but navigating away. The old
+  // `useOsmdResize` re-ran a real layout on every settled resize and healed this for free; a
+  // pure transform cannot. So a size change that finds NO drawn content re-renders, which also
+  // resets the retry budget. A settled resize is a rare event and this costs one DOM query on it.
+  useEffect(() => {
     const wrap = wrapRef.current;
-    if (!osmd || !host || !wrap || !loadedRef.current) return;
-    progressiveRef.current?.cancel();
-    progressiveRef.current = null;
-    const cs = window.getComputedStyle(wrap);
-    const availH =
-      wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
-    const availW =
-      wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-    if (availH <= 0 || availW <= 0) {
-      // The stage section isn't laid out yet (its flex/animation hasn't settled).
-      // Retry on a later frame instead of rendering against a zero-size container,
-      // which OSMD would draw blank.
-      scheduleRetry();
-      return;
-    }
-
-    let renderedZ = NaN;
-    // Render at `z` and return the drawn notation's size (px), or null on a failed or
-    // degenerate render. `renderedZ` is reset to NaN up front (the canvas is about to
-    // change) and set back to `z` ONLY after a good render — so a later throw/empty
-    // pass leaves it NaN and the final settle below knows the canvas no longer matches
-    // any zoom and must be redrawn. Without this, an over-aggressive zoom that makes
-    // OSMD clear-then-fail kept `renderedZ === best`, the settle skipped its redraw,
-    // and the sheet froze blank with only the cursor moving. A 2px slack absorbs
-    // sub-pixel rounding at the boundary.
-    const measure = (z: number): { h: number; w: number } | null => {
-      renderedZ = NaN;
-      osmd.zoom = z;
-      try {
-        osmd.render();
-      } catch {
-        return null; // failed render (e.g. a pathologically narrow page at high zoom)
-      }
-      const r = host.querySelector("svg")?.getBoundingClientRect();
-      // Treat a cleared/empty SVG (zero-size) as a failed measurement, so a blank
-      // render can never be chosen as the "best fit" and frozen on screen.
-      if (!r || r.width <= 1 || r.height <= 1) return null;
-      renderedZ = z;
-      return { h: r.height, w: r.width };
-    };
-    const fits = (m: { h: number; w: number }) => m.h <= availH + 2 && m.w <= availW + 2;
-
-    let z = clampFit(zoomRef.current);
-    let m = measure(z);
-    if (!m) {
-      scheduleRetry(); // first fit render failed mid-transition — try again next frame
-      return;
-    }
-    // Already overflowing at the entry zoom → a long score: keep its zoom, it
-    // scrolls. (Place the cursor; the stage layout may have shifted geometry.)
-    if (!fits(m)) {
-      clearRetry();
-      zoomRef.current = z;
-      setZoom(z);
-      decorate();
-      return;
-    }
-
-    // Scale toward filling the section's LIMITING dimension (width for a short
-    // single-line scale, height for taller content). One proportional jump usually
-    // lands it; if a jump overshoots because the higher zoom made OSMD reflow the
-    // score onto more lines, bisect back to the largest zoom that still fits both.
-    let best = z;
-    for (let step = 0; step < FIT_MAX_STEPS; step++) {
-      const target = fitZoomFor(z, m.w, m.h, availW, availH, MIN_ZOOM, FIT_MAX_ZOOM);
-      if (target == null) break; // already fills the section, or converged / at the ceiling
-      const mt = measure(target);
-      if (!mt) break; // failed/degenerate render at this zoom — keep the last good fit
-      if (fits(mt)) {
-        best = target;
-        z = target;
-        m = mt;
-        continue; // a reflow may have freed slack — try to use it on the next pass
-      }
-      // Overshot: the jump reflowed the score past the section. Bisect between the
-      // last fitting zoom and this overflowing one for the largest that still fits.
-      let lo = best;
-      let hi = target;
-      for (let i = 0; i < FIT_BISECT_STEPS && hi - lo > 0.02; i++) {
-        const mid = clampFit((lo + hi) / 2);
-        if (mid <= lo || mid >= hi) break;
-        const mm = measure(mid);
-        if (mm && fits(mm)) {
-          lo = mid;
-          best = mid;
-        } else {
-          hi = mid;
+    if (!wrap || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (loadedRef.current && !hasRenderedContent()) {
+          clearRetry(); // fresh budget: the container has changed since the last attempt
+          relayoutRef.current();
+          return;
         }
-      }
-      break;
-    }
-
-    // Settle on the chosen zoom. If the canvas doesn't already reflect `best` (the
-    // growth loop's last pass failed/overshot and left it NaN), redraw at `best`; if
-    // that draw also fails or comes out blank, retry on a later frame rather than
-    // leaving the sheet empty under a moving cursor.
-    if (renderedZ !== best && !measure(best)) {
-      scheduleRetry();
-      return;
-    }
-    if (!hasRenderedContent()) {
-      scheduleRetry();
-      return;
-    }
-    clearRetry();
-    zoomRef.current = best;
-    setZoom(best);
-    decorate();
-  }, [decorate, hasRenderedContent, scheduleRetry, clearRetry]);
-
-  // Re-layout once per settled width change (rotation, split-screen) instead of
-  // OSMD's autoResize, which re-rendered the whole score per resize burst and
-  // froze playback for seconds on phones. Width unchanged → no work at all. On the
-  // live stage we re-fit instead of a plain re-render so a rotation refills the
-  // section.
-  const relayout = useCallback(() => {
-    if (autoFitRef.current) fitToSection();
-    else renderSheet();
-  }, [fitToSection, renderSheet]);
-  // Keep the retry pointed at the current layout fn (no stale closure / dep cycle).
-  relayoutRef.current = relayout;
-  useOsmdResize(hostRef, renderedWidthRef, relayout);
+        refit();
+      });
+    });
+    ro.observe(wrap);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [refit, hasRenderedContent, clearRetry]);
 
   // Drop any pending render retry on unmount so it never fires against a torn-down host.
   useEffect(() => clearRetry, [clearRetry]);
 
-  // Enter/leave the live stage: fit the sheet to the (now much taller) section when
-  // `autoFit` turns on, and restore the manual zoom when it turns off. Also re-runs
-  // when `loading` clears, so a piece that opens already on the stage fits as soon
-  // as it's laid out. The width-change resize path handles fits triggered by
-  // rotation; this one handles the stage toggle, which often changes only height.
+  // Enter/leave the live stage. Entering remembers the manual zoom factor and fits the drawn
+  // content to the section; leaving restores the factor. Both are pure transform changes now,
+  // so this no longer renders anything.
   useEffect(() => {
     const wasFit = prevAutoFitRef.current;
     prevAutoFitRef.current = autoFit;
     autoFitRef.current = autoFit;
     if (!loadedRef.current || loading) return;
-    if (autoFit) {
-      if (!wasFit) preFitZoomRef.current = zoomRef.current; // remember to restore later
-      fitToSection();
-    } else if (wasFit) {
-      const z = preFitZoomRef.current ?? DEFAULT_ZOOM;
-      preFitZoomRef.current = null;
-      if (z !== zoomRef.current) {
-        zoomRef.current = z;
-        setZoom(z);
-      }
-      renderSheet();
+    if (autoFit && !wasFit) preFitFactorRef.current = userFactorRef.current;
+    if (!autoFit && wasFit) {
+      userFactorRef.current = preFitFactorRef.current ?? 1;
+      preFitFactorRef.current = null;
     }
-  }, [autoFit, loading, fitToSection, renderSheet]);
+    refit();
+  }, [autoFit, loading, refit]);
+
+  // Apply a pinch's scroll compensation only AFTER React has re-sized the scaled layer —
+  // setting it earlier would have the browser clamp it against the previous content size.
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const pending = pendingScrollRef.current;
+    if (!wrap || !pending) return;
+    pendingScrollRef.current = null;
+    wrap.scrollLeft = pending.left;
+    wrap.scrollTop = pending.top;
+  }, [view]);
 
   // ---- playback cursor line + tap/drag-to-seek -------------------------------
   const seekDragRef = useRef<{ pointerId: number; beat: number | null } | null>(null);
   const suppressClickRef = useRef(false);
 
-  // Place/hide the line whenever the beat (or zoom/load, which move geometry) changes.
+  // Place/hide the line whenever the beat changes, or a new layout replaces the geometry it
+  // is positioned against. NOT on zoom — the cursor lives inside the transformed layer and
+  // rides it for free, which is the whole benefit of freezing.
   useEffect(() => {
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current || loading) return;
@@ -462,10 +619,53 @@ export function ScoreView({
       return;
     }
     placeCursorAtBeat(osmd, cursorBeat, true);
-  }, [cursorBeat, zoom, loading]);
+  }, [cursorBeat, frozen, loading]);
+
+  const geometry: RenderGeometry | null = useMemo(() => {
+    if (!frozen) return null;
+    return {
+      staffSpacePx: frozen.snapshot.staffSpacePx,
+      pageOrigins: frozen.pageOrigins,
+      pageSizePx,
+    };
+  }, [frozen, pageSizePx]);
+
+  /**
+   * The beat under a screen point.
+   *
+   * Two corrections the old single-page, un-transformed viewer did not need. The layer is
+   * CSS-scaled, so client offsets must be divided by the view scale to get the frozen
+   * rendering's pixels; and now that the score genuinely paginates, the point has to be made
+   * PAGE-LOCAL and the page index passed through — `osmdGeom.beatAtPoint` restricts its search
+   * to that page precisely because every page's coordinates restart at its own origin, and
+   * without it a tap on page 3 matches page 1's note at the same spot.
+   */
+  const beatAt = useCallback(
+    (clientX: number, clientY: number): number | null => {
+      const osmd = osmdRef.current;
+      const host = hostRef.current;
+      const g = geometry;
+      if (!osmd || !host || !g) return null;
+      const scale = viewRef.current;
+      if (!(scale > 0)) return null;
+      const r = host.getBoundingClientRect();
+      const hostX = (clientX - r.left) / scale;
+      const hostY = (clientY - r.top) / scale;
+      let page = 0;
+      for (let i = 0; i < g.pageOrigins.length; i++) {
+        const o = g.pageOrigins[i];
+        if (o && hostY >= o.y && hostY <= o.y + g.pageSizePx.height) page = i;
+      }
+      const origin = g.pageOrigins[page] ?? { x: 0, y: 0 };
+      // Feed de-scaled, page-local coordinates back through the same host rect the helper
+      // measures against, so its `(client - rect.left) / unit` arrives at page-local units.
+      return beatAtPoint(osmd, host, r.left + hostX - origin.x, r.top + hostY - origin.y, page);
+    },
+    [geometry],
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!onSeekBeat || loading || pinch.activeRef.current) return;
+    if (!onSeekBeat || loading || pinchActiveRef.current) return;
     // Only a grab ON (near) the cursor line starts a drag — anywhere else must
     // keep scrolling the sheet. Taps elsewhere seek via the click handler.
     const el: HTMLElement | undefined = (osmdRef.current as any)?.cursor?.cursorElement;
@@ -485,9 +685,8 @@ export function ScoreView({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = seekDragRef.current;
     const osmd = osmdRef.current;
-    const host = hostRef.current;
-    if (!drag || e.pointerId !== drag.pointerId || !osmd || !host) return;
-    const beat = beatAtPoint(osmd, host, e.clientX, e.clientY);
+    if (!drag || e.pointerId !== drag.pointerId || !osmd) return;
+    const beat = beatAt(e.clientX, e.clientY);
     if (beat != null) {
       drag.beat = beat;
       placeCursorAtBeat(osmd, beat, false); // live line preview while dragging
@@ -503,43 +702,107 @@ export function ScoreView({
   };
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!onSeekBeat || loading || !loadedRef.current || pinch.activeRef.current) return;
+    if (!onSeekBeat || loading || !loadedRef.current || pinchActiveRef.current) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
-    const osmd = osmdRef.current;
-    const host = hostRef.current;
-    if (!osmd || !host) return;
-    const beat = beatAtPoint(osmd, host, e.clientX, e.clientY);
+    const beat = beatAt(e.clientX, e.clientY);
     if (beat != null) onSeekBeat(beat);
   };
 
-  const changeZoom = useCallback(
-    (next: number) => {
-      const z = clampZoom(next);
-      setZoom(z);
-      zoomRef.current = z;
-      renderSheet();
+  /** Step the zoom by a ratio. No render — this is a transform. */
+  const stepZoom = useCallback(
+    (ratio: number) => {
+      const next = Math.min(
+        MAX_VIEW_FACTOR,
+        Math.max(MIN_VIEW_FACTOR, userFactorRef.current * ratio),
+      );
+      userFactorRef.current = next;
+      applyView(fitRef.current * next);
     },
-    [renderSheet],
+    [applyView],
   );
 
-  // Two-finger pinch to zoom the sheet (commits one re-render at gesture end). A
-  // starting pinch cancels any in-progress tap-to-seek so the two don't collide.
-  const pinch = usePinchZoom(wrapRef, hostRef, {
-    getZoom: () => zoomRef.current,
-    commit: changeZoom,
-    min: MIN_ZOOM,
-    max: MAX_ZOOM,
-    // Cancel any nascent seek-drag. We do NOT set suppressClickRef here: a two-finger
-    // pinch emits no synthesized click to swallow (handleClick already bails while
-    // pinch.activeRef is set), and a sticky flag would outlive its one expected click
-    // and silently eat the next genuine tap-to-seek.
-    onStart: () => {
+  const resetZoom = useCallback(() => {
+    userFactorRef.current = 1;
+    applyView(fitRef.current);
+  }, [applyView]);
+
+  /**
+   * Two-finger pinch — now CONTINUOUS and free.
+   *
+   * The old implementation could only preview the gesture with a temporary CSS scale and then
+   * commit ONE re-render at the end, because a live re-layout per frame was unusable; it also
+   * had to clamp to the same narrow preset range the buttons used. With the layout frozen the
+   * scale IS the rendering, so the sheet tracks the fingers exactly and the range is whatever
+   * `clampView` allows. Touch events rather than Pointer events for the same reason as before:
+   * iOS WKWebView hands us both fingers in `e.touches`, and a NON-PASSIVE `touchmove` that
+   * calls `preventDefault` is the reliable way to stop the page panning under the pinch.
+   */
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    let startDist = 0;
+    let startView = 1;
+    let focal = { x: 0, y: 0 };
+    const dist = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const d = dist(e.touches);
+      if (d <= 0) return;
+      startDist = d;
+      startView = viewRef.current;
+      pinchActiveRef.current = true;
       seekDragRef.current = null;
-    },
-  });
+      const r = wrap.getBoundingClientRect();
+      focal = {
+        x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
+        y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
+      };
+      wrap.style.touchAction = "none";
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pinchActiveRef.current || e.touches.length !== 2) return;
+      e.preventDefault();
+      const before = viewRef.current;
+      const target = clampView((startView * dist(e.touches)) / startDist, fitRef.current);
+      if (Math.abs(target - before) < 1e-4) return;
+      pendingScrollRef.current = scrollForZoom(
+        { left: wrap.scrollLeft, top: wrap.scrollTop },
+        focal,
+        before,
+        target,
+      );
+      viewRef.current = target;
+      setView(target);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!pinchActiveRef.current) return;
+      if (e.touches.length >= 2) return; // a finger lifted but two remain — keep going
+      pinchActiveRef.current = false;
+      wrap.style.touchAction = "";
+      // Remember the gesture as a page-fit multiple, so a later rotation preserves it.
+      if (fitRef.current > 0) userFactorRef.current = viewRef.current / fitRef.current;
+    };
+
+    wrap.addEventListener("touchstart", onTouchStart, { passive: false });
+    wrap.addEventListener("touchmove", onTouchMove, { passive: false });
+    wrap.addEventListener("touchend", onTouchEnd);
+    wrap.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      wrap.removeEventListener("touchstart", onTouchStart);
+      wrap.removeEventListener("touchmove", onTouchMove);
+      wrap.removeEventListener("touchend", onTouchEnd);
+      wrap.removeEventListener("touchcancel", onTouchEnd);
+      pinchActiveRef.current = false;
+      wrap.style.touchAction = "";
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -548,25 +811,28 @@ export function ScoreView({
 
     setLoading(true);
     setError(null);
-    setOverlays([]);
+    setFrozen(null);
+    frozenRef.current = null;
     loadedRef.current = false;
 
     // Instant reopen: if we've rendered this exact score before, paint the cached SVG
     // now (a non-interactive overlay) so there's no blank redraw wait. OSMD still loads
-    // below to restore interactivity, then we drop the snapshot (see prog.done).
+    // below to restore interactivity, then we drop the snapshot.
     const snapKey = musicXmlUrl ?? null;
     if (snapKey && snapshotRef.current) {
       const snap = renderCache.get(snapKey);
-      snapshotRef.current.innerHTML = snap ?? "";
-      if (snap) setLoading(false); // the user already sees the sheet — skip the spinner
+      snapshotRef.current.innerHTML = snap?.html ?? "";
+      if (snap) {
+        setNatural({ width: snap.width, height: snap.height });
+        setLoading(false); // the user already sees the sheet — skip the spinner
+      }
     }
 
     const osmd =
       osmdRef.current ??
       new OpenSheetMusicDisplay(host, {
-        // autoResize off: useOsmdResize above re-lays-out once per real width
-        // change, instead of a full render per resize event (and one more right
-        // after load) — the main cost behind slow loads and rotation freezes.
+        // autoResize off: the layout is frozen, so a container resize changes only the
+        // viewport transform — there is nothing for OSMD to re-do.
         autoResize: false,
         backend: "svg",
         drawingParameters: "compact",
@@ -582,37 +848,69 @@ export function ScoreView({
         const xml = musicXml ?? (musicXmlUrl ? await loadMusicXml(musicXmlUrl) : "");
         if (!xml) throw new Error("no MusicXML source provided");
         if (cancelled) return;
+        xmlRef.current = xml;
+        loadedXmlRef.current = xml;
+
+        prepareFrozen(osmd);
         await osmd.load(xml);
         if (cancelled) return;
         loadedRef.current = true;
-        // Apply the current zoom BEFORE the first render. OSMD defaults to zoom 1.0,
-        // and its line width in engraving units is containerPx / zoom / 10 — at 1.0 on
-        // a phone that's a ~40-unit line, far too narrow, so measures overflow and
-        // noteheads clump. Setting the real zoom here (what renderSheet does for
-        // zoom/resize) makes the initial render lay out correctly instead of only
-        // snapping into place on the first manual zoom.
-        osmd.zoom = zoomRef.current;
-        // Content first: draw enough to fill the viewport, drop the spinner and let
-        // the user read/scroll, then finish the rest of the score in the background.
-        // On a thousand-note piece this makes the sheet interactive in a frame or two
-        // instead of after a multi-second whole-score layout.
+        osmd.zoom = CANONICAL_SCALE;
+
+        // Content first: draw enough to fill the viewport, drop the spinner and let the user
+        // read/scroll, then finish the rest of the score in the background.
         const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, previewOnly });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
         setLoading(false);
-        decorate();
+        // The blank-sheet guard, at the one place a render can still fail: the live-stage
+        // takeover can hand OSMD a zero-sized container mid-transition, and `render()` clears
+        // the SVG before it draws, so a failed pass leaves a blank sheet that nothing
+        // redraws — only the cursor keeps moving over it. Re-run the layout on a later frame.
+        if (!hasRenderedContent()) scheduleRetry();
+        else {
+          clearRetry();
+          afterRender();
+        }
         // Live render is up — drop the instant snapshot so taps reach the real sheet.
         if (snapshotRef.current) snapshotRef.current.innerHTML = "";
         // Preview stops here — it never renders the whole score, so there's nothing to
-        // finish and its clipped SVG must not poison the full-render cache.
+        // finish, its clipped SVG must not poison the full-render cache, and choosing page
+        // breaks for a layout the user will never page through is wasted work.
         if (previewOnly) return;
         await prog.complete; // background finish — everything below the fold lays out
         if (cancelled) return;
         progressiveRef.current = null;
-        // Cache the finished SVG so the next open of this score paints instantly.
-        if (snapKey) cacheRender(snapKey, host.innerHTML);
-        decorate(); // re-decorate now the full score's geometry is settled
+        if (!hasRenderedContent()) scheduleRetry();
+        else afterRender();
+
+        // Page breaks. Only now, because the heuristic prices a page by how many measures
+        // actually fit one — which the first render is what tells us.
+        const pagination = await applyPageBreaks(
+          osmd,
+          xml,
+          frozenRef.current,
+          overridesRef.current,
+          xml,
+        );
+        if (cancelled) return;
+        appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+        setBreakContext(pagination.context);
+        if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
+        if (pagination.reflowed) {
+          osmd.zoom = CANONICAL_SCALE;
+          osmd.render();
+          afterRender();
+        }
+
+        if (snapKey && hostRef.current) {
+          cacheRender(snapKey, {
+            html: hostRef.current.innerHTML,
+            width: frozenPageWidthPx(),
+            height: hostRef.current.offsetHeight,
+          });
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
@@ -626,38 +924,125 @@ export function ScoreView({
       progressiveRef.current?.cancel();
       progressiveRef.current = null;
     };
-    // zoom intentionally excluded — zoom changes go through changeZoom (no reload).
+    // view/zoom intentionally excluded — zoom is a transform and never reloads.
     // flaggedKey (content) instead of the array identity avoids reload-per-frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [musicXmlUrl, musicXml, flaggedKey]);
 
+  /**
+   * Re-paginate when the user edits the page turns.
+   *
+   * Gated on `appliedBreaksRef` having a value — that is set by the initial pagination pass —
+   * so this can never race the load, and it compares KEYS rather than object identity because
+   * the overrides arrive as a fresh object on every edit. A pass that finds nothing to change
+   * still updates the key, so a no-op edit (adding a break the layout already had) does not
+   * leave the effect re-firing forever.
+   */
+  const breakKey = breakKeyOf(effectiveOverrides);
+  useEffect(() => {
+    const osmd = osmdRef.current;
+    const xml = xmlRef.current;
+    if (!osmd || !xml || !loadedRef.current || loading || previewOnly) return;
+    if (appliedBreaksRef.current === null || appliedBreaksRef.current === breakKey) return;
+    let cancelled = false;
+    void (async () => {
+      const pagination = await applyPageBreaks(
+        osmd,
+        xml,
+        frozenRef.current,
+        overridesRef.current,
+        loadedXmlRef.current ?? xml,
+      );
+      if (cancelled) return;
+      appliedBreaksRef.current = breakKey;
+      if (pagination.context) setBreakContext(pagination.context);
+      if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
+      if (!pagination.reflowed) return;
+      osmd.zoom = CANONICAL_SCALE;
+      osmd.render();
+      afterRender();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [breakKey, loading, previewOnly, afterRender]);
+
+  /**
+   * Flagged-measure highlights, read straight off the snapshot.
+   *
+   * They used to be computed by a second walk of OSMD's `MeasureList` that re-derived the
+   * unit-to-pixel scale itself. The snapshot already holds every measure box in exactly those
+   * pixels, so the duplicate walk is gone — and because these now live INSIDE the transformed
+   * layer they ride the zoom instead of having to be hidden mid-pinch.
+   */
+  const overlays: Overlay[] = useMemo(() => {
+    const flags = flaggedKey ? flaggedKey.split(",").map(Number) : [];
+    if (flags.length === 0 || !frozen || !geometry) return [];
+    const wanted = new Set(flags);
+    const seen = new Set<number>();
+    const out: Overlay[] = [];
+    for (const m of frozen.snapshot.measures) {
+      if (!wanted.has(m.measure) || seen.has(m.measure)) continue;
+      seen.add(m.measure);
+      const o = geometry.pageOrigins[m.page] ?? { x: 0, y: 0 };
+      out.push({
+        measure: m.measure,
+        left: m.x + o.x,
+        top: m.y + o.y,
+        width: m.width,
+        height: m.height,
+      });
+    }
+    return out;
+  }, [flaggedKey, frozen, geometry]);
+
+  const percent = viewPercent(view, fit);
+
+  const paletteControls =
+    annotation?.onToolChange && annotation.onStampChange && annotation.onInkColorChange
+      ? {
+          onToolChange: annotation.onToolChange,
+          onStampChange: annotation.onStampChange,
+          onInkColorChange: annotation.onInkColorChange,
+        }
+      : null;
+
   return (
-    <div className="score-viewer">
+    // `position: relative` so the tool bar and the page-turn panel anchor to the VIEWER rather
+    // than to the scroll container — a child of `.score-wrap` would scroll away with the sheet.
+    <div className="score-viewer" style={{ position: "relative" }}>
       <div className="score-toolbar">
         <button
           className="zoom-btn"
-          onClick={() => changeZoom(zoom - ZOOM_STEP)}
-          disabled={loading || zoom <= MIN_ZOOM}
+          onClick={() => stepZoom(1 / ZOOM_STEP_RATIO)}
+          disabled={loading || userFactorRef.current <= MIN_VIEW_FACTOR + 1e-6}
           aria-label="Zoom out"
         >
           −
         </button>
-        <span className="zoom-level mono">{Math.round(zoom * 100)}%</span>
+        <span className="zoom-level mono">{percent}%</span>
         <button
           className="zoom-btn"
-          onClick={() => changeZoom(zoom + ZOOM_STEP)}
-          disabled={loading || zoom >= MAX_ZOOM}
+          onClick={() => stepZoom(ZOOM_STEP_RATIO)}
+          disabled={loading || userFactorRef.current >= MAX_VIEW_FACTOR - 1e-6}
           aria-label="Zoom in"
         >
           +
         </button>
-        <button
-          className="text-btn"
-          onClick={() => changeZoom(DEFAULT_ZOOM)}
-          disabled={loading || zoom === DEFAULT_ZOOM}
-        >
-          Reset
+        <button className="text-btn" onClick={resetZoom} disabled={loading || percent === 100}>
+          Fit page
         </button>
+        {/* Page turns are only editable once a pagination pass has told us what the layout
+            actually is — before that there is nothing honest to show. */}
+        {breakScoreId && breakContext && (
+          <button
+            className="text-btn"
+            aria-expanded={showBreaks}
+            onClick={() => setShowBreaks((v) => !v)}
+          >
+            Page turns
+          </button>
+        )}
       </div>
 
       <div
@@ -678,7 +1063,73 @@ export function ScoreView({
       >
         {loading && <NotationSkeleton />}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
-        <div className="score-host" ref={hostRef} />
+
+        {/* The SIZER carries the scaled layout's footprint, so the scroll container scrolls
+            the right distance — a CSS transform does not change layout size, so without this
+            a zoomed-in page would simply overflow with nothing to scroll to. */}
+        <div
+          style={{
+            position: "relative",
+            width: natural.width * view,
+            height: natural.height * view,
+          }}
+        >
+          {/* The frozen surface. Everything anchored to the engraving is a child of this
+              element, so it all rides one transform and nothing has to be recomputed on
+              zoom — the entire point of the freeze. */}
+          <div
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: natural.width,
+              height: natural.height,
+              transform: `scale(${view})`,
+              transformOrigin: "0 0",
+            }}
+          >
+            <div
+              className="score-host"
+              ref={hostRef}
+              // The explicit width is what freezes the engraving: OSMD reads the container's
+              // width and divides by zoom to get its page width in units, so pinning it here
+              // pins the layout. Never make this a percentage.
+              style={{ width: frozenPageWidthPx() }}
+            />
+            {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass
+                through to the real sheet; the live render replaces it as soon as it lands. */}
+            <div
+              ref={snapshotRef}
+              aria-hidden
+              style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden" }}
+            />
+            {overlays.map((o) => (
+              <div
+                key={o.measure}
+                className="score-flag"
+                title={`Measure ${o.measure} — flagged for review`}
+                style={{ left: o.left, top: o.top, width: o.width, height: o.height }}
+              />
+            ))}
+            {annotation && frozen && geometry && (
+              <MarkOverlay
+                marks={annotation.marks}
+                snapshot={frozen.snapshot}
+                geometry={geometry}
+                hostSize={natural}
+                viewScale={view}
+                tool={annotation.tool}
+                stampSymbol={annotation.stampSymbol}
+                inkColor={annotation.inkColor}
+                layer={annotation.layer ?? "student"}
+                onAdd={annotation.onAdd}
+                onErase={annotation.onErase}
+                onSkipped={annotation.onSkippedChange}
+              />
+            )}
+          </div>
+        </div>
+
         {previewOnly && !loading && !error && (
           <button
             type="button"
@@ -691,23 +1142,42 @@ export function ScoreView({
             ⛶ Preview — open full screen to read the whole piece
           </button>
         )}
-        {/* Instant-reopen snapshot of the last render (see renderCache). pointer-events
-            none so taps pass through to the real sheet; ponytail: top-anchored, doesn't
-            scroll during the ~1s rehydrate, but the live render replaces it first. */}
-        <div
-          ref={snapshotRef}
-          aria-hidden
-          style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden" }}
-        />
-        {overlays.map((o) => (
-          <div
-            key={o.measure}
-            className="score-flag"
-            title={`Measure ${o.measure} — flagged for review`}
-            style={{ left: o.left, top: o.top, width: o.width, height: o.height }}
-          />
-        ))}
       </div>
+
+      {/* The shared violin tool bar. Text marks are not offered here: an engraved score has no
+          stable pixel page to type onto, so `PdfReader` is the only surface that allows one. */}
+      {annotation && paletteControls && !previewOnly && (
+        <StampPalette
+          tool={annotation.tool}
+          onToolChange={(t) => {
+            // The palette's vocabulary is one member wider than this surface's; `text` is not
+            // rendered above, so this narrowing can only ever drop an impossible value.
+            if (t !== "text") paletteControls.onToolChange(t);
+          }}
+          stampSymbol={annotation.stampSymbol}
+          onStampChange={paletteControls.onStampChange}
+          inkColor={annotation.inkColor}
+          onInkColorChange={paletteControls.onInkColorChange}
+          canUndo={annotation.canUndo ?? false}
+          canRedo={annotation.canRedo ?? false}
+          onUndo={annotation.onUndo ?? (() => {})}
+          onRedo={annotation.onRedo ?? (() => {})}
+        />
+      )}
+
+      {breakScoreId && breakContext && showBreaks && (
+        <BreakEditor
+          context={breakContext}
+          overrides={effectiveOverrides}
+          onChange={(next) => {
+            // Persist first, then re-render: the write is synchronous, so a piece re-opened
+            // after a crash between the two still has the edit the user just saw applied.
+            saveOverrides(breakScoreId, next);
+            setStoredOverrides(next);
+          }}
+          onClose={() => setShowBreaks(false)}
+        />
+      )}
     </div>
   );
 }
@@ -728,37 +1198,136 @@ const previewHintStyle: CSSProperties = {
   cursor: "pointer",
 };
 
-/** Read OSMD's per-measure geometry and turn flagged measures into pixel rects. */
-function computeOverlays(osmd: OpenSheetMusicDisplay, flagged: number[]): Overlay[] {
-  if (!flagged.length) return [];
-  const wanted = new Set(flagged);
-  const out: Overlay[] = [];
+/**
+ * Put OSMD into frozen-page mode. Must run before `load`, because `pageFormat` and the
+ * XML-break flags are consulted during layout.
+ *
+ * ON THE BREAK FLAGS: `newPageFromXML` / `newSystemFromXML` are off by default in OSMD, and
+ * its own documentation says why — turning them on against a file whose layout was only
+ * PARTIALLY exported produces "a system break after a single measure", because the handful of
+ * surviving directives are honoured while the rest of the score is laid out by capacity. That
+ * failure is precisely what `pageBreaks.analysePublisherLayout` judges: it measures whether the
+ * breaks are REGULAR (the largest gap against the median) rather than merely present, and only
+ * a file that passes gets its system breaks trusted. Page breaks are safer, because by the time
+ * we enable them we have injected a COMPLETE set of our own choosing — so `newPageFromXML` is
+ * turned on for any score we settled a break set for, and `newSystemFromXML` only for one whose
+ * layout passed that judgement. Neither is on for the FIRST render: that render is what measures
+ * page capacity for the heuristic, and honouring a stripped file's stray break there would
+ * measure a one-measure page and poison the estimate. See `applyPageBreaks`.
+ */
+function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   try {
-    // 1 OSMD unit -> px, including the current zoom (the SVG scales by zoom).
-    const unit = ((osmd as any).EngravingRules?.UnitInPixels ?? 10) * ((osmd as any).zoom ?? 1);
-    const list: any[][] = (osmd as any).GraphicSheet?.MeasureList ?? [];
-    for (const perStaff of list) {
-      for (const gm of perStaff) {
-        if (!gm) continue;
-        const num: number | undefined = gm.MeasureNumber ?? gm.parentSourceMeasure?.MeasureNumber;
-        if (num == null || !wanted.has(num)) continue;
-        const bb = gm.PositionAndShape;
-        if (!bb) continue;
-        const pos = bb.AbsolutePosition;
-        const size = bb.Size ?? bb.BoundingRectangle;
-        if (!pos || !size) continue;
-        out.push({
-          measure: num,
-          left: pos.x * unit,
-          top: pos.y * unit,
-          width: (size.width ?? size.Width ?? 0) * unit,
-          height: (size.height ?? size.Height ?? 0) * unit,
-        });
-        break;
-      }
-    }
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, unknown> }).EngravingRules;
+    // Everything in frozenLayout.ts is sized against OSMD's 10px unit; if a version ever
+    // changed it, the page would silently be the wrong size rather than fail, so pin it.
+    if (rules && typeof rules.UnitInPixels === "number") rules.UnitInPixels = OSMD_UNIT_PX;
+    osmd.setPageFormat(FROZEN_PAGE_FORMAT);
+    applyPageMargins(osmd);
+    applyCursorStyle(osmd);
   } catch {
-    return [];
+    /* an older OSMD without one of these — the reader still works, just unpaginated */
   }
-  return out;
+}
+
+/**
+ * Decide the page breaks and, if they differ from what the file already says, reload with them
+ * injected. Returns true when the caller must re-render.
+ *
+ * The order is `pageBreaks.resolveBreaks`'s, not ours: a trusted publisher layout wins
+ * wholesale, otherwise our heuristic, and the user's overrides are applied on top of whichever
+ * won. The two sources are never blended — see that module for why merging them is the one
+ * option that is wrong regardless of which was right.
+ *
+ * `capacityMeasures` comes from the render we just did: the number of measures OSMD actually
+ * fitted on page 1 of the frozen page is a direct, honest measurement of page capacity, which
+ * is a far better input than any estimate from the font size.
+ */
+async function applyPageBreaks(
+  osmd: OpenSheetMusicDisplay,
+  xml: string,
+  frozen: FrozenSnapshot | null,
+  overrides: BreakOverrides,
+  /**
+   * What OSMD is holding right now — the pristine `xml` on the first pass, and the previously
+   * injected document on later ones.
+   *
+   * Load-bearing for REMOVAL. `injectBreaks` only ever adds, so re-paginating always starts from
+   * the pristine XML; comparing the new injection against THAT would report "nothing changed"
+   * when the user deletes a break, and the stale document already in the renderer would keep
+   * breaking there. Comparing against what is loaded asks the only question that matters: is
+   * the renderer showing something other than what the user has now asked for?
+   */
+  currentXml: string,
+): Promise<PaginationResult> {
+  try {
+    if (!frozen || frozen.measuresOnFirstPage <= 0) return NO_PAGINATION;
+    const facts = readSheetFacts((osmd as unknown as { Sheet?: unknown }).Sheet);
+    if (facts.measures.length === 0) return NO_PAGINATION;
+    if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
+
+    const analysis = analysePublisherLayout(xml);
+    const publisher = publisherBreaks(xml);
+    const heuristic =
+      publisher.length > 0
+        ? []
+        : heuristicBreaks({
+            measures: facts.measures,
+            capacityMeasures: frozen.measuresOnFirstPage,
+            tempoBpm: facts.tempoBpm,
+            // A file whose SYSTEM breaks survived but whose page breaks did not is the single
+            // most likely thing we are handed. Restricting our page breaks to lines the
+            // engraver already broke means we never split one of their systems.
+            restrictTo:
+              analysis.sufficiency === "systems-only" ? analysis.systemBreaks : undefined,
+          });
+    // The same three inputs the editor shows provenance from, reported whatever happens below:
+    // a score that needs no reflow still has a layout the user is entitled to see and edit.
+    const context: BreakContext = {
+      publisher,
+      computed: heuristic,
+      first: frozen.firstMeasureNumber ?? facts.measures[0].number,
+      last: facts.measures[facts.measures.length - 1].number,
+    };
+    const breaks = resolveBreaks({
+      publisher,
+      heuristic,
+      overrides,
+      firstMeasure: frozen.firstMeasureNumber ?? undefined,
+    });
+    const injected = injectBreaks(xml, breaks);
+    // `injectBreaks` is idempotent by construction, so an unchanged string means the file
+    // already breaks exactly where we would — the common case for a trusted publisher layout.
+    // NOT a reason to return early, and that was a real bug: `newPageFromXML` is off by default
+    // in OSMD and was only ever turned on BELOW this line, so the one case where the file
+    // already carries every break we want — a publisher-engraved edition — was also the one
+    // case where the flag was never set, and OSMD paginated by capacity while `BreakEditor`
+    // told the user "Following the page turns printed in this edition" and refused to let them
+    // remove breaks that were not in force. The flag is an EngravingRules value read at layout
+    // time, not at parse time, so setting it and re-rendering is enough; only a changed
+    // document needs the reload.
+    //
+    // With no breaks at all there is nothing to honour and the flag would only license stray
+    // directives in a file we already judged untrustworthy, so that case really does stop here.
+    if (injected === currentXml && breaks.length === 0) {
+      return { reflowed: false, context, loaded: null };
+    }
+
+    osmd.setOptions({
+      newPageFromXML: true,
+      newSystemFromXML: analysis.sufficiency !== "insufficient",
+    });
+    // setOptions re-runs the compact preset, which silently resets BOTH of these. Margins were
+    // being missed: compact mode reads PageTopMarginNarrow and the preset zeroes it, so every
+    // pagination reflow left the first staff flush against the page edge and shaved the tempo
+    // text, measure numbers, ledger lines and slurs off the top of every page.
+    applyPageMargins(osmd);
+    applyCursorStyle(osmd);
+    if (injected === currentXml) return { reflowed: true, context, loaded: null };
+    await osmd.load(injected);
+    return { reflowed: true, context, loaded: injected };
+  } catch {
+    // Pagination is an improvement, not a requirement: a score that renders with OSMD's own
+    // capacity-based page breaks is entirely usable, so nothing here may take the reader down.
+    return NO_PAGINATION;
+  }
 }

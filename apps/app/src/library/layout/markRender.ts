@@ -1,0 +1,378 @@
+/**
+ * Turn resolved marks into flat drawing instructions — the arithmetic between
+ * `anchors.placeAnchored` and an SVG element.
+ *
+ * WHY IT IS NOT IN THE COMPONENT: this project has no jsdom, so a React component cannot be
+ * unit-tested at all. Every number that decides whether a down-bow lands on its note or a
+ * finger-width away therefore has to live in a `.ts` module, and the component is left holding
+ * only `<path d={…}>`. That is not a style preference here: the conversions below are the
+ * second half of the anchor round-trip, and getting one of them wrong produces marks that look
+ * *nearly* right — the failure that never gets noticed until a student's fingerings are in the
+ * wrong place in a lesson.
+ *
+ * THE TWO COORDINATE SYSTEMS, and the trap between them. `ScreenPoint.unit` is `"px"` for
+ * engraved anchors and `"pageFraction"` for pixel anchors, and `anchors.ts` carries that
+ * discriminant explicitly precisely because the two look identical and differ by three orders
+ * of magnitude. `InkMark.points` follow the SAME split: staff spaces for engraved anchors,
+ * normalised 0..1 for pixel ones. So a stroke is scaled by `staffSpacePx` in one case and by
+ * the page box in the other, and every function below dispatches on `unit` rather than
+ * assuming. Output is always HOST pixels — page-local coordinates with the page's origin
+ * added — because that is the one space the overlay element lives in.
+ *
+ * WHY GLYPHS ARE TEXT, NOT A FONT OR IMAGES: the violin palette in `types.ts` is 23 symbols,
+ * of which the bowings are the only ones that are not literally digits or letters. Shipping a
+ * music font (or 23 SVGs) to draw "3" and "sul G" would add a load-time cost and a licence
+ * question for no legibility gain, and the two bow signs have adequate Unicode forms that
+ * every iOS system font carries. If a real player says the glyphs read wrong, this table is
+ * the one place to change — which is why it is a table.
+ */
+import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
+import type { ScreenPoint } from "../annot/anchors.ts";
+import { hitTest, toPath } from "../annot/inkGeom.ts";
+
+/**
+ * What each palette symbol prints.
+ *
+ * Fingerings and positions print as the bare numeral, which is how they appear in every
+ * edition — a violinist reads a small "3" above a note as a finger and a circled or
+ * roman-ish numeral by the staff as a position, from context, not from decoration. Positions
+ * use roman numerals for exactly that reason: it is the printed convention that distinguishes
+ * "third position" from "third finger" without a label.
+ */
+export const STAMP_GLYPHS: Record<StampSymbol, string> = {
+  finger0: "0",
+  finger1: "1",
+  finger2: "2",
+  finger3: "3",
+  finger4: "4",
+  pos1: "I",
+  pos2: "II",
+  pos3: "III",
+  pos4: "IV",
+  pos5: "V",
+  pos6: "VI",
+  pos7: "VII",
+  // U+2293 / U+2228: the standard down-bow (frog) and up-bow (tip) signs.
+  bowDown: "⊓",
+  bowUp: "∨",
+  bowTip: "pt.",
+  bowFrog: "fr.",
+  bowWhole: "W.B.",
+  bowUpper: "U.H.",
+  bowLower: "L.H.",
+  sulG: "sul G",
+  sulD: "sul D",
+  sulA: "sul A",
+  sulE: "sul E",
+};
+
+/**
+ * Stamp glyph size, in STAFF SPACES.
+ *
+ * 2.2 spaces of cap height is about the size a publisher sets fingerings at — roughly half a
+ * staff height, large enough to read at arm's length on a stand and small enough that a run of
+ * them above a scale passage does not merge into a line of text. In staff spaces rather than
+ * pixels for the same reason every other offset is: it has to survive the viewport transform.
+ */
+export const STAMP_SIZE_STAFF_SPACES = 2.2;
+
+/**
+ * Ink stroke widths, in staff spaces.
+ *
+ * A pen at 0.25 spaces is about the weight of an engraved slur, so a hand-drawn bowing sits
+ * alongside printed notation instead of shouting over it. A highlighter at 3 spaces is a bit
+ * under a staff height — wide enough to band a phrase, narrow enough not to swallow the staff
+ * above. Both are defaults the caller may override per mark; they exist so a new stroke has a
+ * defensible width without every call site inventing one.
+ */
+export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3 } as const;
+
+/** Highlighter opacity. Ink you can read the notes through, which is the whole point of it. */
+export const HIGHLIGHTER_OPACITY = 0.35;
+
+/**
+ * How close the eraser reaches — a FINGERTIP, in client pixels, not a fixed distance in the
+ * music.
+ *
+ * This started as a constant number of staff spaces and that was wrong in a way worth
+ * recording, because it is the failure mode this whole file exists to prevent (a number that
+ * looks right at one scale). Zoom here is a CSS transform, so a reach fixed in staff spaces
+ * grows on screen with the zoom: at 4x on a phone-sized staff, 4 staff spaces is ~320 client
+ * pixels of reach, and one erase tap deletes every stroke a third of a screen away — silent
+ * data loss with no per-mark confirmation. At page-fit on a phone the same constant is ~15
+ * client pixels and the eraser feels dead instead.
+ *
+ * A fingertip is a SCREEN-space quantity, so that is what this is. 36px sits between Apple's
+ * 44pt minimum touch target and the ~30px a pencil tip covers — big enough to hit what you
+ * are pointing at, small enough that it is not pointing at two strokes at once.
+ */
+export const ERASE_RADIUS_CLIENT_PX = 36;
+
+/**
+ * Hard ceiling on that reach, in STAFF SPACES.
+ *
+ * Zoomed far out, a fingertip covers a lot of music, and the safe direction is unambiguous:
+ * attaching a mark to the WRONG note is silent and survives into a lesson, but ERASING the
+ * wrong mark destroys a student's homework. So the reach is capped at 4 spaces — the old
+ * constant, which was a defensible reach at reading zoom — and a user zoomed out past that
+ * has to zoom in to erase precisely rather than have the eraser guess widely.
+ */
+export const ERASE_MAX_STAFF_SPACES = 4;
+
+/**
+ * Assumed advance width of one character, as a fraction of the font size, for giving a text
+ * mark an erasable footprint without a canvas to measure with.
+ *
+ * Deliberately duplicated from `exportPdf.TEXT_WIDTH_PER_CHAR` rather than imported: that
+ * module reaches `markDoc` → Capacitor and `pdfEncode`, and this one is on the pointer path
+ * and must stay importable by anything. Same value, same reason (a slight over-estimate, so
+ * the eraser never falls short of visible glyphs).
+ */
+const TEXT_WIDTH_PER_CHAR = 0.6;
+
+export interface DrawnStamp {
+  kind: "stamp";
+  id: string;
+  x: number;
+  y: number;
+  glyph: string;
+  fontPx: number;
+}
+
+export interface DrawnInk {
+  kind: "ink";
+  id: string;
+  /** SVG path data already in host pixels. */
+  d: string;
+  color: string;
+  widthPx: number;
+  opacity: number;
+}
+
+export interface DrawnText {
+  kind: "text";
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  fontPx: number;
+}
+
+export type DrawnMark = DrawnStamp | DrawnInk | DrawnText;
+
+export interface RenderGeometry {
+  staffSpacePx: number;
+  /** Each page's top-left inside the host, in host pixels. */
+  pageOrigins: readonly { x: number; y: number }[];
+  /** The frozen page box in host pixels — what `pageFraction` points multiply by. */
+  pageSizePx: { width: number; height: number };
+}
+
+/**
+ * A resolved point, plus the scale that the mark's own units are expressed in, in host pixels.
+ *
+ * Returned together because they always travel together and because deriving the scale is the
+ * step a call site would forget: for an engraved anchor a mark unit is a staff space, for a
+ * pixel anchor it is a whole page width (x) or height (y) — non-uniform, which is why `scaleX`
+ * and `scaleY` are separate rather than one number.
+ */
+interface Placed {
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+function place(point: ScreenPoint, g: RenderGeometry): Placed | null {
+  const origin = g.pageOrigins[point.page];
+  if (!origin) return null;
+  if (point.unit === "pageFraction") {
+    return {
+      x: origin.x + point.x * g.pageSizePx.width,
+      y: origin.y + point.y * g.pageSizePx.height,
+      scaleX: g.pageSizePx.width,
+      scaleY: g.pageSizePx.height,
+    };
+  }
+  if (!(g.staffSpacePx > 0)) return null;
+  return { x: origin.x + point.x, y: origin.y + point.y, scaleX: g.staffSpacePx, scaleY: g.staffSpacePx };
+}
+
+/**
+ * What `drawMarks` produced, and what it could not.
+ *
+ * `skipped` is returned rather than merely documented because "the caller counts the
+ * difference" is a comment a caller can — and did — fail to honour: `MarkOverlay` reported
+ * only `placeAnchored`'s skips, so a mark dropped HERE was invisible AND reported as zero
+ * skipped. That is the exact shape of failure this feature cannot have. Handing the list back
+ * makes the omission impossible to miss.
+ */
+export interface DrawResult {
+  drawn: DrawnMark[];
+  /** Marks that resolved to a point but could not be turned into anything drawable. */
+  skipped: Mark[];
+}
+
+/**
+ * Convert marks that `placeAnchored` resolved into drawing instructions.
+ *
+ * A mark whose PAGE is not in `pageOrigins` is dropped here rather than clamped to page 0 —
+ * the same discipline `anchors.ts` applies for the same reason. That is reachable in normal
+ * use: `pageOrigins` is measured from the DOM after a render, so a progressive or partial
+ * render can legitimately have fewer page origins than the snapshot has pages.
+ *
+ * DISPATCH IS EXHAUSTIVE-BY-NAME, never an `else`. `markDoc.parseDoc` deliberately preserves
+ * a mark kind this build does not know — that is its forward-compatibility guarantee, so a
+ * teacher on a newer build cannot destroy a student's marks by opening them on an older one.
+ * An `else` branch here treated that unknown kind as ink and read `.points` off it, throwing
+ * inside the overlay's render and taking the whole score view down: the renderer crashing on
+ * exactly the input the storage layer promises to carry. Unknown kinds are skipped and
+ * counted instead, which is what `exportPdf` and `PdfReader` already do for the same union.
+ */
+export function drawMarks(
+  placed: readonly { item: Mark; point: ScreenPoint }[],
+  g: RenderGeometry,
+): DrawResult {
+  const out: DrawnMark[] = [];
+  const skipped: Mark[] = [];
+  for (const { item, point } of placed) {
+    const p = place(point, g);
+    if (!p) {
+      skipped.push(item);
+      continue;
+    }
+    if (item.kind === "stamp") {
+      out.push({
+        kind: "stamp",
+        id: item.id,
+        x: p.x,
+        y: p.y,
+        glyph: STAMP_GLYPHS[item.symbol] ?? "?",
+        fontPx: STAMP_SIZE_STAFF_SPACES * g.staffSpacePx,
+      });
+    } else if (item.kind === "text") {
+      out.push({
+        kind: "text",
+        id: item.id,
+        x: p.x,
+        y: p.y,
+        text: item.text,
+        fontPx: item.size * p.scaleY,
+      });
+    } else if (item.kind === "ink") {
+      // Stroke points are stored RELATIVE to the anchor origin, in the anchor's units — so the
+      // resolved point is the stroke's origin, not one of its samples.
+      const pts: MarkPt[] = Array.isArray(item.points)
+        ? item.points.map((q) => ({ x: p.x + q.x * p.scaleX, y: p.y + q.y * p.scaleY }))
+        : [];
+      const d = toPath(pts);
+      if (!d) {
+        skipped.push(item);
+        continue;
+      }
+      out.push({
+        kind: "ink",
+        id: item.id,
+        d,
+        color: item.color,
+        widthPx: item.width * p.scaleX,
+        opacity: item.tool === "highlighter" ? HIGHLIGHTER_OPACITY : 1,
+      });
+    } else {
+      // A kind from a newer build. Preserved in storage, not drawn here — see above.
+      skipped.push(item);
+    }
+  }
+  return { drawn: out, skipped };
+}
+
+/**
+ * Host pixels -> the coordinate space one mark's own points live in.
+ *
+ * The inverse of the multiply above, and the function the eraser needs: `inkGeom.hitTest`
+ * takes a point and a radius in the MARK's units and deliberately offers no pixel fallback, so
+ * a caller that forgets to convert gets a dead eraser. This is that conversion, in one place,
+ * so it cannot be got wrong per call site.
+ */
+export function toMarkUnits(
+  hostPoint: { x: number; y: number },
+  anchorPoint: ScreenPoint,
+  g: RenderGeometry,
+  /**
+   * The CSS transform scale the layer is currently displayed at. Required, not optional: the
+   * eraser reach is a fingertip on the GLASS, and a caller that forgets to pass the zoom gets
+   * a reach that grows with it — which is how it silently deleted marks a screen-third away.
+   */
+  viewScale: number,
+): { point: MarkPt; radius: number } | null {
+  const p = place(anchorPoint, g);
+  if (!p || !(p.scaleX > 0) || !(p.scaleY > 0)) return null;
+  // Fingertip -> host pixels -> the mark's own units. The cap is applied in host pixels
+  // because that is the space the staff-space ceiling is expressed in.
+  const v = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+  const wantedHostPx = ERASE_RADIUS_CLIENT_PX / v;
+  const maxHostPx = ERASE_MAX_STAFF_SPACES * g.staffSpacePx;
+  const hostPx = maxHostPx > 0 ? Math.min(wantedHostPx, maxHostPx) : wantedHostPx;
+  return {
+    point: { x: (hostPoint.x - p.x) / p.scaleX, y: (hostPoint.y - p.y) / p.scaleY },
+    // The radius is a single number but the two axes can scale differently (a pixel anchor on a
+    // non-square page). Use the SMALLER scale so the reach in the tighter axis is at least the
+    // intended one — erring toward a slightly larger eraser, which is the safe direction here.
+    radius: hostPx / Math.min(p.scaleX, p.scaleY),
+  };
+}
+
+/**
+ * Is `p` (in the mark's own units, relative to its anchor) close enough to erase `mark`?
+ *
+ * WHY THIS EXISTS: the overlay's eraser used to test `inkGeom.hitTest` directly, which only
+ * accepts an `InkMark` — so it skipped every stamp, on the surface whose PRIMARY mark type IS
+ * a stamp. A misplaced fingering could be drawn and then never removed once it fell out of the
+ * undo window, and `types.ts` names object-level erase ("a 2 that should be a 3") as the whole
+ * reason marks carry ids. `PdfReader` already routed all three kinds through `hitMarkPixel`;
+ * this is the engraved-surface twin of it, and the two surfaces now agree on what an eraser is.
+ *
+ * No aspect correction here, unlike the pixel version: engraved marks are measured in staff
+ * spaces, which are square by construction, so the space is already isotropic.
+ */
+export function hitMarkEngraved(mark: Mark, p: MarkPt, radius: number): boolean {
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0;
+  if (mark.kind === "ink") {
+    if (!Array.isArray(mark.points)) return false;
+    return hitTest(mark, p, r);
+  }
+  if (mark.kind === "stamp") {
+    // The glyph is drawn centred on the anchor, so its box is symmetric about the origin.
+    const half = STAMP_SIZE_STAFF_SPACES / 2;
+    return Math.abs(p.x) <= half + r && Math.abs(p.y) <= half + r;
+  }
+  if (mark.kind === "text") {
+    // Drawn from the anchor rightwards along the baseline — mirroring `drawMarks` above.
+    const size = Number.isFinite(mark.size) && mark.size > 0 ? mark.size : 0;
+    const w = Math.max(size, (mark.text?.length ?? 0) * size * TEXT_WIDTH_PER_CHAR);
+    return p.x >= -r && p.x <= w + r && Math.abs(p.y) <= size / 2 + r;
+  }
+  // An unknown kind from a newer build: it is not drawn, so it cannot be pointed at.
+  return false;
+}
+
+/** Which page of the frozen layout a host-pixel point falls on, or null if it is off every page. */
+export function pageAtPoint(
+  hostPoint: { x: number; y: number },
+  g: RenderGeometry,
+): number | null {
+  for (let i = 0; i < g.pageOrigins.length; i++) {
+    const o = g.pageOrigins[i];
+    if (!o) continue;
+    if (
+      hostPoint.x >= o.x &&
+      hostPoint.x <= o.x + g.pageSizePx.width &&
+      hostPoint.y >= o.y &&
+      hostPoint.y <= o.y + g.pageSizePx.height
+    ) {
+      return i;
+    }
+  }
+  return null;
+}

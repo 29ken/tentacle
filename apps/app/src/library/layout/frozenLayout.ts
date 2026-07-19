@@ -1,0 +1,258 @@
+/**
+ * The frozen page: one engraving, laid out once, and the arithmetic that turns zoom into a
+ * viewport transform instead of a re-layout.
+ *
+ * WHY FREEZING IS THE LOAD-BEARING CHANGE: `ScoreView` used to do `osmd.zoom = z;
+ * osmd.render()` on every zoom step, and OSMD derives its page width from the container —
+ * `sheet.pageWidth = containerPx / zoom / UnitInPixels` (verified in the 1.9.9 bundle). So the
+ * engraving reflowed on every pinch AND on every rotation: measures moved between systems,
+ * systems moved between pages, and every pixel in the layout changed. Nothing anchored to that
+ * layout can hold still, which is exactly the problem `annot/anchors.ts` exists to solve — but
+ * anchors only pay off if the layout stops moving for reasons that are not the user's edits.
+ *
+ * The fix is to take the container out of the equation. We render into a host of an EXPLICIT
+ * pixel width, so `pageWidth` in engraving units is a constant we choose rather than a
+ * consequence of the device, and we hand OSMD a concrete `pageFormat` so it genuinely
+ * paginates instead of producing one endless strip. What comes out is a deterministic,
+ * device-independent engraving: the same score breaks at the same measures on a phone, an
+ * iPad and a desktop. Zoom is then a CSS transform over that fixed surface — free, continuous,
+ * and incapable of moving a mark relative to its note, because it moves the mark and the note
+ * by the same factor.
+ *
+ * WHAT THIS COSTS, stated plainly: the score no longer reflows to the device width. On a phone
+ * you now read a page and pan, rather than reading a phone-shaped reflow of the music. That is
+ * the deliberate trade — it is what page turns, publisher breaks and stable annotation all
+ * require, and it is what every PDF-based reader this audience already uses does.
+ *
+ * EVERYTHING HERE IS PURE ARITHMETIC over numbers a caller measured. No DOM, no OSMD, so the
+ * one calculation that decides whether the sheet fills the screen or sits in a corner is
+ * testable in node.
+ */
+
+/**
+ * OSMD's engraving unit in pixels at zoom 1 (`EngravingRules.UnitInPixels`, default 10).
+ *
+ * Mirrored here rather than read off the instance because every number below is chosen
+ * against it, and a silent change in OSMD's default would otherwise re-scale the page without
+ * anything in this module noticing. `ScoreView` asserts the real value matches.
+ */
+export const OSMD_UNIT_PX = 10;
+
+/**
+ * One OSMD unit, measured in staff spaces (the gap between two staff lines).
+ *
+ * OSMD engraves a 5-line staff 4 units tall, so a unit IS a staff space. `anchors.ts` stores
+ * every mark offset in staff spaces, so this is the conversion between the two coordinate
+ * systems and it is written down rather than assumed at three call sites.
+ */
+export const STAFF_SPACES_PER_OSMD_UNIT = 1;
+
+/**
+ * The frozen page WIDTH, in engraving units. The single number that fixes the engraving.
+ *
+ * 100 units is not arbitrary: professional A4 sheet music engraves a ~7mm staff (1.75mm per
+ * staff space) inside a ~180mm live area, which is ~103 staff spaces. So a 100-unit page
+ * reproduces the note density of printed music — the density this audience has read from a
+ * stand their whole playing life — rather than the density of whatever browser window happens
+ * to be open. It also lands close to what the old code produced on the device that matters
+ * most: a 390px phone at the old phone default zoom of 0.35 gave 390/0.35/10 ≈ 111 units, so
+ * phone reading is essentially unchanged by the freeze. Desktop gets NARROWER pages than
+ * before (was ~200 units at zoom 0.5), i.e. fewer, larger measures per line — an improvement
+ * that is nevertheless a visible change, so it is a knob and not a hidden constant.
+ */
+export const FROZEN_PAGE_WIDTH_UNITS = 100;
+
+/**
+ * The page shape handed to `osmd.setPageFormat`.
+ *
+ * OSMD derives page HEIGHT as `pageWidth / aspectRatio` and only paginates at all when the
+ * format is not the default `Endless` — with Endless it emits one unbounded strip, which is
+ * why page breaks, page turns and any per-page anchor were impossible before. A4 portrait
+ * because that is what the printed part on the stand is, and because a portrait page turns
+ * roughly once per system-group, which is what the turn heuristic in `pageBreaks.ts` prices.
+ */
+export const FROZEN_PAGE_FORMAT = "A4_P";
+
+/**
+ * Pixels per engraving unit in the frozen rendering, expressed as an OSMD zoom.
+ *
+ * THE TRADEOFF, honestly: because the page width in UNITS is pinned above, this constant no
+ * longer affects the engraving at all — the same measures land on the same systems at any
+ * value. What it sets is the pixel size of the surface the viewport transform starts from.
+ * With the SVG backend the notation is vector, so scaling UP stays geometrically sharp; what
+ * is not free is that WKWebView rasterises the composited layer at (base size x current
+ * transform scale), and this app already had to cap the PDF reader's canvas at ~12M pixels to
+ * survive that. At 2.0 a page is 2000 x 2828px = 5.7M pixels of layer at 1:1, leaving real
+ * headroom to zoom in before the compositor is under the pressure the PDF path hit. Going
+ * lower saves memory but starts to show coordinate quantisation in the marks overlay (mark
+ * offsets are stored in staff spaces and rendered in these pixels); going higher buys nothing
+ * a vector backend cannot already do. Ken should tune this against a real iPad if the reader
+ * ever feels heavy — nothing else has to change with it.
+ */
+export const CANONICAL_SCALE = 2;
+
+/** The frozen page width in canonical pixels — the host element's fixed width. */
+export const frozenPageWidthPx = (): number =>
+  FROZEN_PAGE_WIDTH_UNITS * OSMD_UNIT_PX * CANONICAL_SCALE;
+
+/** Pixels per staff space in the frozen rendering. The scale every anchor offset multiplies by. */
+export const frozenStaffSpacePx = (): number =>
+  OSMD_UNIT_PX * CANONICAL_SCALE * STAFF_SPACES_PER_OSMD_UNIT;
+
+/**
+ * How far in and out the viewport transform may go, as multiples of "the page fits the width".
+ *
+ * Expressed relative to page-fit rather than as absolute scales because that is the only
+ * bound that means the same thing on a phone and a desktop: 1.0 is always "I can see the whole
+ * width of the page", 4.0 is always "a quarter of the page width fills the screen", which on
+ * any device is about two bars — the working distance for writing in a fingering. The old
+ * viewer capped manual zoom at a fixed 2.0 because each step cost a full re-layout and going
+ * further was unusable; a transform costs nothing, so the cap can be set by what is useful.
+ * Under 0.5 the staff is smaller than the printed page and nothing is legible, which is the
+ * only reason there is a lower bound at all.
+ */
+export const MIN_VIEW_FACTOR = 0.5;
+export const MAX_VIEW_FACTOR = 4;
+
+/** A rectangle in pixels. Structurally what OSMD hands back and what the snapshot stores. */
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
+/**
+ * Smallest box containing them all, or null if none is usable.
+ *
+ * null rather than a zero box: callers divide by the width to compute a fit scale, and a zero
+ * box would silently produce Infinity and a sheet scaled off the screen. There is no sensible
+ * fit for "nothing was drawn", so it has to be a value the caller must handle.
+ */
+export function unionBox(boxes: readonly Box[]): Box | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let seen = false;
+  for (const b of boxes) {
+    if (!finite(b.x) || !finite(b.y) || !finite(b.width) || !finite(b.height)) continue;
+    seen = true;
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.width > maxX) maxX = b.x + b.width;
+    if (b.y + b.height > maxY) maxY = b.y + b.height;
+  }
+  if (!seen) return null;
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+/**
+ * A hair of slack on every fit, so settling on a computed scale never trips the scroll bar.
+ *
+ * Inherited from the old auto-fit (`osmdView.FIT_MARGIN`) and kept at the same value for the
+ * same reason: the fit is computed from a measured container whose padding and scrollbar
+ * gutter are themselves measured, and being one pixel over turns "fits" into "scrolls".
+ */
+const FIT_SLACK = 0.98;
+
+/** The transform scale at which the frozen PAGE fills the available width. The reading default. */
+export function fitPageScale(availWidthPx: number): number | null {
+  if (!finite(availWidthPx) || availWidthPx <= 0) return null;
+  return (availWidthPx * FIT_SLACK) / frozenPageWidthPx();
+}
+
+/**
+ * The transform scale at which the DRAWN CONTENT fills the section — the live-stage fit.
+ *
+ * Content, not page, and that distinction is the whole reason this is a separate function. A
+ * one-octave scale occupies the top eighth of an A4 page; fitting the PAGE to the live stage
+ * would render that scale postage-stamp sized, which is precisely the "sitting tiny at the
+ * top" failure the auto-fit was written to cure. Fitting its bounding box instead spreads it
+ * across the stage, and for a long score the box is taller than the stage so the scale comes
+ * out below 1 and the caller's clamp leaves it scrolling as before.
+ *
+ * Note what has disappeared relative to the old implementation: there is no render-measure-
+ * bisect loop. That loop existed only because changing the zoom changed the layout, so the
+ * fit had to be searched for. With the layout frozen the answer is one division and it is
+ * exact — which also deletes the whole class of blank-sheet failures that came from an
+ * over-aggressive fit zoom making OSMD lay out into a pathologically narrow page.
+ */
+export function fitContentScale(
+  availWidthPx: number,
+  availHeightPx: number,
+  content: Box | null,
+): number | null {
+  if (!content || content.width <= 0 || content.height <= 0) return null;
+  if (!finite(availWidthPx) || !finite(availHeightPx)) return null;
+  if (availWidthPx <= 0 || availHeightPx <= 0) return null;
+  return Math.min(
+    (availWidthPx * FIT_SLACK) / content.width,
+    (availHeightPx * FIT_SLACK) / content.height,
+  );
+}
+
+/**
+ * The scale the LIVE STAGE should use: the content fit, but never smaller than the page fit.
+ *
+ * "Only ever ENLARGES" is the rule, and it is the one the previous `fitToSection` documented
+ * and this rewrite lost. `fitContentScale` takes the MINIMUM of the width and height terms, so
+ * for any real piece — where the first page is a full page of music taller than a live stage —
+ * the height term wins and the sheet is scaled DOWN, to the clamp floor of half page-fit: the
+ * score shrinks to half the stage width the moment the user presses play, mid-performance.
+ *
+ * Shrinking is never the right answer here. A score too tall for the stage is simply long, and
+ * the correct behaviour for a long score is to stay at reading size and SCROLL, cursor-followed
+ * — which is what it did before. The enlarge case is real but narrow: a one-octave scale
+ * occupies the top eighth of a page, and spreading it across the stage is what this fit exists
+ * for. Taking the max serves both, and is why this is a named function with a test rather than
+ * a `Math.max` buried in a resize handler where it was possible to leave it out.
+ */
+export function liveStageScale(pageFit: number, contentFit: number | null): number {
+  if (!finite(pageFit) || pageFit <= 0) return pageFit;
+  if (contentFit === null || !finite(contentFit) || contentFit <= 0) return pageFit;
+  return Math.max(pageFit, contentFit);
+}
+
+/** Clamp a transform scale to the factor bounds around `fit` (the page-fit scale). */
+export function clampView(scale: number, fit: number): number {
+  if (!finite(scale) || !finite(fit) || fit <= 0) return fit > 0 ? fit : 1;
+  return Math.min(fit * MAX_VIEW_FACTOR, Math.max(fit * MIN_VIEW_FACTOR, scale));
+}
+
+/**
+ * The percentage shown in the toolbar: 100% means the page fits the width.
+ *
+ * Deliberately NOT the old "OSMD zoom x 100". That number named an engraving scale, and now
+ * there is only one engraving scale and the user cannot change it, so reporting it would be
+ * reporting a constant. Page-fit is the reference every page-based reader uses and the only
+ * one that means the same thing across devices.
+ */
+export const viewPercent = (scale: number, fit: number): number =>
+  fit > 0 ? Math.round((scale / fit) * 100) : 100;
+
+/**
+ * Keep the point under the fingers still while the scale changes.
+ *
+ * Returns the scroll offset the container needs after the scale changes from `from` to `to`,
+ * given where the focal point sits inside the container's viewport. Without this a pinch
+ * zooms about the container's top-left and the passage the user was looking at slides off the
+ * screen — the single most noticeable difference between a reader that feels direct and one
+ * that feels like it is fighting you. Pure so the fiddly algebra is pinned by a test rather
+ * than by pinching an iPad.
+ */
+export function scrollForZoom(
+  scroll: { left: number; top: number },
+  focalInViewport: { x: number; y: number },
+  from: number,
+  to: number,
+): { left: number; top: number } {
+  if (!finite(from) || from <= 0 || !finite(to) || to <= 0) return scroll;
+  const ratio = to / from;
+  return {
+    left: (scroll.left + focalInViewport.x) * ratio - focalInViewport.x,
+    top: (scroll.top + focalInViewport.y) * ratio - focalInViewport.y,
+  };
+}
