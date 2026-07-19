@@ -5528,6 +5528,9 @@ button.chip:active {
    lag a frame-perfect track. */
 .tour-spot {
   position: fixed;
+  /* Fallback only: Tour.tsx overrides this inline with the target's own
+     computed radius, so the ring stays circular around the round header
+     buttons and keeps the hero's big corners instead of clipping them. */
   border-radius: var(--shape-m);
   box-shadow:
     0 0 0 9999px rgba(0, 0, 0, 0.55),

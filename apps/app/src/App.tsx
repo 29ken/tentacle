@@ -54,6 +54,7 @@ import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 import { DiagnosticNudge } from "./onboarding/Diagnostic.tsx";
+import { IntentPrompt } from "./onboarding/IntentPrompt.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
@@ -505,6 +506,9 @@ export function App() {
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
             {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
+            {/* Asked here, not in onboarding: it needs a graded run behind it to
+                mean anything, and it yields the slot to the skill check. */}
+            {NUDGE_PUSHES.includes(pushed) && <IntentPrompt />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
