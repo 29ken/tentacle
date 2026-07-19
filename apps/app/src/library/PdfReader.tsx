@@ -311,11 +311,6 @@ export function PdfReader({
     if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
-    // Restoring cached pixels is a couple of milliseconds, so it can happen mid-swipe.
-    // A first render is a JPEG2000 decode — starting one during a gesture is what made
-    // the scroll stutter. Leave it unclaimed; the pass that runs when scrolling settles
-    // will pick it up (reconcile is idempotent, so nothing is lost by skipping).
-    if (!rasterRef.current.has(n) && scrollingRef.current) return;
     renderedRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
@@ -454,6 +449,13 @@ export function PdfReader({
   const reconcile = (): void => {
     const total = wrappersRef.current.length;
     if (!total) return;
+    // Do NOTHING to the DOM while a swipe is moving. Swapping a page's canvas inside a
+    // scroll-snap container makes Safari re-evaluate snapping mid-gesture, which drags
+    // the scroller back to the current snap point — scrolling forward agreed with the
+    // pull, scrolling back fought it and felt locked. The settle pass (90ms after the
+    // last scroll event) does all the work instead, and reconcile is idempotent so
+    // nothing is lost by sitting this one out.
+    if (scrollingRef.current) return;
     const cur = currentPage();
     const want: number[] = [];
     for (let n = 1; n <= total; n++) {
