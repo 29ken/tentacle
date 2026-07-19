@@ -23,7 +23,7 @@ from .. import db_pg
 from . import diagnostic, jobs, store
 from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
 from .interfaces import ExerciseSpec, PlanConstraints
-from .model import Goal, LearningProfile, TeacherNote
+from .model import Goal, LearningProfile, StudentEvent, TeacherNote
 from .service import StudentModelService
 from .skills import all_skills
 
@@ -92,6 +92,21 @@ class GoalIn(BaseModel):
 
 
 class GoalStatusIn(BaseModel):
+    status: str  # "active" | "done" | "abandoned"
+
+
+class EventIn(BaseModel):
+    """A dated fact that reshapes the plan. See model.StudentEvent."""
+
+    kind: str = "commitment"                       # commitment | milestone | blackout
+    title: str = Field(min_length=1, max_length=200)
+    starts_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    ends_on: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    weekday: int | None = Field(default=None, ge=0, le=6)   # 0=Mon..6=Sun; set => weekly
+    target: dict = Field(default_factory=dict)
+
+
+class EventStatusIn(BaseModel):
     status: str  # "active" | "done" | "abandoned"
 
 
@@ -282,6 +297,59 @@ def get_goals(
     conn: db_pg.Conn = Depends(get_db),
 ):
     return {"goals": [g.to_dict() for g in store.list_goals(conn, user["id"], status=status)]}
+
+
+_EVENT_KINDS = ("commitment", "milestone", "blackout")
+_EVENT_STATUSES = ("active", "done", "abandoned")
+
+
+@router.post("/events", status_code=201)
+def post_event(
+    body: EventIn,
+    user=Depends(consented_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    """Declare a dated fact: a weekly lesson, an audition, a week away.
+
+    These reshape the practice plan (see baseline.plan_phase) rather than
+    populating a calendar view — if it doesn't change what we recommend, it
+    doesn't belong here.
+    """
+    if body.kind not in _EVENT_KINDS:
+        raise HTTPException(status_code=422, detail=f"kind must be one of {_EVENT_KINDS}")
+    if body.ends_on and body.ends_on < body.starts_on:
+        raise HTTPException(status_code=422, detail="ends_on precedes starts_on")
+    event = StudentEvent(
+        id="", kind=body.kind, title=body.title, starts_on=body.starts_on,
+        ends_on=body.ends_on, weekday=body.weekday, target=body.target,
+    )
+    return svc.add_event(user["id"], event).to_dict()
+
+
+@router.get("/events")
+def get_events(
+    status: str | None = Query(default=None),
+    kind: str | None = Query(default=None),
+    user=Depends(current_user),
+    conn: db_pg.Conn = Depends(get_db),
+):
+    return {"events": [e.to_dict()
+                       for e in store.list_events(conn, user["id"], status=status, kind=kind)]}
+
+
+@router.patch("/events/{event_id}")
+def patch_event(
+    event_id: str,
+    body: EventStatusIn,
+    user=Depends(current_user),
+    svc: StudentModelService = Depends(get_service),
+):
+    if body.status not in _EVENT_STATUSES:
+        raise HTTPException(status_code=422, detail="bad status")
+    event = svc.update_event_status(user["id"], event_id, body.status)
+    if event is None:
+        raise HTTPException(status_code=404, detail="no such event")
+    return event.to_dict()
 
 
 @router.patch("/goals/{goal_id}")

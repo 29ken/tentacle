@@ -59,6 +59,7 @@ from .model import (
     PracticeSession,
     ProgressSnapshot,
     Recommendation,
+    StudentEvent,
     StudentModel,
     TeacherNote,
     TechnicalProfile,
@@ -133,6 +134,7 @@ class StudentModelService:
             stats=stats,
             hypotheses=store.list_hypotheses(self.conn, user_id),
             goals=store.list_goals(self.conn, user_id, status="active"),
+            events=store.list_events(self.conn, user_id, status="active"),
             teacher_notes=store.list_teacher_notes(self.conn, user_id),
             recommendations=store.list_recommendations(self.conn, user_id, status="open"),
             progress=store.list_snapshots(self.conn, user_id, limit=snapshots),
@@ -319,6 +321,24 @@ class StudentModelService:
         store.put_goal(self.conn, user_id, goal)
         self.conn.commit()
         return goal
+
+    def add_event(self, user_id: int, event: StudentEvent) -> StudentEvent:
+        event.id = event.id or new_id("event")
+        event.created_at = event.created_at or now_iso()
+        event.updated_at = now_iso()
+        store.put_event(self.conn, user_id, event)
+        self.conn.commit()
+        return event
+
+    def update_event_status(self, user_id: int, event_id: str, status: str) -> StudentEvent | None:
+        event = store.get_event(self.conn, user_id, event_id)
+        if event is None:
+            return None
+        event.status = status
+        event.updated_at = now_iso()
+        store.put_event(self.conn, user_id, event)
+        self.conn.commit()
+        return event
 
     def update_goal_status(self, user_id: int, goal_id: str, status: str) -> Goal | None:
         goal = store.get_goal(self.conn, user_id, goal_id)
