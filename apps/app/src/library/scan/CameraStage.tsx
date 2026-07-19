@@ -1,6 +1,6 @@
 /**
- * A live camera viewfinder that outlines the page it can see and takes the photo itself
- * once you hold still.
+ * A full-screen live camera viewfinder that outlines the page it can see and takes the
+ * photo itself once you hold still.
  *
  * WHY this replaced the OS picker as the default path: the previous scanner called
  * `acquireImage("camera")`, which hands the user to the system camera sheet. That sheet
@@ -11,16 +11,46 @@
  * shutter, not after. That is what makes the outline worth the complexity: it is not
  * decoration, it is the feedback loop that stops bad captures being taken at all.
  *
+ * WHY FULL-BLEED, AND WHY `contain` RATHER THAN `cover`. This used to render inside the
+ * modal card, which on an iPad is a small panel floating in the middle of a large screen —
+ * the user is aiming a camera through a postage stamp. The stage is now `position: fixed`
+ * over the whole viewport. But filling the viewport with the frame is NOT the same as
+ * cropping the frame to the viewport: a 4:3 sensor in a tall phone viewport under
+ * `object-fit: cover` loses the top and bottom of the frame, and the top and bottom of the
+ * frame is precisely where the page's top and bottom edges are. A user who cannot see all
+ * four edges cannot frame the shot, and worse, cannot tell that the outline is missing an
+ * edge that is off-screen. So the video is `contain`, letterboxed against black, and the
+ * overlay is positioned onto the CONTAINED rect explicitly (see `containRect`) rather than
+ * assuming the video fills its element — an overlay that assumes that is offset by half a
+ * letterbox bar, which reads as the detector being wrong when it is the drawing that is.
+ *
  * WHY getUserMedia AND NOT A NATIVE PLUGIN. WKWebView has supported getUserMedia inline
  * since iOS 14.3, and Capacitor serves the app from a secure context, so the live preview
  * needs no new native dependency — which keeps this whole feature on the library branch
  * with no `cap sync` churn and nothing for another machine to regenerate. The price is
  * real and is the reason the OS picker MUST remain reachable: a video frame is not a
- * still. The camera gives us roughly a 4K frame at best where the stills pipeline gives
- * ~12MP, with no multi-frame noise reduction and no dedicated capture-time autofocus
- * lock. For most sheet music the preview frame is plenty (see MAX_EDGE in pipeline.ts —
- * we cap at 2200px anyway, and a 4K frame clears that). For dense, small-print, or dimly
- * lit music it is not, and "Use the system camera" is the answer.
+ * still. A preview frame has no multi-frame noise reduction and no capture-time autofocus
+ * lock, and the stream's negotiated size is usually well below the sensor's. Three things
+ * are done about that here, in order of preference:
+ *
+ *   1. ASK FOR THE MAXIMUM. `ideal: 3840` is a hint a device is free to ignore, and iOS
+ *      routinely does — it hands back 1280x720 and nothing complains. So after the stream
+ *      arrives we read `getCapabilities()` and `applyConstraints()` up to the reported
+ *      maximum, then read `getSettings()` to find out what we actually got, and SHOW that
+ *      number on screen. It is displayed because the user is judging sharpness by eye and
+ *      "the picture is soft" and "the stream is 720p" are different problems with
+ *      different fixes; without the number, neither of us can tell which one we have.
+ *   2. PREFER A REAL STILL. Where `ImageCapture.takePhoto()` exists it returns a
+ *      full-resolution photo rather than a scaled preview frame, so the shutter uses it.
+ *      It is feature-detected and time-boxed, never assumed — WKWebView almost certainly
+ *      does not have it, and a `takePhoto()` that hangs would strand the user mid-capture
+ *      holding the camera hardware.
+ *   3. KEEP THE SYSTEM CAMERA, LABELLED. For dense, small-print or dimly lit music the
+ *      OS sheet's ~12MP still genuinely beats anything reachable from here, so that button
+ *      says what it buys instead of sitting there as an unexplained alternative.
+ *
+ * Nothing here upsamples. A soft image enlarged is a soft image that also takes longer to
+ * warp and more space to store.
  *
  * THE LOOP AND ITS COST. A rAF loop draws the video into a ~256px offscreen canvas and
  * runs detectPageQuad on that. Detection is emphatically NOT run per frame: it is a
@@ -35,11 +65,19 @@
  * CLEANUP IS THE PART THAT MATTERS. A leaked MediaStreamTrack keeps the camera hardware
  * powered and the OS privacy indicator lit, which on iOS is both a battery cost and a
  * user reasonably concluding the app is spying on them. Every exit path — unmount, phase
- * change, backgrounding, fallback, capture — goes through `stopStream`.
+ * change, backgrounding, fallback, capture, and every early return inside the async
+ * capture — goes through `stopStream`.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Quad, RgbaImage } from "./geom.ts";
 import { detectPageQuad } from "./detectPage.ts";
+import { containRect } from "./stageLayout.ts";
 import {
   initialStability,
   trackStability,
@@ -72,15 +110,42 @@ const DETECT_INTERVAL_MS = 140;
  */
 const DETECT_DUTY = 0.33;
 
-/** JPEG quality for the captured frame. Higher than the 0.82 used for the FLATTENED page
- *  because this image is an intermediate: it gets perspective-warped and re-encoded
- *  before it reaches the PDF, and compression artefacts introduced here would be baked in
- *  and then compressed a second time. */
+/** JPEG quality for a frame grabbed off the video. Higher than the 0.82 used for the
+ *  FLATTENED page because this image is an intermediate: it gets perspective-warped and
+ *  re-encoded before it reaches the PDF, and compression artefacts introduced here would
+ *  be baked in and then compressed a second time. (Unused on the `takePhoto` path — that
+ *  returns already-encoded bytes we pass through untouched rather than re-compressing.) */
 const CAPTURE_QUALITY = 0.94;
 
-/** What we ask the camera for. `ideal` rather than `exact` throughout — an `exact`
- *  constraint the device cannot meet throws OverconstrainedError and we would fall back
- *  to the OS picker on hardware that had a perfectly usable camera. */
+/**
+ * How long `ImageCapture.takePhoto()` gets before we give up and grab a video frame.
+ *
+ * A real still capture is a shutter, an autofocus lock and an encode, so it is genuinely
+ * slower than a canvas draw and a tight budget would throw away the quality win we came
+ * for. But an implementation that never settles — the WebView failure mode this whole
+ * codebase has been bitten by before — would leave the user staring at a flash overlay
+ * with the camera still live and no way forward. 2.5s is past any plausible real capture
+ * and well short of "the app is broken".
+ */
+const TAKE_PHOTO_TIMEOUT_MS = 2500;
+
+/**
+ * How far a still's aspect ratio may differ from the preview's before we distrust the
+ * live corners.
+ *
+ * `takePhoto()` is allowed to return a different field of view from the preview stream —
+ * a wider sensor crop, or a different aspect entirely. The live quad is in NORM space,
+ * i.e. fractions OF THE PREVIEW FRAME, so if the still is not the same view those
+ * fractions point somewhere else on the page and would seed the editor with a confidently
+ * wrong crop. When they disagree we simply drop the live quad; the caller re-detects on
+ * the still anyway, and the generic inset box is a far better failure than a precise lie.
+ */
+const ASPECT_TRUST_TOLERANCE = 0.02;
+
+/** What we ask the camera for up front. `ideal` rather than `exact` throughout — an
+ *  `exact` constraint the device cannot meet throws OverconstrainedError and we would fall
+ *  back to the OS picker on hardware that had a perfectly usable camera. The real
+ *  resolution negotiation happens after the stream exists, against getCapabilities. */
 const VIDEO_CONSTRAINTS: MediaStreamConstraints = {
   video: {
     facingMode: { ideal: "environment" },
@@ -98,12 +163,71 @@ const STATUS_TEXT: Record<StabilityStatus, string> = {
   locked: "Got it — capturing",
 };
 
+/**
+ * The slice of `ImageCapture` we use, declared locally because it is not in lib.dom.
+ *
+ * Deliberately minimal and deliberately NOT installed as a global type: everything that
+ * touches it goes through a runtime feature test, and a fuller ambient declaration would
+ * make it look available to code that then throws on iOS.
+ */
+interface ImageCaptureLike {
+  takePhoto(): Promise<Blob>;
+}
+type ImageCaptureCtor = new (track: MediaStreamTrack) => ImageCaptureLike;
+
+/** The `ImageCapture` constructor if this engine has one. Read off `window` rather than
+ *  referenced directly so the bundle never assumes the identifier exists. */
+function imageCaptureCtor(): ImageCaptureCtor | null {
+  const ctor = (globalThis as { ImageCapture?: ImageCaptureCtor }).ImageCapture;
+  return typeof ctor === "function" ? ctor : null;
+}
+
+/** Read a Blob as a data URL. Kept as a data URL rather than an object URL because the
+ *  shot travels into the session, gets re-decoded at save time, and may outlive this
+ *  component — an object URL revoked on unmount would leave a dead `src` behind. */
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("That photo couldn't be read."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Decode a data URL far enough to learn its intrinsic size. */
+function decodeSize(dataUrl: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve({ width: im.naturalWidth, height: im.naturalHeight });
+    im.onerror = () => reject(new Error("That photo couldn't be opened."));
+    im.src = dataUrl;
+  });
+}
+
+/** Reject after `ms` so a never-settling promise cannot wedge the capture. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timed out")), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 export interface CameraStageProps {
   /**
-   * A frame was taken, manually or automatically, at full video resolution.
+   * A frame was taken, manually or automatically, at the best resolution available.
    *
    * `liveQuad` is the corner set the preview had settled on at the moment of the shutter,
-   * in NORM space, or null if it had none. It is passed along because the caller re-runs
+   * in NORM space, or null if it had none (or if the still turned out not to be the same
+   * view — see ASPECT_TRUST_TOLERANCE). It is passed along because the caller re-runs
    * detection on the STILL — a different resampling of a different-sized copy — and that
    * second attempt can decline where the live one succeeded. Without this, a user who
    * watched the outline turn green and lock lands on the generic inset box with four
@@ -125,6 +249,18 @@ export interface CameraStageProps {
   onAutoCaptureChange: (on: boolean) => void;
   /** Pages already captured, for the "page N" affordance in the viewfinder. */
   pageCount: number;
+  /**
+   * Session-level controls (Save, the two-tap Cancel) rendered inside this stage's
+   * safe-area control bar.
+   *
+   * A SLOT rather than more props because the logic behind those buttons — what Cancel
+   * destroys, whether it needs confirming, what Save is called — belongs to the scanner
+   * and has nothing to do with the camera. Before the stage went full-screen those buttons
+   * lived in the card below it; now the stage covers the card, so they have to be drawn
+   * here, but they should not be *owned* here. Passing the rendered nodes down keeps the
+   * confirmation state machine in one place instead of mirrored across two components.
+   */
+  footer?: ReactNode;
 }
 
 /** Turn a getUserMedia rejection into something the user can act on. The error NAMES are
@@ -143,6 +279,32 @@ function cameraErrorText(err: unknown): string {
   return "The live camera view isn't available on this device.";
 }
 
+/**
+ * Push the track to the largest frame size it admits to supporting.
+ *
+ * Separate from the initial `getUserMedia` because the two do different jobs. The initial
+ * constraints are a WISH — `ideal: 3840` is advisory and iOS commonly settles on 720p
+ * without error — whereas `getCapabilities()` is the device telling us the actual ceiling,
+ * which we can then ask for by name. Every step is optional and every failure is silent:
+ * `getCapabilities` is not implemented everywhere, `applyConstraints` can reject, and none
+ * of that is a reason to lose a working preview. We simply keep whatever we already had.
+ */
+async function maximiseResolution(track: MediaStreamTrack): Promise<void> {
+  const caps = track.getCapabilities?.();
+  const maxW = caps?.width?.max;
+  const maxH = caps?.height?.max;
+  if (!maxW || !maxH) return;
+  const now = track.getSettings?.();
+  // Already at the ceiling — an applyConstraints round-trip renegotiates the stream and
+  // visibly stutters the preview, so do not pay for it to change nothing.
+  if (now?.width === maxW && now?.height === maxH) return;
+  try {
+    await track.applyConstraints({ width: { ideal: maxW }, height: { ideal: maxH } });
+  } catch {
+    /* the device declined; the negotiated size we already have stands */
+  }
+}
+
 export function CameraStage({
   onCapture,
   onUnavailable,
@@ -152,7 +314,9 @@ export function CameraStage({
   autoCapture,
   onAutoCaptureChange,
   pageCount,
+  footer,
 }: CameraStageProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -167,8 +331,8 @@ export function CameraStage({
   /**
    * The pending "let the flash be seen" timer, so teardown can cancel it.
    *
-   * Without this the 120ms delay on an automatic capture outlives the component. If the
-   * user taps "Use system camera" or "Back" inside that window, the timer still fires and
+   * Without this the delay on an automatic capture outlives the component. If the user
+   * taps "Use system camera" or "Back" inside that window, the timer still fires and
    * calls `onCapture` on a parent that has already moved on — which commits a second page
    * from one intent (the live frame lands via `beginPage`, then the OS photo arrives and
    * runs `beginFromDataUrl` again), or yanks the user from "review" back into the editor
@@ -177,15 +341,25 @@ export function CameraStage({
    */
   const captureTimerRef = useRef<number | null>(null);
   /** False from the unmount cleanup onward, so a callback that has already been queued can
-   *  ask whether there is still anyone to deliver to. */
+   *  ask whether there is still anyone to deliver to. The capture path is now async
+   *  (takePhoto, blob read, decode), so this is checked at every await boundary. */
   const mountedRef = useRef(true);
 
   const [ready, setReady] = useState(false);
   const [overlay, setOverlay] = useState<StabilityState>(initialStability);
   const [flash, setFlash] = useState(false);
-  /** Aspect of the live stream, so the stage box matches the video exactly and the NORM
-   *  overlay needs no letterbox arithmetic. */
-  const [aspect, setAspect] = useState(4 / 3);
+  /**
+   * The stream's true frame size, and the stage's measured CSS size. Both are needed to
+   * place the overlay: NORM coordinates are fractions of the FRAME, the frame is
+   * letterboxed inside the stage, and only these two numbers say where the bars are.
+   * Seeded at zero rather than a 4/3 guess — a wrong guess draws a confidently misplaced
+   * outline, whereas `containRect` turns zeroes into an invisible one.
+   */
+  const [frame, setFrame] = useState({ w: 0, h: 0 });
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  /** Whether a real still-capture path exists here. Shown to the user because it changes
+   *  what "sharpness" they should expect from the shutter. */
+  const [stillCapture, setStillCapture] = useState(false);
 
   /** Stop the camera. Idempotent, and called from every exit path — see the module note.
    *  Tracks are stopped INDIVIDUALLY because stopping the stream object is not a thing;
@@ -204,57 +378,116 @@ export function CameraStage({
     if (video) video.srcObject = null;
   }, []);
 
+  /** Grab the current video frame at full stream resolution. The always-available path,
+   *  and the fallback whenever `takePhoto` is missing, slow or broken. */
+  const grabVideoFrame = useCallback((video: HTMLVideoElement): CapturedShot | null => {
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    if (w === 0 || h === 0) return null;
+    // FULL video resolution, not the working copy — the working copy exists only to find
+    // corners. Warping a 256px frame would produce an unreadable "scan", which is the
+    // entire failure this feature exists to avoid.
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    return { dataUrl: canvas.toDataURL("image/jpeg", CAPTURE_QUALITY), width: w, height: h };
+  }, []);
+
   const takeShot = useCallback(
     (auto: boolean) => {
       const video = videoRef.current;
       if (!video || capturedRef.current) return;
-      const w = video.videoWidth;
-      const h = video.videoHeight;
-      if (w === 0 || h === 0) return;
+      const previewW = video.videoWidth;
+      const previewH = video.videoHeight;
+      if (previewW === 0 || previewH === 0) return;
+      // Latch synchronously, before the first await: the rAF loop is still running and
+      // would happily fire a second capture while we are inside `takePhoto`.
       capturedRef.current = true;
-
-      // FULL video resolution, not the working copy — the working copy exists only to
-      // find corners. Warping a 256px frame would produce an unreadable "scan", which is
-      // the entire failure this feature exists to avoid.
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        onUnavailable("This device can't process camera frames.");
-        return;
-      }
-      ctx.drawImage(video, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL("image/jpeg", CAPTURE_QUALITY);
+      setFlash(true);
 
       // The corners the preview had settled on, read from the tracker rather than from
-      // React state so it is the value as of THIS frame, not as of the last render. NORM
-      // space means it transfers to the still without conversion: the still is this very
-      // video frame at its own full resolution, so the fractions are already right.
+      // React state so it is the value as of THIS frame, not as of the last render.
       const live = stabilityRef.current.quad;
-      const liveQuad: NormQuad | null = live
+      const previewQuad: NormQuad | null = live
         ? [live[0], live[1], live[2], live[3]]
         : null;
 
-      setFlash(true);
-      // Release the camera immediately: the parent is about to swap us for the corner
-      // editor, and holding the hardware through that transition is exactly how the
-      // privacy indicator ends up staying on.
-      stopStream();
-      if (auto) {
-        // A beat so the "Got it" state and the flash are actually seen. Without it an
-        // automatic capture reads as the app glitching. Tracked and re-checked on arrival
-        // — see `captureTimerRef` for what a stray one does.
-        captureTimerRef.current = window.setTimeout(() => {
-          captureTimerRef.current = null;
-          if (!mountedRef.current) return;
-          onCapture({ dataUrl, width: w, height: h }, liveQuad);
-        }, 120);
-      } else {
-        onCapture({ dataUrl, width: w, height: h }, liveQuad);
-      }
+      void (async () => {
+        const startedAt = performance.now();
+        let shot: CapturedShot | null = null;
+        let liveQuad = previewQuad;
+
+        // 1. A real still, if this engine has one. Attempted BEFORE stopStream because it
+        //    needs the track alive; every path below still ends at stopStream.
+        const Ctor = imageCaptureCtor();
+        const track = streamRef.current?.getVideoTracks()[0];
+        if (Ctor && track && track.readyState === "live") {
+          try {
+            const blob = await withTimeout(new Ctor(track).takePhoto(), TAKE_PHOTO_TIMEOUT_MS);
+            const dataUrl = await blobToDataUrl(blob);
+            const size = await decodeSize(dataUrl);
+            if (size.width > 0 && size.height > 0) {
+              shot = { dataUrl, width: size.width, height: size.height };
+              // The still may be a different field of view from the preview, which would
+              // make the NORM live quad point at the wrong part of the page.
+              const stillAspect = size.width / size.height;
+              const previewAspect = previewW / previewH;
+              if (
+                Math.abs(stillAspect - previewAspect) / previewAspect >
+                ASPECT_TRUST_TOLERANCE
+              ) {
+                liveQuad = null;
+              }
+            }
+          } catch {
+            /* missing, slow or broken — fall through to the frame grab, silently */
+          }
+        }
+
+        // Unmounted while we were awaiting: nothing to deliver to, but the camera is
+        // still ours to release.
+        if (!mountedRef.current) {
+          stopStream();
+          return;
+        }
+
+        // 2. The preview frame. Always available, and the only path in WKWebView today.
+        if (!shot) {
+          const el = videoRef.current;
+          shot = el ? grabVideoFrame(el) : null;
+        }
+
+        // Release the camera immediately: the parent is about to swap us for the corner
+        // editor, and holding the hardware through that transition is exactly how the
+        // privacy indicator ends up staying on.
+        stopStream();
+
+        if (!shot) {
+          onUnavailable("This device can't process camera frames.");
+          return;
+        }
+        const finalShot = shot;
+
+        // A beat so the "Got it" state and the flash are actually seen — but only the
+        // remainder of it. A `takePhoto` that already took 400ms has provided the beat;
+        // adding another would just feel slow. Tracked and re-checked on arrival — see
+        // `captureTimerRef` for what a stray one does.
+        const remaining = auto ? 120 - (performance.now() - startedAt) : 0;
+        if (remaining > 0) {
+          captureTimerRef.current = window.setTimeout(() => {
+            captureTimerRef.current = null;
+            if (!mountedRef.current) return;
+            onCapture(finalShot, liveQuad);
+          }, remaining);
+        } else {
+          onCapture(finalShot, liveQuad);
+        }
+      })();
     },
-    [onCapture, onUnavailable, stopStream],
+    [grabVideoFrame, onCapture, onUnavailable, stopStream],
   );
 
   // Keep the newest takeShot reachable from the rAF loop without making the loop's effect
@@ -332,6 +565,17 @@ export function CameraStage({
       // readyState < 2 means no frame is decoded yet; drawing it would detect on black.
       if (!video || capturedRef.current || video.readyState < 2) return;
 
+      // The stream can renegotiate mid-session (applyConstraints, or iOS changing the
+      // capture format), so the frame size is re-read rather than latched at start.
+      // A stale value here silently offsets the whole overlay.
+      if (video.videoWidth !== 0) {
+        setFrame((f) =>
+          f.w === video.videoWidth && f.h === video.videoHeight
+            ? f
+            : { w: video.videoWidth, h: video.videoHeight },
+        );
+      }
+
       const now = performance.now();
       if (now >= nextDetectRef.current) {
         const started = now;
@@ -374,6 +618,16 @@ export function CameraStage({
           for (const track of stream.getTracks()) track.stop();
           return;
         }
+
+        const track = stream.getVideoTracks()[0];
+        // Renegotiate UP before the preview is shown, so the user never sees the stream
+        // resize under them and the first detection tick already runs on the real frame.
+        if (track) await maximiseResolution(track);
+        if (cancelled) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+
         video.srcObject = stream;
         // iOS refuses inline playback without these, and `play()` can reject if the view
         // is backgrounded mid-start — which is not fatal, the loop simply idles until
@@ -383,18 +637,22 @@ export function CameraStage({
         } catch {
           /* handled by the readyState gate in the loop */
         }
-        if (cancelled) return;
-        const track = stream.getVideoTracks()[0];
+        if (cancelled) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+
         const settings = track?.getSettings?.();
         // getSettings is the better source when it answers (it reports the negotiated
         // capture size), but it is optional in the spec and some WebViews omit width and
         // height entirely. The <video> element's intrinsic size is authoritative once a
-        // frame has been decoded, so it is the fallback rather than the 4/3 default.
+        // frame has been decoded, and the loop keeps it current from there on.
         if (settings?.width && settings?.height) {
-          setAspect(settings.width / settings.height);
+          setFrame({ w: settings.width, h: settings.height });
         } else if (video.videoWidth > 0 && video.videoHeight > 0) {
-          setAspect(video.videoWidth / video.videoHeight);
+          setFrame({ w: video.videoWidth, h: video.videoHeight });
         }
+        setStillCapture(imageCaptureCtor() !== null);
         setReady(true);
         rafRef.current = requestAnimationFrame(loop);
       } catch (err) {
@@ -409,6 +667,34 @@ export function CameraStage({
       stopStream();
     };
   }, [detectNow, onUnavailable, stopStream, remountKey]);
+
+  /**
+   * Measure the stage in CSS pixels.
+   *
+   * A ResizeObserver rather than a window resize listener because both matter and only
+   * this catches both: rotation and iOS's collapsing toolbars change the element's size
+   * without necessarily firing a useful `resize`, and `100dvh` itself resolves to a
+   * different number as those toolbars move. Every one of those moments shifts the
+   * letterbox bars, and the overlay has to follow or it detaches from the page.
+   */
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () =>
+      setBox((b) => {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        return b.w === w && b.h === h ? b : { w, h };
+      });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, []);
 
   /**
    * Teardown that must happen on UNMOUNT ONLY, kept apart from the camera effect above —
@@ -454,184 +740,260 @@ export function CameraStage({
   const status = overlay.status;
   const locked = status === "locked";
 
+  /**
+   * Where the video actually is on screen — the whole reason `containRect` exists.
+   *
+   * The overlay SVG is positioned AT this rect and given a plain `0 0 1 1` viewBox with
+   * `preserveAspectRatio="none"`, so the unit square maps onto the displayed frame by
+   * construction and no letterbox arithmetic leaks into the polygon points. The previous
+   * version stretched the SVG across the whole container and leaned on
+   * `preserveAspectRatio="slice"` to mimic `object-fit: cover`; with `contain` and a
+   * full-screen stage that would be off by half a bar — up to ~200px on a landscape iPad.
+   */
+  const fit = containRect(frame.w, frame.h, box.w, box.h);
+
+  /** Insets so the controls clear the home indicator, the notch and rounded corners —
+   *  applied to the CONTROLS ONLY. The video underneath stays genuinely full-bleed, which
+   *  is what the user asked for; padding the video instead would reintroduce the margin. */
+  const safeTop = "env(safe-area-inset-top, 0px)";
+  const safeBottom = "env(safe-area-inset-bottom, 0px)";
+  const safeLeft = "env(safe-area-inset-left, 0px)";
+  const safeRight = "env(safe-area-inset-right, 0px)";
+
+  const chip = {
+    padding: "3px 8px",
+    borderRadius: 999,
+    background: "rgba(0,0,0,0.55)",
+    color: "#fff",
+    fontSize: "0.7rem",
+    lineHeight: 1.3,
+  } as const;
+
   return (
-    <div style={{ width: "100%", display: "grid", gap: 10, justifyItems: "center" }}>
-      <div
+    <div
+      ref={rootRef}
+      style={{
+        position: "fixed",
+        // `inset: 0` alone would already be full height; `100dvh` is stated after it so
+        // that where the browser understands dynamic viewport units it wins (iOS's
+        // collapsing toolbars make `100vh` overshoot), and where it does not the
+        // declaration is dropped and `inset: 0` still gives a correct full-screen box.
+        inset: 0,
+        height: "100dvh",
+        background: "#000",
+        overflow: "hidden",
+        // The stage is a viewfinder, not a document: a stray drag must not rubber-band
+        // the page out from under the shutter button.
+        touchAction: "none",
+        // Above the scrim it replaces, so nothing from the card shows through the
+        // letterbox bars.
+        zIndex: 40,
+      }}
+    >
+      <video
+        ref={videoRef}
+        // All three are required for iOS to play inline instead of taking over the
+        // screen with the native fullscreen player.
+        muted
+        playsInline
+        autoPlay
         style={{
-          position: "relative",
+          position: "absolute",
+          inset: 0,
           width: "100%",
-          aspectRatio: String(aspect),
-          maxHeight: "56vh",
-          background: "#000",
-          borderRadius: 12,
-          overflow: "hidden",
+          height: "100%",
+          // CONTAIN, not cover — see the module note. The user has to see all four page
+          // edges to frame the shot, and `cover` crops exactly those away.
+          objectFit: "contain",
+          display: "block",
         }}
-      >
-        <video
-          ref={videoRef}
-          // All three are required for iOS to play inline instead of taking over the
-          // screen with the native fullscreen player.
-          muted
-          playsInline
-          autoPlay
-          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-        />
+      />
 
-        {/*
-          The outline, drawn under the SAME transform the browser gives the video.
-
-          This used to be viewBox "0 0 1 1" with preserveAspectRatio="none", i.e. the unit
-          square stretched to fill the container. That is only correct while the container's
-          aspect exactly equals the stream's — and two ordinary things break that. The
-          `aspect` state can be stale or wrong (getSettings is optional; before the fallback
-          above it silently stayed at the 4/3 default for a 16/9 stream), and `maxHeight:
-          56vh` can clamp the box regardless. In either case `objectFit: cover` CROPS the
-          video while the stretched overlay does not, and the outline drifts off the page —
-          around 45px for a 16/9 stream in a 4/3 box, which defeats the entire feature.
-
-          So the viewBox carries the video's own aspect and preserveAspectRatio is
-          "xMidYMid slice" — `slice` IS what object-fit: cover does. The two now scale and
-          crop identically by construction, whatever the container ends up being, and the
-          overlay needs no letterbox arithmetic of its own.
-        */}
-        {quad && (
-          <svg
-            viewBox={`0 0 ${aspect} 1`}
-            preserveAspectRatio="xMidYMid slice"
-            style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}
-            aria-hidden="true"
-          >
-            <polygon
-              points={quad.map((p) => `${p.x * aspect},${p.y}`).join(" ")}
-              fill={locked ? "rgba(56,132,255,0.34)" : "rgba(56,132,255,0.20)"}
-              stroke="#3884ff"
-              // Stroke is in viewBox units (1 unit = the whole frame), so these are
-              // fractions, not pixels. vectorEffect keeps it a constant on-screen weight
-              // regardless of stage size.
-              strokeWidth={locked ? 0.008 : 0.005}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-              style={{ transition: "fill 120ms linear" }}
-            />
-          </svg>
-        )}
-
-        {/* Status pill, plus the hold timer filling. The bar is the "brief visible moment"
-            that stops an automatic shutter feeling random. */}
-        <div
+      {/* The outline, drawn into a box that IS the displayed video rect, so the unit
+          square and the frame coincide with no further correction. */}
+      {quad && fit.width > 0 && (
+        <svg
+          viewBox="0 0 1 1"
+          preserveAspectRatio="none"
           style={{
             position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            padding: "8px 10px",
-            background: "linear-gradient(to top, rgba(0,0,0,0.62), rgba(0,0,0,0))",
-            display: "grid",
-            gap: 6,
+            left: fit.x,
+            top: fit.y,
+            width: fit.width,
+            height: fit.height,
+            pointerEvents: "none",
+          }}
+          aria-hidden="true"
+        >
+          <polygon
+            points={quad.map((p) => `${p.x},${p.y}`).join(" ")}
+            fill={locked ? "rgba(56,132,255,0.34)" : "rgba(56,132,255,0.20)"}
+            stroke="#3884ff"
+            // The viewBox is a unit square stretched to a non-square rect, so any
+            // geometric stroke width would be scaled unevenly. vectorEffect takes the
+            // stroke out of that transform entirely and gives a constant on-screen weight.
+            strokeWidth={locked ? 3 : 2}
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+            style={{ transition: "fill 120ms linear" }}
+          />
+        </svg>
+      )}
+
+      {/* Top chips: which page is being shot, and what the camera is actually delivering.
+          The resolution is deliberately on screen — the user is judging sharpness by eye,
+          and it is the one number that separates "soft photo" from "720p stream". */}
+      <div
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          padding: `calc(${safeTop} + 8px) calc(${safeRight} + 10px) 8px calc(${safeLeft} + 10px)`,
+          display: "flex",
+          gap: 6,
+          flexWrap: "wrap",
+          alignItems: "flex-start",
+          pointerEvents: "none",
+        }}
+      >
+        {pageCount > 0 && <span style={chip}>Page {pageCount + 1}</span>}
+        {frame.w > 0 && (
+          <span style={chip}>
+            {frame.w}×{frame.h}
+            {stillCapture ? " · full still" : ""}
+          </span>
+        )}
+      </div>
+
+      {/* Everything interactive lives in one bottom bar, inside the safe area. */}
+      <div
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          padding: `10px calc(${safeRight} + 12px) calc(${safeBottom} + 12px) calc(${safeLeft} + 12px)`,
+          background: "linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0))",
+          display: "grid",
+          gap: 10,
+          justifyItems: "center",
+        }}
+      >
+        {/* Status line, plus the hold timer filling. The bar is the "brief visible moment"
+            that stops an automatic shutter feeling random. */}
+        <span
+          aria-live="polite"
+          style={{
+            color: "#fff",
+            fontSize: "0.8rem",
+            textAlign: "center",
+            textShadow: "0 1px 2px rgba(0,0,0,0.8)",
           }}
         >
-          <span
-            aria-live="polite"
-            style={{ color: "#fff", fontSize: "0.8rem", textAlign: "center" }}
-          >
-            {!ready
-              ? "Starting the camera…"
-              : autoCapture
-                ? STATUS_TEXT[status]
-                : status === "searching"
-                  ? STATUS_TEXT.searching
-                  : "Page found — tap the shutter"}
-          </span>
-          {autoCapture && (
-            <div
-              style={{
-                height: 3,
-                borderRadius: 2,
-                background: "rgba(255,255,255,0.25)",
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  height: "100%",
-                  width: `${Math.round(overlay.progress * 100)}%`,
-                  background: locked ? "#7ee787" : "#3884ff",
-                  transition: "width 120ms linear",
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        {flash && (
+          {!ready
+            ? "Starting the camera…"
+            : autoCapture
+              ? STATUS_TEXT[status]
+              : status === "searching"
+                ? STATUS_TEXT.searching
+                : "Page found — tap the shutter"}
+        </span>
+        {autoCapture && (
           <div
-            style={{ position: "absolute", inset: 0, background: "#fff", opacity: 0.75 }}
-            aria-hidden="true"
-          />
-        )}
-
-        {pageCount > 0 && (
-          <span
             style={{
-              position: "absolute",
-              top: 8,
-              left: 8,
-              padding: "2px 8px",
-              borderRadius: 999,
-              background: "rgba(0,0,0,0.55)",
-              color: "#fff",
-              fontSize: "0.72rem",
+              width: "min(320px, 70%)",
+              height: 3,
+              borderRadius: 2,
+              background: "rgba(255,255,255,0.25)",
+              overflow: "hidden",
             }}
           >
-            Page {pageCount + 1}
-          </span>
+            <div
+              style={{
+                height: "100%",
+                width: `${Math.round(overlay.progress * 100)}%`,
+                background: locked ? "#7ee787" : "#3884ff",
+                transition: "width 120ms linear",
+              }}
+            />
+          </div>
         )}
+
+        {/* The manual shutter is never the fallback — it is the primary control, and
+            auto-capture is an accelerator on top of it. */}
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => takeShot(false)}
+            disabled={!ready}
+            aria-label="Take photo"
+            style={{ borderRadius: 999, padding: "12px 26px" }}
+          >
+            Shutter
+          </button>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: "0.78rem",
+              color: "#fff",
+              textShadow: "0 1px 2px rgba(0,0,0,0.8)",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={autoCapture}
+              onChange={(e) => onAutoCaptureChange(e.target.checked)}
+            />
+            Auto
+          </label>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+          {/* Kept prominent and LABELLED with what it buys: for dense or dim music the OS
+              sheet's still genuinely beats a preview frame (see the module note), and the
+              trade — losing the live outline — is worth stating rather than discovering. */}
+          <button
+            type="button"
+            className="tonal"
+            style={{ padding: "6px 12px" }}
+            onClick={onUseSystemCamera}
+          >
+            System camera (sharper)
+          </button>
+          <button
+            type="button"
+            className="tonal"
+            style={{ padding: "6px 12px" }}
+            onClick={onUsePhotos}
+          >
+            Choose from photos
+          </button>
+          {/* "Back" once pages exist: with a session in hand this returns to the page list,
+              and calling it Cancel next to the scanner's real (destructive) Cancel is how a
+              user taps away five captured pages meaning only to stop shooting. */}
+          <button
+            type="button"
+            className="tonal"
+            style={{ padding: "6px 12px" }}
+            onClick={onCancel}
+          >
+            {pageCount > 0 ? "Back" : "Cancel"}
+          </button>
+        </div>
+
+        {footer}
       </div>
 
-      {/* The manual shutter is never the fallback — it is the primary control, and
-          auto-capture is an accelerator on top of it. */}
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <button
-          type="button"
-          className="primary"
-          onClick={() => takeShot(false)}
-          disabled={!ready}
-          aria-label="Take photo"
-          style={{ borderRadius: 999, padding: "10px 22px" }}
-        >
-          Shutter
-        </button>
-        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.78rem" }}>
-          <input
-            type="checkbox"
-            checked={autoCapture}
-            onChange={(e) => onAutoCaptureChange(e.target.checked)}
-          />
-          Auto
-        </label>
-      </div>
-
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-        {/* Kept prominent, not buried: for dense or dim music the system camera's still is
-            genuinely better than a video frame (see the module note). */}
-        <button
-          type="button"
-          className="tonal"
-          style={{ padding: "6px 12px" }}
-          onClick={onUseSystemCamera}
-        >
-          Use system camera
-        </button>
-        <button type="button" className="tonal" style={{ padding: "6px 12px" }} onClick={onUsePhotos}>
-          Choose from photos
-        </button>
-        {/* "Back" once pages exist: with a session in hand this returns to the page list,
-            and calling it Cancel next to the scanner's real (destructive) Cancel is how a
-            user taps away five captured pages meaning only to stop shooting. */}
-        <button type="button" className="tonal" style={{ padding: "6px 12px" }} onClick={onCancel}>
-          {pageCount > 0 ? "Back" : "Cancel"}
-        </button>
-      </div>
+      {flash && (
+        <div
+          style={{ position: "absolute", inset: 0, background: "#fff", opacity: 0.75 }}
+          aria-hidden="true"
+        />
+      )}
     </div>
   );
 }

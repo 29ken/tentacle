@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
-import { MAX_EDGE, cappedOutputSize, scanPagesToPdf, type JpegEncoder } from "./pipeline.ts";
+import {
+  MAX_EDGE,
+  cappedOutputSize,
+  scanPagesToPdf,
+  scannedPdfMeta,
+  type JpegEncoder,
+} from "./pipeline.ts";
+import { pdfPageBox } from "./pdfEncode.ts";
 import { applyHomography, outputSizeFor, solveHomography } from "./perspective.ts";
 
 /** A plain grey image — the pixels are irrelevant here; every assertion is about
@@ -234,7 +241,7 @@ describe("scanPagesToPdf", () => {
       { image: image(), quad: rectQuad(400, 500) },
     ];
 
-    const pdf = await scanPagesToPdf(pages, encode);
+    const { bytes: pdf } = await scanPagesToPdf(pages, encode);
 
     expect(sizes).toEqual([
       { width: 300, height: 200 },
@@ -247,7 +254,7 @@ describe("scanPagesToPdf", () => {
 
   it("hands each encoded JPEG through to the PDF verbatim", async () => {
     const { encode } = fakeEncoder();
-    const pdf = await scanPagesToPdf(
+    const { bytes: pdf } = await scanPagesToPdf(
       [
         { image: image(), quad: rectQuad(50, 40) },
         { image: image(), quad: rectQuad(50, 40) },
@@ -413,5 +420,68 @@ describe("scanPagesToPdf, end to end on a rendered photo", () => {
 
     expect(decoded).toBe(1);
     expect(sizes[0].width / sizes[0].height).toBeCloseTo(0.75, 2);
+  });
+});
+
+/**
+ * The scan's own answer to "how many pages, and how big is the first one".
+ *
+ * This exists because the alternative was re-parsing the finished PDF with pdf.js, via a
+ * dynamic `import()` on the save path inside an already-lazy component — the WKWebView shape
+ * this project has watched hang forever, sitting in the one phase that disables both Cancel
+ * and Save. The fix is only sound if the geometry we report is genuinely the geometry the
+ * encoder wrote, so that agreement is asserted against the PDF's actual bytes rather than
+ * assumed from the two functions looking similar.
+ */
+describe("scannedPdfMeta", () => {
+  it("reports the page count and the first page's MediaBox, without parsing the PDF", async () => {
+    const { encode } = fakeEncoder();
+    const pages = [
+      { image: image(), quad: rectQuad(300, 200) },
+      { image: image(), quad: rectQuad(120, 90) },
+    ];
+    const { bytes, pageSizes } = await scanPagesToPdf(pages, encode);
+    const meta = await scannedPdfMeta(pageSizes)();
+
+    expect(meta.pageCount).toBe(2);
+
+    // The claim, checked against the bytes: the reported intrinsic size is the first page's
+    // MediaBox as actually written. Reading it out of the PDF is the whole point — comparing
+    // against `pdfPageBox` alone would just restate the implementation.
+    const first = asText(bytes).match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/);
+    expect(first).not.toBeNull();
+    expect(meta.intrinsicW).toBeCloseTo(Number(first![1]), 2);
+    expect(meta.intrinsicH).toBeCloseTo(Number(first![2]), 2);
+
+    // Letter-height long edge, so a scan sits in the same coordinate space as a real PDF.
+    expect(Math.max(meta.intrinsicW, meta.intrinsicH)).toBeCloseTo(792, 6);
+  });
+
+  it("survives an empty page list rather than throwing on the save path", async () => {
+    // `captureBytes` turns a pdfMeta rejection into "That PDF couldn't be opened", which
+    // would be an alarming and false thing to say about a scan we had just encoded.
+    await expect(scannedPdfMeta([])()).resolves.toEqual({
+      pageCount: 0,
+      intrinsicW: 0,
+      intrinsicH: 0,
+    });
+  });
+
+  it("keeps pdfPageBox and the MediaBox writer in agreement across shapes", async () => {
+    const { encode } = fakeEncoder();
+    for (const [w, h] of [
+      [300, 200],
+      [200, 300],
+      [500, 500],
+    ] as const) {
+      const { bytes, pageSizes } = await scanPagesToPdf(
+        [{ image: image(), quad: rectQuad(w, h) }],
+        encode,
+      );
+      const box = pdfPageBox(pageSizes[0].width, pageSizes[0].height);
+      const m = asText(bytes).match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/);
+      expect(box.width).toBeCloseTo(Number(m![1]), 2);
+      expect(box.height).toBeCloseTo(Number(m![2]), 2);
+    }
   });
 });
