@@ -1,8 +1,39 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { addMark, canRedo, canUndo, marksOnPage, removeMarks, useAnnot } from "./annot/markDoc.ts";
+import { simplify, toPath } from "./annot/inkGeom.ts";
+import {
+  ERASE_RADIUS_FRACTION,
+  exportAnnotatedPdf,
+  EXPORT_JPEG_QUALITY,
+  HIGHLIGHTER_ALPHA,
+  HIGHLIGHTER_COLOR,
+  HIGHLIGHTER_WIDTH_FRACTION,
+  hitMarkPixel,
+  inkPointsPx,
+  inkWidthPx,
+  MARK_FONT_FAMILY,
+  MARK_INK_COLOR,
+  markPointPx,
+  pageAspect,
+  PEN_COLOR,
+  PEN_WIDTH_FRACTION,
+  PIXEL_INK_SIMPLIFY_TOLERANCE,
+  STAMP_ART,
+  STAMP_STROKE_FRACTION,
+  stampSizePx,
+  TEXT_SIZE_FRACTION,
+  textSizePx,
+  type ExportCanvas,
+  type ExportPageSource,
+  type PageBox,
+} from "./annot/exportPdf.ts";
+import type { InkMark, Mark, MarkPt, StampSymbol, TextMark } from "./annot/types.ts";
+import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -58,6 +89,41 @@ const idle = (fn: () => void): void => {
  */
 const KEEP_WINDOW = 2;
 
+/**
+ * What a touch on the page does.
+ *
+ * `select` is the default and is not a no-op tool — it is the state in which the annotation
+ * overlay takes NO pointer events at all, so swipes reach the scroll-snap container and
+ * turn pages exactly as they did before annotation existed. Every other tool captures the
+ * gesture. Reading is the overwhelmingly common activity on a stand, so it stays the mode
+ * you fall back into rather than one you have to select.
+ *
+ * The names come from `StampPalette.PaletteTool` — the same vocabulary the notation reader
+ * uses — so the two surfaces cannot drift into calling the eraser different things.
+ */
+type Tool = PaletteTool;
+
+/**
+ * The stamp offered when the palette has never been opened.
+ *
+ * A down-bow: the single most-placed mark on a violin part, and the one a student is most
+ * often told to add during a lesson.
+ */
+const DEFAULT_STAMP: StampSymbol = "bowDown";
+
+/** Marks are authored on the STUDENT layer. `types.ts` reserves a teacher layer for a
+ *  later sync; nothing in this reader can produce one, so it is pinned rather than
+ *  plumbed through as an option nobody can change. */
+const AUTHOR_LAYER = "student" as const;
+
+/** Ids only have to be unique within one document; `crypto.randomUUID` is available in
+ *  every context this ships to (WKWebView is a secure context) with a time+random
+ *  fallback so a mark can never fail to be created. */
+const newId = (): string =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
 export function PdfReader({
   importId,
   title,
@@ -70,6 +136,18 @@ export function PdfReader({
   const hostRef = useRef<HTMLDivElement>(null);
   const docRef = useRef<PdfDoc | null>(null);
   const wrappersRef = useRef<HTMLDivElement[]>([]);
+  /**
+   * Each page wrapper holds TWO fixed children: the canvas host and the overlay host.
+   *
+   * This split is what keeps marks and pixels independent. The renderer swaps a page's
+   * canvas constantly — full render, shrink to placeholder, restore from the raster cache —
+   * and it does so with `replaceChildren`, which would destroy anything else living in the
+   * wrapper. Portaling the SVG overlay into its own host means a re-raster cannot disturb
+   * the marks, and, in the other direction, drawing a mark never touches the canvas host,
+   * so annotating a page NEVER triggers a re-render of it.
+   */
+  const canvasHostsRef = useRef<HTMLDivElement[]>([]);
+  const overlayHostsRef = useRef<HTMLDivElement[]>([]);
   const renderedRef = useRef<Set<number>>(new Set()); // 1-based pages with a live canvas
   // In-flight pdf.js render tasks, by page. pdf.js hands out ONE PDFPageProxy per page,
   // and rendering it twice concurrently makes the second render lose its image objects:
@@ -112,6 +190,46 @@ export function PdfReader({
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
+
+  // --- annotation state ---------------------------------------------------------
+  /**
+   * CSS size of each page wrapper, in reading order — the coordinate box the overlay
+   * draws in. Held in state (not a ref) because the overlays are React portals and must
+   * re-render when a rotation changes the page size. It doubles as the signal that the
+   * imperative wrapper build has finished, so an overlay can never mount into a host that
+   * does not exist yet.
+   */
+  const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
+  const [tool, setTool] = useState<Tool>("select");
+  const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
+  /**
+   * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
+   * every `InkMark`, so a stroke keeps the colour it was drawn in even after the palette moves
+   * on. The highlighter is exempt — see `StampPalette.INK_COLORS`.
+   */
+  const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  const [inkWidthScale, setInkWidthScale] = useState(1);
+  /** Where a text mark is being placed, while the user types it. */
+  const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
+  const [textDraft, setTextDraft] = useState("");
+  /** The stroke under the finger right now. Kept in React state so it renders live, and
+   *  committed to the document only on pointerup — an in-progress stroke is not an edit,
+   *  and pushing every pointermove through the undo stack would make one flick of ink
+   *  cost fifty undos. */
+  const [liveStroke, setLiveStroke] = useState<{ page: number; points: MarkPt[] } | null>(null);
+  const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
+  const [exportNote, setExportNote] = useState<string | null>(null);
+
+  const history = useAnnot((s) => s.history);
+  const annotLoading = useAnnot((s) => s.loading);
+  const saveFailed = useAnnot((s) => s.saveFailed);
+  const markDoc = history.present;
+  const openScore = useAnnot((s) => s.open);
+  const applyMarks = useAnnot((s) => s.apply);
+  const undoMarks = useAnnot((s) => s.undo);
+  const redoMarks = useAnnot((s) => s.redo);
+  const flushMarks = useAnnot((s) => s.flush);
+  const drawing = tool !== "select";
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Re-laid out whenever the window changes: rotating the iPad switches between a single
@@ -197,6 +315,11 @@ export function PdfReader({
     rasterRef.current.clear();
     host.replaceChildren();
     wrappersRef.current = [];
+    canvasHostsRef.current = [];
+    overlayHostsRef.current = [];
+    // Unmount every overlay portal before its host node is thrown away: React must not be
+    // left holding a container that is no longer in the document.
+    setPageGeom([]);
 
     const hostW = host.clientWidth || viewport.w;
     const hostH = host.clientHeight || viewport.h;
@@ -214,6 +337,7 @@ export function PdfReader({
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
+      const geom: PageBox[] = [];
       for (let n = 1; n <= doc.numPages; n++) {
         if (cancelled) return;
         let aspect = Math.SQRT2; // A4 fallback if a page's size can't be read
@@ -264,11 +388,39 @@ export function PdfReader({
           alignItems: "center",
           justifyContent: "center",
         } as CSSProperties);
+        // The canvas host fills the wrapper and is the ONLY node the renderer replaces.
+        const canvasHost = document.createElement("div");
+        Object.assign(canvasHost.style, {
+          position: "absolute",
+          inset: "0",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        } as CSSProperties);
+        // The overlay host sits on top, at exactly the page's box, and is never touched by
+        // the rasteriser. React portals the SVG of marks into it.
+        const overlayHost = document.createElement("div");
+        Object.assign(overlayHost.style, {
+          position: "absolute",
+          inset: "0",
+          // Transparent to touches by default; the overlay itself opts in when a tool is
+          // active, so reading and page-turning behave exactly as before.
+          pointerEvents: "none",
+        } as CSSProperties);
+
+        w.appendChild(canvasHost);
+        w.appendChild(overlayHost);
         screen?.appendChild(w);
         wrappersRef.current.push(w);
+        canvasHostsRef.current.push(canvasHost);
+        overlayHostsRef.current.push(overlayHost);
+        geom.push({ width: pw, height: pw * aspect });
       }
       if (cancelled) return;
 
+      // Publish the geometry only once every host exists, so the overlays mount together
+      // with a complete set of containers rather than racing the build loop.
+      setPageGeom(geom);
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
     })();
@@ -308,7 +460,10 @@ export function PdfReader({
 
   const renderPage = (n: number): void => {
     const wrapper = wrappersRef.current[n - 1];
-    if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
+    // Everything below writes into the CANVAS host, never the wrapper: the wrapper also
+    // holds the mark overlay, and replaceChildren on it would delete the annotations.
+    const canvasHost = canvasHostsRef.current[n - 1];
+    if (!wrapper || !canvasHost || !docRef.current || renderedRef.current.has(n)) return;
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
     renderedRef.current.add(n);
@@ -336,7 +491,7 @@ export function PdfReader({
           if (cctx) {
             cctx.drawImage(bmp, 0, 0);
             bmp.close();
-            wrapper.replaceChildren(cv);
+            canvasHost.replaceChildren(cv);
             return;
           }
           bmp.close(); // no context — fall through and re-render from the PDF
@@ -364,7 +519,7 @@ export function PdfReader({
         await task.promise;
         // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
         // page showed an empty white rectangle for as long as the scan took to decode.
-        wrapper.replaceChildren(canvas);
+        canvasHost.replaceChildren(canvas);
         // Keep the pixels so this page never has to be decoded again this session.
         // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
         // quiet moment: the page is already on screen, and the cache only pays off the
@@ -405,9 +560,9 @@ export function PdfReader({
  * against a blank flash rather than something a reader should ever get a look at. If the copy fails
    * for any reason we keep the full canvas: spending memory beats showing nothing.
    */
-  const shrinkToPlaceholder = (wrapper: HTMLDivElement | undefined): void => {
-    const full = wrapper?.querySelector("canvas");
-    if (!wrapper || !full) return;
+  const shrinkToPlaceholder = (canvasHost: HTMLDivElement | undefined): void => {
+    const full = canvasHost?.querySelector("canvas");
+    if (!canvasHost || !full) return;
     const small = document.createElement("canvas");
     small.width = Math.max(1, Math.round(full.width * 0.3));
     small.height = Math.max(1, Math.round(full.height * 0.3));
@@ -416,7 +571,7 @@ export function PdfReader({
       const sctx = small.getContext("2d");
       if (!sctx) return;
       sctx.drawImage(full, 0, 0, small.width, small.height);
-      wrapper.replaceChildren(small);
+      canvasHost.replaceChildren(small);
     } catch {
       /* keep the full canvas rather than risk emptying the page */
     }
@@ -432,7 +587,7 @@ export function PdfReader({
     tasksRef.current.get(n)?.cancel();
     tasksRef.current.delete(n);
     renderedRef.current.delete(n);
-    shrinkToPlaceholder(wrappersRef.current[n - 1]);
+    shrinkToPlaceholder(canvasHostsRef.current[n - 1]);
   };
 
   /**
@@ -541,12 +696,267 @@ export function PdfReader({
     };
   }, [onClose]);
 
+  // --- marks --------------------------------------------------------------------
+
+  /**
+   * Open this import's mark document.
+   *
+   * Keyed by `importId`, which is the CONTENT HASH from `useImports` — so re-importing the
+   * same PDF (a second IMSLP download, a file picked again) lands on the same document and
+   * inherits its markings instead of orphaning them. That is exactly what the
+   * content-addressed id was for.
+   */
+  useEffect(() => {
+    void openScore(importId);
+  }, [importId, openScore]);
+
+  /** Write pending marks on the way out. The store already flushes on backgrounding; this
+   *  covers closing the reader, which unmounts without any lifecycle event firing. */
+  useEffect(() => () => void flushMarks(), [flushMarks]);
+
+  /**
+   * Where a pointer event landed on a page, in NORMALISED 0..1 page coordinates.
+   *
+   * Measured against the overlay's own client rect rather than derived from the layout
+   * numbers, so it stays correct through scroll position, safe-area insets and any
+   * transform — and needs no invalidation when the page is re-laid out.
+   */
+  const pointOn = (e: ReactPointerEvent<SVGSVGElement>): MarkPt => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return {
+      x: r.width > 0 ? (e.clientX - r.left) / r.width : 0,
+      y: r.height > 0 ? (e.clientY - r.top) / r.height : 0,
+    };
+  };
+
+  const addAt = (m: Mark): void => applyMarks((d) => addMark(d, m));
+
+  /** Erase every mark under the point. Object-level: a whole stroke or stamp goes, not a
+   *  hole in the middle of one — see `inkGeom.hitTest` for why that is the right unit. */
+  const eraseAt = (pageIndex: number, p: MarkPt, box: PageBox): void => {
+    const aspect = pageAspect(box);
+    const hits = marksOnPage(markDoc, pageIndex)
+      .filter((m) => hitMarkPixel(m, p, ERASE_RADIUS_FRACTION, aspect))
+      .map((m) => m.id);
+    if (hits.length > 0) applyMarks((d) => removeMarks(d, hits));
+  };
+
+  const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
+    if (!drawing || annotLoading) return;
+    // Own the gesture: without capture a fast drag that leaves the SVG stops firing moves
+    // and the stroke ends mid-air. stopPropagation keeps the tap off the chrome toggle.
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = pointOn(e);
+
+    if (tool === "stamp") {
+      addAt({ id: newId(), kind: "stamp", symbol: stampSymbol, anchor: { kind: "pixel", page: pageIndex, ...p }, layer: AUTHOR_LAYER, at: Date.now() });
+      return;
+    }
+    if (tool === "text") {
+      setTextDraft("");
+      setPendingText({ page: pageIndex, x: p.x, y: p.y });
+      return;
+    }
+    if (tool === "eraser") {
+      eraseAt(pageIndex, p, box);
+      return;
+    }
+    setLiveStroke({ page: pageIndex, points: [p] });
+  };
+
+  const onPageMove = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
+    if (!drawing) return;
+    if (tool === "eraser") {
+      // Only while the finger is down — `buttons` is 0 for a hover, and erasing on hover
+      // would delete marks a mouse merely passed over.
+      if (e.buttons !== 0) eraseAt(pageIndex, pointOn(e), box);
+      return;
+    }
+    if (tool !== "pen" && tool !== "highlighter") return;
+    setLiveStroke((s) => (s && s.page === pageIndex ? { ...s, points: [...s.points, pointOn(e)] } : s));
+  };
+
+  /**
+   * Commit the stroke under the finger.
+   *
+   * The anchor is the stroke's FIRST point and the stored points are relative to it, per
+   * `types.ts`. Simplification happens once, here, rather than per move: RDP is only
+   * meaningful over a finished stroke, and running it live would make the ink appear to
+   * shift under the finger as points were dropped behind it.
+   */
+  const onPageUp = (): void => {
+    const s = liveStroke;
+    setLiveStroke(null);
+    if (!s) return;
+    const origin = s.points[0];
+    if (!origin) return;
+    const rel = simplify(
+      s.points.map((p) => ({ x: p.x - origin.x, y: p.y - origin.y })),
+      PIXEL_INK_SIMPLIFY_TOLERANCE,
+    );
+    if (rel.length === 0) return;
+    addAt({
+      id: newId(),
+      kind: "ink",
+      tool: tool === "highlighter" ? "highlighter" : "pen",
+      points: rel,
+      color: tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor,
+      // The palette's width is a MULTIPLIER over this surface's own default (see
+      // `StampPalette.INK_WIDTH_SCALES`), so "fine" stays fine on a scan and on notation.
+      width: (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) * inkWidthScale,
+      anchor: { kind: "pixel", page: s.page, x: origin.x, y: origin.y },
+      layer: AUTHOR_LAYER,
+      at: Date.now(),
+    });
+  };
+
+  const commitText = (): void => {
+    const at = pendingText;
+    const body = textDraft.trim();
+    setPendingText(null);
+    setTextDraft("");
+    if (!at || !body) return;
+    addAt({
+      id: newId(),
+      kind: "text",
+      text: body,
+      size: TEXT_SIZE_FRACTION,
+      anchor: { kind: "pixel", page: at.page, x: at.x, y: at.y },
+      layer: AUTHOR_LAYER,
+      at: Date.now(),
+    });
+  };
+
+  // --- flattened export ----------------------------------------------------------
+
+  /**
+   * Rasterise + flatten this document and hand it to the OS share sheet.
+   *
+   * The renders go through the SAME per-page queue the reader uses (see `queue`). That is
+   * not caution: pdf.js hands out one PDFPageProxy per page, and rendering it concurrently
+   * with the reader's own render makes one of the two silently lose its decoded image
+   * objects and come out BLANK — which in an export means a blank page in the file the
+   * student emails their teacher, discovered by the teacher.
+   */
+  const runExport = async (): Promise<void> => {
+    const doc = docRef.current;
+    if (!doc || exporting || numPages === 0) return;
+    setExportNote(null);
+    setExporting({ done: 0, total: numPages });
+    try {
+      /** Run a job in a page's queue and get its result back. */
+      const queued = <T,>(n: number, job: () => Promise<T>): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          queue(n, async () => {
+            try {
+              resolve(await job());
+            } catch (err) {
+              reject(err);
+            }
+          });
+        });
+
+      const source: ExportPageSource = {
+        pageCount: numPages,
+        pageSize: (n) =>
+          queued(n, async () => {
+            const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
+            return { width: vp.width, height: vp.height };
+          }),
+        renderPage: (n, px) =>
+          queued(n, async () => {
+            const pg = await doc.getPage(n);
+            // Same reasoning as the reader's own path: pdf.js's decoded image objects do
+            // not survive a previous render, so start from a clean page state.
+            pg.cleanup();
+            const base = pg.getViewport({ scale: 1 });
+            const canvas = document.createElement("canvas");
+            canvas.width = px.width;
+            canvas.height = px.height;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              const vp = pg.getViewport({ scale: px.width / base.width });
+              await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+            }
+            return canvas as unknown as ExportCanvas;
+          }),
+        encodeJpeg: (canvas, quality) =>
+          new Promise<Uint8Array>((resolve, reject) => {
+            (canvas as unknown as HTMLCanvasElement).toBlob(
+              (blob) => {
+                if (!blob) {
+                  reject(new Error("couldn't encode a page"));
+                  return;
+                }
+                blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject);
+              },
+              "image/jpeg",
+              quality,
+            );
+          }),
+      };
+
+      const bytes = await exportAnnotatedPdf(markDoc, source, {
+        quality: EXPORT_JPEG_QUALITY,
+        onProgress: (done, total) => setExporting({ done, total }),
+      });
+      const file = new File([new Uint8Array(bytes)], `${fileStem(title, "score")}-marked.pdf`, {
+        type: "application/pdf",
+      });
+      const how = await shareOrSaveFile(file);
+      setExportNote(how === "shared" ? "Shared marked PDF" : "Saved marked PDF");
+    } catch (e) {
+      setExportNote(e instanceof Error ? `Export failed: ${e.message}` : "Export failed");
+    } finally {
+      setExporting(null);
+      // The export left a clean page state behind it, so let the reader redraw what is on
+      // screen rather than trusting canvases that were rendered around it.
+      renderedRef.current.clear();
+      reconcile();
+    }
+  };
+
   const hide = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
 
   return createPortal(
-    <div style={overlayStyle} onClick={() => setChrome((c) => !c)}>
-      <div ref={hostRef} style={pagesStyle(horizontal)} />
+    <div
+      style={overlayStyle}
+      onClick={() => {
+        // While a tool is armed the chrome is what you are aiming at — hiding it on a stray
+        // tap would take the palette away mid-annotation.
+        if (!drawing) setChrome((c) => !c);
+      }}
+    >
+      <div ref={hostRef} style={pagesStyle(horizontal, drawing)} />
+
+      {/*
+        One SVG of marks per nearby page, portaled into that page's overlay host.
+        Bounded to the same window the rasteriser keeps sharp: pages outside it are not on
+        screen, and mounting an overlay for all of a 200-page IMSLP scan would put hundreds
+        of subscribed React subtrees behind every edit for no visible benefit.
+      */}
+      {pageGeom.map((box, i) => {
+        const host = overlayHostsRef.current[i];
+        if (!host || !isNear(i + 1, page)) return null;
+        return createPortal(
+          <MarkOverlay
+            key={i}
+            pageIndex={i}
+            box={box}
+            marks={marksOnPage(markDoc, i)}
+            tool={tool}
+            live={liveStroke && liveStroke.page === i ? liveStroke.points : null}
+            inkColor={inkColor}
+            inkWidthScale={inkWidthScale}
+            onDown={(e) => onPageDown(i, e, box)}
+            onMove={(e) => onPageMove(i, e, box)}
+            onUp={onPageUp}
+          />,
+          host,
+        );
+      })}
 
       {loading && !error && (
         <div style={centerStyle}>
@@ -556,6 +966,16 @@ export function PdfReader({
       {error && (
         <p style={centerStyle} className="status-bad mono">
           {error}
+        </p>
+      )}
+      {/* Marks that could not be stored anywhere. Not dismissible and not styled as a
+          transient toast: the condition (a full disk, a full localStorage quota) does not
+          clear itself, every later edit is unsaved too, and a student who is not told loses
+          the lesson's corrections without ever knowing. Telling them lets them screenshot the
+          page or free some space. */}
+      {saveFailed && (
+        <p style={hide(renderErrorStyle)} className="status-bad mono">
+          Your marks aren’t being saved — this device is out of storage.
         </p>
       )}
       {/* A page that fails to draw would otherwise just look like an empty sheet. */}
@@ -581,8 +1001,231 @@ export function PdfReader({
       >
         ✕
       </button>
+
+      {/* --- annotation chrome ----------------------------------------------------
+          The bar, the violin palette, the colour/width panel and undo all come from the
+          shared `StampPalette`; the export button is the one control unique to this
+          surface, so it rides in as `extra` rather than forking the bar. */}
+      {!loading && !error && (
+        <StampPalette
+          tool={tool}
+          onToolChange={setTool}
+          stampSymbol={stampSymbol}
+          onStampChange={setStampSymbol}
+          inkColor={inkColor}
+          onInkColorChange={setInkColor}
+          inkWidthScale={inkWidthScale}
+          onInkWidthScaleChange={setInkWidthScale}
+          canUndo={canUndo(history)}
+          canRedo={canRedo(history)}
+          onUndo={undoMarks}
+          onRedo={redoMarks}
+          allowText
+          hidden={!chrome}
+          extra={
+            <button
+              aria-label="Export marked PDF"
+              title="Send marked PDF"
+              style={exportBtnStyle}
+              disabled={exporting !== null}
+              onClick={() => void runExport()}
+            >
+              {exporting ? `${exporting.done}/${exporting.total}` : "↗"}
+            </button>
+          }
+        />
+      )}
+
+      {/* Typing a text mark. A panel rather than an input floating at the tap point: the
+          tap point can sit under the keyboard, and an input that scrolls itself out of
+          view is unusable exactly when it matters. */}
+      {pendingText && (
+        <div style={textPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <input
+            autoFocus
+            value={textDraft}
+            placeholder="poco rit."
+            aria-label="Annotation text"
+            style={textInputStyle}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitText();
+              if (e.key === "Escape") setPendingText(null);
+            }}
+          />
+          <button style={toolBtnStyle(false)} onClick={commitText} aria-label="Add text">
+            ✓
+          </button>
+          <button style={toolBtnStyle(false)} onClick={() => setPendingText(null)} aria-label="Cancel text">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {exportNote && (
+        <p style={hide(exportNoteStyle)} className="mono" onClick={(e) => e.stopPropagation()}>
+          {exportNote}
+        </p>
+      )}
     </div>,
     document.body,
+  );
+}
+
+/**
+ * The marks on one raster page, as an SVG laid over its canvas.
+ *
+ * WHY SVG AND NOT A SECOND CANVAS: a canvas overlay would have to be re-rastered at the
+ * page's device resolution on every edit and again on every resize, which is precisely the
+ * cost the reader's careful memory handling exists to avoid — and it would put a
+ * megapixel-scale allocation on the pointermove path. SVG re-renders declaratively from
+ * the document, costs nothing to keep resident, and stays sharp at any zoom.
+ *
+ * The viewBox is the page's CSS PIXEL box, so every coordinate here comes from the SAME
+ * `exportPdf` helpers the flattener uses, with only the box differing (screen pixels here,
+ * export pixels there). That shared arithmetic is what guarantees the exported PDF matches
+ * what was on screen — the two surfaces cannot drift, because there is only one
+ * implementation of where a mark goes.
+ */
+function MarkOverlay({
+  pageIndex,
+  box,
+  marks,
+  tool,
+  live,
+  inkColor,
+  inkWidthScale,
+  onDown,
+  onMove,
+  onUp,
+}: {
+  pageIndex: number;
+  box: PageBox;
+  marks: Mark[];
+  tool: Tool;
+  live: MarkPt[] | null;
+  inkColor: string;
+  inkWidthScale: number;
+  onDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onMove: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onUp: () => void;
+}) {
+  const active = tool !== "select";
+  return (
+    <svg
+      width="100%"
+      height="100%"
+      viewBox={`0 0 ${box.width} ${box.height}`}
+      preserveAspectRatio="none"
+      style={{
+        position: "absolute",
+        inset: 0,
+        // Only take touches when a tool is armed — otherwise swipes must reach the
+        // scroll-snap container underneath and turn the page.
+        pointerEvents: active ? "auto" : "none",
+        // Without this the browser claims the drag for scrolling and the stroke dies
+        // after a few pixels.
+        touchAction: active ? "none" : "auto",
+      }}
+      onPointerDown={onDown}
+      onPointerMove={onMove}
+      onPointerUp={onUp}
+      onPointerCancel={onUp}
+      onClick={(e) => {
+        if (active) e.stopPropagation();
+      }}
+    >
+      {marks.map((m) => (
+        <MarkShape key={m.id} mark={m} box={box} />
+      ))}
+      {/* The stroke under the finger, drawn from raw points — unsimplified, because it is
+          not a document edit yet and the user must see exactly where the pen is. */}
+      {live && live.length > 0 && (
+        <path
+          d={toPath(live.map((p) => ({ x: p.x * box.width, y: p.y * box.height })))}
+          fill="none"
+          stroke={tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor}
+          strokeOpacity={tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1}
+          strokeWidth={
+            (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) *
+            inkWidthScale *
+            box.height
+          }
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          data-page={pageIndex}
+        />
+      )}
+    </svg>
+  );
+}
+
+/** One mark, in the page's pixel space. Placement comes entirely from `exportPdf`. */
+function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
+  const at = markPointPx(mark, box);
+  if (!at) return null;
+
+  if (mark.kind === "ink") {
+    const m = mark as InkMark;
+    return (
+      <path
+        d={toPath(inkPointsPx(m, box))}
+        fill="none"
+        stroke={m.color}
+        strokeOpacity={m.tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1}
+        strokeWidth={inkWidthPx(m, box)}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    );
+  }
+
+  if (mark.kind === "text") {
+    const m = mark as TextMark;
+    return (
+      // start/central, matching drawText's textAlign "left" / textBaseline "middle" and
+      // hitMarkPixel's text box. All three must agree or the eraser misses the glyphs.
+      <text
+        x={at.x}
+        y={at.y}
+        fill={MARK_INK_COLOR}
+        fontFamily={MARK_FONT_FAMILY}
+        fontSize={textSizePx(m, box)}
+        textAnchor="start"
+        dominantBaseline="central"
+      >
+        {m.text}
+      </text>
+    );
+  }
+
+  const size = stampSizePx(box);
+  const art = STAMP_ART[mark.symbol];
+  if (!art) return null;
+  if (art.kind === "text") {
+    return (
+      <text
+        x={at.x}
+        y={at.y}
+        fill={MARK_INK_COLOR}
+        fontFamily={MARK_FONT_FAMILY}
+        fontSize={size}
+        textAnchor="middle"
+        dominantBaseline="central"
+      >
+        {art.text}
+      </text>
+    );
+  }
+  return (
+    <polyline
+      points={art.points.map((p) => `${at.x + p.x * size},${at.y + p.y * size}`).join(" ")}
+      fill="none"
+      stroke={MARK_INK_COLOR}
+      strokeWidth={Math.max(1, size * STAMP_STROKE_FRACTION)}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   );
 }
 
@@ -596,14 +1239,23 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 12px)",
 };
 
-/** The scroll container, laid out along whichever axis the player turns pages on. */
-const pagesStyle = (horizontal: boolean): CSSProperties => ({
+/**
+ * The scroll container, laid out along whichever axis the player turns pages on.
+ *
+ * While a tool is armed the container stops snapping and stops scrolling on touch. Without
+ * that, a drawing gesture and a page turn compete for the same drag: iOS resolves the
+ * ambiguity in favour of the scroller, so strokes died a few pixels in and the page slid
+ * instead. Page turning stays available through the tool switch back to "Read", which is
+ * one tap — and the page counter still tracks whatever scrolling does happen.
+ */
+const pagesStyle = (horizontal: boolean, drawing: boolean): CSSProperties => ({
   width: "100%",
   height: "100%",
   display: horizontal ? "flex" : "block",
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
-  scrollSnapType: horizontal ? "x mandatory" : "y mandatory",
+  scrollSnapType: drawing ? "none" : horizontal ? "x mandatory" : "y mandatory",
+  touchAction: drawing ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
@@ -657,6 +1309,84 @@ const renderErrorStyle: CSSProperties = {
   textAlign: "center",
   transition: "opacity .2s",
 };
+
+/** A button in the shared tool bar's `extra` slot — sized to match its own controls. */
+const exportBtnStyle: CSSProperties = {
+  minWidth: TOUCH_TARGET_PX,
+  height: TOUCH_TARGET_PX,
+  padding: "0 8px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: "transparent",
+  color: "#fff",
+  fontSize: 17,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+};
+
+const toolBtnStyle = (on: boolean): CSSProperties => ({
+  minWidth: 40,
+  height: 40,
+  padding: "0 8px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: on ? "#fff" : "transparent",
+  color: on ? "#111" : "#fff",
+  fontSize: 16,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
+
+const textPanelStyle: CSSProperties = {
+  position: "absolute",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 68px)",
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 1003,
+  display: "flex",
+  alignItems: "center",
+  gap: 6,
+  padding: "8px 10px",
+  borderRadius: 12,
+  background: "rgba(0,0,0,.85)",
+  maxWidth: "94vw",
+};
+
+const textInputStyle: CSSProperties = {
+  minWidth: 180,
+  height: 36,
+  padding: "0 10px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.3)",
+  background: "rgba(255,255,255,.08)",
+  color: "#fff",
+  fontSize: 15,
+};
+
+const exportNoteStyle: CSSProperties = {
+  position: "absolute",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 68px)",
+  left: "50%",
+  transform: "translateX(-50%)",
+  zIndex: 1001,
+  maxWidth: "88%",
+  fontSize: 12,
+  color: "#fff",
+  background: "rgba(0,0,0,.7)",
+  padding: "6px 12px",
+  borderRadius: 8,
+  textAlign: "center",
+  transition: "opacity .2s",
+};
+
 const pageCountStyle: CSSProperties = {
   position: "absolute",
   top: "calc(env(safe-area-inset-top, 0px) + 18px)",
