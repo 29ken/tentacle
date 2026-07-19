@@ -311,11 +311,6 @@ export function PdfReader({
     if (!wrapper || !docRef.current || renderedRef.current.has(n)) return;
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
-    // Restoring cached pixels is a couple of milliseconds, so it can happen mid-swipe.
-    // A first render is a JPEG2000 decode — starting one during a gesture is what made
-    // the scroll stutter. Leave it unclaimed; the pass that runs when scrolling settles
-    // will pick it up (reconcile is idempotent, so nothing is lost by skipping).
-    if (!rasterRef.current.has(n) && scrollingRef.current) return;
     renderedRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
@@ -454,6 +449,13 @@ export function PdfReader({
   const reconcile = (): void => {
     const total = wrappersRef.current.length;
     if (!total) return;
+    // Do NOTHING to the DOM while a swipe is moving. Swapping a page's canvas inside a
+    // scroll-snap container makes Safari re-evaluate snapping mid-gesture, which drags
+    // the scroller back to the current snap point — scrolling forward agreed with the
+    // pull, scrolling back fought it and felt locked. The settle pass (90ms after the
+    // last scroll event) does all the work instead, and reconcile is idempotent so
+    // nothing is lost by sitting this one out.
+    if (scrollingRef.current) return;
     const cur = currentPage();
     const want: number[] = [];
     for (let n = 1; n <= total; n++) {
@@ -492,23 +494,36 @@ export function PdfReader({
     // Coalesce a burst of scroll events into one pass per frame, and mark the gesture
     // as in-flight so no heavy work starts underneath it. Once the scroll has been quiet
     // briefly, run one more pass — that is the one allowed to render fresh pages.
+    const done = () => {
+      if (settle) {
+        clearTimeout(settle);
+        settle = 0;
+      }
+      scrollingRef.current = false;
+      reconcile();
+    };
+    // `scrollend` fires once scrolling AND the snap animation have finished, which is
+    // the only moment it is safe to touch the DOM: mutating while the scroller is still
+    // settling makes Safari re-snap, which quietly undid a gentle swipe and made it look
+    // like the first swipe back never registered. Timer fallback where it is missing —
+    // it must be long enough to outlast a snap animation, not just the finger.
+    const hasScrollEnd = "onscrollend" in window;
     const onScroll = () => {
       scrollingRef.current = true;
       if (!frame) frame = requestAnimationFrame(apply);
+      if (hasScrollEnd) return;
       if (settle) clearTimeout(settle);
-      settle = window.setTimeout(() => {
-        settle = 0;
-        scrollingRef.current = false;
-        reconcile();
-      }, 90);
+      settle = window.setTimeout(done, 260);
     };
     apply();
     host.addEventListener("scroll", onScroll, { passive: true });
+    if (hasScrollEnd) host.addEventListener("scrollend", done);
     return () => {
       if (frame) cancelAnimationFrame(frame);
       if (settle) clearTimeout(settle);
       scrollingRef.current = false;
       host.removeEventListener("scroll", onScroll);
+      if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
   }, [numPages, horizontal, viewport.w, viewport.h]);
 
