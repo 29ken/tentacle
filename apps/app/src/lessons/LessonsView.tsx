@@ -8,7 +8,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
-import { lessonFromResult, MAX_LESSON_LANGS, useLessons } from "../state/lessons.ts";
+import { lessonFromResult, MAX_LESSON_LANGS, useLessons, type Lesson } from "../state/lessons.ts";
+import { useStudentEvents } from "../state/useStudentEvents.ts";
+import { nextCommitment } from "../student/eventDates.ts";
 import { saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
@@ -90,6 +92,38 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
         A longer lesson takes longer — you can leave this screen open.
       </p>
     </div>
+  );
+}
+
+/**
+ * Lesson-day awareness: on the day itself, a nudge to record (the recorder is
+ * useless if you forget it exists at 4pm on Tuesday); in the run-up, what's
+ * still owed from the last lesson.
+ *
+ * Silent when no weekly lesson is declared, and silent when the homework is
+ * already done — this should feel like a reminder, not a scold.
+ */
+function LessonDayNote({ lessons }: { lessons: Lesson[] }) {
+  const events = useStudentEvents((s) => s.events);
+  const lesson = nextCommitment(events);
+  if (!lesson || lesson.days > 2) return null;
+
+  const latest = lessons[0];
+  const total = latest?.summary.practice_checklist.length ?? 0;
+  const done = latest?.homeworkDone?.length ?? 0;
+  const outstanding = Math.max(0, total - done);
+  const when = lesson.days === 0 ? "today" : lesson.days === 1 ? "tomorrow" : `in ${lesson.days} days`;
+
+  return (
+    <p
+      className="hint"
+      style={{ margin: "0 0 10px", fontWeight: 600 }}
+      data-testid="lesson-day-note"
+    >
+      🎓 {lesson.event.title} is {when}
+      {lesson.days === 0 ? " — record it so nothing gets lost." : ""}
+      {outstanding > 0 ? ` · ${outstanding} homework item${outstanding === 1 ? "" : "s"} left` : ""}
+    </p>
   );
 }
 
@@ -231,6 +265,7 @@ export function LessonsView() {
           Play the recording back and tap any line to jump to that moment. Recording captures
           your teacher's voice, so get their OK first.
         </p>
+        <LessonDayNote lessons={lessons} />
         {setup === null ? (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="primary" onClick={() => setSetup("record")}>Record a lesson</button>
