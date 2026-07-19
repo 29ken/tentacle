@@ -89,6 +89,11 @@ trap restore EXIT
 for f in $FILES; do
   owners="$(awk -F'\t' -v f="$f" '$1==f{print $2}' "$TMP/pairs")"
   n="$(printf '%s\n' "$owners" | grep -c .)"
+  # A branch may add files in a directory that doesn't exist on main (a feature in a
+  # new subfolder). Without this the redirect below fails with "No such file or
+  # directory", those files never land, and the build dies on a dangling import from
+  # the one file that DID overlay — a confusing failure a long way from its cause.
+  mkdir -p "$(dirname "$ROOT/$f")"
   if [ "$n" = 1 ]; then
     git -C "$ROOT" show "$owners:$f" > "$ROOT/$f"
   else
