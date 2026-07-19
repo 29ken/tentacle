@@ -228,6 +228,65 @@ export async function setSkillFocusGoal(skillId: string, label: string): Promise
   }
 }
 
+/**
+ * A dated thing in the student's life that the app cannot observe: a recital or
+ * audition ("milestone"), or a standing weekly lesson ("commitment").
+ *
+ * A commitment carries the weekday (the durable fact) AND the next occurrence,
+ * so date-only surfaces work without re-deriving the recurrence.
+ */
+export interface StudentEventIn {
+  kind: "milestone" | "commitment";
+  title: string;
+  /** "YYYY-MM-DD" — the milestone itself, or the commitment's next occurrence. */
+  date?: string;
+  /** commitment only: 0 = Sunday … 6 = Saturday. */
+  weekday?: number;
+}
+
+/**
+ * Persist a student event. Best-effort like the rest of this file: resolves
+ * false when signed out, offline, or the server rejects it — the caller's job
+ * is to say "not saved", never to block.
+ *
+ * Two paths on purpose. `/student/events` is the home for these; servers that
+ * predate it answer 404/405, and we fall back to POST /student/goals with the
+ * already-supported kind "event" (target_date + a target blob) so the answer
+ * still lands somewhere durable rather than being thrown away. Asking twice is
+ * worse than a slightly awkward row.
+ */
+export async function createStudentEvent(event: StudentEventIn): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+    const res = await fetch(`${apiBaseUrl()}/student/events`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(event),
+    });
+    if (res.ok) return true;
+    if (res.status !== 404 && res.status !== 405) return false;
+
+    const legacy = await fetch(`${apiBaseUrl()}/student/goals`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: event.title,
+        kind: "event",
+        target: { event_kind: event.kind, weekday: event.weekday },
+        target_date: event.date,
+      }),
+    });
+    return legacy.ok;
+  } catch {
+    return false;
+  }
+}
+
 export interface SkillHistoryPoint {
   at: string;
   level: number | null;
