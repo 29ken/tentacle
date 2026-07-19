@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Tentacle uses the camera so you can take a profile picture.</string>
+	<string>Tentacle uses the camera so you can photograph printed sheet music to keep and read in your library, and take a profile picture.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tentacle connects to your practice server on the local network to fetch scores and grade recordings.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -38,7 +38,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tentacle saves photos you take for your profile picture.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Tentacle accesses your photos so you can choose a profile picture.</string>
+	<string>Tentacle accesses your photos so you can bring in a picture of sheet music, or choose a profile picture.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
