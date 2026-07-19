@@ -485,6 +485,14 @@ export async function fetchStudentSessions(
  * across a page boundary would drop one; ingest stamps `started_at` per take,
  * which makes that vanishingly unlikely and harmless to a timeline. Ids are
  * de-duplicated anyway so a clock collision can't double-count minutes.
+ *
+ * Null means the FIRST page failed (signed out / offline / older server). A
+ * later page failing mid-walk resolves the pages already in hand instead of
+ * throwing away a mostly-complete history — so a returned list is "newest first,
+ * up to `max`", NOT a promise of every session. Callers that present it as a
+ * history must say which slice it is: compare `length` against the complete
+ * `/student/model` `stats.sessions_count` rather than against `max`, since a
+ * short walk under the bound is exactly what a dropped page looks like.
  */
 export async function fetchStudentSessionLog(
   max = SESSION_LOG_MAX,

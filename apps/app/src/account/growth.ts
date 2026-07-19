@@ -194,6 +194,44 @@ export interface Timeline {
   firstSession: string | null;
 }
 
+/** How much of the account's history the month strand is actually drawing.
+ *  "loading" and "unavailable" are separate states on purpose — see below. */
+export type CoverageState = "loading" | "unavailable" | "partial" | "complete";
+
+export interface SessionCoverage {
+  state: CoverageState;
+  /** Sessions in hand. */
+  shown: number;
+  /** Sessions the account has, from the complete `/student/model` stats. */
+  total: number;
+}
+
+/**
+ * Classify the session walk against the lifetime totals.
+ *
+ * Two distinctions this exists to keep straight, both of which a screen headed
+ * "every month you played" gets wrong by default:
+ *
+ * - Still walking vs. failed. The model is one small request and the walk is up
+ *   to three large paged ones, so the page always renders mid-walk; a single
+ *   "no sessions value" state would show a network error on every open.
+ * - Bounded vs. dropped. `fetchStudentSessionLog` resolves the pages it got when
+ *   a later page fails, so a short walk is NOT proof the walk was complete — a
+ *   dropped page and a bound both land under `total`. Comparing against the
+ *   complete `sessions_count` catches both; comparing against the walk's own
+ *   bound catches only one and silently truncates the timeline for the other.
+ */
+export function sessionCoverage(
+  sessions: readonly StudentSessionRecord[] | null | undefined,
+  sessionsCount: number,
+): SessionCoverage {
+  const total = Math.max(0, Math.round(sessionsCount));
+  if (sessions === undefined) return { state: "loading", shown: 0, total };
+  if (sessions === null) return { state: "unavailable", shown: 0, total };
+  const shown = sessions.length;
+  return { state: shown < total ? "partial" : "complete", shown, total };
+}
+
 function maxScore(a: number | null, b: number | null): number | null {
   if (a == null) return b;
   if (b == null) return a;

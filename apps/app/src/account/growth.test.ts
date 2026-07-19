@@ -11,6 +11,7 @@ import {
   LESSONS_COUNT_AS_PRACTICE,
   localDay,
   monthLabel,
+  sessionCoverage,
   sessionPiece,
   sessionScore,
   skillJourneys,
@@ -303,5 +304,43 @@ describe("monthLabel", () => {
 
   it("passes a malformed key through untouched", () => {
     expect(monthLabel("nope")).toBe("nope");
+  });
+});
+
+describe("sessionCoverage", () => {
+  it("separates a walk still in flight from a walk that failed", () => {
+    // The regression this guards: both used to be `null`, so the "couldn't
+    // reach your session log" line rendered on every page open while the walk
+    // was still running behind the (much faster) model request.
+    expect(sessionCoverage(undefined, 12).state).toBe("loading");
+    expect(sessionCoverage(null, 12).state).toBe("unavailable");
+  });
+
+  it("calls a full walk complete", () => {
+    expect(sessionCoverage([ses(), ses(), ses()], 3)).toEqual({
+      state: "complete",
+      shown: 3,
+      total: 3,
+    });
+  });
+
+  it("flags a walk that dropped a page mid-way, not just one that hit the bound", () => {
+    // 200 of 500 with no bound involved — page 2 failed and the walk resolved
+    // what it had. Testing against the walk's own max would miss this and draw
+    // 200 sessions under a header reading "every month you played".
+    const c = sessionCoverage(Array.from({ length: 200 }, () => ses()), 500);
+    expect(c.state).toBe("partial");
+    expect(c.shown).toBe(200);
+    expect(c.total).toBe(500);
+  });
+
+  it("does not cry truncation when the log runs ahead of the stats", () => {
+    // A session ingested between the two requests leaves more sessions in hand
+    // than the model counted; that is a race, not a missing history.
+    expect(sessionCoverage([ses(), ses()], 1).state).toBe("complete");
+  });
+
+  it("treats an empty account as complete rather than partial", () => {
+    expect(sessionCoverage([], 0)).toEqual({ state: "complete", shown: 0, total: 0 });
   });
 });

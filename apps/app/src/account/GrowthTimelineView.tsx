@@ -26,7 +26,6 @@ import {
   fetchProgress,
   fetchStudentModel,
   fetchStudentSessionLog,
-  SESSION_LOG_MAX,
   type StudentModelOut,
   type StudentProgressReport,
   type StudentSessionRecord,
@@ -42,6 +41,7 @@ import {
   groupByYear,
   historyDepth,
   monthLabel,
+  sessionCoverage,
   skillJourneys,
   type SkillJourney,
   type TimelineMonth,
@@ -142,7 +142,11 @@ export function GrowthTimelineView() {
 
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
   const [progress, setProgress] = useState<StudentProgressReport | null>(null);
-  const [sessions, setSessions] = useState<StudentSessionRecord[] | null>(null);
+  // undefined = still walking, null = the walk failed. They must stay distinct:
+  // the model is one small request and the log walk is up to three large paged
+  // ones, so the screen always renders while the sessions are still in flight —
+  // collapsing the two would show a network error to every user on every open.
+  const [sessions, setSessions] = useState<StudentSessionRecord[] | null | undefined>(undefined);
   const [repertoire, setRepertoire] = useState<RepertoireItem[]>([]);
 
   useEffect(() => {
@@ -198,10 +202,7 @@ export function GrowthTimelineView() {
     1,
     ...timeline.years.flatMap((y) => y.months.map((m) => m.minutes)),
   );
-  // The log walk is bounded (see SESSION_LOG_MAX); say so rather than let the
-  // month strand look like the whole story.
-  const truncated = sessions != null && sessions.length >= SESSION_LOG_MAX
-    && stats.sessions_count > sessions.length;
+  const coverage = sessionCoverage(sessions, stats.sessions_count);
 
   const badges = ACHIEVEMENTS.filter((a) => unlocked[a.id]).map((a) => ({
     id: a.id,
@@ -270,7 +271,11 @@ export function GrowthTimelineView() {
           <h2>Year by year</h2>
           <span className="hint">every month you played</span>
         </div>
-        {sessions == null ? (
+        {coverage.state === "loading" ? (
+          <p className="hint" style={{ margin: 0 }}>
+            Loading your months…
+          </p>
+        ) : coverage.state === "unavailable" ? (
           <p className="hint" style={{ margin: 0 }}>
             Couldn&apos;t reach your session log — the totals above are from your last sync.
           </p>
@@ -286,9 +291,9 @@ export function GrowthTimelineView() {
             ))}
           </div>
         )}
-        {truncated && (
+        {coverage.state === "partial" && (
           <p className="hint" style={{ marginBottom: 0 }}>
-            Showing your most recent {sessions!.length} of {stats.sessions_count} sessions. Nothing
+            Showing your most recent {coverage.shown} of {coverage.total} sessions. Nothing
             is lost — the older ones are still on your account, and the lifetime totals above count
             all of them.
           </p>
