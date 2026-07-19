@@ -102,8 +102,9 @@ function InstrumentRow() {
 
 /**
  * String age — record when the strings were last changed and get reminded when
- * they're due. Clearing the date turns the reminder off; that is the whole
- * opt-in (see notifications/schedule.ts).
+ * they're due. Clearing the date turns the reminder off; so does the "String
+ * change reminders" switch in Notifications, which is what makes "turn
+ * everything off to keep it silent" true (see notifications/schedule.ts).
  */
 function StringChangeRow() {
   const changedOn = useStringAge((s) => s.changedOn);
@@ -256,6 +257,11 @@ const NOTIFICATION_ROWS: { key: keyof NotificationPrefs; title: string; sub: str
     key: "streakReminders",
     title: "Streak reminders",
     sub: "A heads-up before your practice streak resets.",
+  },
+  {
+    key: "stringReminders",
+    title: "String change reminders",
+    sub: "A reminder when the set under “Strings last changed” is due.",
   },
   {
     key: "community",

@@ -135,3 +135,49 @@ describe("nextStringReminderDay", () => {
     expect(nextStringReminderDay(set("2026-01-01", 90), "2026-01-02")).toBe("2026-04-01");
   });
 });
+
+describe("nextStringReminderDay — recorded long after the due date", () => {
+  /** A set changed `age` days before `today`, first recorded on `recordedOn`. */
+  const told = (changedOn: string, recordedOn: string): StringAge => ({
+    changedOn,
+    intervalDays: 120,
+    recordedOn,
+  });
+
+  it("asks a player who records a two-year-old set, rather than pre-silencing them", () => {
+    // Due 2024-05-01, entered 2026-07-19: hundreds of days past the stop window,
+    // but nobody has ever been asked — the window starts the day we were told.
+    const s = told("2024-01-01", "2026-07-19");
+    expect(nextStringReminderDay(s, "2026-07-19")).toBe("2026-07-19");
+  });
+
+  it("runs the normal repeat cadence from the day it was recorded", () => {
+    const s = told("2024-01-01", "2026-07-19");
+    expect(nextStringReminderDay(s, "2026-07-19", true)).toBe("2026-07-26");
+    expect(nextStringReminderDay(s, "2026-07-22")).toBe("2026-07-26");
+    const lastPing = addDays("2026-07-19", STRING_OVERDUE_STOP_DAYS)!;
+    expect(nextStringReminderDay(s, lastPing)).toBe(lastPing);
+  });
+
+  it("still gives up once THAT window is ignored", () => {
+    const s = told("2024-01-01", "2026-07-19");
+    const past = addDays("2026-07-19", STRING_OVERDUE_STOP_DAYS + 1)!;
+    expect(nextStringReminderDay(s, past)).toBeNull();
+  });
+
+  it("leaves the ordinary case anchored on the due date", () => {
+    // Recorded while the strings were still fresh: the reminder is timed by when
+    // they came due, exactly as before recordedOn existed.
+    const s = told("2026-01-01", "2026-01-01"); // due 2026-05-01
+    expect(nextStringReminderDay(s, "2026-05-01")).toBe("2026-05-01");
+    expect(nextStringReminderDay(s, "2026-05-02")).toBe("2026-05-08");
+    const past = addDays("2026-05-01", STRING_OVERDUE_STOP_DAYS + 1)!;
+    expect(nextStringReminderDay(s, past)).toBeNull();
+  });
+
+  it("ignores a junk or future recordedOn instead of pushing the window away", () => {
+    expect(nextStringReminderDay(told("2024-01-01", "not a date"), "2026-07-19")).toBeNull();
+    // A stamp from the future can only ever mean "now" — it must not defer the ask.
+    expect(nextStringReminderDay(told("2024-01-01", "2027-01-01"), "2026-07-19")).toBe("2026-07-19");
+  });
+});

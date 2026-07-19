@@ -14,18 +14,17 @@ import type { NotificationPrefs } from "../state/useNotificationPrefs.ts";
 const ALL_ON: NotificationPrefs = {
   practiceReminders: true,
   streakReminders: true,
+  stringReminders: true,
   community: true,
 };
-const PRACTICE_ONLY: NotificationPrefs = {
-  practiceReminders: true,
-  streakReminders: false,
-  community: false,
-};
-const STREAK_ONLY: NotificationPrefs = {
+const ALL_OFF: NotificationPrefs = {
   practiceReminders: false,
-  streakReminders: true,
+  streakReminders: false,
+  stringReminders: false,
   community: false,
 };
+const PRACTICE_ONLY: NotificationPrefs = { ...ALL_OFF, practiceReminders: true };
+const STREAK_ONLY: NotificationPrefs = { ...ALL_OFF, streakReminders: true };
 
 // 9am local on a fixed day — before both the practice (18:00) and streak (20:00)
 // slots, so "today's slot is still ahead" holds.
@@ -50,17 +49,12 @@ const TODAY = dayString(NOW);
 const TOMORROW = dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 1));
 
 describe("planNotifications", () => {
-  it("schedules nothing when both local reminders are off", () => {
-    expect(planNotifications({ ...ALL_ON, practiceReminders: false, streakReminders: false }, [], NOW))
-      .toEqual([]);
+  it("schedules nothing when the local reminders are off", () => {
+    expect(planNotifications(ALL_OFF, [], NOW)).toEqual([]);
   });
 
   it("ignores the community pref (it's server-push, not local)", () => {
-    const communityOnly: NotificationPrefs = {
-      practiceReminders: false,
-      streakReminders: false,
-      community: true,
-    };
+    const communityOnly: NotificationPrefs = { ...ALL_OFF, community: true };
     expect(planNotifications(communityOnly, [dayBack(1)], NOW)).toEqual([]);
   });
 
@@ -239,6 +233,21 @@ describe("planNotifications — string change", () => {
     expect(dayString(p!.at)).not.toBe(TODAY);
   });
 
+  it("stays silent with the string switch off, even on a due set", () => {
+    const off = { ...ALL_ON, stringReminders: false };
+    expect(
+      planNotifications(off, [], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120)),
+    ).not.toContainEqual(expect.objectContaining({ id: STRING_REMINDER_ID }));
+  });
+
+  it("plans nothing at all with every switch off — applyPlan must not prompt", () => {
+    // A non-empty plan here would send localNotifications.applyPlan to
+    // ensurePermission() and raise an OS prompt for someone who wants silence.
+    expect(
+      planNotifications(ALL_OFF, [], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120)),
+    ).toEqual([]);
+  });
+
   it("says nothing about strings on a declared day away", () => {
     // Due today, but the player is away — the reminder moves off the blackout.
     const p = strings(plan(aged(120), NOW, quiet([TODAY])));
@@ -257,6 +266,13 @@ describe("planNotifications — string change", () => {
 
   it("goes quiet once the reminder has been ignored past the stop window", () => {
     expect(strings(plan(aged(120 + STRING_OVERDUE_STOP_DAYS + 1)))).toBeUndefined();
+  });
+
+  it("still asks about a long-dead set the player has only just told us about", () => {
+    // Two-year-old strings entered today: never asked, so not yet ignored.
+    const p = strings(plan({ ...aged(730), recordedOn: TODAY }));
+    expect(p).toBeDefined();
+    expect(dayString(p!.at)).toBe(TODAY);
   });
 
   it("does not silence the practice or streak reminders", () => {

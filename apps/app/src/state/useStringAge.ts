@@ -9,14 +9,23 @@
  */
 import { create } from "zustand";
 
-import { DEFAULT_STRING_INTERVAL_DAYS, parseDay, type StringAge } from "../settings/stringAge.ts";
+import {
+  DEFAULT_STRING_INTERVAL_DAYS,
+  isoDay,
+  parseDay,
+  type StringAge,
+} from "../settings/stringAge.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 
 // Base key — suffixed per signed-in account (see accountScope.ts).
 export const STRING_AGE_KEY = "tentacle.stringage.v1";
 
-const EMPTY: StringAge = { changedOn: null, intervalDays: DEFAULT_STRING_INTERVAL_DAYS };
+const EMPTY: StringAge = {
+  changedOn: null,
+  intervalDays: DEFAULT_STRING_INTERVAL_DAYS,
+  recordedOn: null,
+};
 
 function parseStored(raw: string | null): StringAge {
   try {
@@ -28,7 +37,11 @@ function parseStored(raw: string | null): StringAge {
       typeof parsed.intervalDays === "number" && parsed.intervalDays > 0
         ? Math.round(parsed.intervalDays)
         : DEFAULT_STRING_INTERVAL_DAYS;
-    return { changedOn, intervalDays };
+    // Absent in anything written before recordedOn existed — null just means
+    // "unknown", which stringAge.ts reads as the old due-date-anchored window.
+    const recordedOn =
+      typeof parsed.recordedOn === "string" && parseDay(parsed.recordedOn) ? parsed.recordedOn : null;
+    return { changedOn, intervalDays, recordedOn };
   } catch {
     return { ...EMPTY };
   }
@@ -61,9 +74,13 @@ interface StringAgeState extends StringAge {
 }
 
 export const useStringAge = create<StringAgeState>((set, get) => {
-  const commit = (next: StringAge) => {
-    persist(next);
-    set(next);
+  // Every commit stamps today: both setters are the player telling us about this
+  // set, and the overdue window counts from when we were told (stringAge.ts).
+  // Clearing the date clears the stamp with it — there is nothing to remind on.
+  const commit = (next: Omit<StringAge, "recordedOn">) => {
+    const stamped: StringAge = { ...next, recordedOn: next.changedOn ? isoDay() : null };
+    persist(stamped);
+    set(stamped);
   };
   return {
     ...load(),

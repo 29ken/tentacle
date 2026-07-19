@@ -165,10 +165,12 @@ function stringReminderAt(
  * `frozen` is the gamification store's streak-freeze days (so a freeze-protected
  * gap doesn't read as a broken streak); default empty for the common case.
  *
- * `strings` is the recorded string-change date + interval. It has no opt-in
- * switch of its own: recording a date IS the opt-in, and clearing it turns the
- * reminder off — a toggle next to a date field that already means "off when
- * empty" would just be a second way to say the same thing.
+ * `strings` is the recorded string-change date + interval. Recording a date is
+ * what gives the reminder anything to say (clearing it turns it off), but like
+ * every other reminder here it still answers to its own opt-in switch —
+ * `prefs.stringReminders`. Every switch off must yield an EMPTY plan: that is
+ * what keeps localNotifications.applyPlan from ever asking the OS for
+ * notification permission on behalf of someone who wants nothing.
  */
 export function planNotifications(
   prefs: NotificationPrefs,
@@ -224,7 +226,7 @@ export function planNotifications(
 
   // --- String change: rare (months apart), so it doesn't need the anti-doubling
   // dance above — and it fires late morning, hours from either evening slot.
-  if (strings) {
+  if (prefs.stringReminders && strings) {
     const at = stringReminderAt(strings, now, cfg, calendar);
     const status = at ? stringStatus(strings, dayOf(at.toISOString())) : null;
     if (at && status) {
