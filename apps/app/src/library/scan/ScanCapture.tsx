@@ -46,6 +46,7 @@ import type { SavedImport } from "../../state/useImports.ts";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
+import { CameraStage } from "./CameraStage.tsx";
 import { scanPagesToPdf, type ScanPage } from "./pipeline.ts";
 import {
   beginPage,
@@ -177,7 +178,14 @@ function todayStamp(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-type Phase = "acquiring" | "editing" | "review" | "saving";
+type Phase =
+  /** The live viewfinder — the default way in, and where Retake/Add page return to. */
+  | "camera"
+  /** Waiting on the OS camera sheet or photo picker. */
+  | "acquiring"
+  | "editing"
+  | "review"
+  | "saving";
 
 /**
  * Full-screen scanner overlay.
@@ -194,13 +202,31 @@ export function ScanCapture({
   onCancel: () => void;
   onSaved: (saved: SavedImport) => void;
 }) {
-  const [phase, setPhase] = useState<Phase>("acquiring");
+  // Start in the live viewfinder. Tapping "Scan" IS the intent to shoot, and the live
+  // stage shows the page outline BEFORE the shutter — which is the whole point of it.
+  const [phase, setPhase] = useState<Phase>("camera");
   // Every captured page lives in here, and nothing is persisted until Save — see
   // scanSession.ts for why the transitions are a tested value rather than useStates.
   const [session, setSession] = useState<ScanSession>(emptySession);
+  // A mirror of `session` for callbacks that must NOT change identity per render.
+  // CameraStage owns a MediaStream in an effect, and an unstable prop in that effect's
+  // dependencies would stop and re-acquire the camera on every keystroke in the name
+  // field — visible as a flickering preview and a re-prompt on some devices.
+  const sessionRef = useRef(session);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
   const [detected, setDetected] = useState(false);
   const [title, setTitle] = useState(() => `Scan ${todayStamp()}`);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * A standing explanation of a DEGRADED mode, as distinct from `error`'s "this attempt
+   * failed". Kept separate because `runCapture` clears `error` on every attempt, which
+   * would wipe the "the live view isn't available here" note in the same tick it was set
+   * — leaving the user with a system camera sheet and no idea why the viewfinder went
+   * away.
+   */
+  const [notice, setNotice] = useState<string | null>(null);
   // Cancel destroys unsaved, unrecoverable work, so it asks once. Armed rather than a
   // window.confirm: a native dialog on iOS steals the WKWebView focus and the "are you
   // sure" is exactly as clear inline.
@@ -215,68 +241,162 @@ export function ScanCapture({
   const totalPages = pageCount(session);
 
   /**
-   * Take a photo (or pick one) and prepare it for editing. `onCancelled` decides where
-   * backing out lands, which differs by entry point — cancelling the very first capture
-   * closes the scanner, cancelling a "Retake" keeps the shot you already had.
+   * A photo arrived — from the live stage or from the OS — so find its corners and put it
+   * under the handles.
+   *
+   * Shared by BOTH capture routes on purpose. The live path and the picker path differ
+   * only in how the bytes are obtained; everything after that (detect, normalise, seed the
+   * draft) must behave identically, or the same page would crop differently depending on
+   * which button the user happened to press.
+   */
+  const beginFromDataUrl = useCallback(async (
+    dataUrl: string,
+    replaceDraft: boolean,
+    /**
+     * Corners the LIVE preview had already locked onto, if this photo came from the camera
+     * stage. Used only when detection on the still declines — see the fallback below.
+     */
+    liveQuad: NormQuad | null = null,
+  ) => {
+    const im = await decodeImage(dataUrl);
+    let found: Quad | null = null;
+    let nextQuad: NormQuad = DEFAULT_QUAD;
+    try {
+      const work = detectionPixels(im);
+      found = detectPageQuad(work);
+      // Detection returns SOURCE-space coords OF THE WORKING COPY, so normalise against
+      // the working copy's dimensions — not the photo's.
+      if (found) {
+        const norm = found.map((p) => ({
+          x: clamp01(p.x / work.width),
+          y: clamp01(p.y / work.height),
+        }));
+        nextQuad = [norm[0], norm[1], norm[2], norm[3]];
+      }
+    } catch {
+      // Detection is best-effort by design: a failure here is indistinguishable to the
+      // user from a decline, and both land on the draggable fallback quad.
+      found = null;
+      nextQuad = DEFAULT_QUAD;
+    }
+
+    /**
+     * The still-side detection declined, but the live preview had locked on. Prefer what
+     * the preview found over the generic inset box.
+     *
+     * The two detections genuinely can disagree: the preview runs on a 256px canvas drawn
+     * straight from the video, while this runs on a 1600px copy of the encoded still, so
+     * they see different resamplings — plus any motion blur that got baked into the frame
+     * at the moment of the shutter. When the still-side attempt is the one that loses, the
+     * live corners are still a real measurement of this exact frame, and they are much
+     * closer to the truth than an 8% inset rectangle. Landing the user on that box right
+     * after they watched the outline turn green is the worst of both: it discards a good
+     * answer AND makes the lock look like theatre.
+     *
+     * Note this only ever fills a GAP. A successful still-side detection always wins — it
+     * saw far more pixels — and this never overrides it.
+     */
+    if (!found && liveQuad) nextQuad = liveQuad;
+
+    setDetected(Boolean(found) || Boolean(liveQuad));
+    const shotNow: CapturedShot = { dataUrl, width: im.naturalWidth, height: im.naturalHeight };
+    // Retake replaces what is under the handles; anything else commits it first, so a
+    // finished page is never overwritten by the next photo.
+    setSession((s) => beginPage(s, { shot: shotNow, quad: nextQuad }, replaceDraft));
+    setPhase("editing");
+  }, []);
+
+  /**
+   * Take a photo (or pick one) THROUGH THE OS. `onCancelled` decides where backing out
+   * lands, which differs by entry point — cancelling the very first capture closes the
+   * scanner, cancelling a "Retake" keeps the shot you already had.
    */
   const runCapture = useCallback(
     async (source: ImageSource, onCancelled: () => void, replaceDraft = false) => {
-    setError(null);
-    setConfirmCancel(false);
-    setPhase("acquiring");
-    try {
-      const dataUrl = await acquireImage(source);
-      if (!dataUrl) {
-        onCancelled();
-        return;
-      }
-      const im = await decodeImage(dataUrl);
-      let found: Quad | null = null;
-      let nextQuad: NormQuad = DEFAULT_QUAD;
+      setError(null);
+      setConfirmCancel(false);
+      setPhase("acquiring");
       try {
-        const work = detectionPixels(im);
-        found = detectPageQuad(work);
-        // Detection returns SOURCE-space coords OF THE WORKING COPY, so normalise against
-        // the working copy's dimensions — not the photo's.
-        if (found) {
-          const norm = found.map((p) => ({
-            x: clamp01(p.x / work.width),
-            y: clamp01(p.y / work.height),
-          }));
-          nextQuad = [norm[0], norm[1], norm[2], norm[3]];
+        const dataUrl = await acquireImage(source);
+        if (!dataUrl) {
+          onCancelled();
+          return;
         }
-      } catch {
-        // Detection is best-effort by design: a failure here is indistinguishable to the
-        // user from a decline, and both land on the draggable fallback quad.
-        found = null;
-        nextQuad = DEFAULT_QUAD;
+        await beginFromDataUrl(dataUrl, replaceDraft);
+      } catch (e) {
+        setError(readableError(e));
+        // Land somewhere with a way out rather than a dead overlay: the chooser buttons in
+        // "review" let them try the photo library, which is the fix on a simulator or a
+        // device that denied camera access.
+        setPhase("review");
       }
-      setDetected(Boolean(found));
-      const shotNow: CapturedShot = { dataUrl, width: im.naturalWidth, height: im.naturalHeight };
-      // Retake replaces what is under the handles; anything else commits it first, so a
-      // finished page is never overwritten by the next photo.
-      setSession((s) => beginPage(s, { shot: shotNow, quad: nextQuad }, replaceDraft));
-      setPhase("editing");
-    } catch (e) {
-      setError(readableError(e));
-      // Land somewhere with a way out rather than a dead overlay: the chooser buttons in
-      // "review" let them try the photo library, which is the fix on a simulator or a
-      // device that denied camera access.
-      setPhase("review");
-    }
     },
-    [],
+    [beginFromDataUrl],
   );
 
-  // Open the camera as soon as the overlay mounts — tapping "Scan" IS the intent to
-  // shoot, so a second "take a photo" button in between would be pure friction. The ref
-  // guard is for StrictMode's double-mount, which would otherwise fire two OS pickers.
-  const started = useRef(false);
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    void runCapture("camera", onCancel);
-  }, [runCapture, onCancel]);
+  /**
+   * Whether the NEXT capture replaces the draft or starts a new page.
+   *
+   * A ref, not state, because the live stage reads it asynchronously (a capture can land
+   * a frame or two after the button that set it) and because changing it must not restart
+   * the camera — every prop CameraStage takes has to be render-stable or the effect that
+   * owns the MediaStream tears down and re-acquires on each render.
+   */
+  const replaceOnCapture = useRef(false);
+
+  /** Set once the live path has proven unavailable on this device, so every later
+   *  "take a photo" goes straight to the OS sheet instead of re-failing at the camera. */
+  const [liveUnavailable, setLiveUnavailable] = useState(false);
+
+  /** Auto-capture is a per-session choice: turning it off for page 1 means page 6 too. */
+  const [autoCapture, setAutoCapture] = useState(true);
+
+  /** Go take another photo, by whichever route works here. */
+  const openCamera = useCallback(
+    (replaceDraft: boolean, onCancelled: () => void) => {
+      setError(null);
+      setConfirmCancel(false);
+      replaceOnCapture.current = replaceDraft;
+      if (liveUnavailable) {
+        void runCapture("camera", onCancelled, replaceDraft);
+        return;
+      }
+      setPhase("camera");
+    },
+    [liveUnavailable, runCapture],
+  );
+
+  const onLiveCapture = useCallback(
+    (shot: CapturedShot, liveQuad: NormQuad | null) => {
+      void (async () => {
+        try {
+          await beginFromDataUrl(shot.dataUrl, replaceOnCapture.current, liveQuad);
+        } catch (e) {
+          setError(readableError(e));
+          setPhase("review");
+        }
+      })();
+    },
+    [beginFromDataUrl],
+  );
+
+  /**
+   * The live view can't run here — permission denied, no camera, a simulator, an older
+   * WebView. Fall through to the OS picker rather than dead-ending, and say why, because
+   * a viewfinder that silently becomes a system sheet is more confusing than a sentence.
+   */
+  const onLiveUnavailable = useCallback(
+    (reason: string) => {
+      setLiveUnavailable(true);
+      setNotice(`${reason} Using the system camera instead.`);
+      void runCapture(
+        "camera",
+        () => setPhase(sessionRef.current.draft ? "editing" : "review"),
+        replaceOnCapture.current,
+      );
+    },
+    [runCapture],
+  );
 
   // Stage size: the photo's aspect fitted into the available width and roughly half the
   // viewport height. Recomputed on resize/rotate so the DISPLAY-space quad follows.
@@ -342,7 +462,7 @@ export function ScanCapture({
   const addPage = () => {
     if (!shot) return;
     setSession(commitDraft);
-    void runCapture("camera", () => setPhase("review"));
+    openCamera(false, () => setPhase("review"));
   };
 
   /** Reject just this photo. Without it, Cancel was the only button that meant "no" —
@@ -426,6 +546,39 @@ export function ScanCapture({
           <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }}>
             Opening the camera…
           </p>
+        )}
+
+        {/* The live viewfinder. It owns the camera hardware, so it is UNMOUNTED — not
+            hidden — the moment we leave this phase; a display:none <video> keeps its
+            MediaStream, and with it the camera indicator, very much alive. */}
+        {phase === "camera" && (
+          <CameraStage
+            onCapture={onLiveCapture}
+            onUnavailable={onLiveUnavailable}
+            onCancel={() => {
+              // Backing out of the camera with pages in hand returns to the review list
+              // rather than discarding them; with nothing captured it closes the scanner.
+              if (hasUnsavedWork(session)) setPhase(session.draft ? "editing" : "review");
+              else onCancel();
+            }}
+            onUseSystemCamera={() =>
+              void runCapture(
+                "camera",
+                () => setPhase(session.draft ? "editing" : "review"),
+                replaceOnCapture.current,
+              )
+            }
+            onUsePhotos={() =>
+              void runCapture(
+                "photos",
+                () => setPhase(session.draft ? "editing" : "review"),
+                replaceOnCapture.current,
+              )
+            }
+            autoCapture={autoCapture}
+            onAutoCaptureChange={setAutoCapture}
+            pageCount={session.committed.length}
+          />
         )}
 
         {phase === "saving" && (
@@ -526,6 +679,12 @@ export function ScanCapture({
           </label>
         )}
 
+        {notice && (
+          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }}>
+            {notice}
+          </p>
+        )}
+
         {error && (
           <p className="form-error" style={{ margin: 0, alignSelf: "flex-start" }} role="alert">
             {error}
@@ -540,7 +699,7 @@ export function ScanCapture({
               style={pill}
               disabled={busy}
               onClick={() =>
-                void runCapture("camera", () => setPhase(shot ? "editing" : "review"), Boolean(shot))
+                openCamera(Boolean(shot), () => setPhase(shot ? "editing" : "review"))
               }
             >
               {shot ? "Retake" : "Take photo"}
@@ -651,6 +810,10 @@ export function ScanCapture({
           </p>
         )}
 
+        {/* Hidden at the camera when there is nothing yet to save: with no pages the only
+            meaningful action is CameraStage's own Cancel, and a second Cancel beside it
+            plus a permanently disabled Save is noise over a viewfinder. */}
+        {(phase !== "camera" || totalPages > 0) && (
         <div className="cropper-actions">
           {/* Cancel throws away work that exists nowhere else — nothing is written until
               Save — so when there is something to lose it takes two taps. */}
@@ -686,6 +849,7 @@ export function ScanCapture({
                 : "Save"}
           </button>
         </div>
+        )}
       </div>
     </div>
   );
