@@ -181,7 +181,7 @@ export function HomeView({
       </header>
 
       {/* The dark hero — a centred splash: kicker · Inky · title · play button. */}
-      <button className="hb-hero" onClick={onOpenKaraoke} aria-label="Play something">
+      <button className="hb-hero" data-tour="play" onClick={onOpenKaraoke} aria-label="Play something">
         <span className="hb-hero-rings" aria-hidden="true" />
         <span className="hb-hero-kicker">Strings karaoke</span>
         <span className="hb-hero-mascot" aria-hidden="true">
