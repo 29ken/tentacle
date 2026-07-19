@@ -60,6 +60,25 @@ function daysBetween(a: string, b: string): number {
 }
 
 /**
+ * Whether two runs were scored by the same grader config, and so may be subtracted.
+ *
+ * This is the whole reason PracticeRun carries the stamp (state/history.ts): a delta
+ * across configs measures the CONFIG, not the player. The stamp moves for reasons a
+ * player triggers casually — ticking "expressive intonation" on the take (which
+ * forgives sharpness by up to EXPRESSIVE_SHARP_BONUS_HIGH cents) or changing their
+ * skill level (which swaps the bands) — as well as for any GRADER_VERSION bump, which
+ * would otherwise republish every user's history as progress on the same day.
+ *
+ * Two UNSTAMPED runs compare: both predate stamping, so their configs match as well as
+ * anything we can know. A stamped run never compares against an unstamped one — the
+ * old take's config is unknowable, and an unknowable baseline is exactly what must not
+ * become a public claim.
+ */
+export function sameGrader(a: PracticeRun, b: PracticeRun): boolean {
+  return a.graderVersion === b.graderVersion && a.graderHash === b.graderHash;
+}
+
+/**
  * The one measure movement worth putting on a card: the biggest change, in EITHER
  * direction. Showing only gains would rebuild the polished-video problem this feature
  * exists to avoid — if the hard bar got worse while the piece as a whole got better,
@@ -97,6 +116,7 @@ export function takeProgress(runs: PracticeRun[], run: PracticeRun): TakeProgres
   const same = runs.filter((r) => r.key === run.key && r.id !== run.id);
   let prev: PracticeRun | null = null;
   for (const r of same) {
+    if (!sameGrader(r, run)) continue; // a config delta is not a practice delta
     const span = daysBetween(r.date, run.date);
     if (span < PROGRESS_MIN_SPAN_DAYS || span > PROGRESS_MAX_SPAN_DAYS) continue;
     if (prev == null || r.date > prev.date) prev = r;

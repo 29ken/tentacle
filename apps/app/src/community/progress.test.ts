@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_BANDS, graderStamp } from "../scoring/grade.ts";
 import type { MeasureDelta, PracticeRun } from "../state/history.ts";
 import {
   PROGRESS_MIN_SPAN_DAYS,
   headlineDelta,
+  sameGrader,
   takeProgress,
   type TakeProgress,
 } from "./progress.ts";
+
+/** Real stamps, so these cases stay pinned to what actually moves the hash. */
+function stamp(mode: "strict" | "expressive"): Partial<PracticeRun> {
+  return graderStamp(DEFAULT_BANDS, mode === "expressive");
+}
 
 function run(
   id: string,
@@ -108,6 +115,56 @@ describe("takeProgress", () => {
     const edge = run("edge", "2026-07-11T10:00:00Z", 74);
     expect(PROGRESS_MIN_SPAN_DAYS).toBe(7); // the boundary this case pins
     expect(takeProgress([shared, edge], shared)?.prev_at).toBe("2026-07-11");
+  });
+
+  it("skips a baseline graded by a different config, and falls back to a matching one", () => {
+    // The player ticked "expressive intonation" on today's take, which changes the
+    // stamp: the +14 against 'strict' is the checkbox, not practice.
+    const shared = run("now", "2026-07-18T10:00:00Z", 88, { ...stamp("expressive") });
+    const strict = run("strict", "2026-07-10T10:00:00Z", 74, { ...stamp("strict") });
+    const alsoExpressive = run("exp", "2026-07-04T10:00:00Z", 85, { ...stamp("expressive") });
+
+    expect(takeProgress([shared, strict], shared)).toBeNull();
+    // With a same-config take available it is used, even though it is older and the
+    // delta it yields is far less flattering.
+    expect(takeProgress([shared, strict, alsoExpressive], shared)?.prev_at).toBe("2026-07-04");
+  });
+
+  it("compares two unstamped runs, but never a stamped run against an unstamped one", () => {
+    const legacy = run("legacy", "2026-07-04T10:00:00Z", 74); // recorded before stamping
+    const unstamped = run("now", "2026-07-18T10:00:00Z", 88);
+    expect(takeProgress([unstamped, legacy], unstamped)?.prev_at).toBe("2026-07-04");
+
+    const stamped = run("now", "2026-07-18T10:00:00Z", 88, { ...stamp("strict") });
+    expect(takeProgress([stamped, legacy], stamped)).toBeNull();
+  });
+
+  it("still counts every take in the window, including ones graded differently", () => {
+    // The count is work done, not a score claim — takes under another config were
+    // really played, so dropping them would understate the practice.
+    const shared = run("now", "2026-07-18T10:00:00Z", 88, { ...stamp("strict") });
+    const base = run("base", "2026-07-04T10:00:00Z", 74, { ...stamp("strict") });
+    const middle = run("mid", "2026-07-09T10:00:00Z", 80, { ...stamp("expressive") });
+    expect(takeProgress([shared, middle, base], shared)?.takes).toBe(3);
+  });
+});
+
+describe("sameGrader", () => {
+  const stamped = (id: string, s: Partial<PracticeRun>) =>
+    run(id, "2026-07-18T10:00:00Z", 80, s);
+
+  it("matches on version and hash together", () => {
+    expect(sameGrader(stamped("a", stamp("strict")), stamped("b", stamp("strict")))).toBe(true);
+    expect(sameGrader(stamped("a", stamp("strict")), stamped("b", stamp("expressive")))).toBe(
+      false,
+    );
+    // Same knobs, bumped GRADER_VERSION: semantics changed, so the scores don't compare.
+    expect(
+      sameGrader(
+        stamped("a", { graderVersion: 1, graderHash: "aaaa1111" }),
+        stamped("b", { graderVersion: 2, graderHash: "aaaa1111" }),
+      ),
+    ).toBe(false);
   });
 });
 
