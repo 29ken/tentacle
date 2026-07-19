@@ -21,10 +21,19 @@ def create_post(
     content_filter.assert_clean(post.caption, field="post")
     _require_verified_email(user)
     idem = request.headers.get("idempotency-key")
+    # Progress only means something next to the take it improves on, so a caption-only
+    # post can't carry one — and store the VALIDATED model, never the raw request body,
+    # so only PostProgress' bounded numeric fields reach the column.
+    progress = (
+        json.dumps(post.progress.model_dump(exclude_none=True))
+        if post.progress is not None and post.piece_title
+        else None
+    )
     try:
         cur = conn.execute(
             "INSERT INTO posts (user_id, caption, piece_title, score, kind, greens, yellows, reds, "
-            "created_at, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            "bpm, progress, created_at, idempotency_key) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 user["id"],
                 post.caption.strip(),
@@ -34,6 +43,8 @@ def create_post(
                 post.greens,
                 post.yellows,
                 post.reds,
+                post.bpm,
+                progress,
                 cdb.utcnow_iso(),
                 idem,
             ),
