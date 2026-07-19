@@ -23,9 +23,9 @@
  * Concurrency would buy nothing anyway: the warp is CPU-bound on the same thread.
  */
 import type { Quad, RgbaImage } from "./geom.ts";
-import { outputSizeFor } from "./perspective.ts";
+import { outputSizeFor, recoverAspect } from "./perspective.ts";
 import { warpToRect } from "./warp.ts";
-import { jpegPagesToPdf, type JpegPage } from "./pdfEncode.ts";
+import { jpegPagesToPdf, pdfPageBox, type JpegPage } from "./pdfEncode.ts";
 
 /**
  * Longest edge, in pixels, of any page we emit.
@@ -70,22 +70,72 @@ export interface ScanPage {
 export type JpegEncoder = (img: RgbaImage) => Promise<Uint8Array>;
 
 /**
- * The output size for a page: its natural flattened size, scaled down if needed so the
- * long edge fits MAX_EDGE.
+ * The output size for a page: the page's TRUE proportions, at roughly the resolution the
+ * photo actually supports, capped so the long edge fits MAX_EDGE.
  *
- * Both axes are scaled by the SAME factor. Clamping each axis independently is the easy
- * mistake here and it silently squashes the page — staff spacing goes wrong, and because
- * the PDF then scales the image to fill its MediaBox, nothing downstream can tell.
+ * The two numbers come from two different places on purpose, because the quad answers two
+ * questions with very different reliability:
+ *
+ *   - SHAPE comes from `recoverAspect`, which undoes perspective foreshortening. The
+ *     quad's own edge ratio cannot answer this — a tilted portrait page measures nearly
+ *     square — and using it was the bug that made angled scans come out stretched.
+ *   - SCALE comes from `outputSizeFor`'s longest edge. Perspective ruins the ratio of
+ *     those edges but not their magnitude: the longest edge is the best-resolved part of
+ *     the page, and matching it means the corrected page is resampled at the detail the
+ *     photo genuinely holds. Deriving scale from the recovered aspect instead would let
+ *     an aspect error shrink the output and throw away real pixels.
+ *
+ * So the long edge keeps the size it had before this correction existed and the short one
+ * moves to satisfy the true ratio — legibility is unchanged, only the shape is fixed.
+ * Note the correction can make one axis LARGER than its measured edge; that is intended,
+ * it is undoing the compression, the same reasoning that makes `outputSizeFor` take the
+ * max rather than the mean.
+ *
+ * `imageW`/`imageH` are the SOURCE PHOTO's dimensions, needed for the principal point.
+ * When the aspect cannot be recovered we keep the old max-edge behaviour, which is what
+ * makes this strictly an improvement: the previously-correct frontal case is untouched.
+ *
+ * Both axes are then scaled by the SAME factor. Clamping each axis independently is the
+ * easy mistake here and it silently squashes the page — staff spacing goes wrong, and
+ * because the PDF then scales the image to fill its MediaBox, nothing downstream can tell.
  */
-export function cappedOutputSize(quad: Quad): { width: number; height: number } {
+export function cappedOutputSize(
+  quad: Quad,
+  imageW: number,
+  imageH: number,
+): { width: number; height: number } {
   const natural = outputSizeFor(quad);
-  const longEdge = Math.max(natural.width, natural.height);
-  if (longEdge <= MAX_EDGE) return natural;
-  const scale = MAX_EDGE / longEdge;
+  const aspect = recoverAspect(quad, imageW, imageH);
+
+  let width = natural.width;
+  let height = natural.height;
+  if (aspect !== null) {
+    const longEdge = Math.max(natural.width, natural.height);
+    // Pin whichever axis the TRUE shape says is longer, so the pinned edge is the one
+    // carrying the most detail. Pinning by the measured edges instead would pin the
+    // foreshortened axis on a page that perspective had made look landscape.
+    if (aspect >= 1) {
+      width = longEdge;
+      height = longEdge / aspect;
+    } else {
+      height = longEdge;
+      width = longEdge * aspect;
+    }
+  }
+
+  const longEdge = Math.max(width, height);
+  const scale = longEdge > MAX_EDGE ? MAX_EDGE / longEdge : 1;
   return {
-    width: Math.max(1, Math.round(natural.width * scale)),
-    height: Math.max(1, Math.round(natural.height * scale)),
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
   };
+}
+
+/** What a scan produced: the PDF bytes, and the PIXEL size each page was flattened to. */
+export interface ScanResult {
+  bytes: Uint8Array;
+  /** Per page, in order — the same sizes written into the PDF's image objects. */
+  pageSizes: { width: number; height: number }[];
 }
 
 /**
@@ -94,20 +144,61 @@ export function cappedOutputSize(quad: Quad): { width: number; height: number } 
  * Throws on an empty list rather than returning a zero-page file: reaching here with no
  * pages means the UI let "Save" through in a state it shouldn't have, and a PDF that no
  * reader will open is a far worse way to learn that than an error.
+ *
+ * The page sizes come back with the bytes because the caller needs them and REPARSING the
+ * PDF to recover them is a genuinely bad idea: it costs a dynamic pdf.js import on the save
+ * path, which in WKWebView is a documented way to hang forever (see `pdfPageBox`). Returning
+ * what we already computed also means the caller cannot disagree with us about it — the
+ * alternative, recomputing `cappedOutputSize` from the same quad, silently assumes the
+ * decoded image had exactly the dimensions the UI recorded, which is an assumption and not a
+ * fact.
  */
 export async function scanPagesToPdf(
   pages: ScanPage[],
   encodeJpeg: JpegEncoder,
-): Promise<Uint8Array> {
+): Promise<ScanResult> {
   if (pages.length === 0) throw new Error("scanPagesToPdf: needs at least one page");
 
   const encoded: JpegPage[] = [];
   for (const page of pages) {
+    // Resolve the thunk ONCE and read the dimensions off the result. `cappedOutputSize`
+    // needs them for the principal point, and calling the thunk a second time to get them
+    // would decode a second full-size bitmap — the exact allocation the thunk exists to
+    // avoid.
     const image = typeof page.image === "function" ? await page.image() : page.image;
-    const { width, height } = cappedOutputSize(page.quad);
+    const { width, height } = cappedOutputSize(page.quad, image.width, image.height);
     const flat = warpToRect(image, page.quad, width, height);
     encoded.push({ jpeg: await encodeJpeg(flat), width, height });
   }
 
-  return jpegPagesToPdf(encoded);
+  return {
+    bytes: jpegPagesToPdf(encoded),
+    pageSizes: encoded.map((p) => ({ width: p.width, height: p.height })),
+  };
+}
+
+/**
+ * The `PdfMetaFn` for a PDF we just built ourselves.
+ *
+ * `captureBytes` asks for a page count and the first page's intrinsic size in points, and
+ * its general-purpose way to get them is pdf.js. For a file that arrived from outside that
+ * is the only option. For a scan it is absurd and actively dangerous: we produced these
+ * pages, so their geometry is already in hand, and the act of asking costs a dynamic
+ * `import()` on the save path inside an already-lazy component — the WKWebView shape this
+ * project has watched hang forever. When it hangs the user sits on "Saving…" with Cancel
+ * disabled and several unsaved photographs, and force-quitting destroys the session.
+ *
+ * So the question is answered from the encode's own output instead. This never rejects,
+ * which matters: `captureBytes` turns a `pdfMeta` rejection into "That PDF couldn't be
+ * opened", a message that would be both alarming and false about a scan we had just
+ * successfully encoded.
+ */
+export function scannedPdfMeta(
+  pageSizes: { width: number; height: number }[],
+): () => Promise<{ pageCount: number; intrinsicW: number; intrinsicH: number }> {
+  return async () => {
+    const first = pageSizes[0];
+    const box = first ? pdfPageBox(first.width, first.height) : { width: 0, height: 0 };
+    return { pageCount: pageSizes.length, intrinsicW: box.width, intrinsicH: box.height };
+  };
 }

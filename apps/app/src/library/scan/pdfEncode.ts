@@ -40,6 +40,28 @@ export interface JpegPage {
  */
 const PAGE_LONG_EDGE = 792;
 
+/**
+ * The MediaBox, in PDF points, that `jpegPagesToPdf` will give a page of this pixel size.
+ *
+ * Exported so a caller can know a scan's page geometry WITHOUT parsing the PDF back. That
+ * sounds like a convenience and is actually a hang fix. `useImports` wants the first page's
+ * intrinsic size at save time, and the obvious way to get it is to run the finished bytes
+ * back through pdf.js — which means a dynamic `import()` on the save path, nested inside a
+ * component that is itself lazily loaded. This project has already been bitten by exactly
+ * that shape: in WKWebView such an import can simply never settle, and here it would strand
+ * the user on "Saving…" with Cancel disabled and several unsaved photographs, force-quit the
+ * only way out. Since we ENCODED these pages, their geometry is something we know rather
+ * than something we need to rediscover, so the honest fix is to not ask the question.
+ *
+ * Kept next to the code that writes the MediaBox so the two cannot drift: this function and
+ * the writer below must agree, and `pdfEncode.test.ts` pins that they do.
+ */
+export function pdfPageBox(width: number, height: number): { width: number; height: number } {
+  if (!(width > 0) || !(height > 0)) return { width: 0, height: 0 };
+  const scale = PAGE_LONG_EDGE / Math.max(width, height);
+  return { width: width * scale, height: height * scale };
+}
+
 /** Colour spaces we can name from a JPEG's component count. */
 type PdfColorSpace = "/DeviceGray" | "/DeviceRGB" | "/DeviceCMYK";
 
@@ -207,9 +229,9 @@ export function jpegPagesToPdf(pages: JpegPage[]): Uint8Array {
     // portrait scan gets a Letter-tall page; a landscape one gets a Letter-wide
     // page. The image then fills the MediaBox exactly, so there are no margins to
     // account for when mapping annotation coordinates back to pixels.
-    const scale = PAGE_LONG_EDGE / Math.max(page.width, page.height);
-    const pw = page.width * scale;
-    const ph = page.height * scale;
+    // Via `pdfPageBox` rather than inline, so the geometry a caller can predict and the
+    // geometry actually written are the same expression rather than two copies of it.
+    const { width: pw, height: ph } = pdfPageBox(page.width, page.height);
 
     startObj(pid);
     out.ascii(

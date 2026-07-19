@@ -10,8 +10,20 @@
  *
  * The component owns exactly the two things that need a DOM — pointer drags on the corner
  * handles, and canvas for decode/encode — and hands everything else to tested modules
- * (detectPage, warp, pipeline). That split is deliberate: the geometry is the part that
- * breaks subtly, so it lives where vitest can reach it.
+ * (detectPage, warp, pipeline, stageLayout). That split is deliberate: the geometry is the
+ * part that breaks subtly, so it lives where vitest can reach it.
+ *
+ * WHY THE SCANNER IS FULL-SCREEN. It used to render inside the profile-picture cropper's
+ * modal card — a ~380px panel centred in the viewport. On a phone that is merely tight; on
+ * an iPad it is a postage stamp floating in the middle of a large screen, which is exactly
+ * how it was reported. Both jobs the scanner does are *aiming* jobs: framing a page in a
+ * viewfinder, and dropping four corners onto page edges to within a few pixels. Screen area
+ * is not decoration for either — it is precision. The card is gone; the scanner is a fixed
+ * full-viewport surface sized in `100dvh` (iOS's collapsing toolbars make `100vh` overshoot
+ * by the toolbar height, which puts the action bar off the bottom of the screen), with the
+ * IMAGE full-bleed and only the CONTROLS held inside `env(safe-area-inset-*)`. Landscape
+ * needs no special case because nothing is sized against a fixed aspect: the stage is
+ * measured and the image is fitted into whatever it turns out to be.
  *
  * THREE COORDINATE SPACES exist here and confusing them is the easiest way to ship a
  * silently mis-cropped scan, so each is named and converted at exactly one place:
@@ -23,7 +35,9 @@
  *             detector's downscaled working copy and the real photo, with no rescaling
  *             bookkeeping anywhere.
  *   DISPLAY — CSS pixels inside the on-screen stage. Derived from NORM every render;
- *             never stored, so it can never drift.
+ *             never stored, so it can never drift. On a full-bleed stage the image no
+ *             longer fills its container, so this conversion goes through `containRect`
+ *             and must use the LETTERBOXED rect, not the container — see stageLayout.ts.
  *
  * RESOLUTION, similarly: detection runs on a downscaled copy (a 12MP photo is 48MB as
  * RGBA and `getImageData` on it stalls a phone), but the final warp re-decodes the
@@ -33,20 +47,57 @@
  * Only one page is decoded at a time (pipeline takes a thunk) so a five-page scan doesn't
  * hold five 48MB buffers and get the tab killed.
  *
- * NOTE ON @capacitor IMPORTS: nothing here dynamically imports a Capacitor module. This
- * component is itself lazily loaded by LibrarySearch, and in WKWebView a dynamic import
- * nested inside a lazy chunk can never settle — the promise just hangs and the UI sits on
- * "Opening…" forever. `acquireImage` handles its own plugin loading from an eagerly-loaded
- * module; pdf.js is the one dynamic import, and it is deliberately not a Capacitor one.
+ * WHY THERE IS A FLATTENED PREVIEW. Until now the perspective correction was invisible
+ * until after Save: the user cropped, saved, waited, opened the PDF, and only then found
+ * out the page came out as a trapezoid or with the wrong proportions — at which point the
+ * scan is already pinned in the library and the fix is to do the whole thing again. The
+ * corner outline does not answer this, because a correct-looking outline and a wrong
+ * OUTPUT are different failures (the aspect ratio is recovered from the quad, and that
+ * recovery is sensitive to a few pixels of corner error). So the editor renders the actual
+ * rectified page, continuously, using the same `cappedOutputSize` shape the save will use —
+ * at ~720px rather than 2200px, because the question "is this a rectangle of music or a
+ * stretched trapezoid" is answerable at thumbnail size and warping 30x the pixels on every
+ * corner drag is not. It shares the shape function with the real pipeline deliberately: a
+ * preview that computed its own aspect could look right on a page that saves out wrong,
+ * which would launder the exact defect it exists to expose.
+ *
+ * NOTE ON DYNAMIC IMPORTS: this component performs NONE. It is itself lazily loaded by
+ * LibrarySearch, and in WKWebView a dynamic import nested inside a lazy chunk can never
+ * settle — the promise just hangs, with no error and no timeout. `acquireImage` handles its
+ * own plugin loading from an eagerly-loaded module.
+ *
+ * Save used to `await import("../pdfjs.ts")` to read the finished PDF's page count back.
+ * That was the worst possible placement for the hazard: the phase it ran in disables both
+ * Cancel and Save, so a hang left the user staring at "Saving…" holding several unsaved
+ * photographs with force-quit — which destroys the session — the only way out. The argument
+ * for it being safe was that pdf.js is not a Capacitor module, which is an argument and not
+ * a guarantee. It is gone: `scanPagesToPdf` returns the page geometry it just computed and
+ * `scannedPdfMeta` answers from that, so the question is never asked of a parser at all.
+ * Do not reintroduce a dynamic import here — thread what you need through instead.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { acquireImage, type ImageSource } from "../../ui/pickImage.ts";
 import { captureBytes } from "../importCapture.ts";
 import type { SavedImport } from "../../state/useImports.ts";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
-import { scanPagesToPdf, type ScanPage } from "./pipeline.ts";
+import { warpToRect } from "./warp.ts";
+import {
+  containRect,
+  dragToNorm,
+  grabOffset,
+  previewOutputSize,
+  type DragGrab,
+} from "./stageLayout.ts";
+import { CameraStage } from "./CameraStage.tsx";
+import { scanPagesToPdf, scannedPdfMeta, type ScanPage } from "./pipeline.ts";
 import {
   beginPage,
   collectPages,
@@ -73,6 +124,27 @@ import {
 const DETECT_MAX_EDGE = 1600;
 
 /**
+ * Long edge of the SOURCE copy the flattened preview samples from.
+ *
+ * The preview's output is ~720px, and sampling a 720px result out of a 1200px source is
+ * already oversampled — going to the full 12MP original would cost a 48MB allocation and a
+ * multi-hundred-millisecond decode every time the user lifts a finger off a corner handle,
+ * to produce pixels indistinguishable at preview size. This copy is cached per photo, so a
+ * drag re-warps but never re-decodes.
+ */
+const PREVIEW_SRC_EDGE = 1200;
+
+/**
+ * How long the corners must sit still before the flattened preview re-warps.
+ *
+ * The warp is synchronous and on the main thread, so running it per pointermove would
+ * fight the drag it is meant to illustrate. A corner drag emits events continuously and
+ * the user is not reading the preview mid-gesture anyway — they look at it when they stop.
+ * Long enough to coalesce a gesture, short enough to feel like a response to it.
+ */
+const PREVIEW_DEBOUNCE_MS = 200;
+
+/**
  * JPEG quality for the flattened page. 0.82 sits just above the knee where JPEG starts
  * ringing around high-contrast thin strokes — and a staff line is exactly that, so the
  * artefacts would land on the one thing the page is for. Below ~0.75 stems and ledger
@@ -80,6 +152,9 @@ const DETECT_MAX_EDGE = 1600;
  * on paper texture, and these are stored on the device.
  */
 const JPEG_QUALITY = 0.82;
+
+/** How long to wait for `canvas.toBlob` before treating silence as failure — see `encodeJpeg`. */
+const JPEG_ENCODE_TIMEOUT_MS = 20_000;
 
 /** Fraction inset from each edge for the fallback quad when detection declines. */
 const DEFAULT_INSET = 0.08;
@@ -119,10 +194,10 @@ function pixelsAt(im: HTMLImageElement, w: number, h: number): RgbaImage {
   return ctx.getImageData(0, 0, w, h);
 }
 
-/** A downscaled copy for detection — see DETECT_MAX_EDGE. */
-function detectionPixels(im: HTMLImageElement): RgbaImage {
+/** A copy of `im` whose long edge is at most `maxEdge` — never enlarged. */
+function scaledPixels(im: HTMLImageElement, maxEdge: number): RgbaImage {
   const long = Math.max(im.naturalWidth, im.naturalHeight);
-  const scale = long > DETECT_MAX_EDGE ? DETECT_MAX_EDGE / long : 1;
+  const scale = long > maxEdge ? maxEdge / long : 1;
   return pixelsAt(
     im,
     Math.max(1, Math.round(im.naturalWidth * scale)),
@@ -130,10 +205,28 @@ function detectionPixels(im: HTMLImageElement): RgbaImage {
   );
 }
 
+/** A downscaled copy for detection — see DETECT_MAX_EDGE. */
+function detectionPixels(im: HTMLImageElement): RgbaImage {
+  return scaledPixels(im, DETECT_MAX_EDGE);
+}
+
 /** Re-decode a captured photo at FULL resolution, for the final warp only. */
 async function fullPixels(dataUrl: string): Promise<RgbaImage> {
   const im = await decodeImage(dataUrl);
   return pixelsAt(im, im.naturalWidth, im.naturalHeight);
+}
+
+/** RGBA -> a data URL, for showing an in-memory warp result in an <img>. */
+function pixelsToDataUrl(img: RgbaImage, quality: number): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This device can't process images.");
+  const bitmap = ctx.createImageData(img.width, img.height);
+  bitmap.data.set(img.data);
+  ctx.putImageData(bitmap, 0, 0);
+  return canvas.toDataURL("image/jpeg", quality);
 }
 
 /** The canvas-backed JPEG encoder injected into the (DOM-free) pipeline. */
@@ -146,9 +239,25 @@ async function encodeJpeg(img: RgbaImage): Promise<Uint8Array> {
   const bitmap = ctx.createImageData(img.width, img.height);
   bitmap.data.set(img.data);
   ctx.putImageData(bitmap, 0, 0);
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/jpeg", JPEG_QUALITY),
-  );
+  // Bounded, because `toBlob`'s contract is a CALLBACK and a callback that is never invoked
+  // is indistinguishable from one that is slow. Under memory pressure on a multi-page scan
+  // that is a real outcome, and it lands in the one phase where the UI has disabled both
+  // Cancel and Save — so an un-timed wait here is not a slow save, it is a session the user
+  // can only escape by force-quitting, losing every page they photographed. Resolving null
+  // instead routes into the throw below, and `save`'s catch puts the editor back with the
+  // pages intact. Generous enough (20s) that no honest encode can trip it: a 2200px page is
+  // a few hundred milliseconds even on old hardware.
+  const blob = await new Promise<Blob | null>((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), JPEG_ENCODE_TIMEOUT_MS);
+    canvas.toBlob(
+      (b) => {
+        window.clearTimeout(timer);
+        resolve(b);
+      },
+      "image/jpeg",
+      JPEG_QUALITY,
+    );
+  });
   if (!blob) throw new Error("Couldn't compress the scanned page.");
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -177,10 +286,24 @@ function todayStamp(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-type Phase = "acquiring" | "editing" | "review" | "saving";
+type Phase =
+  /** The live viewfinder — the default way in, and where Retake/Add page return to. */
+  | "camera"
+  /** Waiting on the OS camera sheet or photo picker. */
+  | "acquiring"
+  | "editing"
+  | "review"
+  | "saving";
+
+/** The rectified page as currently cropped, ready to put in an <img>. */
+interface FlatPreview {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
 
 /**
- * Full-screen scanner overlay.
+ * Full-screen scanner.
  *
  * `onCancel` fires when the user backs out with nothing saved — including an immediate
  * cancel at the camera, so backing out of the OS sheet exits the scanner rather than
@@ -194,115 +317,315 @@ export function ScanCapture({
   onCancel: () => void;
   onSaved: (saved: SavedImport) => void;
 }) {
-  const [phase, setPhase] = useState<Phase>("acquiring");
+  // Start in the live viewfinder. Tapping "Scan" IS the intent to shoot, and the live
+  // stage shows the page outline BEFORE the shutter — which is the whole point of it.
+  const [phase, setPhase] = useState<Phase>("camera");
   // Every captured page lives in here, and nothing is persisted until Save — see
   // scanSession.ts for why the transitions are a tested value rather than useStates.
   const [session, setSession] = useState<ScanSession>(emptySession);
+  // A mirror of `session` for callbacks that must NOT change identity per render.
+  // CameraStage owns a MediaStream in an effect, and an unstable prop in that effect's
+  // dependencies would stop and re-acquire the camera on every keystroke in the name
+  // field — visible as a flickering preview and a re-prompt on some devices.
+  const sessionRef = useRef(session);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
   const [detected, setDetected] = useState(false);
   const [title, setTitle] = useState(() => `Scan ${todayStamp()}`);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * A standing explanation of a DEGRADED mode, as distinct from `error`'s "this attempt
+   * failed". Kept separate because `runCapture` clears `error` on every attempt, which
+   * would wipe the "the live view isn't available here" note in the same tick it was set
+   * — leaving the user with a system camera sheet and no idea why the viewfinder went
+   * away.
+   */
+  const [notice, setNotice] = useState<string | null>(null);
   // Cancel destroys unsaved, unrecoverable work, so it asks once. Armed rather than a
   // window.confirm: a native dialog on iOS steals the WKWebView focus and the "are you
   // sure" is exactly as clear inline.
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ i: number; rect: DOMRect; dx: number; dy: number } | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<DragGrab | null>(null);
 
   const shot = session.draft?.shot ?? null;
   const quad = session.draft?.quad ?? DEFAULT_QUAD;
   const totalPages = pageCount(session);
 
   /**
-   * Take a photo (or pick one) and prepare it for editing. `onCancelled` decides where
-   * backing out lands, which differs by entry point — cancelling the very first capture
-   * closes the scanner, cancelling a "Retake" keeps the shot you already had.
+   * A photo arrived — from the live stage or from the OS — so find its corners and put it
+   * under the handles.
+   *
+   * Shared by BOTH capture routes on purpose. The live path and the picker path differ
+   * only in how the bytes are obtained; everything after that (detect, normalise, seed the
+   * draft) must behave identically, or the same page would crop differently depending on
+   * which button the user happened to press.
+   */
+  const beginFromDataUrl = useCallback(async (
+    dataUrl: string,
+    replaceDraft: boolean,
+    /**
+     * Corners the LIVE preview had already locked onto, if this photo came from the camera
+     * stage. Used only when detection on the still declines — see the fallback below.
+     */
+    liveQuad: NormQuad | null = null,
+  ) => {
+    const im = await decodeImage(dataUrl);
+    let found: Quad | null = null;
+    let nextQuad: NormQuad = DEFAULT_QUAD;
+    try {
+      const work = detectionPixels(im);
+      found = detectPageQuad(work);
+      // Detection returns SOURCE-space coords OF THE WORKING COPY, so normalise against
+      // the working copy's dimensions — not the photo's.
+      if (found) {
+        const norm = found.map((p) => ({
+          x: clamp01(p.x / work.width),
+          y: clamp01(p.y / work.height),
+        }));
+        nextQuad = [norm[0], norm[1], norm[2], norm[3]];
+      }
+    } catch {
+      // Detection is best-effort by design: a failure here is indistinguishable to the
+      // user from a decline, and both land on the draggable fallback quad.
+      found = null;
+      nextQuad = DEFAULT_QUAD;
+    }
+
+    /**
+     * The still-side detection declined, but the live preview had locked on. Prefer what
+     * the preview found over the generic inset box.
+     *
+     * The two detections genuinely can disagree: the preview runs on a 256px canvas drawn
+     * straight from the video, while this runs on a 1600px copy of the encoded still, so
+     * they see different resamplings — plus any motion blur that got baked into the frame
+     * at the moment of the shutter. When the still-side attempt is the one that loses, the
+     * live corners are still a real measurement of this exact frame, and they are much
+     * closer to the truth than an 8% inset rectangle. Landing the user on that box right
+     * after they watched the outline turn green is the worst of both: it discards a good
+     * answer AND makes the lock look like theatre.
+     *
+     * Note this only ever fills a GAP. A successful still-side detection always wins — it
+     * saw far more pixels — and this never overrides it.
+     */
+    if (!found && liveQuad) nextQuad = liveQuad;
+
+    setDetected(Boolean(found) || Boolean(liveQuad));
+    const shotNow: CapturedShot = { dataUrl, width: im.naturalWidth, height: im.naturalHeight };
+    // Retake replaces what is under the handles; anything else commits it first, so a
+    // finished page is never overwritten by the next photo.
+    setSession((s) => beginPage(s, { shot: shotNow, quad: nextQuad }, replaceDraft));
+    setPhase("editing");
+  }, []);
+
+  /**
+   * Take a photo (or pick one) THROUGH THE OS. `onCancelled` decides where backing out
+   * lands, which differs by entry point — cancelling the very first capture closes the
+   * scanner, cancelling a "Retake" keeps the shot you already had.
    */
   const runCapture = useCallback(
     async (source: ImageSource, onCancelled: () => void, replaceDraft = false) => {
-    setError(null);
-    setConfirmCancel(false);
-    setPhase("acquiring");
-    try {
-      const dataUrl = await acquireImage(source);
-      if (!dataUrl) {
-        onCancelled();
-        return;
-      }
-      const im = await decodeImage(dataUrl);
-      let found: Quad | null = null;
-      let nextQuad: NormQuad = DEFAULT_QUAD;
+      setError(null);
+      setConfirmCancel(false);
+      setPhase("acquiring");
       try {
-        const work = detectionPixels(im);
-        found = detectPageQuad(work);
-        // Detection returns SOURCE-space coords OF THE WORKING COPY, so normalise against
-        // the working copy's dimensions — not the photo's.
-        if (found) {
-          const norm = found.map((p) => ({
-            x: clamp01(p.x / work.width),
-            y: clamp01(p.y / work.height),
-          }));
-          nextQuad = [norm[0], norm[1], norm[2], norm[3]];
+        const dataUrl = await acquireImage(source);
+        if (!dataUrl) {
+          onCancelled();
+          return;
         }
-      } catch {
-        // Detection is best-effort by design: a failure here is indistinguishable to the
-        // user from a decline, and both land on the draggable fallback quad.
-        found = null;
-        nextQuad = DEFAULT_QUAD;
+        await beginFromDataUrl(dataUrl, replaceDraft);
+      } catch (e) {
+        setError(readableError(e));
+        // Land somewhere with a way out rather than a dead overlay: the chooser buttons in
+        // "review" let them try the photo library, which is the fix on a simulator or a
+        // device that denied camera access.
+        setPhase("review");
       }
-      setDetected(Boolean(found));
-      const shotNow: CapturedShot = { dataUrl, width: im.naturalWidth, height: im.naturalHeight };
-      // Retake replaces what is under the handles; anything else commits it first, so a
-      // finished page is never overwritten by the next photo.
-      setSession((s) => beginPage(s, { shot: shotNow, quad: nextQuad }, replaceDraft));
-      setPhase("editing");
-    } catch (e) {
-      setError(readableError(e));
-      // Land somewhere with a way out rather than a dead overlay: the chooser buttons in
-      // "review" let them try the photo library, which is the fix on a simulator or a
-      // device that denied camera access.
-      setPhase("review");
-    }
     },
-    [],
+    [beginFromDataUrl],
   );
 
-  // Open the camera as soon as the overlay mounts — tapping "Scan" IS the intent to
-  // shoot, so a second "take a photo" button in between would be pure friction. The ref
-  // guard is for StrictMode's double-mount, which would otherwise fire two OS pickers.
-  const started = useRef(false);
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    void runCapture("camera", onCancel);
-  }, [runCapture, onCancel]);
+  /**
+   * Whether the NEXT capture replaces the draft or starts a new page.
+   *
+   * A ref, not state, because the live stage reads it asynchronously (a capture can land
+   * a frame or two after the button that set it) and because changing it must not restart
+   * the camera — every prop CameraStage takes has to be render-stable or the effect that
+   * owns the MediaStream tears down and re-acquires on each render.
+   */
+  const replaceOnCapture = useRef(false);
 
-  // Stage size: the photo's aspect fitted into the available width and roughly half the
-  // viewport height. Recomputed on resize/rotate so the DISPLAY-space quad follows.
+  /** Set once the live path has proven unavailable on this device, so every later
+   *  "take a photo" goes straight to the OS sheet instead of re-failing at the camera. */
+  const [liveUnavailable, setLiveUnavailable] = useState(false);
+
+  /** Auto-capture is a per-session choice: turning it off for page 1 means page 6 too. */
+  const [autoCapture, setAutoCapture] = useState(true);
+
+  /** Go take another photo, by whichever route works here. */
+  const openCamera = useCallback(
+    (replaceDraft: boolean, onCancelled: () => void) => {
+      setError(null);
+      setConfirmCancel(false);
+      replaceOnCapture.current = replaceDraft;
+      if (liveUnavailable) {
+        void runCapture("camera", onCancelled, replaceDraft);
+        return;
+      }
+      setPhase("camera");
+    },
+    [liveUnavailable, runCapture],
+  );
+
+  const onLiveCapture = useCallback(
+    (captured: CapturedShot, liveQuad: NormQuad | null) => {
+      void (async () => {
+        try {
+          await beginFromDataUrl(captured.dataUrl, replaceOnCapture.current, liveQuad);
+        } catch (e) {
+          setError(readableError(e));
+          setPhase("review");
+        }
+      })();
+    },
+    [beginFromDataUrl],
+  );
+
+  /**
+   * The live view can't run here — permission denied, no camera, a simulator, an older
+   * WebView. Fall through to the OS picker rather than dead-ending, and say why, because
+   * a viewfinder that silently becomes a system sheet is more confusing than a sentence.
+   */
+  const onLiveUnavailable = useCallback(
+    (reason: string) => {
+      setLiveUnavailable(true);
+      setNotice(`${reason} Using the system camera instead.`);
+      void runCapture(
+        "camera",
+        () => setPhase(sessionRef.current.draft ? "editing" : "review"),
+        replaceOnCapture.current,
+      );
+    },
+    [runCapture],
+  );
+
+  /**
+   * Measured size of the stage area, in CSS pixels.
+   *
+   * A ResizeObserver rather than a `window.resize` listener: the body is a flex child of a
+   * `100dvh` column whose siblings (the action bar, the page strip, an error line) change
+   * height as the session grows, and rotating an iPad changes it without the window ever
+   * being "resized" in a way this could otherwise catch. The DISPLAY-space quad is derived
+   * from this every render, so a stale measurement puts the handles beside the page.
+   */
   const [box, setBox] = useState({ w: 0, h: 0 });
   useEffect(() => {
-    const compute = () =>
-      setBox({
-        w: wrapRef.current?.clientWidth ?? 0,
-        h: Math.max(200, Math.round(window.innerHeight * 0.5)),
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () =>
+      setBox((b) => {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        return b.w === w && b.h === h ? b : { w, h };
       });
-    compute();
-    window.addEventListener("resize", compute);
-    return () => window.removeEventListener("resize", compute);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("orientationchange", measure);
+    };
   }, [phase]);
 
-  let stage: { w: number; h: number } | null = null;
-  if (shot && box.w > 0) {
-    const aspect = shot.width / shot.height;
-    let w = box.w;
-    let h = w / aspect;
-    if (h > box.h) {
-      h = box.h;
-      w = h * aspect;
+  /**
+   * The photo's rectangle inside the stage — the single NORM -> DISPLAY conversion.
+   *
+   * `containRect` and not "the container", because the stage is now the whole free area of
+   * a full-screen layout and its aspect has nothing to do with the photo's. The handles and
+   * the crop polygon are all placed relative to this rect; using the container instead
+   * would scatter them by up to half a letterbox bar in each axis.
+   */
+  const fit = shot ? containRect(shot.width, shot.height, box.w, box.h) : null;
+  const stage = fit && fit.width > 0 ? fit : null;
+
+  /**
+   * The flattened result, and whether the user has swapped the stage over to it.
+   *
+   * Two ways to see it on purpose. A thumbnail is always on screen while cropping, because
+   * "a bad rectification is visible immediately" only holds if seeing it costs no tap —
+   * and a stretched or trapezoidal page is obvious at 110px. The full-stage toggle is for
+   * when the thumbnail makes them suspicious and they want to actually read it.
+   */
+  const [flat, setFlat] = useState<FlatPreview | null>(null);
+  const [flatError, setFlatError] = useState(false);
+  const [showFlat, setShowFlat] = useState(false);
+  /** The decoded, downscaled source for the preview warp, cached per photo so that a
+   *  corner drag re-warps (cheap) without re-decoding (not cheap). */
+  const flatSrcRef = useRef<{ dataUrl: string; pixels: RgbaImage } | null>(null);
+
+  // Leaving the editor drops the cached source: it is megabytes, and it is per-photo, so
+  // holding it while the user shoots five more pages is the memory profile the thunked
+  // pipeline exists to avoid.
+  useEffect(() => {
+    if (phase !== "editing") {
+      flatSrcRef.current = null;
+      setFlat(null);
+      setFlatError(false);
+      setShowFlat(false);
     }
-    stage = { w: Math.round(w), h: Math.round(h) };
-  }
+  }, [phase]);
+
+  const shotUrl = shot?.dataUrl ?? null;
+  useEffect(() => {
+    if (phase !== "editing" || !shotUrl || !shot) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          let cached = flatSrcRef.current;
+          if (!cached || cached.dataUrl !== shotUrl) {
+            const im = await decodeImage(shotUrl);
+            if (cancelled) return;
+            cached = { dataUrl: shotUrl, pixels: scaledPixels(im, PREVIEW_SRC_EDGE) };
+            flatSrcRef.current = cached;
+          }
+          const src = cached.pixels;
+          // Everything stays in the DOWNSCALED copy's coordinates — quad, image size, and
+          // therefore the principal point `recoverAspect` needs. Scaling the whole scene
+          // uniformly leaves the recovered aspect unchanged, whereas mixing a full-res
+          // quad with a downscaled image would move the principal point and quietly
+          // produce a different shape from the one Save will produce.
+          const srcQuad = toSourceQuad(quad, src.width, src.height);
+          const size = previewOutputSize(srcQuad, src.width, src.height);
+          const warped = warpToRect(src, srcQuad, size.width, size.height);
+          if (cancelled) return;
+          setFlat({
+            dataUrl: pixelsToDataUrl(warped, 0.8),
+            width: size.width,
+            height: size.height,
+          });
+          setFlatError(false);
+        } catch {
+          // A degenerate quad (all four corners dragged onto a line) throws out of the
+          // homography solve. That is a legitimate thing for the user to be doing mid-drag
+          // and must not surface as an error banner — the preview simply says it cannot
+          // show one, and Save's own error path still explains it if they commit to it.
+          if (cancelled) return;
+          setFlat(null);
+          setFlatError(true);
+        }
+      })();
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [phase, shotUrl, shot, quad]);
 
   const onHandleDown = (i: number) => (e: ReactPointerEvent<SVGCircleElement>) => {
     const el = stageRef.current;
@@ -310,31 +633,31 @@ export function ScanCapture({
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const rect = el.getBoundingClientRect();
-    // Remember the grab offset so the corner doesn't teleport to the fingertip — on a
-    // phone the finger covers the corner, and a jump makes fine alignment impossible.
-    drag.current = {
-      i,
-      rect,
-      dx: quad[i].x * rect.width - (e.clientX - rect.left),
-      dy: quad[i].y * rect.height - (e.clientY - rect.top),
-    };
+    drag.current = { i, pointerId: e.pointerId, ...grabOffset(quad[i], rect, e.clientX, e.clientY) };
   };
 
   const onHandleMove = (e: ReactPointerEvent<SVGCircleElement>) => {
     const d = drag.current;
-    if (!d) return;
-    const x = clamp01((e.clientX - d.rect.left + d.dx) / d.rect.width);
-    const y = clamp01((e.clientY - d.rect.top + d.dy) / d.rect.height);
+    // Ignore a move belonging to some other pointer: without pointer capture a drag can be
+    // left un-cleared, and this is what stops it from hijacking the next touch. See DragGrab.
+    if (!d || d.pointerId !== e.pointerId) return;
+    const el = stageRef.current;
+    if (!el) return;
+    // Re-read the rect every move rather than trusting one from pointer-down — the stage
+    // moves and resizes mid-gesture on rotation. See `dragToNorm`.
+    const p = dragToNorm(d, el.getBoundingClientRect(), e.clientX, e.clientY);
+    if (!p) return;
     setSession((s) => {
       const q = s.draft?.quad;
       if (!q) return s;
       const next: Pt[] = [q[0], q[1], q[2], q[3]];
-      next[d.i] = { x, y };
+      next[d.i] = p;
       return setDraftQuad(s, [next[0], next[1], next[2], next[3]]);
     });
   };
 
   const onHandleUp = (e: ReactPointerEvent<SVGCircleElement>) => {
+    if (drag.current && drag.current.pointerId !== e.pointerId) return;
     drag.current = null;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
@@ -342,7 +665,7 @@ export function ScanCapture({
   const addPage = () => {
     if (!shot) return;
     setSession(commitDraft);
-    void runCapture("camera", () => setPhase("review"));
+    openCamera(false, () => setPhase("review"));
   };
 
   /** Reject just this photo. Without it, Cancel was the only button that meant "no" —
@@ -386,15 +709,12 @@ export function ScanCapture({
         image: () => fullPixels(p.shot.dataUrl),
         quad: toSourceQuad(p.quad, p.shot.width, p.shot.height),
       }));
-      const bytes = await scanPagesToPdf(scanPages, encodeJpeg);
-      // pdf.js is heavy and only needed to read back the page count — same lazy import
-      // MyImports uses for a picked file. Explicitly NOT a Capacitor module (see above).
-      const { pdfMeta } = await import("../pdfjs.ts");
+      const { bytes, pageSizes } = await scanPagesToPdf(scanPages, encodeJpeg);
       const res = await captureBytes(
         bytes,
         "scan.pdf",
         { title: title.trim() || `Scan ${todayStamp()}`, source: "scan" },
-        pdfMeta,
+        scannedPdfMeta(pageSizes),
       );
       if (!res.savedImport) {
         setError(res.error ?? "Couldn't save that scan on this device.");
@@ -413,108 +733,405 @@ export function ScanCapture({
   const busy = phase === "acquiring" || phase === "saving";
   const pill = { padding: "6px 12px" } as const;
 
+  /** Insets for CONTROLS only — the image areas stay full-bleed. Written as `calc` over
+   *  `env()` so a device without safe areas (every desktop browser) reduces to the plain
+   *  padding rather than to zero. */
+  const safeTop = "env(safe-area-inset-top, 0px)";
+  const safeBottom = "env(safe-area-inset-bottom, 0px)";
+  const safeLeft = "env(safe-area-inset-left, 0px)";
+  const safeRight = "env(safe-area-inset-right, 0px)";
+
+  /**
+   * The scanner-level Cancel / Save pair.
+   *
+   * Extracted because it has to render in two different places — the camera stage's own
+   * control bar (which covers the whole screen, so it cannot render underneath) and this
+   * component's action bar — while remaining ONE confirmation state machine. Duplicating
+   * it would give the two copies independent `confirmCancel` state, and a two-tap
+   * confirmation that resets when you change screens is not a confirmation.
+   */
+  const cancelAndSave = (
+    <div style={{ display: "flex", gap: 10, width: "100%" }}>
+      {/* Cancel throws away work that exists nowhere else — nothing is written until
+          Save — so when there is something to lose it takes two taps. */}
+      <button
+        type="button"
+        className="tonal"
+        style={{ flex: 1 }}
+        onClick={() => {
+          if (!hasUnsavedWork(session) || confirmCancel) {
+            onCancel();
+            return;
+          }
+          setConfirmCancel(true);
+        }}
+        disabled={phase === "saving"}
+      >
+        {confirmCancel ? "Discard" : "Cancel"}
+      </button>
+      {confirmCancel && (
+        <button
+          type="button"
+          className="tonal"
+          style={{ flex: 1 }}
+          onClick={() => setConfirmCancel(false)}
+        >
+          Keep scanning
+        </button>
+      )}
+      <button
+        type="button"
+        className="primary"
+        style={{ flex: 1 }}
+        onClick={() => void save()}
+        disabled={busy || totalPages === 0}
+      >
+        {phase === "saving"
+          ? "Saving…"
+          : totalPages > 1
+            ? `Save ${totalPages} pages`
+            : "Save"}
+      </button>
+    </div>
+  );
+
+  const confirmLine = confirmCancel && (
+    <p className="hint" style={{ margin: 0 }} role="alert">
+      Discard {totalPages === 1 ? "this page" : `all ${totalPages} pages`}? This can't be
+      undone — tap Discard again to confirm.
+    </p>
+  );
+
+  /**
+   * The live viewfinder, full-screen and on its own.
+   *
+   * Returned INSTEAD of the shell rather than nested inside it, because the camera stage
+   * is itself a fixed full-viewport surface: nesting it would leave the shell's header and
+   * action bar rendered underneath, invisible but still focusable by a screen reader and
+   * still measured by the ResizeObserver above. It owns the camera hardware, so it is
+   * genuinely UNMOUNTED — not hidden — the moment we leave this phase; a display:none
+   * <video> keeps its MediaStream, and with it the camera indicator, very much alive.
+   */
+  if (phase === "camera") {
+    return (
+      <div role="dialog" aria-label="Scan a page">
+        <CameraStage
+          onCapture={onLiveCapture}
+          onUnavailable={onLiveUnavailable}
+          onCancel={() => {
+            // Backing out of the camera with pages in hand returns to the review list
+            // rather than discarding them; with nothing captured it closes the scanner.
+            if (hasUnsavedWork(session)) setPhase(session.draft ? "editing" : "review");
+            else onCancel();
+          }}
+          onUseSystemCamera={() =>
+            void runCapture(
+              "camera",
+              () => setPhase(session.draft ? "editing" : "review"),
+              replaceOnCapture.current,
+            )
+          }
+          onUsePhotos={() =>
+            void runCapture(
+              "photos",
+              () => setPhase(session.draft ? "editing" : "review"),
+              replaceOnCapture.current,
+            )
+          }
+          autoCapture={autoCapture}
+          onAutoCaptureChange={setAutoCapture}
+          pageCount={session.committed.length}
+          /* Save and the two-tap Cancel only mean anything once a page exists; before
+             that the only real action is the stage's own Cancel, and a permanently
+             disabled Save over a viewfinder is noise. */
+          footer={
+            totalPages > 0 ? (
+              <div style={{ width: "min(520px, 100%)", display: "grid", gap: 6 }}>
+                {confirmLine}
+                {cancelAndSave}
+              </div>
+            ) : undefined
+          }
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="cropper-scrim" role="dialog" aria-label="Scan a page">
-      {/* No tap-outside-to-dismiss: on iOS a stray click fires the instant the native
-          camera sheet closes and would throw away the shot just taken. */}
-      <div className="cropper-card" style={{ maxWidth: 520, gap: 12 }}>
-        <h3 className="cropper-title">
+    <div
+      role="dialog"
+      aria-label="Scan a page"
+      style={{
+        position: "fixed",
+        // See the module note: `inset: 0` is the floor, `100dvh` refines it where the
+        // browser supports dynamic viewport units and is simply dropped where it does not.
+        inset: 0,
+        height: "100dvh",
+        zIndex: 1100,
+        // Swallow touch gestures for the WHOLE overlay, not just the image stage.
+        //
+        // `position: fixed` stops this element from scrolling; it does not stop a touchmove
+        // that lands on it from scrolling the DOCUMENT underneath. LibrarySearch renders the
+        // scanner over a long results list, so without this a drag anywhere outside the
+        // stage — the letterbox bars, the header, the hint text — rubber-bands and scrolls
+        // that list behind the overlay, and leaves it at a random offset once the scanner
+        // closes. The bars are exactly where a thumb rests: a 4:3 photo in a landscape iPad
+        // body leaves ~200px of them down each side.
+        //
+        // `touchAction: none` is the fix and `overscrollBehavior: contain` is the backstop
+        // for the scroll chaining `touch-action` alone does not cover. The control bar below
+        // re-enables vertical panning for itself, because it genuinely does scroll.
+        touchAction: "none",
+        overscrollBehavior: "contain",
+        background: "var(--bg, #101010)",
+        color: "var(--text, #fff)",
+        display: "flex",
+        flexDirection: "column",
+        // No tap-outside-to-dismiss: on iOS a stray click fires the instant the native
+        // camera sheet closes and would throw away the shot just taken.
+      }}
+    >
+      <header
+        style={{
+          padding: `calc(${safeTop} + 10px) calc(${safeRight} + 14px) 8px calc(${safeLeft} + 14px)`,
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <h3 className="cropper-title" style={{ margin: 0, flex: 1 }}>
           Scan a page{totalPages > 1 ? ` — ${totalPages} pages` : ""}
         </h3>
+        {phase === "editing" && shot && (
+          <button
+            type="button"
+            className="tonal"
+            style={pill}
+            onClick={() => setShowFlat((v) => !v)}
+          >
+            {showFlat ? "Show photo" : "Show flattened"}
+          </button>
+        )}
+      </header>
 
-        {phase === "acquiring" && (
-          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }}>
-            Opening the camera…
-          </p>
+      {/*
+        The image area: everything left over after the header and the action bar, and
+        black, because a photographed page letterboxes against black far more legibly than
+        against a themed surface. `minHeight: 0` is load-bearing — without it a flex child
+        refuses to shrink below its content and the action bar is pushed off the bottom of
+        the screen on a short landscape viewport.
+      */}
+      <div
+        ref={bodyRef}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          position: "relative",
+          background: "#000",
+          overflow: "hidden",
+        }}
+      >
+        {(phase === "editing" || phase === "saving") && shot && stage && !showFlat && (
+          <div
+            ref={stageRef}
+            style={{
+              position: "absolute",
+              left: stage.x,
+              top: stage.y,
+              width: stage.width,
+              height: stage.height,
+              touchAction: "none",
+              userSelect: "none",
+              cursor: "default",
+            }}
+          >
+            <img
+              src={shot.dataUrl}
+              alt=""
+              draggable={false}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: "none",
+              }}
+            />
+            <svg
+              width={stage.width}
+              height={stage.height}
+              style={{ position: "absolute", inset: 0 }}
+              aria-hidden={phase === "saving"}
+            >
+              {/* Dim everything outside the quad so the crop reads at a glance. */}
+              <polygon
+                points={quad.map((p) => `${p.x * stage.width},${p.y * stage.height}`).join(" ")}
+                fill="rgba(255,255,255,0.10)"
+                stroke="#ffffff"
+                strokeWidth={2}
+              />
+              {quad.map((p, i) => (
+                <g key={i}>
+                  <circle
+                    cx={p.x * stage.width}
+                    cy={p.y * stage.height}
+                    r={HANDLE_R}
+                    fill="#ffffff"
+                    stroke="rgba(0,0,0,0.6)"
+                    strokeWidth={2}
+                    pointerEvents="none"
+                  />
+                  {/* Separate, invisible, finger-sized target over the drawn handle. */}
+                  <circle
+                    cx={p.x * stage.width}
+                    cy={p.y * stage.height}
+                    r={HIT_R}
+                    fill="transparent"
+                    style={{ cursor: "grab" }}
+                    aria-label={`Page corner ${i + 1}`}
+                    onPointerDown={phase === "editing" ? onHandleDown(i) : undefined}
+                    onPointerMove={onHandleMove}
+                    onPointerUp={onHandleUp}
+                    onPointerCancel={onHandleUp}
+                  />
+                </g>
+              ))}
+            </svg>
+          </div>
         )}
 
-        {phase === "saving" && (
-          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }} aria-live="polite">
+        {/* The flattened page taking over the stage — the "let me actually read it" view. */}
+        {(phase === "editing" || phase === "saving") && showFlat && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "grid",
+              placeItems: "center",
+              padding: 8,
+            }}
+          >
+            {flat ? (
+              <img
+                src={flat.dataUrl}
+                alt="The page as it will be saved, with the perspective corrected"
+                style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
+              />
+            ) : (
+              <span className="hint" style={{ color: "#bbb" }}>
+                {flatError
+                  ? "Those corners don't outline a page yet."
+                  : "Flattening a preview…"}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/*
+          The always-on thumbnail. Pinned over the stage rather than given its own row
+          because screen area here is the crop's precision, and this needs to be seen, not
+          studied — a trapezoid or a squashed page is unmistakable at this size. Tapping it
+          is the same toggle as the header button, since a small image of the thing you are
+          suspicious about is the thing you will reach for.
+        */}
+        {phase === "editing" && shot && !showFlat && (
+          <button
+            type="button"
+            onClick={() => setShowFlat(true)}
+            aria-label="Show the flattened page full size"
+            style={{
+              position: "absolute",
+              right: `calc(${safeRight} + 10px)`,
+              bottom: 10,
+              padding: 4,
+              border: "1px solid rgba(255,255,255,0.5)",
+              borderRadius: 6,
+              background: "rgba(0,0,0,0.65)",
+              display: "grid",
+              gap: 3,
+              justifyItems: "center",
+            }}
+          >
+            {flat ? (
+              <img
+                src={flat.dataUrl}
+                alt=""
+                style={{ display: "block", maxWidth: 96, maxHeight: 110, objectFit: "contain" }}
+              />
+            ) : (
+              <span
+                style={{
+                  display: "grid",
+                  placeItems: "center",
+                  width: 72,
+                  height: 92,
+                  color: "#ccc",
+                  fontSize: "0.62rem",
+                  textAlign: "center",
+                  padding: 4,
+                }}
+              >
+                {flatError ? "No page outlined" : "Flattening…"}
+              </span>
+            )}
+            <span style={{ color: "#fff", fontSize: "0.62rem" }}>Result</span>
+          </button>
+        )}
+
+        {/* Non-stage phases put their message in the middle of the same area, so the
+            layout never jumps between phases. */}
+        {(phase === "acquiring" || phase === "review" || (phase === "saving" && !shot)) && (
+          <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", padding: 16 }}>
+            <p className="hint" style={{ margin: 0, color: "#ccc", textAlign: "center" }} aria-live="polite">
+              {phase === "acquiring"
+                ? "Opening the camera…"
+                : phase === "saving"
+                  ? "Flattening and saving…"
+                  : totalPages === 0
+                    ? "No page captured yet. Take a photo, or choose one from your photos."
+                    : `${totalPages} page${totalPages === 1 ? "" : "s"} captured. Add another page, or save.`}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* The control bar. Scrolls internally rather than growing, so a session with eight
+          pages in the strip cannot push Save off a landscape phone. */}
+      <div
+        style={{
+          padding: `10px calc(${safeRight} + 14px) calc(${safeBottom} + 12px) calc(${safeLeft} + 14px)`,
+          display: "grid",
+          gap: 8,
+          maxHeight: "48%",
+          overflowY: "auto",
+          // The one surface in the overlay that SHOULD scroll, so it opts back in to
+          // vertical panning that the root's `touchAction: none` otherwise swallows.
+          // `overscrollBehavior: contain` stops the scroll from chaining to the document
+          // once this bar hits its top or bottom — the same bleed-through the root guards
+          // against, arriving by the one route the root cannot block.
+          touchAction: "pan-y",
+          overscrollBehavior: "contain",
+        }}
+      >
+        {phase === "saving" && shot && (
+          <p className="hint" style={{ margin: 0 }} aria-live="polite">
             Flattening {totalPages === 1 ? "the page" : `${totalPages} pages`} and saving… this
             takes a moment.
           </p>
         )}
 
-        {phase === "review" && (
-          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }}>
-            {totalPages === 0
-              ? "No page captured yet. Take a photo, or choose one from your photos."
-              : `${totalPages} page${totalPages === 1 ? "" : "s"} captured. Add another page, or save.`}
-          </p>
-        )}
-
-        {/* The wrapper is always mounted while editing so its width can be measured
-            before the stage (which depends on that width) can be sized. */}
-        {(phase === "editing" || phase === "saving") && shot && (
-          <div ref={wrapRef} style={{ width: "100%", display: "flex", justifyContent: "center" }}>
-            {stage && (
-              <div
-                ref={stageRef}
-                className="cropper-stage"
-                style={{ width: stage.w, height: stage.h, touchAction: "none", cursor: "default" }}
-              >
-                <img
-                  src={shot.dataUrl}
-                  alt=""
-                  draggable={false}
-                  className="cropper-img"
-                  style={{ width: stage.w, height: stage.h, pointerEvents: "none" }}
-                />
-                <svg
-                  width={stage.w}
-                  height={stage.h}
-                  style={{ position: "absolute", inset: 0 }}
-                  aria-hidden={phase === "saving"}
-                >
-                  {/* Dim everything outside the quad so the crop reads at a glance. */}
-                  <polygon
-                    points={quad.map((p) => `${p.x * stage.w},${p.y * stage.h}`).join(" ")}
-                    fill="rgba(255,255,255,0.10)"
-                    stroke="#ffffff"
-                    strokeWidth={2}
-                  />
-                  {quad.map((p, i) => (
-                    <g key={i}>
-                      <circle
-                        cx={p.x * stage.w}
-                        cy={p.y * stage.h}
-                        r={HANDLE_R}
-                        fill="#ffffff"
-                        stroke="rgba(0,0,0,0.6)"
-                        strokeWidth={2}
-                        pointerEvents="none"
-                      />
-                      {/* Separate, invisible, finger-sized target over the drawn handle. */}
-                      <circle
-                        cx={p.x * stage.w}
-                        cy={p.y * stage.h}
-                        r={HIT_R}
-                        fill="transparent"
-                        style={{ cursor: "grab" }}
-                        aria-label={`Page corner ${i + 1}`}
-                        onPointerDown={phase === "editing" ? onHandleDown(i) : undefined}
-                        onPointerMove={onHandleMove}
-                        onPointerUp={onHandleUp}
-                        onPointerCancel={onHandleUp}
-                      />
-                    </g>
-                  ))}
-                </svg>
-              </div>
-            )}
-          </div>
-        )}
-
         {phase === "editing" && (
-          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }}>
+          <p className="hint" style={{ margin: 0 }}>
             {detected
               ? "Check the outline sits on the page edges — drag any corner to adjust."
-              : "Drag the corners to the page edges."}
+              : "Drag the corners to the page edges."}{" "}
+            The thumbnail shows how the page will actually come out.
           </p>
         )}
 
         {(phase === "editing" || phase === "review") && (
-          <label style={{ width: "100%", display: "grid", gap: 4, fontSize: "0.8rem" }}>
+          <label style={{ display: "grid", gap: 4, fontSize: "0.8rem" }}>
             Name
             <input
               type="text"
@@ -526,21 +1143,27 @@ export function ScanCapture({
           </label>
         )}
 
+        {notice && (
+          <p className="hint" style={{ margin: 0 }}>
+            {notice}
+          </p>
+        )}
+
         {error && (
-          <p className="form-error" style={{ margin: 0, alignSelf: "flex-start" }} role="alert">
+          <p className="form-error" style={{ margin: 0 }} role="alert">
             {error}
           </p>
         )}
 
         {(phase === "editing" || phase === "review") && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, width: "100%" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button
               type="button"
               className="tonal"
               style={pill}
               disabled={busy}
               onClick={() =>
-                void runCapture("camera", () => setPhase(shot ? "editing" : "review"), Boolean(shot))
+                openCamera(Boolean(shot), () => setPhase(shot ? "editing" : "review"))
               }
             >
               {shot ? "Retake" : "Take photo"}
@@ -584,7 +1207,7 @@ export function ScanCapture({
         {/* Added pages stay reachable: a mis-cropped page 3 of 6 is fixed in place
             instead of costing the other five. */}
         {(phase === "editing" || phase === "review") && session.committed.length > 0 && (
-          <div style={{ width: "100%", display: "grid", gap: 6 }}>
+          <div style={{ display: "grid", gap: 6 }}>
             <span className="hint" style={{ fontSize: "0.75rem" }}>
               Captured pages
             </span>
@@ -644,48 +1267,8 @@ export function ScanCapture({
           </div>
         )}
 
-        {confirmCancel && (
-          <p className="hint" style={{ margin: 0, alignSelf: "flex-start" }} role="alert">
-            Discard {totalPages === 1 ? "this page" : `all ${totalPages} pages`}? This can't be
-            undone — tap Discard again to confirm.
-          </p>
-        )}
-
-        <div className="cropper-actions">
-          {/* Cancel throws away work that exists nowhere else — nothing is written until
-              Save — so when there is something to lose it takes two taps. */}
-          <button
-            type="button"
-            className="tonal"
-            onClick={() => {
-              if (!hasUnsavedWork(session) || confirmCancel) {
-                onCancel();
-                return;
-              }
-              setConfirmCancel(true);
-            }}
-            disabled={phase === "saving"}
-          >
-            {confirmCancel ? "Discard" : "Cancel"}
-          </button>
-          {confirmCancel && (
-            <button type="button" className="tonal" onClick={() => setConfirmCancel(false)}>
-              Keep scanning
-            </button>
-          )}
-          <button
-            type="button"
-            className="primary"
-            onClick={() => void save()}
-            disabled={busy || totalPages === 0}
-          >
-            {phase === "saving"
-              ? "Saving…"
-              : totalPages > 1
-                ? `Save ${totalPages} pages`
-                : "Save"}
-          </button>
-        </div>
+        {confirmLine}
+        {cancelAndSave}
       </div>
     </div>
   );

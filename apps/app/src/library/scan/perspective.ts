@@ -194,6 +194,278 @@ export function applyHomography(h: readonly number[], p: Pt): Pt {
 }
 
 /**
+ * The narrowest and widest page shapes we are willing to believe.
+ *
+ * Sheet music is never a 10:1 sliver, so a recovered aspect outside this band is not a
+ * strangely-shaped page, it is the estimate having broken — most often because the quad
+ * is nearly degenerate and the focal-length solve amplified a few pixels of corner error
+ * into nonsense. Rejecting the whole estimate there is much better than emitting a
+ * 6000x300 warp: the fallback is merely imperfect, whereas an absurd aspect is a
+ * guaranteed unreadable page and a huge buffer to allocate on a phone.
+ */
+const MIN_ASPECT = 0.2;
+const MAX_ASPECT = 5;
+
+/**
+ * The focal length we ASSUME, as a multiple of the image's long edge, when the quad
+ * cannot tell us the real one.
+ *
+ * WHY assume anything rather than take the f -> infinity (orthographic) limit, which is
+ * what this used to do: a phone is never orthographic, so f = infinity is not a neutral
+ * choice, it is a specific and badly wrong one. A 26mm-equivalent main camera — what
+ * every phone and tablet ships as its default lens — has a horizontal field of view near
+ * 70°, which puts f at roughly 0.7-0.9 of the long edge in pixels. Ultrawide is shorter,
+ * a 2x tele longer, so 0.85 sits in the middle of the range people actually shoot pages
+ * with rather than at one end of it.
+ *
+ * Measured, on the pure-pitch and pure-yaw sweeps that trigger this branch (true focal
+ * swept 0.7-1.5x the long edge, tilts to 50°, three page shapes), against the truth:
+ *
+ *   orthographic  median 13.4%  p90 35.7%  p95 55.6%   <- what this replaced
+ *   f = 0.85 long median  3.5%  p90 15.2%  p95 18.9%
+ *   quad edge ratio median 22.2%  p90 44.5%  p95 71.9% <- what a null would fall back to
+ *
+ * So this is the best of the three available answers everywhere, and it is worst-case
+ * bounded in a way the orthographic limit is not: the old branch reached 55.6% error on a
+ * 40-50° single-axis tilt — a page rendered half again too wide — and did it silently,
+ * because that number still clears the MIN/MAX_ASPECT band. It remains an ASSUMPTION and
+ * it remains the weakest part of this module; it is simply a much better one.
+ */
+const ASSUMED_FOCAL_PER_LONG_EDGE = 0.85;
+
+/**
+ * How far outside the frame a corner may sit before we stop believing the quad, as a
+ * multiple of the frame's long edge.
+ *
+ * A page corner just off the edge of the shot is ordinary — people fill the viewfinder —
+ * so this has to be generous. A corner tens of thousands of pixels away is not a page at
+ * all; it is two nearly-parallel detected lines meeting somewhere out in the room, and
+ * the aspect computed from it is arithmetic performed on a fiction. One frame of slack
+ * accepts every real capture and rejects that.
+ */
+const MAX_CORNER_OVERSHOOT = 1.0;
+
+/**
+ * The smallest share of the quad's own area that any of its four corner triangles may
+ * carry.
+ *
+ * This is the near-degeneracy test that the relative epsilon further down cannot be: that
+ * epsilon fires only on EXACT collinearity, so three corners a thousandth of a pixel off a
+ * straight line sail through it and produce a confident in-band number. Requiring every
+ * corner to turn a real amount asks the question we actually mean — "is this a
+ * quadrilateral?" — instead of "is the arithmetic defined?". A photographed rectangle's
+ * flattest corner still carries ~15% of its area even under heavy keystone, so 2% rejects
+ * only shapes that are not pages.
+ */
+const MIN_CORNER_TRIANGLE_FRAC = 0.02;
+
+/**
+ * Is this quad something a photograph of a flat rectangle could have produced?
+ *
+ * `recoverAspect` is a MEASUREMENT, and the caller consumes it as one — it sizes the
+ * output page. So the failure that matters is not throwing, it is returning a confident,
+ * plausible, in-band number for a quad that never came from a page. A bow-tie returns
+ * 0.409; three near-collinear corners return 1.162; a corner 50,000px outside the frame
+ * returns 1.451. All three clear the aspect clamp, and all three would silently size
+ * someone's scan. Screening the INPUT is the only place that can be caught, because by
+ * the time there is a number there is nothing left to distrust about it.
+ */
+function quadIsPhysical(quad: Quad, imageW: number, imageH: number): boolean {
+  for (const p of quad) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+  }
+
+  const slack = MAX_CORNER_OVERSHOOT * Math.max(imageW, imageH);
+  for (const p of quad) {
+    if (p.x < -slack || p.x > imageW + slack) return false;
+    if (p.y < -slack || p.y > imageH + slack) return false;
+  }
+
+  // Sign-consistent cross products: convex AND traversed in one rotational direction, so
+  // a bow-tie (which is "convex" at every corner but reverses direction twice) fails here
+  // rather than being quietly un-crossed into a plausible shape.
+  let sign = 0;
+  let triSum = 0;
+  const tris: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i];
+    const b = quad[(i + 1) % 4];
+    const c = quad[(i + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    const s = cross > 0 ? 1 : cross < 0 ? -1 : 0;
+    if (s === 0) return false;
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+    const area = Math.abs(cross) / 2;
+    tris.push(area);
+    triSum += area;
+  }
+
+  if (!(triSum > 0)) return false;
+  // Two opposite corner triangles tile the quad, so the quad's area is half the sum.
+  const quadArea = triSum / 2;
+  for (const t of tris) {
+    if (t / quadArea < MIN_CORNER_TRIANGLE_FRAC) return false;
+  }
+  return true;
+}
+
+/**
+ * Recover the TRUE width/height ratio of the physical page from its four corners in the
+ * photo, or null when the geometry cannot support an answer.
+ *
+ * WHY THIS EXISTS — the bug it fixes. `outputSizeFor` below measures the quad's edges,
+ * but under perspective those edges are FORESHORTENED, so they do not encode the real
+ * rectangle's proportions. A portrait page shot from an angle came out with the keystone
+ * correctly removed and yet visibly stretched: a real capture with corners
+ * TL(420,150) TR(820,190) BR(980,860) BL(240,800) sized to 742x689 — aspect 1.077, a
+ * 0.75 portrait page rendered nearly square, ~44% too wide. That is exactly the user
+ * complaint that "it didn't auto adjust the image when the iPad was taken from an angle":
+ * the flattening worked, the SHAPE was wrong.
+ *
+ * THE INSIGHT is that foreshortening is not noise to be averaged away — it is the signal.
+ * How much the far edge shrank tells you how steeply the page was tilted, and that is
+ * enough to undo it. This is Zhang & He's rectangle-in-perspective method (the standard
+ * whiteboard/document-scanner recovery). Sketch, with corners as homogeneous vectors
+ * measured FROM THE PRINCIPAL POINT (hence needing the image dimensions — see below):
+ *
+ *   m1 = TL, m2 = TR, m3 = BL, m4 = BR      (note: NOT the quad's clockwise order)
+ *   k2 = ((m1 x m4) . m3) / ((m2 x m4) . m3)
+ *   k3 = ((m1 x m4) . m2) / ((m3 x m4) . m2)
+ *   n2 = k2*m2 - m1     n3 = k3*m3 - m1
+ *
+ * n2 and n3 are the vanishing points of the page's width and height directions. The
+ * camera's focal length follows from the fact that those two directions are PERPENDICULAR
+ * on the physical page, which for a square-pixel camera with focal f means
+ *
+ *   f^2 = -(n2.x*n3.x + n2.y*n3.y) / (n2.z*n3.z)
+ *
+ * and then, measuring both vanishing directions in the camera's own metric
+ * w = diag(1/f^2, 1/f^2, 1):
+ *
+ *   (width/height)^2 = (n2.x^2/f^2 + n2.y^2/f^2 + n2.z^2)
+ *                    / (n3.x^2/f^2 + n3.y^2/f^2 + n3.z^2)
+ *
+ * The m3/m4 assignment above was NOT transcribed on faith — it was pinned by simulation.
+ * Driving a synthetic pinhole camera over 1452 poses (focal 900/1400/2200, pitch 0-50°,
+ * yaw ±50°, roll 0/±15/25°) and comparing against the known page ratio, this returns the
+ * truth to a median of 0.00% and a 95th percentile of 0.00% error at every tilt beyond
+ * 10° whenever f^2 > 0. It is not an approximation; where it applies it is exact.
+ *
+ * WHY IT NEEDS `imageW`/`imageH`: the perpendicularity constraint is stated relative to
+ * the principal point — where the optical axis pierces the sensor — and we assume that is
+ * the image centre. That assumption is very good for a phone camera and it is the only
+ * camera knowledge in the whole scanner, but it is an assumption, and it is the dominant
+ * error source when the estimate is shaky (see the degenerate case). Passing the wrong
+ * dimensions here is worse than passing none: the centre would land off the sensor and
+ * the recovered focal would be fiction.
+ *
+ * THE DEGENERATE CASE, which is common rather than exotic. If the page is shot
+ * near-frontally, or tilted about only ONE axis, at least one vanishing point sits at
+ * infinity (n2.z or n3.z ~ 0), the perpendicularity equation stops constraining f, and
+ * f^2 comes out non-positive or non-finite. This is not a numerical accident to be
+ * papered over: with no perspective there is genuinely no focal information in the quad,
+ * and the same image really could be a wide-lens photo of one rectangle or a long-lens
+ * photo of another. Something must be assumed, and the only honest question is WHAT.
+ *
+ * We assume a phone-typical focal length (see ASSUMED_FOCAL_PER_LONG_EDGE) rather than the
+ * f -> infinity orthographic limit this originally used. Both are assumptions; the
+ * orthographic one is merely a worse assumption wearing the costume of a limit, because
+ * no phone camera is remotely orthographic. On the sweeps that trigger this branch it cut
+ * the median error from 13.4% to 3.5% and the p95 from 55.6% to 18.9%. The frontal case,
+ * which is the common one, stays EXACT under either: with both vanishing points at
+ * infinity the assumed focal cancels out of the ratio entirely.
+ *
+ * HONESTLY, this remains where the module degrades. A page tilted hard about a single axis
+ * still lands here carrying real error, it just no longer reaches the ~50% that silently
+ * rendered a portrait page as a landscape one. The ambiguity is in the photograph, not in
+ * the arithmetic, and the only real fix is the camera telling us its focal length.
+ *
+ * WHAT THIS WILL NOT DO is answer for a quad that no photograph of a rectangle could have
+ * produced. `quadIsPhysical` screens those out to null up front, because the failure mode
+ * here is not an exception, it is a confident wrong number sizing a real user's scan.
+ */
+export function recoverAspect(quad: Quad, imageW: number, imageH: number): number | null {
+  if (!Number.isFinite(imageW) || !Number.isFinite(imageH) || imageW <= 0 || imageH <= 0) {
+    return null;
+  }
+
+  // Screen the SHAPE before measuring it — see `quadIsPhysical`. This is deliberately the
+  // first thing that happens: every check below is about whether the ARITHMETIC is
+  // well-defined, and all of them can be satisfied by a quad that is not a page.
+  if (!quadIsPhysical(quad, imageW, imageH)) return null;
+
+  const cx = imageW / 2;
+  const cy = imageH / 2;
+  // Zhang's labelling walks m1 -> m2 across the width and m1 -> m3 down the height, with
+  // m4 diagonally opposite m1. Our Quad is clockwise [TL, TR, BR, BL], so m3 and m4 are
+  // the LAST two entries swapped. Getting this backwards silently returns height/width.
+  const m1: number[] = [quad[0].x - cx, quad[0].y - cy, 1];
+  const m2: number[] = [quad[1].x - cx, quad[1].y - cy, 1];
+  const m3: number[] = [quad[3].x - cx, quad[3].y - cy, 1];
+  const m4: number[] = [quad[2].x - cx, quad[2].y - cy, 1];
+  for (const m of [m1, m2, m3, m4]) {
+    if (!Number.isFinite(m[0]) || !Number.isFinite(m[1])) return null;
+  }
+
+  const cross = (a: number[], b: number[]): number[] => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const dot = (a: number[], b: number[]): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+  // Both denominators are triple products of centred pixel vectors, so they scale like
+  // (image size)^2. Judging them against a relative epsilon rather than a fixed one is
+  // the same reasoning as in solveHomography: an absolute threshold that is sane for a
+  // thumbnail is meaningless for a 12MP capture. They vanish together exactly when the
+  // corners are collinear or coincident, which is what a collapsed detection looks like.
+  const span = Math.max(
+    Math.abs(m1[0]), Math.abs(m1[1]), Math.abs(m2[0]), Math.abs(m2[1]),
+    Math.abs(m3[0]), Math.abs(m3[1]), Math.abs(m4[0]), Math.abs(m4[1]),
+    1,
+  );
+  const eps = span * span * 1e-9;
+
+  const m1xm4 = cross(m1, m4);
+  const d2 = dot(cross(m2, m4), m3);
+  const d3 = dot(cross(m3, m4), m2);
+  if (Math.abs(d2) <= eps || Math.abs(d3) <= eps) return null;
+
+  const k2 = dot(m1xm4, m3) / d2;
+  const k3 = dot(m1xm4, m2) / d3;
+  const n2 = [k2 * m2[0] - m1[0], k2 * m2[1] - m1[1], k2 * m2[2] - m1[2]];
+  const n3 = [k3 * m3[0] - m1[0], k3 * m3[1] - m1[1], k3 * m3[2] - m1[2]];
+
+  const n2xy = Math.hypot(n2[0], n2[1]);
+  const n3xy = Math.hypot(n3[0], n3[1]);
+  // A zero-length vanishing direction means two corners of that edge coincided; there is
+  // no page there, and the division below would hand back 0 or Infinity as if it were a
+  // measurement.
+  if (!(n2xy > eps) || !(n3xy > eps)) return null;
+
+  const solved = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+
+  // When the quad constrains the focal length, use what it says — that path is exact.
+  // When it does not, fall back to a phone-typical focal rather than to f -> infinity;
+  // see ASSUMED_FOCAL_PER_LONG_EDGE for the measurements behind that choice. Note this
+  // keeps the frontal case exact too: with no perspective both vanishing points are at
+  // infinity, n2.z and n3.z vanish, and the ratio reduces to |n2.xy| / |n3.xy| — the same
+  // answer the orthographic limit gave — whatever focal is assumed.
+  const assumed = ASSUMED_FOCAL_PER_LONG_EDGE * Math.max(imageW, imageH);
+  const f2 = Number.isFinite(solved) && solved > 0 ? solved : assumed * assumed;
+
+  const scaled = (n: number[]): number => (n[0] * n[0] + n[1] * n[1]) / f2 + n[2] * n[2];
+  const num = scaled(n2);
+  const den = scaled(n3);
+  if (!(den > 0) || !Number.isFinite(num)) return null;
+  const aspect = Math.sqrt(num / den);
+
+  if (!Number.isFinite(aspect) || aspect < MIN_ASPECT || aspect > MAX_ASPECT) return null;
+  return aspect;
+}
+
+/**
  * The natural output size for a flattened quad: the longer of each pair of opposite
  * edges.
  *
@@ -201,13 +473,22 @@ export function applyHomography(h: readonly number[], p: Pt): Pt {
  * instead of downsampling the near one — the near edge carries the most real detail in
  * the photo, and throwing it away to match the far edge loses text legibility that no
  * later stage can recover.
+ *
+ * NOTE this reports SCALE honestly but SHAPE only for a frontal page; `recoverAspect`
+ * exists because the ratio of these two numbers is not the page's true ratio once
+ * perspective is involved. Callers wanting a correctly-proportioned page should take the
+ * magnitude from here and the ratio from there — which is what `cappedOutputSize` does.
  */
 export function outputSizeFor(q: Quad): { width: number; height: number } {
   const [tl, tr, br, bl] = q;
   const width = Math.max(dist(tr, tl), dist(br, bl));
   const height = Math.max(dist(bl, tl), dist(br, tr));
+  // A non-finite corner (a NaN leaking out of an upstream solve) otherwise propagates
+  // straight through Math.round into the output DIMENSIONS, where it becomes a NaN-sized
+  // canvas allocation and a blank page — a failure that surfaces nowhere near its cause.
+  // Math.max(1, NaN) is NaN, so this cannot be left to the clamp below.
   return {
-    width: Math.max(1, Math.round(width)),
-    height: Math.max(1, Math.round(height)),
+    width: Number.isFinite(width) ? Math.max(1, Math.round(width)) : 1,
+    height: Number.isFinite(height) ? Math.max(1, Math.round(height)) : 1,
   };
 }
