@@ -58,14 +58,25 @@
  * quad we'd return would be a statement about pixels rather than about the page — so
  * that returns null and the user reframes or drags.
  *
- * Everything runs on a ~256px-wide working copy: corner precision beyond a couple of
- * source pixels is meaningless (the user can nudge, and the warp resamples anyway), and
- * it keeps a 12MP phone photo well inside one frame's budget. The whole module is
+ * SEARCH runs on a ~256px-wide working copy; MEASUREMENT does not. Everything above is
+ * about FINDING the page, and for that the working copy is right: it keeps a 12MP phone
+ * photo well inside one frame's budget, and the box-averaging is the denoise that makes a
+ * pale desk detectable at all. But the corners it yields are quantised to that grid — ±1-2
+ * working px, i.e. ±12-24 SOURCE px on a 12MP still — and this module used to return those
+ * directly, which was wrong in two visible ways: the crop ate into the music, and
+ * `recoverAspect` (a sensitive function of the corners: ±10px of noise gives ~15% p95
+ * aspect error) rendered the flattened page with the wrong proportions, which the user
+ * reads as "it doesn't look like it was taken from above". So the coarse quad is now handed
+ * to `refineQuad`, which re-measures each side against the FULL-RESOLUTION pixels the caller
+ * passed. See that module for the method and for why it falls back rather than guesses.
+ *
+ * The whole module is
  * deterministic and DOM-free — same pixels, same answer, and it runs under vitest with
  * no canvas. Returned corners are always in ORIGINAL image coordinates.
  */
 import { dist, type Pt, type Quad, type RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
+import { refineQuad } from "./refineQuad.ts";
 
 /**
  * Working width for all analysis. 256px keeps a 4032px photo at ~16x reduction, which
@@ -1350,9 +1361,30 @@ function detectByBrightness(work: Work): Quad | null {
 // ---------------------------------------------------------------------------
 
 /**
+ * Options for `detectPageQuad`. Optional in full, so the one-argument call sites are
+ * unchanged and refinement is on by default — the accurate answer should be what you get
+ * without asking.
+ */
+export interface DetectOptions {
+  /**
+   * Skip the full-resolution corner refinement.
+   *
+   * Provided for two callers rather than as a general tuning knob. The first is measurement:
+   * the test suite needs both answers to report a before/after distribution, and a flag is
+   * the only honest way to get the "before" from the same code path. The second is a live
+   * budget escape hatch — `CameraStage` runs this at ~7Hz on a preview frame, and although
+   * refinement is cheap there by construction (its profile sampling is bounded by the search
+   * radius, which scales with the image, so it is ~0.3ms on a 640px frame against ~5ms on a
+   * 12MP still) a future preview at a much higher resolution might want it off. Nothing in
+   * the app passes it today.
+   */
+  refine?: boolean;
+}
+
+/**
  * Detect the page quad, in original image coordinates, or `null` if we aren't confident.
  */
-export function detectPageQuad(img: RgbaImage): Quad | null {
+export function detectPageQuad(img: RgbaImage, options?: DetectOptions): Quad | null {
   if (
     img.width < MIN_INPUT_SIZE ||
     img.height < MIN_INPUT_SIZE ||
@@ -1376,5 +1408,14 @@ export function detectPageQuad(img: RgbaImage): Quad | null {
   // desk on the top and left and eating into the music on the right and bottom. Invisible
   // at preview scale and 8px per edge on a 12MP capture, which is real music lost.
   const up = (p: Pt): Pt => ({ x: (p.x + 0.5) * work.sx, y: (p.y + 0.5) * work.sy });
-  return [up(quad[0]), up(quad[1]), up(quad[2]), up(quad[3])] as const;
+  const coarse = [up(quad[0]), up(quad[1]), up(quad[2]), up(quad[3])] as const;
+
+  // Refinement takes `img`, NOT `work`. That is the whole point: the working copy has
+  // already thrown away the resolution we are trying to recover, so re-measuring against it
+  // could only reproduce the error it is there to remove. It returns `coarse` unchanged
+  // whenever the full-res evidence does not clearly support something better, which is what
+  // lets this be wired in unconditionally — the null-when-unsure contract above is decided
+  // before we get here and refinement never revisits it.
+  if (options?.refine === false) return coarse;
+  return refineQuad(img, coarse);
 }

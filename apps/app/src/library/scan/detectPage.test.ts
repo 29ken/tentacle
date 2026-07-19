@@ -659,6 +659,31 @@ describe("detectPageQuad contract", () => {
     }
   });
 
+  /**
+   * The refinement is WIRED IN, and wired in against the full-resolution image.
+   *
+   * Worth its own test because the failure mode is silent in both directions: refinement
+   * could be skipped entirely (every scenario above still passes — their tolerances are 8-14
+   * source px, far wider than the error refinement removes) or it could be handed the 256px
+   * working copy instead of `img`, which would be a no-op wearing a refinement's clothes.
+   * Neither shows up anywhere else in this file. `refineQuad.test.ts` measures how good the
+   * refined corners are; this only checks that the caller gets them.
+   */
+  it("refines corners against the full-resolution image by default", () => {
+    const truth = rectPts(200, 150, 1400, 1050);
+    const img = scene({ width: 1600, height: 1200, background: 45, paper: 228, page: truth });
+
+    const coarse = detectPageQuad(img, { refine: false });
+    const refined = detectPageQuad(img);
+    expect(coarse).not.toBeNull();
+    expect(refined).not.toBeNull();
+
+    // The coarse quad is quantised to a 6.25 source-px working grid; the refined one is not.
+    expect(cornerError(refined as Quad, truth)).toBeLessThan(cornerError(coarse as Quad, truth));
+    expect(cornerError(refined as Quad, truth)).toBeLessThan(1);
+    expect(refined).not.toEqual(coarse);
+  });
+
   it("does not crash on a page that fills the entire frame", () => {
     const img = scene({ width: 320, height: 240, background: 40, paper: 225, page: rectPts(-20, -20, 340, 260) });
     // Two or more frame borders as sides means at least one corner is unknowable — the
