@@ -886,6 +886,92 @@ def test_post_feed_visibility(client):
     assert len(bens) == 1 and bens[0]["caption"] == "Nailed it"
 
 
+def test_shared_take_carries_tempo_and_same_passage_progress(client):
+    auth, _ = register(client, "anna")
+    r = client.post(
+        "/community/posts",
+        json={
+            "caption": "a month on this one",
+            "piece_title": "Minuet in G",
+            "score": 88.0,
+            "kind": "live",
+            "greens": 30,
+            "yellows": 4,
+            "reds": 1,
+            "bpm": 96,
+            "progress": {
+                "prev_score": 74.0,
+                "prev_at": "2026-06-21",
+                "takes": 9,
+                "measure": 12,
+                "measure_from": 58.0,
+                "measure_to": 76.0,
+            },
+        },
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    post = r.json()
+    assert post["bpm"] == 96
+    assert post["progress"] == {
+        "prev_score": 74.0,
+        "prev_at": "2026-06-21",
+        "takes": 9,
+        "measure": 12,
+        "measure_from": 58.0,
+        "measure_to": 76.0,
+    }
+    # …and it survives the read paths, not just the create response.
+    assert client.get("/community/posts/recent").json()["posts"][0]["progress"] == post["progress"]
+
+    # A first-ever take has no comparison: both fields are simply absent.
+    plain = client.post(
+        "/community/posts",
+        json={"caption": "day one", "piece_title": "Gavotte", "score": 61.0, "kind": "live"},
+        headers=auth,
+    ).json()
+    assert plain["bpm"] is None and plain["progress"] is None
+
+
+def test_progress_is_bounded_and_needs_a_take_to_compare(client):
+    auth, _ = register(client, "anna")
+    good = {"prev_score": 74.0, "prev_at": "2026-06-21", "takes": 9}
+
+    # Out-of-range / malformed values are rejected outright rather than stored.
+    for bad in (
+        {**good, "prev_score": 140.0},  # not a 0-100 score
+        {**good, "prev_at": "last Tuesday"},  # not a plain YYYY-MM-DD
+        {**good, "takes": 1},  # a comparison needs two takes
+        {**good, "measure": 0},  # measures are 1-based
+    ):
+        r = client.post(
+            "/community/posts",
+            json={"caption": "x", "piece_title": "Minuet in G", "score": 88.0, "progress": bad},
+            headers=auth,
+        )
+        assert r.status_code == 422, bad
+
+    # Unknown keys are dropped, not persisted: the column only ever holds the
+    # validated shape, so a client can't smuggle free text past content_filter.
+    smuggled = client.post(
+        "/community/posts",
+        json={
+            "caption": "x",
+            "piece_title": "Minuet in G",
+            "score": 88.0,
+            "progress": {**good, "note": "visit spam.example"},
+        },
+        headers=auth,
+    ).json()
+    assert smuggled["progress"] == good
+
+    # Progress with nothing to compare against is dropped, not stored.
+    orphan = client.post(
+        "/community/posts", json={"caption": "just talking", "progress": good}, headers=auth
+    ).json()
+    assert orphan["progress"] is None
+
+
 def test_empty_post_rejected(client):
     auth, _ = register(client, "anna")
     r = client.post("/community/posts", json={"caption": "   "}, headers=auth)
