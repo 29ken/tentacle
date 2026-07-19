@@ -18,6 +18,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleAudioRouteChange(_:)),
             name: AVAudioSession.routeChangeNotification, object: nil)
+        // We have no UIBackgroundModes:audio, so iOS DEACTIVATES our session whenever
+        // the app is suspended (screen sleep, app switcher) or interrupted (call, Siri,
+        // alarm) — and it never re-activates it for us. A dead session doesn't just mute
+        // playback: it poisons the silent-switch probe (SilentModePlugin), whose timing
+        // trick reads "sound finished instantly" as "the phone is on silent", which
+        // latches audio/silentGate.ts to muted and gags the whole app until a relaunch.
+        // Re-activate on both signals so a session outlives sleep.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
         return true
     }
 
@@ -55,6 +68,37 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     @objc private func handleAudioRouteChange(_ note: Notification) {
         redirectReceiverToSpeaker(AVAudioSession.sharedInstance())
+    }
+
+    /// An interruption ended (the call hung up, Siri dismissed) — take the session back.
+    /// `.began` needs nothing: iOS has already taken it away.
+    @objc private func handleAudioInterruption(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw),
+              type == .ended
+        else { return }
+        reactivateAudioSession()
+    }
+
+    /// Back on screen. The session may have been deactivated while we were away with no
+    /// interruption notice at all (plain suspend), so re-activate unconditionally.
+    @objc private func handleDidBecomeActive() {
+        reactivateAudioSession()
+    }
+
+    /// Re-activate the EXISTING session without touching its category: the metronome
+    /// screen deliberately runs `.ambient` (AudioSessionPlugin.respectSilentSwitch), and
+    /// re-asserting `.playAndRecord` here would silently break its silent-switch handling.
+    /// Only if activation genuinely fails do we rebuild the category from scratch.
+    private func reactivateAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setActive(true)
+            redirectReceiverToSpeaker(session)
+        } catch {
+            NSLog("AVAudioSession re-activate failed, rebuilding: \(error)")
+            configureAudioSession()
+        }
     }
 
     /// If the active output is the built-in receiver (earpiece) — where WKWebView's
