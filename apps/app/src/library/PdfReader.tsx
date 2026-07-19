@@ -45,7 +45,7 @@ const MAX_CANVAS_PX = 12_000_000;
  * Wide enough that flicking between neighbouring pages never drops one to the low-res
  * placeholder — that read as "the page went blurry".
  */
-const KEEP_WINDOW = 3;
+const KEEP_WINDOW = 2;
 
 export function PdfReader({
   importId,
@@ -71,6 +71,19 @@ export function PdfReader({
   // render and wipe a page that had just drawn — leaving it white for good. Chaining
   // each page's work means the previous render fully unwinds before the next starts.
   const chainRef = useRef<Map<number, Promise<void>>>(new Map());
+  /**
+   * Raster cache: a page's finished pixels, as a compressed JPEG, keyed by page.
+   *
+   * A live canvas is ~20MB, so only a few can stay resident — but re-rendering from the
+   * PDF costs a full JPEG2000 decode (pdf.js does it in WASM, and pg.cleanup() forces it
+   * to start over), which is the ~second-long gap that showed as a blank or soft page.
+   * A JPEG of the same pixels is ~300KB, so EVERY page a reader has opened can be kept
+   * for the whole session and restored in a frame or two, without ever touching the PDF
+   * again. This is what a normal PDF viewer does: decode once, then page from cache.
+   *
+   * Invalidated whenever the layout changes, since the pixels are resolution-specific.
+   */
+  const rasterRef = useRef<Map<number, Blob>>(new Map());
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
@@ -150,6 +163,7 @@ export function PdfReader({
       void docRef.current?.loadingTask.destroy();
       docRef.current = null;
       renderedRef.current.clear();
+      rasterRef.current.clear();
     };
   }, [importId]);
 
@@ -164,6 +178,9 @@ export function PdfReader({
     tasksRef.current.forEach((t) => t.cancel());
     tasksRef.current.clear();
     renderedRef.current.clear();
+    // Cached pixels are tied to the resolution they were drawn at, so a re-layout
+    // (rotation, size change) retires them.
+    rasterRef.current.clear();
     host.replaceChildren();
     wrappersRef.current = [];
 
@@ -285,10 +302,32 @@ export function PdfReader({
       // request dropped here would have nothing left to re-issue it.
       if (!doc || wrappersRef.current[n - 1] !== wrapper) return;
       try {
+        // FAST PATH: this page has been drawn before, so restore its pixels instead of
+        // decoding the PDF again. Identical resolution, a fraction of the time.
+        const cachedRaster = rasterRef.current.get(n);
+        if (cachedRaster) {
+          const bmp = await createImageBitmap(cachedRaster);
+          if (wrappersRef.current[n - 1] !== wrapper) {
+            bmp.close();
+            return;
+          }
+          const cv = document.createElement("canvas");
+          cv.width = bmp.width;
+          cv.height = bmp.height;
+          Object.assign(cv.style, { width: "100%", height: "100%", display: "block" });
+          const cctx = cv.getContext("2d");
+          if (cctx) {
+            cctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            wrapper.replaceChildren(cv);
+            return;
+          }
+          bmp.close(); // no context — fall through and re-render from the PDF
+        }
         const pg = await doc.getPage(n);
-        // pdf.js's decoded image objects do not survive a previous render, so a re-render
-        // must start from a clean page state or it draws a blank white page. Sequenced
-        // inside the queue, so this can never land on top of a live render.
+        // pdf.js's decoded image objects do not survive a previous render, so a FIRST
+        // render must start from a clean page state or it draws a blank white page.
+        // Sequenced inside the queue, so this can never land on top of a live render.
         pg.cleanup();
         const base = pg.getViewport({ scale: 1 });
         // Fit the page to its slot, then back off if that would exceed the platform's
@@ -309,6 +348,14 @@ export function PdfReader({
         // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
         // page showed an empty white rectangle for as long as the scan took to decode.
         wrapper.replaceChildren(canvas);
+        // Keep the pixels so this page never has to be decoded again this session.
+        canvas.toBlob(
+          (blob) => {
+            if (blob) rasterRef.current.set(n, blob);
+          },
+          "image/jpeg",
+          0.92,
+        );
       } catch (e) {
         renderedRef.current.delete(n); // let it retry when it scrolls back into view
         // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
@@ -330,17 +377,18 @@ export function PdfReader({
    * Swap a page's full-resolution canvas for a small copy of what it was showing.
    *
    * A fitted page is ~20MB of backing store, so they cannot all stay resident — but a
-   * page must NEVER go blank. At half scale it costs a quarter of the memory and
-   * still reads as the same page until the sharp render returns. Only pages beyond
- * KEEP_WINDOW are ever reduced. If the copy fails
+   * page must NEVER go blank. At a third scale it costs a tenth of the memory and
+   * holds the page's place until the cached pixels are restored — which now takes a
+ * frame or two rather than a full JPEG2000 decode (see rasterRef), so this is a guard
+ * against a blank flash rather than something a reader should ever get a look at. If the copy fails
    * for any reason we keep the full canvas: spending memory beats showing nothing.
    */
   const shrinkToPlaceholder = (wrapper: HTMLDivElement | undefined): void => {
     const full = wrapper?.querySelector("canvas");
     if (!wrapper || !full) return;
     const small = document.createElement("canvas");
-    small.width = Math.max(1, Math.round(full.width * 0.5));
-    small.height = Math.max(1, Math.round(full.height * 0.5));
+    small.width = Math.max(1, Math.round(full.width * 0.3));
+    small.height = Math.max(1, Math.round(full.height * 0.3));
     Object.assign(small.style, { width: "100%", height: "100%", display: "block" });
     try {
       const sctx = small.getContext("2d");
