@@ -27,6 +27,7 @@ import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
+import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
@@ -74,6 +75,7 @@ type Push =
   | "bowcheck"
   | "practiceset"
   | "skills"
+  | "growth"
   | "lessons";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
@@ -98,6 +100,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
+  growth: { title: "Your growth", icon: <TargetIcon />, hue: "green" },
   lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
 
@@ -555,7 +558,13 @@ export function App() {
       case "library":
         return <LibrarySearch onPractice={playScore} />;
       case "account":
-        return <AccountView onSignIn={openWelcome} onOpenProfile={openOwnProfile} />;
+        return (
+          <AccountView
+            onSignIn={openWelcome}
+            onOpenProfile={openOwnProfile}
+            onOpenGrowth={() => push("growth")}
+          />
+        );
     }
   })();
 
@@ -633,6 +642,8 @@ function pushedNode(
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
     case "skills":
       return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
+    case "growth":
+      return <GrowthTimelineView />;
     case "lessons":
       return <LessonsView />;
   }

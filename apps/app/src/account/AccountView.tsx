@@ -19,13 +19,20 @@ import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
  * Level, XP, quests and history belong to the account: they show only while
  * signed in. Signed out, the tab is a clean sign-in prompt — no stale numbers
  * from a session that's no longer yours.
+ *
+ * "Your growth over time" opens the lifelong timeline. It is a separate screen
+ * rather than another panel here because it reads the SERVER record (uncapped
+ * session log + skill trends), while the views below read this device's
+ * 200-run cache — different depths, so they shouldn't sit in one scroll.
  */
 export function AccountView({
   onSignIn,
   onOpenProfile,
+  onOpenGrowth,
 }: {
   onSignIn: () => void;
   onOpenProfile: () => void;
+  onOpenGrowth: () => void;
 }) {
   const xp = useGamification((s) => s.xp);
   const { level } = levelFromXp(xp);
@@ -77,6 +84,22 @@ export function AccountView({
           <span className="hint" style={{ margin: 0 }}>
             Level {level} · {xp.toLocaleString()} XP
             {practisedMinutes > 0 && ` · ${formatPractisedTime(practisedMinutes)} practised`}
+          </span>
+        </div>
+        <span className="account-head-go" aria-hidden="true">
+          <ChevronRightIcon />
+        </span>
+      </button>
+
+      <button
+        className="panel account-head account-head-btn"
+        onClick={onOpenGrowth}
+        aria-label="Open your growth over time"
+      >
+        <div className="account-id">
+          <strong>Your growth over time</strong>
+          <span className="hint" style={{ margin: 0 }}>
+            Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
           </span>
         </div>
         <span className="account-head-go" aria-hidden="true">
