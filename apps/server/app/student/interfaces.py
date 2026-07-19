@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING
 
 from .model import (
     LearningHypothesis,
@@ -31,6 +32,9 @@ from .model import (
     SkillEstimate,
     StudentModel,
 )
+
+if TYPE_CHECKING:  # behavior imports this module — type-only to stay acyclic
+    from .behavior import Experiment
 
 # ---------------------------------------------------------------------------
 # Updater
@@ -187,7 +191,7 @@ class PlanConstraints:
 
 @dataclass
 class PlanSegment:
-    activity: str                        # "warmup" | "exercise" | "repertoire" | "review"
+    activity: str                        # "warmup" | "exercise" | "repertoire" | "review" | "break"
     title: str
     minutes: int
     why: str                             # rationale shown to the student
@@ -208,7 +212,14 @@ class PracticePlan:
 
 
 class PracticePlanner(ABC):
-    """Composes recommendations + goals + constraints into a timed session plan."""
+    """Composes recommendations + goals + constraints into a timed session plan.
+
+    ``experiment`` is the n-of-1 trial currently enrolling (a
+    ``behavior.Experiment``, or None when the queue is exhausted). The SERVICE
+    decides which one from the journaled assignment ledger and passes it in —
+    never the request — so the planner stays a pure function of its inputs and a
+    client cannot choose its own trial. The planner still derives the *arm* from
+    ``behavior.assignment_arm``, which is deterministic in (user, day, id)."""
 
     name: str = "planner"
 
@@ -218,6 +229,7 @@ class PracticePlanner(ABC):
         model: StudentModel,
         recommendations: list[Recommendation],
         constraints: PlanConstraints,
+        experiment: "Experiment | None" = None,
     ) -> PracticePlan: ...
 
 

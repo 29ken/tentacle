@@ -36,7 +36,7 @@ from .baseline import (
     CatalogExerciseGenerator,
     trend_per_week,
 )
-from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
+from .behavior import BaselineBehaviorAnalyzer, active_experiment, assignment_arm
 from .interfaces import (
     BehaviorAnalyzer,
     Diagnosis,
@@ -151,14 +151,20 @@ class StudentModelService:
 
     def plan(self, user_id: int, constraints: PlanConstraints) -> PracticePlan:
         model = self.get_model(user_id)
-        plan = self.engines.planner.plan(model, model.recommendations, constraints)
+        day = now_iso()[:10]
+        # Which n-of-1 trial is enrolling comes from the ledger, read BEFORE
+        # today's arm is written — so a day already enrolled keeps its
+        # experiment and the queue can never advance mid-day (see
+        # behavior.active_experiment). None once the queue is exhausted.
+        exp = active_experiment(store.list_assignments(self.conn, user_id), day)
+        plan = self.engines.planner.plan(model, model.recommendations, constraints,
+                                         experiment=exp)
         # Journal today's experiment arm — BOTH arms (control days are half the
         # experiment). First write of the day fixes it; re-requests can't flip it.
-        day = now_iso()[:10]
-        store.record_assignment(
-            self.conn, user_id, day, ACTIVE_EXPERIMENT["id"],
-            assignment_arm(user_id, day, ACTIVE_EXPERIMENT["id"]),
-        )
+        if exp is not None:
+            store.record_assignment(
+                self.conn, user_id, day, exp.id, assignment_arm(user_id, day, exp.id),
+            )
         self.conn.commit()
         return plan
 
