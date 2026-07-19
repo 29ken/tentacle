@@ -14,13 +14,26 @@ export interface NotificationPrefs {
   practiceReminders: boolean;
   /** A heads-up before today's practice streak resets. */
   streakReminders: boolean;
+  /** An occasional "your strings are due for a change" (settings/stringAge.ts). */
+  stringReminders: boolean;
   /** Likes, comments and new followers on your posts (your feed's responses). */
   community: boolean;
 }
 
+/**
+ * PRODUCT KNOB — `stringReminders` defaults ON, like the other local reminders.
+ *
+ * Recording a change date is still the feature's opt-in (no date, nothing to
+ * remind about). This switch exists because the Notifications panel promises
+ * "turn everything off to keep it silent": a reminder that answered to no switch
+ * would break that promise, and would leave the plan non-empty with everything
+ * off — precisely the case localNotifications.applyPlan relies on to avoid ever
+ * raising an OS permission prompt for someone who wants nothing.
+ */
 export const NOTIFICATION_DEFAULTS: NotificationPrefs = {
   practiceReminders: true,
   streakReminders: true,
+  stringReminders: true,
   community: true,
 };
 
@@ -42,6 +55,10 @@ export function loadNotificationPrefs(): NotificationPrefs {
         typeof parsed.streakReminders === "boolean"
           ? parsed.streakReminders
           : NOTIFICATION_DEFAULTS.streakReminders,
+      stringReminders:
+        typeof parsed.stringReminders === "boolean"
+          ? parsed.stringReminders
+          : NOTIFICATION_DEFAULTS.stringReminders,
       community:
         typeof parsed.community === "boolean" ? parsed.community : NOTIFICATION_DEFAULTS.community,
     };
@@ -84,6 +101,7 @@ function current(s: NotificationPrefs): NotificationPrefs {
   return {
     practiceReminders: s.practiceReminders,
     streakReminders: s.streakReminders,
+    stringReminders: s.stringReminders,
     community: s.community,
   };
 }

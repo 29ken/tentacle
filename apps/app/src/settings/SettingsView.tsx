@@ -17,6 +17,8 @@ import {
   useNotificationPrefs,
   type NotificationPrefs,
 } from "../state/useNotificationPrefs.ts";
+import { useStringAge } from "../state/useStringAge.ts";
+import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { Select } from "../ui/Select.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
@@ -94,6 +96,73 @@ function InstrumentRow() {
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
       />
+    </div>
+  );
+}
+
+/**
+ * String age — record when the strings were last changed and get reminded when
+ * they're due. Clearing the date turns the reminder off; so does the "String
+ * change reminders" switch in Notifications, which is what makes "turn
+ * everything off to keep it silent" true (see notifications/schedule.ts).
+ */
+function StringChangeRow() {
+  const changedOn = useStringAge((s) => s.changedOn);
+  const intervalDays = useStringAge((s) => s.intervalDays);
+  const setChangedOn = useStringAge((s) => s.setChangedOn);
+  const setIntervalDays = useStringAge((s) => s.setIntervalDays);
+  const status = stringStatus({ changedOn, intervalDays });
+
+  const summary = !status
+    ? "No date recorded — the reminder is off."
+    : status.overdue
+      ? `${status.age} days old — due ${status.dueOn} (${-status.daysLeft} days ago).`
+      : `${status.age} days old — due ${status.dueOn} (in ${status.daysLeft} days).`;
+
+  return (
+    <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+      <div className="settings-row-text">
+        <span className="settings-row-title">Strings last changed</span>
+        <span className="settings-row-sub">
+          Worn strings go dull and stop holding pitch. Record the date and Tentacle reminds you
+          when a set is due.
+        </span>
+        <span className={status?.overdue ? "status-bad" : "status-ok"} style={{ fontSize: 12 }}>
+          {summary}
+        </span>
+      </div>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <input
+          type="date"
+          value={changedOn ?? ""}
+          max={isoDay()}
+          onChange={(e) => setChangedOn(e.target.value || null)}
+          style={{ flex: 1, minWidth: 0 }}
+          aria-label="Date strings were last changed"
+        />
+        <button className="tonal" onClick={() => setChangedOn(isoDay())}>
+          Today
+        </button>
+        {changedOn && (
+          <button className="tonal" onClick={() => setChangedOn(null)}>
+            Clear
+          </button>
+        )}
+      </div>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <span className="settings-row-sub" style={{ flex: 1 }}>
+          Remind me after
+        </span>
+        <Select
+          value={String(intervalDays)}
+          onChange={(v) => setIntervalDays(Number(v))}
+          options={STRING_INTERVAL_CHOICES.map((c) => ({
+            value: String(c.days),
+            label: c.label,
+          }))}
+          title="How long a set of strings lasts"
+        />
+      </div>
     </div>
   );
 }
@@ -188,6 +257,11 @@ const NOTIFICATION_ROWS: { key: keyof NotificationPrefs; title: string; sub: str
     key: "streakReminders",
     title: "Streak reminders",
     sub: "A heads-up before your practice streak resets.",
+  },
+  {
+    key: "stringReminders",
+    title: "String change reminders",
+    sub: "A reminder when the set under “Strings last changed” is due.",
   },
   {
     key: "community",
@@ -775,6 +849,7 @@ export function SettingsView({
           <strong>{t("settings.practice")}</strong>
         </div>
         <InstrumentRow />
+        <StringChangeRow />
         <LevelRow />
         <SheetSizeRow />
         <PageDirectionRow />

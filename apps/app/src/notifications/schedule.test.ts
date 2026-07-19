@@ -3,27 +3,28 @@ import {
   planNotifications,
   PRACTICE_REMINDER_ID,
   STREAK_REMINDER_ID,
+  STRING_REMINDER_ID,
   MANAGED_IDS,
   DEFAULT_SCHEDULE,
 } from "./schedule.ts";
+import { STRING_OVERDUE_STOP_DAYS, type StringAge } from "../settings/stringAge.ts";
 import { dayOf, type PracticeRun } from "../state/history.ts";
 import type { NotificationPrefs } from "../state/useNotificationPrefs.ts";
 
 const ALL_ON: NotificationPrefs = {
   practiceReminders: true,
   streakReminders: true,
+  stringReminders: true,
   community: true,
 };
-const PRACTICE_ONLY: NotificationPrefs = {
-  practiceReminders: true,
-  streakReminders: false,
-  community: false,
-};
-const STREAK_ONLY: NotificationPrefs = {
+const ALL_OFF: NotificationPrefs = {
   practiceReminders: false,
-  streakReminders: true,
+  streakReminders: false,
+  stringReminders: false,
   community: false,
 };
+const PRACTICE_ONLY: NotificationPrefs = { ...ALL_OFF, practiceReminders: true };
+const STREAK_ONLY: NotificationPrefs = { ...ALL_OFF, streakReminders: true };
 
 // 9am local on a fixed day — before both the practice (18:00) and streak (20:00)
 // slots, so "today's slot is still ahead" holds.
@@ -48,17 +49,12 @@ const TODAY = dayString(NOW);
 const TOMORROW = dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 1));
 
 describe("planNotifications", () => {
-  it("schedules nothing when both local reminders are off", () => {
-    expect(planNotifications({ ...ALL_ON, practiceReminders: false, streakReminders: false }, [], NOW))
-      .toEqual([]);
+  it("schedules nothing when the local reminders are off", () => {
+    expect(planNotifications(ALL_OFF, [], NOW)).toEqual([]);
   });
 
   it("ignores the community pref (it's server-push, not local)", () => {
-    const communityOnly: NotificationPrefs = {
-      practiceReminders: false,
-      streakReminders: false,
-      community: true,
-    };
+    const communityOnly: NotificationPrefs = { ...ALL_OFF, community: true };
     expect(planNotifications(communityOnly, [dayBack(1)], NOW)).toEqual([]);
   });
 
@@ -191,6 +187,112 @@ describe("planNotifications — dated events", () => {
     const withEmpty = planNotifications(ALL_ON, runs, NOW, DEFAULT_SCHEDULE, new Set(), quiet());
     expect(withEmpty.map((n) => [n.id, n.at.getTime()])).toEqual(
       withOut.map((n) => [n.id, n.at.getTime()]),
+    );
+  });
+});
+
+describe("planNotifications — string change", () => {
+  const NO_QUIET = { skipNudge: new Set<string>(), skipAll: new Set<string>() };
+  const quiet = (skipAll: string[]) => ({ skipNudge: new Set<string>(), skipAll: new Set(skipAll) });
+  /** Strings changed `age` days before NOW, with a `days`-long interval. */
+  const aged = (age: number, days = 120): StringAge => ({
+    changedOn: dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - age)),
+    intervalDays: days,
+  });
+  const strings = (plan: ReturnType<typeof planNotifications>) =>
+    plan.find((n) => n.id === STRING_REMINDER_ID);
+
+  const plan = (s: StringAge | null, now = NOW, calendar = NO_QUIET) =>
+    planNotifications(ALL_ON, [], now, DEFAULT_SCHEDULE, new Set(), calendar, s);
+
+  it("schedules nothing without a recorded change date", () => {
+    expect(strings(plan(null))).toBeUndefined();
+    expect(strings(plan({ changedOn: null, intervalDays: 120 }))).toBeUndefined();
+  });
+
+  it("arms the reminder for the due date on fresh strings", () => {
+    const p = strings(plan(aged(10)));
+    expect(p).toBeDefined();
+    expect(p!.kind).toBe("strings");
+    expect(p!.at.getHours()).toBe(DEFAULT_SCHEDULE.stringHour);
+    // Changed 10 days ago on a 120-day interval → 110 days out.
+    const due = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 110);
+    expect(dayString(p!.at)).toBe(dayString(due));
+  });
+
+  it("fires today when the set comes due today and the hour is still ahead", () => {
+    const p = strings(plan(aged(120)));
+    expect(dayString(p!.at)).toBe(TODAY);
+    expect(p!.at.getTime()).toBeGreaterThan(NOW.getTime());
+  });
+
+  it("never schedules in the past once today's hour has gone", () => {
+    const afternoon = new Date(2026, 5, 30, 15, 0, 0); // past the 11:00 string hour
+    const p = strings(plan(aged(120), afternoon));
+    expect(p!.at.getTime()).toBeGreaterThan(afternoon.getTime());
+    expect(dayString(p!.at)).not.toBe(TODAY);
+  });
+
+  it("stays silent with the string switch off, even on a due set", () => {
+    const off = { ...ALL_ON, stringReminders: false };
+    expect(
+      planNotifications(off, [], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120)),
+    ).not.toContainEqual(expect.objectContaining({ id: STRING_REMINDER_ID }));
+  });
+
+  it("plans nothing at all with every switch off — applyPlan must not prompt", () => {
+    // A non-empty plan here would send localNotifications.applyPlan to
+    // ensurePermission() and raise an OS prompt for someone who wants silence.
+    expect(
+      planNotifications(ALL_OFF, [], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120)),
+    ).toEqual([]);
+  });
+
+  it("says nothing about strings on a declared day away", () => {
+    // Due today, but the player is away — the reminder moves off the blackout.
+    const p = strings(plan(aged(120), NOW, quiet([TODAY])));
+    expect(p && dayString(p.at)).not.toBe(TODAY);
+  });
+
+  it("steps over a whole blocked-out stretch rather than reminding on day one", () => {
+    const away: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      away.push(dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + i)));
+    }
+    const p = strings(plan(aged(120), NOW, quiet(away)));
+    expect(p).toBeDefined();
+    expect(away).not.toContain(dayString(p!.at));
+  });
+
+  it("goes quiet once the reminder has been ignored past the stop window", () => {
+    expect(strings(plan(aged(120 + STRING_OVERDUE_STOP_DAYS + 1)))).toBeUndefined();
+  });
+
+  it("still asks about a long-dead set the player has only just told us about", () => {
+    // Two-year-old strings entered today: never asked, so not yet ignored.
+    const p = strings(plan({ ...aged(730), recordedOn: TODAY }));
+    expect(p).toBeDefined();
+    expect(dayString(p!.at)).toBe(TODAY);
+  });
+
+  it("does not silence the practice or streak reminders", () => {
+    const p = planNotifications(ALL_ON, [dayBack(1)], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120));
+    expect(p.find((n) => n.id === STREAK_REMINDER_ID)).toBeDefined();
+    expect(p.find((n) => n.id === PRACTICE_REMINDER_ID)).toBeDefined();
+    expect(strings(p)).toBeDefined();
+  });
+
+  it("only ever emits ids it declares as managed", () => {
+    const p = planNotifications(ALL_ON, [dayBack(1)], NOW, DEFAULT_SCHEDULE, new Set(), NO_QUIET, aged(120));
+    for (const n of p) expect(MANAGED_IDS).toContain(n.id);
+  });
+
+  it("stays pure — the same inputs give the same plan", () => {
+    const s = aged(119);
+    const a = plan(s);
+    const b = plan(s);
+    expect(a.map((n) => [n.id, n.at.getTime(), n.body])).toEqual(
+      b.map((n) => [n.id, n.at.getTime(), n.body]),
     );
   });
 });
