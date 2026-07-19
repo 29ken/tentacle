@@ -8,8 +8,9 @@
  *     confidence stated plainly. Statements, not scores.
  *   • "What I can't see yet" — the model's declared blind spots and which
  *     sense (camera, teacher notes…) would fill each.
- *   • The active n-of-1 experiment's progress — enrolled days per arm, never
- *     an interim result (that invites expectation effects).
+ *   • "Your experiments" — the n-of-1 trial enrolling now plus any that have
+ *     retired, each showing enrolled days per arm and never an interim result
+ *     (that invites expectation effects).
  *
  * Renders a sign-in hint when the model is unreachable (signed out / offline):
  * unlike the Home cards this is a destination screen, so silence would read
@@ -32,6 +33,12 @@ import {
 } from "../api/student.ts";
 import { scoreBand } from "../community/share.ts";
 import { todayISO, WEEKDAYS, whenLabel } from "./eventDates.ts";
+import {
+  EXPERIMENT_CADENCE_NOTE,
+  experimentProgress,
+  experimentQuestion,
+  experimentsToShow,
+} from "./experiments.ts";
 import { canLaunchRef } from "./launchRef.ts";
 
 const KIND_TITLES: Record<string, string> = {
@@ -459,8 +466,7 @@ export function StudentProfileView({
     hypotheses.some((h) => h.kind === k),
   );
   const unknowns = model.unknowns ?? [];
-  const exp = model.experiment;
-  const expEnrolled = exp ? exp.days_with + exp.days_without : 0;
+  const experiments = experimentsToShow(model);
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
@@ -608,18 +614,26 @@ export function StudentProfileView({
         </section>
       )}
 
-      {exp && (
+      {/* One trial at a time, but the queue means a student who sticks with it
+          accumulates a few answers about how THEY learn. Retired trials stay
+          listed so that history is visible; none of these rows ever shows a
+          result — see student/experiments.ts. */}
+      {experiments.length > 0 && (
         <section className="feed-section">
           <div className="feed-section-head">
-            <h2>Running experiment</h2>
+            <h2>Your experiments</h2>
           </div>
-          <p className="hint" style={{ margin: 0 }}>
-            Testing whether tuner warm-ups improve your {exp.outcome === "pitch" ? "intonation" : exp.outcome}.{" "}
-            {expEnrolled === 0
-              ? "No days enrolled yet — opening Home on a practice day enrolls it."
-              : `${expEnrolled} day${expEnrolled === 1 ? "" : "s"} enrolled (${exp.days_with} with, ${exp.days_without} without); needs at least ${exp.needed_per_arm} graded days per side.`}{" "}
-            The result appears above once the evidence is in — no peeking at half-run experiments.
-          </p>
+          <div style={{ display: "grid", gap: 8 }}>
+            {experiments.map((e) => (
+              <p key={e.id} className="hint" style={{ margin: 0 }}>
+                <strong>{e.running === false ? "Finished" : "Running"}</strong> — testing{" "}
+                {experimentQuestion(e)}. {experimentProgress(e)}
+              </p>
+            ))}
+            <p className="hint" style={{ margin: 0 }}>
+              {EXPERIMENT_CADENCE_NOTE}
+            </p>
+          </div>
         </section>
       )}
     </div>

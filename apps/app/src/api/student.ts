@@ -122,16 +122,20 @@ export interface StudentHypothesis {
   extras?: Record<string, unknown>;
 }
 
-/** Progress of the active n-of-1 experiment: enrolled days per arm and the
- *  evidence bar. Deliberately no interim delta — results appear only as a
- *  hypothesis once they clear the bar. */
+/** Progress of one n-of-1 experiment: enrolled days per arm and the evidence
+ *  bar. Deliberately no interim delta — results appear only as a hypothesis
+ *  once they clear the bar. */
 export interface StudentExperimentStatus {
   id: string;
   label: string;
   outcome: string;
+  /** "whether tuner warm-ups improve your intonation" — absent on older servers. */
+  question?: string;
   days_with: number;
   days_without: number;
   needed_per_arm: number;
+  /** True for the one enrolling today; retired trials stay listed at false. */
+  running?: boolean;
 }
 
 export interface StudentModelOut {
@@ -152,8 +156,12 @@ export interface StudentModelOut {
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
   unknowns?: StudentUnknown[];
-  /** Active n-of-1 experiment progress. Absent on older servers. */
+  /** The n-of-1 experiment enrolling today. Absent on older servers, and once
+   *  the queue is exhausted. */
   experiment?: StudentExperimentStatus;
+  /** Every experiment this student has been enrolled in, running one included,
+   *  oldest first. Absent on servers that predate the experiment queue. */
+  experiments?: StudentExperimentStatus[];
 }
 
 /**
@@ -515,7 +523,7 @@ export async function fetchStudentSessionLog(
 }
 
 export interface StudentPlanSegment {
-  activity: string; // "warmup" | "exercise" | "repertoire" | "review"
+  activity: string; // "warmup" | "exercise" | "repertoire" | "review" | "break"
   title: string;
   minutes: number;
   why: string; // rationale shown to the student — engines must explain

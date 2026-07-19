@@ -21,9 +21,14 @@ from pydantic import BaseModel, Field
 from ..community.api import consented_user, current_user
 from .. import db_pg
 from . import diagnostic, jobs, store
-from .behavior import ACTIVE_EXPERIMENT, EXPERIMENT_MIN_DAYS_PER_ARM
+from .behavior import (
+    EXPERIMENTS,
+    EXPERIMENT_MIN_DAYS_PER_ARM,
+    Experiment,
+    active_experiment,
+)
 from .interfaces import ExerciseSpec, PlanConstraints
-from .model import Goal, LearningProfile, StudentEvent, TeacherNote
+from .model import Goal, LearningProfile, StudentEvent, TeacherNote, now_iso
 from .service import StudentModelService
 from .skills import all_skills
 
@@ -145,21 +150,38 @@ def get_model(user=Depends(current_user), svc: StudentModelService = Depends(get
         for s in all_skills()
         if est.get(s.id) is None or est[s.id].level is None
     ]
-    # Honest progress of the active n-of-1 experiment: enrolled days per arm and
+    # Honest progress of the n-of-1 experiment queue: enrolled days per arm and
     # the evidence bar — never an interim delta (that invites expectation effects;
-    # results appear only as a hypothesis once they clear the bar).
-    days = {"with": 0, "without": 0}
-    for a in store.list_assignments(svc.conn, user["id"]):
-        if a["experiment"] == ACTIVE_EXPERIMENT["id"] and a["arm"] in days:
-            days[a["arm"]] += 1
-    out["experiment"] = {
-        "id": ACTIVE_EXPERIMENT["id"],
-        "label": ACTIVE_EXPERIMENT["label"],
-        "outcome": ACTIVE_EXPERIMENT["outcome"],
-        "days_with": days["with"],
-        "days_without": days["without"],
-        "needed_per_arm": EXPERIMENT_MIN_DAYS_PER_ARM,
-    }
+    # results appear only as a hypothesis once they clear the bar). Retired
+    # trials stay listed so the student can see the sequence they've been
+    # through; `experiment` is the one enrolling today, absent once the queue is
+    # done, and stays a single object for clients that predate `experiments`.
+    ledger = store.list_assignments(svc.conn, user["id"])
+    running = active_experiment(ledger, now_iso()[:10])
+    days: dict[str, dict[str, int]] = {e.id: {"with": 0, "without": 0} for e in EXPERIMENTS}
+    for a in ledger:
+        if a["experiment"] in days and a["arm"] in days[a["experiment"]]:
+            days[a["experiment"]][a["arm"]] += 1
+
+    def status(exp: Experiment) -> dict:
+        return {
+            "id": exp.id,
+            "label": exp.outcome_label,
+            "outcome": exp.outcome,
+            "question": exp.question,
+            "days_with": days[exp.id]["with"],
+            "days_without": days[exp.id]["without"],
+            "needed_per_arm": EXPERIMENT_MIN_DAYS_PER_ARM,
+            "running": running is not None and running.id == exp.id,
+        }
+
+    # Only trials that have actually started are listed — naming the whole queue
+    # up front would promise a rich profile the cadence can't deliver.
+    out["experiments"] = [status(e) for e in EXPERIMENTS
+                          if (running is not None and running.id == e.id)
+                          or days[e.id]["with"] + days[e.id]["without"] > 0]
+    if running is not None:
+        out["experiment"] = status(running)
     return out
 
 
