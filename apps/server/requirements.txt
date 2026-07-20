@@ -27,7 +27,11 @@ numpy>=1.24                  # array ops for the scoring/compare pipelines
 
 # Lessons: an LLM corrects musical terms + summarizes the transcript. Provider is
 # auto-selected by key (Gemini or Claude); both SDKs are optional at runtime.
-google-genai>=0.3         # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
+# Floor is >=1.5, not >=0.3: the summariser reads finish_reason and relies on
+# response.text SKIPPING thinking parts rather than raising on them, which is only
+# settled behaviour in the 1.x line. Unpinned, an image rebuild could resolve to an
+# SDK that handles a truncated/thinking response differently.
+google-genai>=1.5,<3      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
 anthropic>=0.69           # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
 
 # Dev/test

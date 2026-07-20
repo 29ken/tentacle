@@ -15,6 +15,7 @@ GOOGLE_API_KEY, ANTHROPIC_API_KEY) — the ECS task def injects them from SSM
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -63,6 +64,33 @@ class AllProvidersFailed(RuntimeError):
     """Every attempt raised. ``__cause__`` is the last provider's exception."""
 
 
+# The reason a call died only ever existed in the CloudWatch line below, so a user
+# staring at "all 1 providers failed" — and whoever they reported it to — had no way
+# to tell a quota block from a dead model from a network blip without server access.
+# The last provider's message rides along in the exception text instead.
+_CAUSE_CHARS = 300           # a provider error body can be huge; a clause, not a dump
+_SECRETish = re.compile(r"""(?ix)
+    ( (?: api[-_]?key | key | token | secret | authorization | bearer )
+      \s* [=:] \s* )
+    ( ["']? [A-Za-z0-9\-._~+/]{8,} ["']? )
+""")
+
+
+def _redact(text: str) -> str:
+    """Provider errors echo the failing request, which can carry the API key (Google
+    puts it in the query string). This message reaches the end user, so scrub anything
+    key-shaped before it leaves the server."""
+    return _SECRETish.sub(r"\1<redacted>", text)
+
+
+def describe_cause(err: BaseException | None) -> str:
+    """A short, secret-free rendering of ``err`` for a user-facing message."""
+    if err is None:
+        return ""
+    msg = " ".join(_redact(f"{type(err).__name__}: {err}").split())
+    return msg[:_CAUSE_CHARS - 1] + "…" if len(msg) > _CAUSE_CHARS else msg
+
+
 def _est_usd(model: str, tin: int | None, tout: int | None) -> float | None:
     for prefix, (pin, pout) in _PRICE.items():
         if model.startswith(prefix):
@@ -102,7 +130,11 @@ def call_llm(label: str, attempts: list[Attempt], *, logger: logging.Logger = lo
                 label, a.provider, a.model, i + 1, len(attempts), dt_ms, has_next, e,
             )
             last = e
-    raise AllProvidersFailed(f"{label}: all {len(attempts)} providers failed") from last
+    cause = describe_cause(last)
+    raise AllProvidersFailed(
+        f"{label}: all {len(attempts)} providers failed"
+        + (f" — last error: {cause}" if cause else "")
+    ) from last
 
 
 def _selfcheck() -> None:
@@ -132,14 +164,23 @@ def _selfcheck() -> None:
     assert "llm ok" in logs and "provider=claude" in logs, logs
     assert "est_usd=0.0105" in logs, logs                  # 1000*3 + 500*15 per 1M
 
-    # All-fail path raises AllProvidersFailed, chained from the last error.
+    # All-fail path raises AllProvidersFailed, chained from the last error — and
+    # SAYS what the last error was, so the reason isn't CloudWatch-only.
     try:
         call_llm("selfcheck2", [Attempt("gemini", "m", boom),
                                 Attempt("claude", "m", boom)], logger=test_log)
     except AllProvidersFailed as e:
         assert isinstance(e.__cause__, RuntimeError), e.__cause__
+        assert "primary down" in str(e), str(e)
     else:
         raise AssertionError("all-fail path did not raise")
+
+    # The cause reaches an end user, so key-shaped text must not ride along —
+    # Google puts the API key straight in the failing request's query string.
+    leaked = describe_cause(RuntimeError("GET https://x/v1:gen?key=AIzaSyD-1234567890abc 400"))
+    assert "AIzaSyD" not in leaked and "<redacted>" in leaked, leaked
+    assert "400" in leaked, leaked                          # diagnosis survives redaction
+    assert len(describe_cause(RuntimeError("x" * 5000))) <= _CAUSE_CHARS
 
     print("llm self-check OK")
 
