@@ -76,6 +76,7 @@ import {
 } from "./layout/readerWindow.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
+import { nextBookmark, useBookmarks } from "./bookmarks.ts";
 
 /**
  * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
@@ -352,6 +353,17 @@ export function PdfReader({
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
+  /**
+   * Are the annotation tools out?
+   *
+   * The palette used to appear with the chrome, so every tap that summoned the page counter also
+   * put a row of drawing tools on the music. Reading is the common case and writing is the
+   * deliberate one, so the tools now wait behind their own button. Arming a Pencil opens them
+   * automatically — picking up the Pencil IS the request.
+   */
+  const [toolsOpen, setToolsOpen] = useState(false);
+  /** The settings popover in the top bar (page-turn direction). */
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // --- pinch-zoom state ---------------------------------------------------------
   /**
@@ -528,6 +540,10 @@ export function PdfReader({
   const undoMarks = useAnnot((s) => s.undo);
   const redoMarks = useAnnot((s) => s.redo);
   const flushMarks = useAnnot((s) => s.flush);
+  const bookmarks = useBookmarks((s) => s.pages);
+  const openBookmarks = useBookmarks((s) => s.open);
+  const toggleBookmark = useBookmarks((s) => s.toggle);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /**
    * Latch the Pencil on its first contact. Sets the ref synchronously (the pointer handlers
@@ -540,6 +556,27 @@ export function PdfReader({
     if (usePenPresence.getState().seen) return;
     usePenPresence.getState().note();
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+    // A Pencil on the glass IS the request for the tools; making the user also find the button
+    // would strand the pen in a mode where it does nothing.
+    setToolsOpen(true);
+  };
+
+  /**
+   * Show or hide the annotation tools.
+   *
+   * Closing them parks the tool back in read mode — otherwise a writer stays armed behind a hidden
+   * palette, which freezes the scroll container (`pagesStyle`) and eats the tap-to-toggle-chrome
+   * gesture, with nothing on screen to explain why. Opening them arms a writer only when the
+   * Pencil is in hand; a finger-only user is left in ✋ to choose for themselves, because for them
+   * arming a tool is what takes page-turning away.
+   */
+  const setTools = (open: boolean): void => {
+    setToolsOpen(open);
+    if (open) {
+      if (penModeNow()) setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+    } else {
+      setTool("select");
+    }
   };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -873,6 +910,34 @@ export function PdfReader({
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /**
+   * Scroll to a page — the inverse of `currentPage()`.
+   *
+   * Pages are laid out in SCREENS, not pages (a sideways iPad shows a two-page spread), so the
+   * snap target is `screenIndex * screenSize` and the page-to-screen step is `perScreenRef`. Doing
+   * the arithmetic here rather than at each call site keeps the filmstrip and the bookmark jumps
+   * from re-deriving it and drifting.
+   *
+   * Smooth, so a jump from the far end of a scan reads as travel rather than teleporting — and so
+   * it lands on a snap point rather than fighting the snapping container. Any in-flight flick
+   * settle is dropped first: it targets the page we are LEAVING, and letting it finish afterwards
+   * would drag the reader straight back off the page just asked for.
+   */
+  const goToPage = (n: number): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    settleTargetRef.current = null;
+    const step = screenSizeRef.current || 0;
+    if (!(step > 0)) return;
+    const screen = Math.round((Math.max(1, n) - 1) / (perScreenRef.current || 1));
+    const target = screen * step;
+    host.scrollTo(
+      axisHorizontalRef.current
+        ? { left: target, behavior: "smooth" }
+        : { top: target, behavior: "smooth" },
+    );
   };
 
   /** Run a page's work after whatever was already queued for that page. */
@@ -1568,7 +1633,9 @@ export function PdfReader({
    */
   useEffect(() => {
     void openScore(importId);
-  }, [importId, openScore]);
+    // Bookmarks are keyed by the same content hash, for the same reason — see `bookmarks.ts`.
+    openBookmarks(importId);
+  }, [importId, openScore, openBookmarks]);
 
   /** Write pending marks on the way out. The store already flushes on backgrounding; this
    *  covers closing the reader, which unmounts without any lifecycle event firing. */
@@ -2597,22 +2664,111 @@ export function PdfReader({
         </p>
       )}
 
-      {numPages > 1 && (
-        <span style={hide(pageCountStyle)}>
-          {page} / {numPages}
-        </span>
-      )}
+      {/* --- top bar ---------------------------------------------------------------
+          Everything that is ABOUT the document rather than the ink: leaving, where you are,
+          marking your place, and the two settings worth reaching mid-practice. It replaces the
+          floating ✕ and the bare page counter, which between them used the top-right and
+          top-centre without ever looking like a place you could act. */}
+      <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
+        <button aria-label="Close" title="Close" style={barBtnStyle(false)} onClick={onClose}>
+          ✕
+        </button>
 
-      <button
-        aria-label="Close"
-        style={hide(closeStyle)}
-        onClick={(e) => {
-          e.stopPropagation();
-          onClose();
-        }}
-      >
-        ✕
-      </button>
+        <div style={topBarTitleStyle}>
+          <span style={topBarNameStyle}>{title}</span>
+          {numPages > 1 && (
+            <span style={topBarPageStyle}>
+              {page} / {numPages}
+            </span>
+          )}
+        </div>
+
+        {/* Jump to the previous/next bookmarked page. Rendered only once something is bookmarked,
+            so the bar stays quiet for the common case of a piece with no marks in it yet. */}
+        {bookmarks.length > 0 && (
+          <>
+            <button
+              aria-label="Previous bookmark"
+              title="Previous bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, page, -1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, page, -1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ‹
+            </button>
+            <button
+              aria-label="Next bookmark"
+              title="Next bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, page, 1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, page, 1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ›
+            </button>
+          </>
+        )}
+
+        <button
+          aria-label={bookmarks.includes(page) ? "Remove bookmark" : "Bookmark this page"}
+          title={bookmarks.includes(page) ? "Remove bookmark" : "Bookmark this page"}
+          aria-pressed={bookmarks.includes(page)}
+          style={barBtnStyle(bookmarks.includes(page))}
+          onClick={() => toggleBookmark(page)}
+        >
+          {bookmarks.includes(page) ? "★" : "☆"}
+        </button>
+
+        <button
+          aria-label={toolsOpen ? "Hide annotation tools" : "Show annotation tools"}
+          title={toolsOpen ? "Hide annotation tools" : "Show annotation tools"}
+          aria-pressed={toolsOpen}
+          style={barBtnStyle(toolsOpen)}
+          onClick={() => setTools(!toolsOpen)}
+        >
+          ✎
+        </button>
+
+        <button
+          aria-label="Reader settings"
+          title="Reader settings"
+          aria-pressed={settingsOpen}
+          style={barBtnStyle(settingsOpen)}
+          onClick={() => setSettingsOpen((v) => !v)}
+        >
+          ⚙
+        </button>
+      </div>
+
+      {/* Settings. A popover under the bar rather than a route: these are things you change
+          BECAUSE of the page in front of you, so leaving the page to change them is the wrong
+          shape. Page-turn direction is device-global and shared with Settings (`useSheetPrefs`). */}
+      {settingsOpen && chrome && (
+        <div style={settingsPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <span style={settingsLabelStyle}>Page turn</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              style={barBtnStyle(!horizontal)}
+              aria-pressed={!horizontal}
+              onClick={() => setDirection("vertical")}
+            >
+              ↕
+            </button>
+            <button
+              style={barBtnStyle(horizontal)}
+              aria-pressed={horizontal}
+              onClick={() => setDirection("horizontal")}
+            >
+              ↔
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* --- annotation chrome ----------------------------------------------------
           The bar, the violin palette, the colour/width panel and undo all come from the
@@ -2636,7 +2792,7 @@ export function PdfReader({
           penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
-          hidden={!chrome}
+          hidden={!chrome || !toolsOpen}
           extra={
             <button
               aria-label="Export marked PDF"
@@ -2929,46 +3085,6 @@ const centerStyle: CSSProperties = {
   zIndex: 1001,
 };
 
-const roundBtn: CSSProperties = {
-  position: "absolute",
-  zIndex: 1002,
-  minWidth: 44,
-  height: 44,
-  padding: "0 12px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  borderRadius: 999,
-  border: "none",
-  background: "rgba(0,0,0,.6)",
-  color: "#fff",
-  fontSize: 16,
-  lineHeight: 1,
-  cursor: "pointer",
-  transition: "opacity .2s",
-};
-const closeStyle: CSSProperties = {
-  ...roundBtn,
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
-  fontSize: 20,
-};
-const renderErrorStyle: CSSProperties = {
-  position: "absolute",
-  bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
-  left: "50%",
-  transform: "translateX(-50%)",
-  zIndex: 1001,
-  maxWidth: "88%",
-  fontSize: 12,
-  color: "#fff",
-  background: "rgba(140,0,0,.75)",
-  padding: "6px 12px",
-  borderRadius: 8,
-  textAlign: "center",
-  transition: "opacity .2s",
-};
-
 /** A button in the shared tool bar's `extra` slot — sized to match its own controls. */
 const exportBtnStyle: CSSProperties = {
   minWidth: TOUCH_TARGET_PX,
@@ -3054,16 +3170,101 @@ const exportNoteStyle: CSSProperties = {
   transition: "opacity .2s",
 };
 
-const pageCountStyle: CSSProperties = {
+/**
+ * The top bar. Full-width and edge-anchored like `FullscreenScore`'s bottom bar, rather than the
+ * floating pills this replaced — a strip of controls reads as a place you can act, where two
+ * unrelated circles in opposite corners did not.
+ */
+const renderErrorStyle: CSSProperties = {
   position: "absolute",
-  top: "calc(env(safe-area-inset-top, 0px) + 18px)",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1001,
-  fontSize: 13,
+  maxWidth: "88%",
+  fontSize: 12,
   color: "#fff",
-  background: "rgba(0,0,0,.5)",
-  padding: "4px 12px",
+  background: "rgba(140,0,0,.75)",
+  padding: "6px 12px",
+  borderRadius: 8,
+  textAlign: "center",
+  transition: "opacity .2s",
+};
+
+const topBarStyle: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  zIndex: 1002,
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "8px 10px",
+  paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
+};
+
+/** The title block takes the slack, so the buttons sit at the two ends whatever the title's
+ *  length — and a long IMSLP title truncates instead of pushing the controls off screen. */
+const topBarTitleStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  lineHeight: 1.2,
+};
+
+const topBarNameStyle: CSSProperties = {
+  maxWidth: "100%",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#fff",
+  fontSize: 14,
+};
+
+const topBarPageStyle: CSSProperties = {
+  color: "rgba(255,255,255,.7)",
+  fontSize: 12,
+};
+
+/** Bar buttons. Same white-fill/dark-glyph "on" idiom as `StampPalette`, so a pressed control
+ *  means the same thing in both bars. `TOUCH_TARGET_PX` is the shared minimum. */
+const barBtnStyle = (on: boolean): CSSProperties => ({
+  minWidth: TOUCH_TARGET_PX,
+  height: TOUCH_TARGET_PX,
+  padding: "0 8px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
   borderRadius: 999,
-  pointerEvents: "none",
+  border: "none",
+  background: on ? "#fff" : "transparent",
+  color: on ? "#111" : "#fff",
+  fontSize: 18,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
+
+const settingsPanelStyle: CSSProperties = {
+  position: "absolute",
+  top: `calc(env(safe-area-inset-top, 0px) + ${TOUCH_TARGET_PX + 24}px)`,
+  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
+  zIndex: 1003,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "10px 14px",
+  borderRadius: 14,
+  background: "rgba(0,0,0,.88)",
+  color: "#fff",
+};
+
+const settingsLabelStyle: CSSProperties = {
+  fontSize: 13,
+  color: "rgba(255,255,255,.8)",
 };
