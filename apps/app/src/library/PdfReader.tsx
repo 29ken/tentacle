@@ -1082,6 +1082,43 @@ export function PdfReader({
    * every pass, so without the tag a page parked off-window would lose 70% of its remaining
    * resolution per scroll — a placeholder ground down to a single pixel within a dozen passes.
    */
+  /**
+   * Keep a page's finished pixels as a JPEG, then release the canvas.
+   *
+   * THIS IS WHY A REVISITED PAGE WAS ALWAYS LOW-RESOLUTION. The render path caches the raster on
+   * an IDLE callback, but demotion zeroes the full canvas the instant a page leaves the window —
+   * so the idle encode arrived to a 0x0 canvas, correctly bailed, and the page was never cached
+   * at all. Every return then needed a fresh multi-hundred-ms pdf.js decode, and what you looked
+   * at meanwhile was the cheap placeholder (or nothing). The eager zeroing that fixed the
+   * out-of-memory crash had quietly disabled the cache that made paging back instant.
+   *
+   * So demotion is the LAST chance to keep these pixels, and it takes it: encode first, discard in
+   * the callback. The canvas outlives the demotion by the length of one encode instead of being
+   * freed synchronously — one page's worth of backing store, briefly, against never re-decoding
+   * that page again this session.
+   */
+  const cacheRasterThenDiscard = (n: number, full: HTMLCanvasElement): void => {
+    if (rasterRef.current.has(n) || full.width === 0) {
+      discardCanvas(full); // already cached (or already gone) — nothing to save
+      return;
+    }
+    try {
+      full.toBlob(
+        (blob) => {
+          if (blob) {
+            rasterRef.current.set(n, blob);
+            bumpRaster(n); // record it in the LRU and evict the least-recently-used page
+          }
+          discardCanvas(full);
+        },
+        "image/jpeg",
+        0.92,
+      );
+    } catch {
+      discardCanvas(full); // an encode we cannot do must never cost us the release
+    }
+  };
+
   const shrinkToPlaceholder = (n: number): void => {
     const canvasHost = canvasHostsRef.current[n - 1];
     const full = canvasHost?.querySelector("canvas");
@@ -1098,12 +1135,10 @@ export function PdfReader({
       sctx.drawImage(full, 0, 0, small.width, small.height);
       canvasHost.replaceChildren(small);
       paintedRef.current.add(n); // still holds pixels, just cheap ones — see the reconcile sweep
-      // ORDER MATTERS: the shrink has copied the pixels and `full` is now detached, so its ~20MB
-      // backing store can go — and MUST go, explicitly. This is the single highest-volume site
-      // in the reader: every page that scrolls out of the window, and every page released by a
-      // pinch, passes through here. Leaving it to GC is what let five zoom cycles accumulate
-      // hundreds of MB of invisible, unreachable, still-charged canvases (see `discardCanvas`).
-      discardCanvas(full as HTMLCanvasElement);
+      // Save this page's pixels BEFORE letting the canvas go — see `cacheRasterThenDiscard`.
+      // The backing store still MUST be released (leaving it to GC is what let five zoom cycles
+      // accumulate hundreds of MB of invisible, still-charged canvases), just a beat later.
+      cacheRasterThenDiscard(n, full as HTMLCanvasElement);
     } catch {
       /* keep the full canvas rather than risk emptying the page */
     }
@@ -1528,32 +1563,6 @@ export function PdfReader({
    */
   const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
 
-  /**
-   * Freeze the scroll container for as long as a pen is on the glass.
-   *
-   * WHY, and it is the whole bug: `pagesStyle` only locks the container when the FINGER is the
-   * drawing tool (`fingerDrawLock` = drawing && !penSeen). Once a Pencil is in use it deliberately
-   * leaves `touch-action: auto` + scroll-snap live so the finger can still page — resting on the
-   * assumption that the pen's captured, preventDefault-ed pointer cannot scroll. On iOS that
-   * assumption does not hold: the snap scroller still claims the pen's drag, which both TURNS THE
-   * PAGE under the pen and makes WebKit fire pointercancel, snapping the line off mid-stroke.
-   *
-   * The tell was the user's own: writing works while ZOOMED and fails at fit — and zoomed is
-   * precisely the state where `scrollLocked` already forces `touch-action: none`.
-   *
-   * So lock it for the DURATION OF THE PEN CONTACT only: the finger keeps native scrolling and
-   * page-turning the rest of the time, and the pen — which is only ever for writing, erasing and
-   * stamping — can never scroll or turn a page. Written imperatively, never through state: a
-   * re-render mid-stroke is the other thing that kills a line.
-   */
-  const setPenScrollLock = (on: boolean): void => {
-    const host = hostRef.current;
-    if (!host) return;
-    // "" hands the decision back to pagesStyle (which still owns the finger-only and zoomed cases).
-    host.style.touchAction = on ? "none" : "";
-    host.style.scrollSnapType = on ? "none" : "";
-  };
-
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
     // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
@@ -1586,8 +1595,6 @@ export function PdfReader({
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    // Hold the container still for this contact — see setPenScrollLock.
-    setPenScrollLock(true);
     const p = pointOn(e);
 
     if (tool === "stamp") {
@@ -1647,8 +1654,6 @@ export function PdfReader({
    * shift under the finger as points were dropped behind it.
    */
   const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
-    // The contact is over however it ended (up, cancel, lost capture): give scrolling back.
-    setPenScrollLock(false);
     // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
     // pan/pinch/turn rather than trying to commit a stroke it never drew.
     if (pointersRef.current.has(e.pointerId)) {
@@ -1961,9 +1966,6 @@ export function PdfReader({
   }, []);
 
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    // In read mode the overlay is transparent, so a Pencil's contact lands HERE. It must not be
-    // able to scroll or turn a page either — the Pencil never navigates. See setPenScrollLock.
-    if (isPenPointer(e.pointerType)) setPenScrollLock(true);
     // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
     // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
     // bar drops its ✋ without the user picking a tool first.
@@ -2036,8 +2038,6 @@ export function PdfReader({
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    // Mirror of the pen lock taken in onSurfacePointerDown — never leave the container frozen.
-    if (isPenPointer(e.pointerType)) setPenScrollLock(false);
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -2704,15 +2704,24 @@ const pagesStyle = (
   // Pencil is in use the finger is meant to scroll — the pen draws on the overlay above, whose
   // captured, preventDefault-ed pointer does not scroll — so the container keeps snapping and
   // scrolling even with a tool armed. That is the GoodNotes split: pen writes, finger navigates.
-  const drawLock = fingerDrawLock(drawing, penSeen);
+  // Any armed tool freezes NATIVE panning. touch-action is resolved by WebKit at the START of a
+  // touch sequence, so this must be declarative — setting it in pointerdown is already too late
+  // for that gesture, which is why a Pencil could still drag the snap scroller and turn the page
+  // out from under a stroke. `fingerDrawLock` deliberately left it scrollable once a Pencil was in
+  // use, trusting the pen's captured pointer not to scroll; iOS does not honour that.
+  //
+  // SNAP IS LEFT ON. It is not what steals the gesture — touch-action is — and keeping it means the
+  // finger's manual drag (overlayNav writes scrollTop directly) still SNAPS to a page on release,
+  // which is the page-turn feel worth protecting. Only a zoomed pan turns snapping off.
+  void penSeen; // the split now lives in touch-action alone; see above
   return {
   width: "100%",
   height: "100%",
   display: horizontal ? "flex" : "block",
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
-  scrollSnapType: drawLock || scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawLock || scrollLocked ? "none" : "auto",
+  scrollSnapType: scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
+  touchAction: drawing || scrollLocked ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
