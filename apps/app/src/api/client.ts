@@ -273,15 +273,17 @@ export const api = {
       : api.getLibraryNotes(target.source, target.id, part, ornaments);
   },
 
-  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
-  scoreNotesFromXml(musicXml: string | File): Promise<ScoreTimeline> {
+  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece).
+   *  `part` selects an instrument part (multi-part own pieces — play-with-accompaniment);
+   *  omit for the default soloist. Sent as a query param, which `/score/notes` reads. */
+  scoreNotesFromXml(musicXml: string | File, part?: number): Promise<ScoreTimeline> {
     const form = new FormData();
     if (musicXml instanceof File) {
       form.append("score", musicXml, musicXml.name);
     } else {
       form.append("score", new Blob([musicXml], { type: "application/xml" }), "score.musicxml");
     }
-    return request<ScoreTimeline>("/score/notes", { method: "POST", body: form });
+    return request<ScoreTimeline>(`/score/notes${notesQuery(part)}`, { method: "POST", body: form });
   },
 
   /**
