@@ -76,6 +76,7 @@ import {
   viewPercent,
 } from "../library/layout/frozenLayout.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
+import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
   analysePublisherLayout,
@@ -366,6 +367,14 @@ export function ScoreView({
    */
   const navByFingerRef = useRef(false);
   navByFingerRef.current = !!annotation && annotation.tool !== "select" && penSeen;
+  /**
+   * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
+   * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
+   * one-finger touch and would start a hand-driven pan that scrolls the sheet out from under the
+   * Pencil, which iOS punishes with a `pointercancel` that breaks the line. A ref because the
+   * listeners are registered once and must see the latest value without re-subscribing.
+   */
+  const penStrokeActiveRef = useRef(false);
 
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
   const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
@@ -387,6 +396,23 @@ export function ScoreView({
   const userFactorRef = useRef(1);
   const preFitFactorRef = useRef<number | null>(null);
   const [pageSizePx, setPageSizePx] = useState({ width: frozenPageWidthPx(), height: 0 });
+  // Mirror of the frozen page size for the scroll-alignment layout effect, which runs off an
+  // `alignTick` bump (not off `pageSizePx`) and must read the current value without depending on it.
+  const pageSizePxRef = useRef(pageSizePx);
+  pageSizePxRef.current = pageSizePx;
+  /**
+   * Bumped after a SETTLED rotation/resize re-fit to trigger the one-page scroll snap. A tick
+   * (rather than doing the snap inline in the resize handler) is what guarantees the snap runs in
+   * a layout effect AFTER React has resized the scaled layer to the new fit — measuring the scroll
+   * against the old size would land it on the wrong page.
+   */
+  const [alignTick, setAlignTick] = useState(0);
+  /**
+   * The page the reader was on when a rotation/resize burst STARTED, latched before anything
+   * re-fits. See the resize effect: this is the only value that survives the rescale intact —
+   * `scrollTop` does not, so the snap cannot re-derive it afterwards. Null = no burst in flight.
+   */
+  const preRotatePageRef = useRef<number | null>(null);
 
   /**
    * The page-break editor, keyed by the score's own URL.
@@ -602,7 +628,10 @@ export function ScoreView({
     if (!wrap || typeof ResizeObserver === "undefined") return;
     let raf = 0;
     let settle = 0;
-    const doFit = () => {
+    // `settled` = this pass runs after the rotation churn has stopped, so the metrics are the new
+    // orientation's and it is safe to snap the scroll to a page boundary. The immediate rAF pass
+    // is NOT settled: it exists only to keep the fit responsive during the spin, off stale metrics.
+    const doFit = (settled: boolean) => {
       if (loadedRef.current && !hasRenderedContent()) {
         clearRetry(); // fresh budget: the container has changed since the last attempt
         relayoutRef.current();
@@ -616,26 +645,85 @@ export function ScoreView({
       // back only re-fits again). One update() per settled resize is cheap and pins it back.
       const osmd = osmdRef.current;
       if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+      // A correct fit SCALE still leaves the scroll where the OLD orientation had it, which after a
+      // rotate is an arbitrary fraction of the NEW page height — so the viewport straddles a seam
+      // and shows the bottom of one page and the top of the next (the "two pages" complaint). Snap
+      // to the nearest page top, but only in the reading view (the live stage scrolls under the
+      // cursor; a preview does not scroll) and only once settled, so the snap uses the real size.
+      if (settled && !autoFitRef.current && !previewOnly) setAlignTick((t) => t + 1);
+      // Nothing will consume the latch on the live stage or in a preview (neither snaps), so drop
+      // it rather than let a stale index from this burst be applied by some later rotation.
+      else if (settled) preRotatePageRef.current = null;
     };
-    const ro = new ResizeObserver(() => {
-      // Fit on the next frame for responsiveness, AND again once rotations have stopped. iOS
-      // reports the settled viewport size LATE after an orientation change, so the immediate
-      // measurement during a fast rotate can be the PREVIOUS orientation's — which is exactly the
-      // "portrait shows two pages / landscape cuts off the bottom" the fit gets wrong. The trailing
-      // timer re-measures after the churn ends (each resize resets it), so the final state is
-      // always fitted to the real dimensions no matter how hard the device is spun.
+    // Fit on the next frame for responsiveness, AND again once rotations have stopped. iOS reports
+    // the settled viewport size LATE after an orientation change, so the immediate measurement
+    // during a fast rotate can be the PREVIOUS orientation's — exactly the "portrait shows two
+    // pages / landscape cuts the bottom" the fit gets wrong. The trailing timer re-measures after
+    // the churn ends (each trigger resets it), so the final state is always fitted — and snapped —
+    // to the real dimensions no matter how hard the device is spun.
+    const schedule = () => {
+      // LATCH THE PAGE FIRST — before any code path re-fits. `doFit` changes the transform scale,
+      // and WebKit has no scroll anchoring: `scrollTop` carries over from the old orientation as a
+      // raw pixel value (clamped to the new max, nothing more). So the moment the scale changes,
+      // offset and page height belong to different orientations and dividing them lands the reader
+      // a page or three away — portrait p8 arriving on landscape p10 was the reported "teleport".
+      // The index is the one quantity that means the same thing in both orientations, so it is
+      // taken here, while `scrollTop` and `viewRef` still agree, and consumed by the snap below.
+      //
+      // Latched ONCE per burst (`== null`): a rotation fires this repeatedly, and the immediate
+      // rAF pass has already re-fitted by the second call — re-latching would capture exactly the
+      // corrupt reading this exists to avoid.
+      if (preRotatePageRef.current == null) {
+        preRotatePageRef.current = pageIndexAt(
+          wrap.scrollTop,
+          pageSizePxRef.current.height * viewRef.current,
+        );
+      }
       cancelAnimationFrame(raf);
       clearTimeout(settle);
-      raf = requestAnimationFrame(doFit);
-      settle = window.setTimeout(doFit, ROTATE_SETTLE_MS);
-    });
+      raf = requestAnimationFrame(() => doFit(false));
+      settle = window.setTimeout(() => doFit(true), ROTATE_SETTLE_MS);
+    };
+    const ro = new ResizeObserver(schedule);
     ro.observe(wrap);
+    // BACKUP TRIGGERS. A ResizeObserver on the wrap can miss a rotation or fire with stale metrics
+    // on iOS WKWebView (the wrap's box updates a beat after the viewport turns). `orientationchange`
+    // and `visualViewport`'s own `resize` are the more reliable "the device actually rotated"
+    // signals — visualViewport in particular reflects the settled viewport when clientHeight has
+    // not caught up — so they drive the same debounced fit as a safety net. The fit itself still
+    // MEASURES THE WRAP (the real scroll container, not the whole viewport); these only decide WHEN.
+    const vv = window.visualViewport;
+    window.addEventListener("orientationchange", schedule);
+    vv?.addEventListener("resize", schedule);
     return () => {
       cancelAnimationFrame(raf);
       clearTimeout(settle);
+      preRotatePageRef.current = null; // a burst that never settled must not leak into the next
       ro.disconnect();
+      window.removeEventListener("orientationchange", schedule);
+      vv?.removeEventListener("resize", schedule);
     };
-  }, [refit, hasRenderedContent, clearRetry]);
+  }, [refit, hasRenderedContent, clearRetry, previewOnly]);
+
+  // Snap the scroll to the nearest page top after a settled re-fit (see the resize effect's
+  // `setAlignTick`). A layout effect so it runs AFTER React has resized the scaled layer to the
+  // new fit but BEFORE the browser paints — measuring the scroll against the stale size would land
+  // the reader a page off. Batched into the same commit as the re-fit's setView, so `viewRef`
+  // already holds the new scale here.
+  useLayoutEffect(() => {
+    if (alignTick === 0) return; // never on mount — only after a real rotation/resize settles
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const pageHeightPx = pageSizePxRef.current.height * viewRef.current;
+    const pageCount = frozenRef.current?.pageOrigins.length ?? 1;
+    // The index came from BEFORE the re-fit (see `schedule`); the height is the new orientation's,
+    // read here where `viewRef` already holds the committed scale. Consuming the latch is what
+    // arms the next burst. The fallback re-derives from the current offset — correct only when no
+    // rescale preceded this tick, which is exactly the case where the latch is missing.
+    const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
+    preRotatePageRef.current = null;
+    wrap.scrollTop = pageTopFor(idx, pageHeightPx, pageCount);
+  }, [alignTick]);
 
   // Drop any pending render retry on unmount so it never fires against a torn-down host.
   useEffect(() => clearRetry, [clearRetry]);
@@ -868,6 +956,11 @@ export function ScoreView({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      // A stroke is under the pen: do not let a concurrent finger/palm start a pan or pinch, which
+      // would scroll the sheet and cancel the Pencil mid-line. The pen draws on the overlay above
+      // (a stylus touch, filtered out of `fingers()` anyway); this guards the human hand resting
+      // on the glass. Cleared the instant the stroke ends (see `penStrokeActiveRef`).
+      if (penStrokeActiveRef.current) return;
       const f = fingers(e.touches);
       if (f.length === 2) {
         const d = dist(f[0], f[1]);
@@ -1302,6 +1395,9 @@ export function ScoreView({
                 onSkipped={annotation.onSkippedChange}
                 penSeen={penSeen}
                 onPenSeen={notePenSeen}
+                onStrokeActiveChange={(a) => {
+                  penStrokeActiveRef.current = a;
+                }}
               />
             )}
           </div>
