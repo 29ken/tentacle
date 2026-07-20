@@ -53,6 +53,7 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
+import { usePenPresence, penSeenNow, notePenPointer } from "./layout/penPresence.ts";
 import {
   isNear,
   KEEP_WINDOW,
@@ -289,15 +290,17 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>("select");
+  const [tool, setTool] = useState<Tool>(() => (penSeenNow() ? WRITER_DEFAULT_TOOL : "select"));
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
    * routing, which runs inside a pointerdown before React commits). One-way, per-session — see
    * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
    */
-  const [penSeen, setPenSeen] = useState(false);
-  const penSeenRef = useRef(false);
+  // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
+  // scan must not forget that a Pencil is in use and re-show the ✋ button. `penSeen` reads the
+  // global store reactively (drives the bar + touch-action); synchronous handlers read penSeenNow().
+  const penSeen = usePenPresence((s) => s.seen);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   /**
    * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
@@ -335,9 +338,8 @@ export function PdfReader({
    * user just picked.
    */
   const notePenSeen = (): void => {
-    if (penSeenRef.current) return;
-    penSeenRef.current = true;
-    setPenSeen(true);
+    if (penSeenNow()) return;
+    usePenPresence.getState().note();
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
   };
   const [loading, setLoading] = useState(true);
@@ -943,7 +945,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenRef.current,
+      penSeen: penSeenNow(),
     });
     // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: this is a
     // NAVIGATION pointer. The overlay is `touch-action: none` so nothing native will pan/zoom it,
@@ -983,7 +985,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenRef.current,
+      penSeen: penSeenNow(),
     });
     if (action === "pan") {
       overlayNavMove(e);
@@ -1237,6 +1239,11 @@ export function PdfReader({
   };
 
   const onSurfacePointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    // A hovering Pencil (M-series iPad) fires pen pointermoves with no prior down, which the
+    // gesture bookkeeping below ignores — but they are the earliest "a Pencil is here" signal, so
+    // latch here, before the early return, to drop the ✋ as the pen approaches rather than on
+    // first contact.
+    if (isPenPointer(e.pointerType)) notePenPointer(e.pointerType);
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;

@@ -86,6 +86,7 @@ import {
 } from "../library/layout/pageBreaks.ts";
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
 import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
+import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
   EMPTY_OVERRIDES,
@@ -335,16 +336,18 @@ export function ScoreView({
    * finger the instant a Pencil first lands. One-way and per-session — see `penRouting.ts` for
    * why the latch is the right shape and why there is no earlier signal to use.
    */
-  const [penSeen, setPenSeen] = useState(false);
+  // A Pencil is a session-global fact (see penPresence.ts), not a per-open one — otherwise opening
+  // each new piece re-shows the ✋ button even with a Pencil already in use.
+  const penSeen = usePenPresence((s) => s.seen);
   /**
    * Latch the Pencil, and — if we were parked in read mode — arm a writer so the Pencil draws
    * rather than sitting in a mode the user has to leave first. A plain function (not memoised)
    * so it always sees the CURRENT tool; the parent owns `annotation.tool`, so the switch is a
-   * request through `onToolChange`, exactly as a bar tap would be. Idempotent: `setPenSeen(true)`
-   * is a no-op once latched, and by then the tool is no longer `select`.
+   * request through `onToolChange`, exactly as a bar tap would be. Idempotent: the latch is a
+   * no-op once set, and by then the tool is no longer `select`.
    */
   const notePenSeen = (): void => {
-    setPenSeen(true);
+    usePenPresence.getState().note();
     if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
   };
   /**
@@ -735,6 +738,9 @@ export function ScoreView({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // A hovering Pencil fires pen moves with no drag in progress — latch it so the ✋ drops as the
+    // pen approaches, not only on contact. (Cheap: the store no-ops once set.)
+    if (annotation && !penSeen && isPenPointer(e.pointerType)) notePenSeen();
     const drag = seekDragRef.current;
     const osmd = osmdRef.current;
     if (!drag || e.pointerId !== drag.pointerId || !osmd) return;
