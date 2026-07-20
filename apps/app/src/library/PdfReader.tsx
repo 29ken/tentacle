@@ -32,6 +32,16 @@ import {
   type PageBox,
 } from "./annot/exportPdf.ts";
 import type { InkMark, Mark, MarkPt, StampSymbol, TextMark } from "./annot/types.ts";
+import {
+  doubleTapZoom,
+  drag as panDrag,
+  IDENTITY as ZOOM_IDENTITY,
+  isZoomed,
+  pinch as pinchZoom,
+  type Size as ZoomSize,
+  type Vec as ZoomVec,
+  type ZoomState,
+} from "./pdfZoom.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 
@@ -191,6 +201,46 @@ export function PdfReader({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
 
+  // --- pinch-zoom state ---------------------------------------------------------
+  /**
+   * Zoom is a CSS transform over ONE screenful, not a re-raster (see pdfZoom.ts). The live
+   * {scale,tx,ty} lives in a ref, not state, because a pinch updates it every pointermove and
+   * pushing that through React would re-render the whole reader per frame; instead we write
+   * the transform straight onto the screen element and only lift a single boolean into state.
+   *
+   * WHICH element: each `screen` (one page upright, or a two-page spread sideways) is the
+   * transform target — scaling it scales its canvas AND the mark overlays portaled inside it
+   * together, so marks stay glued to the page for free (they are normalised to the page box,
+   * which the same transform scales; see pointOn). Only the screen on view is ever zoomed,
+   * because scrolling is disabled the moment we leave fit, so paging can't move underneath it.
+   */
+  const zoomRef = useRef<ZoomState>({ ...ZOOM_IDENTITY });
+  const screensRef = useRef<HTMLDivElement[]>([]);
+  /** Live pointers by id — a MAP, not an assumed pair, so a stray third finger can't corrupt
+   *  the pinch (two of them drive it; the rest are simply tracked). */
+  const pointersRef = useRef<Map<number, ZoomVec>>(new Map());
+  /** The screen element a gesture is acting on, pinned at gesture start so a wobble in the
+   *  derived page number mid-pinch can't retarget the transform to a neighbour. */
+  const gestureScreenRef = useRef<HTMLDivElement | null>(null);
+  const gestureMovedRef = useRef(false);
+  const gestureMaxPointersRef = useRef(0);
+  /** Last committed single tap, for double-tap detection (time + client point). */
+  const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  /** Set when a pan/pinch/double-tap consumed the gesture, so the trailing synthetic click
+   *  doesn't also toggle the chrome. */
+  // A pan/pinch/double-tap may be followed by a synthetic click we must swallow — but on iOS a
+  // multi-touch gesture often emits NO trailing click, so a sticky boolean would stay armed and
+  // eat the NEXT genuine tap (the chrome toggle silently doing nothing). A short expiry window
+  // swallows the trailing click if it comes and self-clears if it does not.
+  const suppressClickUntilRef = useRef(0);
+  const CLICK_SUPPRESS_MS = 350;
+  /**
+   * True while a zoom gesture owns the surface OR we are parked above fit. It turns the
+   * scroll-snap container OFF (a snapping, scrolling container fights a pan) via pagesStyle,
+   * and is the only zoom fact React needs to re-render for.
+   */
+  const [scrollLocked, setScrollLocked] = useState(false);
+
   // --- annotation state ---------------------------------------------------------
   /**
    * CSS size of each page wrapper, in reading order — the coordinate box the overlay
@@ -317,6 +367,14 @@ export function PdfReader({
     wrappersRef.current = [];
     canvasHostsRef.current = [];
     overlayHostsRef.current = [];
+    // A re-layout throws away the transformed screens, so the zoom view state is meaningless
+    // now — reset to fit. This is also what satisfies "reset to fit on open/close/new doc":
+    // opening a document mounts a fresh reader, and a size/rotation change rebuilds here.
+    screensRef.current = [];
+    pointersRef.current.clear();
+    zoomRef.current = { ...ZOOM_IDENTITY };
+    gestureScreenRef.current = null;
+    setScrollLocked(false);
     // Unmount every overlay portal before its host node is thrown away: React must not be
     // left holding a container that is no longer in the document.
     setPageGeom([]);
@@ -370,6 +428,8 @@ export function PdfReader({
             // scroll on a page; it just no longer blocks the gesture.
           } as CSSProperties);
           host.appendChild(screen);
+          // Track the screen so a pinch can transform exactly the one on view.
+          screensRef.current.push(screen);
         }
 
         const pw = Math.min(slotW, slotH / aspect);
@@ -833,6 +893,161 @@ export function PdfReader({
     });
   };
 
+  // --- pinch-zoom & pan ---------------------------------------------------------
+  /**
+   * All zoom gestures route through here, on the SCROLL CONTAINER — never the mark overlay.
+   * When a tool is armed the overlay owns the pointer (for drawing) and these handlers bow
+   * out entirely (an early `drawing` return), so the two never fight: you zoom in Read mode,
+   * then switch to a pen and the transform simply persists while you annotate the enlarged
+   * page. The arithmetic all lives in pdfZoom.ts; this is only plumbing.
+   */
+
+  /** The screen element currently under the reader, from the live scroll offset. */
+  const screenOnView = (): HTMLDivElement | undefined =>
+    screensRef.current[Math.round((currentPage() - 1) / perScreenRef.current)];
+
+  /** A client point expressed in pdfZoom's frame: the client coordinate minus the screen's
+   *  *untransformed* layout origin. With transform-origin 0 0, the transformed rect's top-left
+   *  is (layoutOrigin + t), so layoutOrigin = rect.left − tx — hence `client − rect.left + tx`. */
+  const toFrame = (screen: HTMLDivElement, clientX: number, clientY: number): ZoomVec => {
+    const r = screen.getBoundingClientRect();
+    const s = zoomRef.current;
+    return { x: clientX - r.left + s.tx, y: clientY - r.top + s.ty };
+  };
+
+  const screenSize = (screen: HTMLDivElement): ZoomSize => ({
+    w: screen.offsetWidth,
+    h: screen.offsetHeight,
+  });
+
+  /** Write the transform straight onto the screen (identity clears it, so a page at fit is
+   *  byte-for-byte the layout it always had) and keep the scroll-lock flag in sync. */
+  const applyZoom = (screen: HTMLDivElement, next: ZoomState): void => {
+    zoomRef.current = next;
+    if (isZoomed(next) || next.tx !== 0 || next.ty !== 0) {
+      screen.style.transformOrigin = "0 0";
+      screen.style.transform = `translate(${next.tx}px, ${next.ty}px) scale(${next.scale})`;
+      screen.style.willChange = "transform";
+    } else {
+      screen.style.transform = "";
+      screen.style.transformOrigin = "";
+      screen.style.willChange = "";
+    }
+    setScrollLocked((was) => {
+      const now = isZoomed(next);
+      return was === now ? was : now;
+    });
+  };
+
+  const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (drawing) return; // a tool owns the pointer — zoom only in Read mode
+    const pts = pointersRef.current;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
+    if (pts.size === 1) gestureMovedRef.current = false;
+
+    const startPinch = pts.size === 2;
+    const startPan = pts.size === 1 && isZoomed(zoomRef.current);
+    if (startPinch || startPan) {
+      gestureScreenRef.current = screenOnView() ?? null;
+      // Lock scrolling NOW — imperatively too, because the state re-render lands a frame late
+      // and the very next pointermove must not reach the native scroller.
+      e.currentTarget.style.touchAction = "none";
+      // Capture every live pointer so a finger that slides off the element still reports.
+      for (const id of pts.keys()) {
+        try {
+          e.currentTarget.setPointerCapture(id);
+        } catch {
+          /* capture is best-effort */
+        }
+      }
+    }
+  };
+
+  const onSurfacePointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    const pts = pointersRef.current;
+    const prev = pts.get(e.pointerId);
+    if (!prev) return;
+    const curr: ZoomVec = { x: e.clientX, y: e.clientY };
+    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > 3) gestureMovedRef.current = true;
+    const screen = gestureScreenRef.current;
+
+    if (pts.size >= 2 && screen) {
+      // Pinch: drive it from the first two pointers, moving only the one that fired.
+      const [idA, idB] = [...pts.keys()];
+      const rawPrevA = pts.get(idA)!;
+      const rawPrevB = pts.get(idB)!;
+      const rawCurrA = idA === e.pointerId ? curr : rawPrevA;
+      const rawCurrB = idB === e.pointerId ? curr : rawPrevB;
+      applyZoom(
+        screen,
+        pinchZoom(
+          zoomRef.current,
+          toFrame(screen, rawPrevA.x, rawPrevA.y),
+          toFrame(screen, rawPrevB.x, rawPrevB.y),
+          toFrame(screen, rawCurrA.x, rawCurrA.y),
+          toFrame(screen, rawCurrB.x, rawCurrB.y),
+          screenSize(screen),
+        ),
+      );
+      suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
+      pts.set(e.pointerId, curr);
+      return;
+    }
+
+    if (pts.size === 1 && screen && isZoomed(zoomRef.current)) {
+      // One-finger pan, only while zoomed in.
+      applyZoom(
+        screen,
+        panDrag(zoomRef.current, toFrame(screen, prev.x, prev.y), toFrame(screen, curr.x, curr.y), screenSize(screen)),
+      );
+      suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
+      pts.set(e.pointerId, curr);
+      return;
+    }
+
+    // At fit with one finger we are a passenger: leave the native scroll-snap swipe alone.
+    pts.set(e.pointerId, curr);
+  };
+
+  const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    const pts = pointersRef.current;
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* best-effort */
+    }
+    if (pts.size > 0) return; // gesture continues on the remaining finger(s)
+
+    const wasTap = gestureMaxPointersRef.current <= 1 && !gestureMovedRef.current;
+    gestureMaxPointersRef.current = 0;
+    const screen = gestureScreenRef.current ?? screenOnView();
+    gestureScreenRef.current = null;
+    // Hand touch-action back to pagesStyle's decision (auto at fit, none when parked zoomed).
+    e.currentTarget.style.touchAction = "";
+
+    if (wasTap && !drawing && screen) {
+      const now = Date.now();
+      const last = lastTapRef.current;
+      if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
+        // Double-tap: toggle between fit and a moderate zoom, anchored at the tap.
+        lastTapRef.current = null;
+        applyZoom(screen, doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)));
+        suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
+      } else {
+        lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
+    // Non-tap gesture ended: settle the lock to whether we are still zoomed.
+    setScrollLocked((was) => {
+      const now = isZoomed(zoomRef.current);
+      return was === now ? was : now;
+    });
+  };
+
   // --- flattened export ----------------------------------------------------------
 
   /**
@@ -929,12 +1144,26 @@ export function PdfReader({
     <div
       style={overlayStyle}
       onClick={() => {
+        // A pan/pinch/double-tap may end in a synthetic click; swallow one that lands inside the
+        // suppression window so a zoom gesture never also toggles the chrome. The window expires
+        // on its own, so a genuine tap after a gesture that emitted no click is not eaten.
+        if (Date.now() < suppressClickUntilRef.current) {
+          suppressClickUntilRef.current = 0;
+          return;
+        }
         // While a tool is armed the chrome is what you are aiming at — hiding it on a stray
         // tap would take the palette away mid-annotation.
         if (!drawing) setChrome((c) => !c);
       }}
     >
-      <div ref={hostRef} style={pagesStyle(horizontal, drawing)} />
+      <div
+        ref={hostRef}
+        style={pagesStyle(horizontal, drawing, scrollLocked)}
+        onPointerDown={onSurfacePointerDown}
+        onPointerMove={onSurfacePointerMove}
+        onPointerUp={endSurfacePointer}
+        onPointerCancel={endSurfacePointer}
+      />
 
       {/*
         One SVG of marks per nearby page, portaled into that page's overlay host.
@@ -1252,15 +1481,20 @@ const overlayStyle: CSSProperties = {
  * ambiguity in favour of the scroller, so strokes died a few pixels in and the page slid
  * instead. Page turning stays available through the tool switch back to "Read", which is
  * one tap — and the page counter still tracks whatever scrolling does happen.
+ *
+ * `scrollLocked` does the same for zoom: a snapping, scrolling container fights a two-finger
+ * pinch or a one-finger pan, so once the reader leaves fit (or while a pinch is in flight)
+ * snapping AND native scroll go off and the transform owns the surface. At fit it is false,
+ * so a one-finger swipe turns the page exactly as it always did.
  */
-const pagesStyle = (horizontal: boolean, drawing: boolean): CSSProperties => ({
+const pagesStyle = (horizontal: boolean, drawing: boolean, scrollLocked: boolean): CSSProperties => ({
   width: "100%",
   height: "100%",
   display: horizontal ? "flex" : "block",
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
-  scrollSnapType: drawing ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawing ? "none" : "auto",
+  scrollSnapType: drawing || scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
+  touchAction: drawing || scrollLocked ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
