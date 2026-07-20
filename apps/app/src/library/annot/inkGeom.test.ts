@@ -135,13 +135,25 @@ describe("simplify", () => {
     expect(simplify(line, 0)).toHaveLength(2);
   });
 
-  it("does not blow the stack on a long unsimplifiable stroke", () => {
-    // Worst case for RDP: every point survives, so the recursion depth would be O(n).
-    const zigzag: MarkPt[] = [];
-    for (let i = 0; i < 8000; i++) zigzag.push({ x: i, y: i % 2 === 0 ? 0 : 10 });
-    expect(() => simplify(zigzag, 0.5)).not.toThrow();
-    expect(simplify(zigzag, 0.5).length).toBeGreaterThan(1000);
-  });
+  // Timeout raised off the 5s default, and the call made ONCE rather than twice. This asserts
+  // STACK SAFETY, not speed — the wall time is incidental to what it checks — but the worst case
+  // for RDP over 8000 points is slow enough that running it twice put it within a few seconds of
+  // the default, so it timed out under nothing worse than a loaded machine running the full suite
+  // in parallel. A stack-depth guard that fails when the CPU is busy reports the wrong thing.
+  it(
+    "does not blow the stack on a long unsimplifiable stroke",
+    () => {
+      // Worst case for RDP: every point survives, so the recursion depth would be O(n).
+      const zigzag: MarkPt[] = [];
+      for (let i = 0; i < 8000; i++) zigzag.push({ x: i, y: i % 2 === 0 ? 0 : 10 });
+      let out: MarkPt[] = [];
+      expect(() => {
+        out = simplify(zigzag, 0.5);
+      }).not.toThrow();
+      expect(out.length).toBeGreaterThan(1000);
+    },
+    20_000,
+  );
 
   it("handles degenerate input without throwing or emitting NaN", () => {
     expect(simplify([], 0.1)).toEqual([]);

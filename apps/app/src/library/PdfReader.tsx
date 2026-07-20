@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
@@ -517,11 +517,25 @@ export function PdfReader({
    */
   const livePathsRef = useRef<Map<number, SVGPathElement>>(new Map());
   /**
-   * True while an ink stroke is being drawn. A concurrent finger/palm `pointerdown` is ignored
-   * while it is set (see `onPageDown`): a resting palm starting a pan/pinch would scroll the page
-   * out from under the pen and trip a second `pointercancel`. Cleared on pointerup/cancel.
+   * Is an ink stroke live right now? DERIVED from the stroke itself, never a separate flag.
+   *
+   * This used to be its own boolean, and the two could desync — `onPageUp` has two legitimate
+   * early returns (a nav pointer's up, and a stray second pointer's up while the pen draws), and
+   * either could leave the flag latched with no stroke behind it. Latched, the guard in
+   * `onPageDown` swallows EVERY subsequent pointerdown: no drawing, no placing, no navigation, for
+   * the life of the mount. It was also the only guard in this file with no watchdog, while its two
+   * siblings (`scrollingRef`, `gestureActiveRef`) both have one — and a lost pointerup is a known
+   * WebKit failure class here (see `gestureWatchdog.ts`).
+   *
+   * Deriving it removes the failure mode rather than patching it: there is now one fact, so the
+   * early returns are automatically correct — they leave `liveStrokeRef` holding the stroke that
+   * genuinely is still live, and clear nothing that is not theirs.
+   *
+   * What it gates is unchanged: a concurrent finger/palm `pointerdown` is ignored while a stroke
+   * is live (see `onPageDown`), because a pan/pinch/turn would scroll the page out from under the
+   * pen and trip a `pointercancel` that cuts the line.
    */
-  const penStrokeActiveRef = useRef(false);
+  const penStrokeActive = (): boolean => liveStrokeRef.current !== null;
   /** Update the active page's live `<path>` straight in the DOM — no setState, no re-render. */
   const paintLive = (pageIndex: number, box: PageBox): void => {
     const path = livePathsRef.current.get(pageIndex);
@@ -535,6 +549,26 @@ export function PdfReader({
   const annotLoading = useAnnot((s) => s.loading);
   const saveFailed = useAnnot((s) => s.saveFailed);
   const markDoc = history.present;
+  /**
+   * Every mark grouped by page, computed once per document change.
+   *
+   * `marksOnPage` filters the WHOLE document, and it was called once per near page inside the
+   * render — so a commit re-scanned every mark five times over, on the pointerup path (see
+   * `MarkShape` for why anything on that path matters). Grouping in one pass also hands each
+   * overlay a STABLE array, which is what lets the memoised shapes below actually bail out.
+   */
+  const marksByPage = useMemo(() => {
+    const byPage = new Map<number, Mark[]>();
+    for (const m of markDoc.marks) {
+      if (m.anchor.kind !== "pixel") continue;
+      const list = byPage.get(m.anchor.page);
+      if (list) list.push(m);
+      else byPage.set(m.anchor.page, [m]);
+    }
+    return byPage;
+  }, [markDoc]);
+  /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
+  const noMarks = useRef<Mark[]>([]).current;
   const openScore = useAnnot((s) => s.open);
   const applyMarks = useAnnot((s) => s.apply);
   const undoMarks = useAnnot((s) => s.undo);
@@ -722,7 +756,6 @@ export function PdfReader({
     // guards so the fresh reconcile below is not blocked and a half-drawn stroke can't commit
     // against a page that no longer exists.
     gestureActiveRef.current = false;
-    penStrokeActiveRef.current = false;
     liveStrokeRef.current = null;
     // The old screens are about to be thrown away; the promotion effect re-runs on the fresh
     // pageGeom and hints the new on-view screen, so just forget the detached one here.
@@ -1748,7 +1781,7 @@ export function PdfReader({
     // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
     // not start anything — a pan/pinch/turn would scroll the page under the pen and make iOS fire
     // pointercancel, snapping the line. Swallow it; the pen keeps its captured pointer.
-    if (penStrokeActiveRef.current) {
+    if (penStrokeActive()) {
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1793,7 +1826,6 @@ export function PdfReader({
     // Begin the stroke in the ref (not state), freeze concurrent pointers, and paint the initial
     // dot imperatively — a tap must show ink without waiting for a render.
     liveStrokeRef.current = { pointerId: e.pointerId, page: pageIndex, points: [p] };
-    penStrokeActiveRef.current = true;
     paintLive(pageIndex, box);
   };
 
@@ -1849,7 +1881,6 @@ export function PdfReader({
     // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
     if (s && s.pointerId !== e.pointerId) return;
     liveStrokeRef.current = null;
-    penStrokeActiveRef.current = false;
     // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
     if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
     if (!s) return;
@@ -2621,7 +2652,7 @@ export function PdfReader({
             key={i}
             pageIndex={i}
             box={box}
-            marks={marksOnPage(markDoc, i)}
+            marks={marksByPage.get(i) ?? noMarks}
             tool={tool}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
@@ -2940,7 +2971,25 @@ function MarkOverlay({
 }
 
 /** One mark, in the page's pixel space. Placement comes entirely from `exportPdf`. */
-function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
+/**
+ * One mark, in the page's pixel space. Placement comes entirely from `exportPdf`.
+ *
+ * MEMOISED, and it is a correctness fix rather than a tidy-up. Committing a stroke updates the
+ * mark store, and because `pointerup` is a discrete event React flushes that update SYNCHRONOUSLY,
+ * inside the handler, before the browser gets the main thread back. Un-memoised, that commit
+ * re-ran `toPath(inkPointsPx(...))` — a sanitise plus a Catmull-Rom→Bézier fit over EVERY stored
+ * point of EVERY stroke on the page — for all five near pages. The cost therefore grew with how
+ * much was already written, and it landed exactly as the pen came off the glass: lift and re-touch
+ * quickly and the new contact began while the main thread was still blocked, which on WebKit is
+ * the documented condition for a touch being handed to the scrolling thread and the page's
+ * handlers being skipped. That is the reported "lift the pen and quickly write again and it
+ * sometimes doesn't react".
+ *
+ * `mark` objects are preserved by `addMark` (a new array, the same members), and `box` only
+ * changes on a relayout — so in the common case every existing shape now bails out and the commit
+ * costs one new path instead of all of them.
+ */
+const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
   const at = markPointPx(mark, box);
   if (!at) return null;
 
@@ -3006,7 +3055,7 @@ function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
       strokeLinejoin="round"
     />
   );
-}
+});
 
 const overlayStyle: CSSProperties = {
   position: "fixed",
