@@ -231,6 +231,12 @@ const BREAK_REFLOW_MAX_MEASURES = 400;
 // pathological-narrow-page failure this originally guarded is structurally gone.)
 const RENDER_MAX_RETRIES = 10;
 
+// How long after the last resize to re-measure and re-fit. iOS reports the settled viewport size
+// late after a rotation, so a fit taken on the frame the resize fired can read the OLD orientation's
+// dimensions; re-fitting once the churn stops corrects it. Long enough to outlast the rotate
+// animation (~200ms) plus iOS's own settling, short enough not to be seen as lag.
+const ROTATE_SETTLE_MS = 280;
+
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
  * zoom/navigation change) skips the network round-trip and re-download. Failed
@@ -595,27 +601,38 @@ export function ScoreView({
     const wrap = wrapRef.current;
     if (!wrap || typeof ResizeObserver === "undefined") return;
     let raf = 0;
+    let settle = 0;
+    const doFit = () => {
+      if (loadedRef.current && !hasRenderedContent()) {
+        clearRetry(); // fresh budget: the container has changed since the last attempt
+        relayoutRef.current();
+        return;
+      }
+      refit();
+      // Re-place the cursor after the orientation settles. In theory the cursor is a child of
+      // the transformed layer and should ride the new scale for free — but OSMD fixes the
+      // element's geometry at placement and does not re-derive it when the container changes,
+      // so on a real iPad it drifts off its note after a rotate and stays drifted (rotating
+      // back only re-fits again). One update() per settled resize is cheap and pins it back.
+      const osmd = osmdRef.current;
+      if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+    };
     const ro = new ResizeObserver(() => {
+      // Fit on the next frame for responsiveness, AND again once rotations have stopped. iOS
+      // reports the settled viewport size LATE after an orientation change, so the immediate
+      // measurement during a fast rotate can be the PREVIOUS orientation's — which is exactly the
+      // "portrait shows two pages / landscape cuts off the bottom" the fit gets wrong. The trailing
+      // timer re-measures after the churn ends (each resize resets it), so the final state is
+      // always fitted to the real dimensions no matter how hard the device is spun.
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        if (loadedRef.current && !hasRenderedContent()) {
-          clearRetry(); // fresh budget: the container has changed since the last attempt
-          relayoutRef.current();
-          return;
-        }
-        refit();
-        // Re-place the cursor after the orientation settles. In theory the cursor is a child of
-        // the transformed layer and should ride the new scale for free — but OSMD fixes the
-        // element's geometry at placement and does not re-derive it when the container changes,
-        // so on a real iPad it drifts off its note after a rotate and stays drifted (rotating
-        // back only re-fits again). One update() per settled resize is cheap and pins it back.
-        const osmd = osmdRef.current;
-        if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-      });
+      clearTimeout(settle);
+      raf = requestAnimationFrame(doFit);
+      settle = window.setTimeout(doFit, ROTATE_SETTLE_MS);
     });
     ro.observe(wrap);
     return () => {
       cancelAnimationFrame(raf);
+      clearTimeout(settle);
       ro.disconnect();
     };
   }, [refit, hasRenderedContent, clearRetry]);
