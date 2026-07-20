@@ -58,7 +58,7 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
-import { usePenPresence, penSeenNow, notePenPointer } from "./layout/penPresence.ts";
+import { usePenPresence, penModeNow, notePenPointer } from "./layout/penPresence.ts";
 import {
   budgetedPages,
   isNear,
@@ -435,7 +435,7 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>(() => (penSeenNow() ? WRITER_DEFAULT_TOOL : "select"));
+  const [tool, setTool] = useState<Tool>(() => (penModeNow() ? WRITER_DEFAULT_TOOL : "select"));
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
@@ -443,9 +443,16 @@ export function PdfReader({
    * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
    */
   // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
-  // scan must not forget that a Pencil is in use and re-show the ✋ button. `penSeen` reads the
-  // global store reactively (drives the bar + touch-action); synchronous handlers read penSeenNow().
+  // scan must not forget that a Pencil is in use and re-show the ✋ button.
+  //
+  // TWO facts, and they are not the same question. `penSeen` is "is there a Pencil in the room at
+  // all", and decides only whether the Pencil-mode toggle is worth showing. `penMode` is "is the
+  // Pencil the writing tool right now", and is what every ROUTING decision keys off — it starts
+  // true the first time a Pencil is seen and is the user's to turn off when they put it down,
+  // because no web API reports a Pencil leaving. Synchronous handlers read `penModeNow()`.
   const penSeen = usePenPresence((s) => s.seen);
+  const penMode = usePenPresence((s) => s.penMode);
+  const setPenMode = usePenPresence((s) => s.setPenMode);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   /**
    * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
@@ -530,7 +537,7 @@ export function PdfReader({
    * user just picked.
    */
   const notePenSeen = (): void => {
-    if (penSeenNow()) return;
+    if (usePenPresence.getState().seen) return;
     usePenPresence.getState().note();
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
   };
@@ -1683,7 +1690,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenNow(),
+      penSeen: penModeNow(),
     });
     // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: this is a
     // NAVIGATION pointer. The overlay is `touch-action: none` so nothing native will pan/zoom it,
@@ -1727,7 +1734,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenNow(),
+      penSeen: penModeNow(),
     });
     if (action === "pan") {
       overlayNavMove(e);
@@ -2079,7 +2086,7 @@ export function PdfReader({
     // A finger reaches here to ZOOM. Block it only in a finger-only drawing session — once a
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
-    if (fingerDrawLock(drawing, penSeen)) return; // the finger IS the tool — zoom only in Read mode
+    if (fingerDrawLock(drawing, penMode)) return; // the finger IS the tool — zoom only in Read mode
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -2183,7 +2190,7 @@ export function PdfReader({
 
     // Same split as onSurfacePointerDown: a finger double-tap zooms once a Pencil is in use, and
     // is blocked only in a finger-only drawing session (tool armed, no Pencil seen).
-    if (wasTap && !fingerDrawLock(drawing, penSeen) && screen) {
+    if (wasTap && !fingerDrawLock(drawing, penMode) && screen) {
       const now = Date.now();
       const last = lastTapRef.current;
       if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
@@ -2526,7 +2533,7 @@ export function PdfReader({
     >
       <div
         ref={hostRef}
-        style={pagesStyle(horizontal, drawing, scrollLocked, penSeen)}
+        style={pagesStyle(horizontal, drawing, scrollLocked, penMode)}
         onPointerDown={onSurfacePointerDown}
         onPointerMove={onSurfacePointerMove}
         onPointerUp={endSurfacePointer}
@@ -2627,6 +2634,8 @@ export function PdfReader({
           onRedo={redoMarks}
           allowText
           penSeen={penSeen}
+          penMode={penMode}
+          onPenModeChange={setPenMode}
           hidden={!chrome}
           extra={
             <button

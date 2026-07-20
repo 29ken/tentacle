@@ -346,6 +346,11 @@ export function ScoreView({
   // A Pencil is a session-global fact (see penPresence.ts), not a per-open one — otherwise opening
   // each new piece re-shows the ✋ button even with a Pencil already in use.
   const penSeen = usePenPresence((s) => s.seen);
+  // Routing asks "is the Pencil the writing tool right now", which is `penMode` — user-revocable,
+  // because no API reports a Pencil being put down. `penSeen` only decides whether the toggle that
+  // revokes it is worth showing. See `library/layout/penPresence.ts`.
+  const penMode = usePenPresence((s) => s.penMode);
+  const setPenMode = usePenPresence((s) => s.setPenMode);
   /**
    * Latch the Pencil, and — if we were parked in read mode — arm a writer so the Pencil draws
    * rather than sitting in a mode the user has to leave first. A plain function (not memoised)
@@ -366,7 +371,7 @@ export function ScoreView({
    * listeners are registered once and must read the latest value without re-subscribing.
    */
   const navByFingerRef = useRef(false);
-  navByFingerRef.current = !!annotation && annotation.tool !== "select" && penSeen;
+  navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
   /**
    * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
@@ -1393,7 +1398,7 @@ export function ScoreView({
                 onAdd={annotation.onAdd}
                 onErase={annotation.onErase}
                 onSkipped={annotation.onSkippedChange}
-                penSeen={penSeen}
+                penSeen={penMode}
                 onPenSeen={notePenSeen}
                 onStrokeActiveChange={(a) => {
                   penStrokeActiveRef.current = a;
@@ -1436,6 +1441,8 @@ export function ScoreView({
           onUndo={annotation.onUndo ?? (() => {})}
           onRedo={annotation.onRedo ?? (() => {})}
           penSeen={penSeen}
+          penMode={penMode}
+          onPenModeChange={setPenMode}
         />
       )}
 
