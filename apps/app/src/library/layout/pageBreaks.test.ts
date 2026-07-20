@@ -623,3 +623,32 @@ describe("heuristicBreaks with non-monotonic measure numbers", () => {
     expect(breaks.length).toBeGreaterThan(0);
   });
 });
+
+// PERF: `ScoreView.applyPageBreaks` used to call BOTH `analysePublisherLayout(xml)` and
+// `publisherBreaks(xml)`, and the latter re-runs the former — two full walks of a multi-MB
+// document on every open. It now derives the trusted breaks from the single analysis as
+// `sufficiency === "trusted" ? pageBreaks : []`. This pins that the shortcut is byte-identical
+// to `publisherBreaks` across every provenance state, so the saved scan can never drift from it.
+describe("publisher-breaks shortcut equals publisherBreaks (one scan, not two)", () => {
+  const derive = (xml: string): number[] => {
+    const a = analysePublisherLayout(xml);
+    return a.sufficiency === "trusted" ? a.pageBreaks : [];
+  };
+  const cases: Array<[string, string]> = [
+    ["minuet (trusted)", MINUET],
+    ["twinkle (no print)", TWINKLE],
+    ["scale (supports, no print)", SCALE],
+    ["single-quoted trusted", SINGLE_QUOTED],
+    ["musescore manual", MUSESCORE_MANUAL],
+    ["systems-only", SYSTEMS_ONLY],
+    ["lone early break (insufficient)", synthScore(200, [2])],
+    ["genuine two pages (trusted)", synthScore(32, [17])],
+    ["breaks stop part-way (insufficient)", synthScore(200, [5, 9, 13])],
+    ["long, regular breaks (trusted)", synthScore(200, Array.from({ length: 39 }, (_, i) => (i + 1) * 5))],
+  ];
+  for (const [name, xml] of cases) {
+    it(name, () => {
+      expect(derive(xml)).toEqual(publisherBreaks(xml));
+    });
+  }
+});

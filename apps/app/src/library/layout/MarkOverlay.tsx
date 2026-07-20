@@ -261,14 +261,21 @@ export function MarkOverlay({
     });
   };
 
-  const cancel = () => {
-    strokeRef.current = null;
-    setPreview("");
-  };
+  // A mid-stroke `pointercancel` COMMITS the partial ink rather than dropping it — the same
+  // choice the PDF reader's overlay makes (`onPointerCancel={onUp}`). `touch-action: none`
+  // suppresses the scroll-triggered cancel that made the feature unusable, but it does not
+  // eliminate every source on iOS WKWebView (a system interruption, an incoming notification, a
+  // Control-Center edge swipe, a second concurrent touch stealing the captured pointer). If one
+  // of those still fires, the Pencil line the user drew must be KEPT, not silently lost — that
+  // silent loss is the exact failure class this whole layer's fix targets. `handleUp` already
+  // does the right thing for every tool: it commits pen/highlighter ink, and for erase/stamp it
+  // just clears the (already-applied-incrementally) in-progress state, so routing cancel here is
+  // safe. It reads `e.pointerId`, which a `pointercancel` event carries, so the id guard holds.
+  const handleCancel = handleUp;
 
   // `select` hands every event straight through to the sheet below (tap-to-seek, scrolling).
-  // With a tool armed we take pointer events, but only suppress native scrolling when no
-  // Pencil has been seen — once one has, a finger is meant to scroll (see penRouting.ts).
+  // With a tool armed we take pointer events AND freeze native gestures on this layer — see the
+  // `touch-action` note below.
   const interactive = tool !== "select";
   const previewWidth =
     (tool === "highlighter" ? INK_WIDTH_STAFF_SPACES.highlighter : INK_WIDTH_STAFF_SPACES.pen) *
@@ -287,16 +294,21 @@ export function MarkOverlay({
         width: hostSize.width,
         height: hostSize.height,
         pointerEvents: interactive ? "auto" : "none",
-        // Once a Pencil has been seen the finger must scroll, so hand native scrolling back
-        // (`auto`); the pen still draws because `handleDown` captures its pointer and calls
-        // preventDefault, which stops that ONE pointer from scrolling. Reads the reactive prop,
-        // not the ref, so the switch actually re-renders on first pen contact.
-        touchAction: interactive && !penSeen ? "none" : "auto",
+        // With a tool armed this layer is ALWAYS `touch-action: none`, whether the writer is a
+        // finger or a Pencil. That is the fix for the broken-off stroke: `auto` let iOS decide a
+        // Pencil drag past ~1cm was a scroll and fire `pointercancel`, ending the line — and
+        // preventDefault on pointerdown does NOT reliably stop that on iOS, only touch-action
+        // does. `none` means the pen owns its pointer for the whole stroke, so the line is
+        // continuous and the pen never scrolls or turns a page. The cost is that a FINGER can no
+        // longer scroll natively here once a Pencil is in use, so ScoreView drives the finger's
+        // pan (and its existing pinch) by hand from the wrap's touch listeners — the GoodNotes
+        // split: pen writes, finger navigates.
+        touchAction: interactive ? "none" : "auto",
       }}
       onPointerDown={interactive ? handleDown : undefined}
       onPointerMove={interactive ? handleMove : undefined}
       onPointerUp={interactive ? handleUp : undefined}
-      onPointerCancel={interactive ? cancel : undefined}
+      onPointerCancel={interactive ? handleCancel : undefined}
       // A pointerdown that stops propagating does NOT stop the click the browser synthesises
       // afterwards, so without this a tap that placed a fingering would ALSO reach the sheet's
       // tap-to-seek handler and jump playback.

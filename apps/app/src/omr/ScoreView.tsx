@@ -81,7 +81,6 @@ import {
   analysePublisherLayout,
   heuristicBreaks,
   injectBreaks,
-  publisherBreaks,
   resolveBreaks,
   type BreakOverrides,
 } from "../library/layout/pageBreaks.ts";
@@ -348,6 +347,16 @@ export function ScoreView({
     setPenSeen(true);
     if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
   };
+  /**
+   * Is a FINGER the navigator right now — a tool is armed AND a Pencil is in use, so the pen owns
+   * drawing on the overlay (which is `touch-action: none`, see MarkOverlay) and a touch can no
+   * longer scroll the sheet natively? When true the wrap's own touch listeners pan and pinch the
+   * sheet by hand; when false (read mode, or a finger-only session where the finger draws) they
+   * stand down and native scroll / finger drawing behave exactly as before. A ref because those
+   * listeners are registered once and must read the latest value without re-subscribing.
+   */
+  const navByFingerRef = useRef(false);
+  navByFingerRef.current = !!annotation && annotation.tool !== "select" && penSeen;
 
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
   const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
@@ -704,6 +713,10 @@ export function ScoreView({
     // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
     // drops its ✋ even for a user who had not yet picked a tool.
     if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
+    // A finger, once the Pencil is in use, is a navigator (it bubbles up here from the overlay's
+    // "pan" route) — the wrap's touch listeners pan/pinch it, so it must not also start a
+    // cursor-seek drag. Read mode leaves `navByFingerRef` false, so tap/drag-to-seek is untouched.
+    if (e.pointerType === "touch" && navByFingerRef.current) return;
     if (!onSeekBeat || loading || pinchActiveRef.current) return;
     // Only a grab ON (near) the cursor line starts a drag — anywhere else must
     // keep scrolling the sheet. Taps elsewhere seek via the click handler.
@@ -785,6 +798,10 @@ export function ScoreView({
     let startDist = 0;
     let startView = 1;
     let focal = { x: 0, y: 0 };
+    // One-finger pan state (only live while `navByFingerRef` is true — a Pencil is in use, so the
+    // finger navigates the sheet the browser can no longer scroll for us).
+    let panning = false;
+    let panStart = { x: 0, y: 0, left: 0, top: 0 };
     // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
     // faster than it paints, so applying the scale on every event queues redundant React renders
     // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
@@ -792,8 +809,24 @@ export function ScoreView({
     // still has to run synchronously in the handler — deferring it would let the page pan.
     let raf = 0;
     let latestDist = 0;
-    const dist = (t: TouchList) =>
-      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    /**
+     * The touches that are actual FINGERS, dropping the Apple Pencil.
+     *
+     * The Pencil emits touch events too (`touchType: "stylus"`), so a pen drawing a line is one
+     * touch on this element. Without filtering it out, that lone pen-touch would read as a
+     * one-finger pan and scroll the sheet out from under the very stroke being drawn, and a pen
+     * resting with one finger down would read as a two-finger pinch. Counting fingers only is
+     * what keeps the pen purely a writer here while fingers do the navigating.
+     */
+    const fingers = (list: TouchList): Touch[] => {
+      const out: Touch[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if ((t as unknown as { touchType?: string }).touchType !== "stylus") out.push(t);
+      }
+      return out;
+    };
+    const dist = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 
     const applyPinch = () => {
       raf = 0;
@@ -812,32 +845,62 @@ export function ScoreView({
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 2) return;
-      const d = dist(e.touches);
-      if (d <= 0) return;
-      startDist = d;
-      startView = viewRef.current;
-      latestDist = d;
-      pinchActiveRef.current = true;
-      seekDragRef.current = null;
-      const r = wrap.getBoundingClientRect();
-      focal = {
-        x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
-        y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
-      };
-      wrap.style.touchAction = "none";
+      const f = fingers(e.touches);
+      if (f.length === 2) {
+        const d = dist(f[0], f[1]);
+        if (d <= 0) return;
+        panning = false; // a second finger promotes a pan into a pinch
+        startDist = d;
+        startView = viewRef.current;
+        latestDist = d;
+        pinchActiveRef.current = true;
+        seekDragRef.current = null;
+        const r = wrap.getBoundingClientRect();
+        focal = {
+          x: (f[0].clientX + f[1].clientX) / 2 - r.left,
+          y: (f[0].clientY + f[1].clientY) / 2 - r.top,
+        };
+        wrap.style.touchAction = "none";
+        return;
+      }
+      // One finger, and the Pencil has taken over drawing: pan the sheet by hand, since its
+      // native scroll is now off (the overlay above is touch-action:none). In every other state
+      // (read mode, or a finger-only draw session) we leave the touch alone — native scroll and
+      // finger drawing must behave exactly as they did before annotation existed.
+      if (f.length === 1 && navByFingerRef.current) {
+        panning = true;
+        pinchActiveRef.current = false;
+        seekDragRef.current = null;
+        panStart = { x: f[0].clientX, y: f[0].clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
+        wrap.style.touchAction = "none";
+      }
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!pinchActiveRef.current || e.touches.length !== 2) return;
+      const f = fingers(e.touches);
+      if (panning) {
+        if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
+        e.preventDefault();
+        wrap.scrollLeft = panStart.left - (f[0].clientX - panStart.x);
+        wrap.scrollTop = panStart.top - (f[0].clientY - panStart.y);
+        return;
+      }
+      if (!pinchActiveRef.current || f.length !== 2) return;
       e.preventDefault();
-      latestDist = dist(e.touches);
+      latestDist = dist(f[0], f[1]);
       if (!raf) raf = requestAnimationFrame(applyPinch);
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      const f = fingers(e.touches);
+      if (panning) {
+        if (f.length === 1) return; // still one finger down — keep panning
+        panning = false;
+        wrap.style.touchAction = "";
+        return;
+      }
       if (!pinchActiveRef.current) return;
-      if (e.touches.length >= 2) return; // a finger lifted but two remain — keep going
+      if (f.length >= 2) return; // a finger lifted but two remain — keep going
       if (raf) {
         cancelAnimationFrame(raf);
         raf = 0;
@@ -938,29 +1001,59 @@ export function ScoreView({
         // finish, its clipped SVG must not poison the full-render cache, and choosing page
         // breaks for a layout the user will never page through is wasted work.
         if (previewOnly) return;
-        await prog.complete; // background finish — everything below the fold lays out
-        if (cancelled) return;
-        progressiveRef.current = null;
-        if (!hasRenderedContent()) scheduleRetry();
-        else afterRender();
 
-        // Page breaks. Only now, because the heuristic prices a page by how many measures
-        // actually fit one — which the first render is what tells us.
-        const pagination = await applyPageBreaks(
-          osmd,
-          xml,
-          frozenRef.current,
-          overridesRef.current,
-          xml,
-        );
-        if (cancelled) return;
-        appliedBreaksRef.current = breakKeyOf(overridesRef.current);
-        setBreakContext(pagination.context);
-        if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
-        if (pagination.reflowed) {
+        // Finish the whole score and settle the page breaks — in ONE whole-score layout, not
+        // two. The old order rendered the whole score (the progressive "background finish"),
+        // THEN chose page breaks, THEN — on any score that reflows, which is essentially every
+        // multi-page score, since the turn heuristic almost always disagrees with OSMD's raw
+        // capacity breaks — RE-rendered the whole score. Two O(score) frames back to back was a
+        // large slice of the "loading is slow" wait on sonata/etude-length pieces.
+        //
+        // Deciding the breaks needs only page-1 capacity and the parsed sheet, both already in
+        // hand: `applyPageBreaks` reads `frozen.measuresOnFirstPage` and `osmd.Sheet`, never the
+        // finished render. So when page 1 is already fully laid out we skip the throwaway
+        // background render, choose breaks, and pay for exactly one final whole-score render.
+        //
+        // "Page 1 fully laid out" is provable, not assumed: OSMD closes page 0 before it places
+        // anything on page 1, so a second page origin means page-0 capacity is final. On the
+        // reading fit the phase-1 fill draws ~2.5 page-heights, so this holds on the first try
+        // for any real multi-page score; the fallback below covers the rare case (a very short
+        // viewport, or a single-page score) where it does not, keeping the original order there.
+        const early = frozenRef.current;
+        let pagination: PaginationResult;
+        if ((early?.pageOrigins.length ?? 0) >= 2) {
+          // Fast path: stop the background finish BEFORE it renders (cancel() also restores
+          // draw-everything, so the one render below is not clipped to the phase-1 window),
+          // then paginate and render once.
+          prog.cancel();
+          progressiveRef.current = null;
+          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml);
+          if (cancelled) return;
+          appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          setBreakContext(pagination.context);
+          if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           osmd.zoom = CANONICAL_SCALE;
-          osmd.render();
-          afterRender();
+          osmd.render(); // the single whole-score render (reflowed or not)
+          if (!hasRenderedContent()) scheduleRetry();
+          else afterRender();
+        } else {
+          // Fallback: the whole score may still be growing (or fits one page), so finish it in
+          // the background as before, then re-render only if the chosen breaks differ.
+          await prog.complete; // background finish — everything below the fold lays out
+          if (cancelled) return;
+          progressiveRef.current = null;
+          if (!hasRenderedContent()) scheduleRetry();
+          else afterRender();
+          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml);
+          if (cancelled) return;
+          appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          setBreakContext(pagination.context);
+          if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
+          if (pagination.reflowed) {
+            osmd.zoom = CANONICAL_SCALE;
+            osmd.render();
+            afterRender();
+          }
         }
 
         if (snapKey && hostRef.current) {
@@ -1327,8 +1420,13 @@ async function applyPageBreaks(
     if (facts.measures.length === 0) return NO_PAGINATION;
     if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
 
+    // ONE scan of the (possibly multi-MB) XML, not two. `publisherBreaks(xml)` internally
+    // re-runs `analysePublisherLayout(xml)`, so calling both walked the whole document twice
+    // on every open — pure waste, since the trusted breaks are just this analysis's own
+    // `pageBreaks`. Derive them here; `pageBreaks.test.ts` pins that this equals
+    // `publisherBreaks` so the shortcut can't drift.
     const analysis = analysePublisherLayout(xml);
-    const publisher = publisherBreaks(xml);
+    const publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
     const heuristic =
       publisher.length > 0
         ? []
