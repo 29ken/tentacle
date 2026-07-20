@@ -774,7 +774,12 @@ export function PdfReader({
       return;
     }
     if (tool !== "pen" && tool !== "highlighter") return;
-    setLiveStroke((s) => (s && s.page === pageIndex ? { ...s, points: [...s.points, pointOn(e)] } : s));
+    // Read the point NOW, synchronously: a state updater runs on React's next render, by
+    // which time React has nulled `e.currentTarget`, so calling pointOn(e) inside the
+    // updater threw "null is not an object (e.currentTarget.getBoundingClientRect)" on the
+    // first move of every stroke — the pen looked broken and the error boundary took over.
+    const p = pointOn(e);
+    setLiveStroke((s) => (s && s.page === pageIndex ? { ...s, points: [...s.points, p] } : s));
   };
 
   /**
