@@ -67,6 +67,7 @@ import {
   OSMD_UNIT_PX,
   clampView,
   fitContentScale,
+  fitPageContain,
   fitPageScale,
   frozenPageWidthPx,
   frozenStaffSpacePx,
@@ -455,16 +456,24 @@ export function ScoreView({
       wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
     const pageFit = fitPageScale(availW);
     if (pageFit == null) return;
-    fitRef.current = pageFit;
-    setFit(pageFit);
     if (autoFitRef.current) {
+      // The live stage still fits to width and lets a long score scroll under the cursor —
+      // its floor is the width fit, unchanged.
+      fitRef.current = pageFit;
+      setFit(pageFit);
       const content = fitContentScale(availW, availH, frozenRef.current?.firstPageContent ?? null);
       // Only ever ENLARGES — see `liveStageScale`. A long score stays at reading size and
       // scrolls under the cursor rather than being shrunk to fit the stage.
       applyView(liveStageScale(pageFit, content));
       return;
     }
-    applyView(pageFit * userFactorRef.current);
+    // Reading: show ONE WHOLE PAGE, not a width-filled page whose tall bottom lets the next
+    // page peek in (the "1.5 pages" seen on an upright iPad). Falls back to the width fit if
+    // the height is somehow unmeasurable. This is now the base the pinch factor multiplies.
+    const readFit = fitPageContain(availW, availH) ?? pageFit;
+    fitRef.current = readFit;
+    setFit(readFit);
+    applyView(readFit * userFactorRef.current);
   }, [applyView]);
 
   /**

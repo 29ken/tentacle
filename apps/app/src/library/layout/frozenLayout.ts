@@ -158,10 +158,34 @@ export function unionBox(boxes: readonly Box[]): Box | null {
  */
 const FIT_SLACK = 0.98;
 
-/** The transform scale at which the frozen PAGE fills the available width. The reading default. */
+/** The transform scale at which the frozen PAGE fills the available width. */
 export function fitPageScale(availWidthPx: number): number | null {
   if (!finite(availWidthPx) || availWidthPx <= 0) return null;
   return (availWidthPx * FIT_SLACK) / frozenPageWidthPx();
+}
+
+/** A4 portrait aspect (height / width), the shape of the frozen page (`FROZEN_PAGE_FORMAT`). */
+export const FROZEN_PAGE_ASPECT = Math.SQRT2;
+
+/**
+ * The reading fit: the largest scale at which ONE WHOLE PAGE fits the viewport — the smaller of
+ * the width and height terms.
+ *
+ * Why not `fitPageScale` (width only): an A4 page fitted to the width is ~1.41x as tall as it
+ * is wide, so on any viewport that is not tall-and-narrow — an iPad held upright, a landscape
+ * window — the page runs off the bottom and the top of the NEXT page shows above the fold. The
+ * reader then sits at "one and a half pages", which is exactly the complaint this fixes.
+ * Containing the page shows exactly one, matching every page-based reader this audience already
+ * uses, and the pinch transform is what you reach for to read closer. On a tall narrow phone the
+ * width term is still the smaller of the two, so phone reading — fill the width, scroll the
+ * length — is unchanged, which is the behaviour `frozenLayout`'s header describes.
+ */
+export function fitPageContain(availWidthPx: number, availHeightPx: number): number | null {
+  if (!finite(availWidthPx) || !finite(availHeightPx)) return null;
+  if (availWidthPx <= 0 || availHeightPx <= 0) return null;
+  const pageW = frozenPageWidthPx();
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+  return Math.min((availWidthPx * FIT_SLACK) / pageW, (availHeightPx * FIT_SLACK) / pageH);
 }
 
 /**

@@ -3,8 +3,10 @@ import {
   CANONICAL_SCALE,
   MAX_VIEW_FACTOR,
   MIN_VIEW_FACTOR,
+  FROZEN_PAGE_ASPECT,
   clampView,
   fitContentScale,
+  fitPageContain,
   fitPageScale,
   frozenPageWidthPx,
   frozenStaffSpacePx,
@@ -35,6 +37,43 @@ describe("fitPageScale", () => {
   it("refuses a container it cannot measure", () => {
     expect(fitPageScale(0)).toBeNull();
     expect(fitPageScale(Number.NaN)).toBeNull();
+  });
+});
+
+describe("fitPageContain", () => {
+  const pageW = frozenPageWidthPx();
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+
+  it("shows ONE whole page — the page never exceeds the viewport on either axis", () => {
+    // An upright iPad: roughly 3:4. Fitting to width alone left the page taller than this and
+    // the next page peeked; contain must keep the whole page inside the box.
+    const availW = 1000;
+    const availH = 1333;
+    const s = fitPageContain(availW, availH)!;
+    expect(s).not.toBeNull();
+    expect(pageW * s).toBeLessThanOrEqual(availW);
+    expect(pageH * s).toBeLessThanOrEqual(availH);
+  });
+
+  it("binds on HEIGHT for an upright iPad, so it is tighter than the width-only fit", () => {
+    const availW = 1000;
+    const availH = 1333;
+    // The bug was width-fit; contain must be no larger, and strictly smaller when height binds.
+    expect(fitPageContain(availW, availH)!).toBeLessThan(fitPageScale(availW)!);
+  });
+
+  it("matches the width fit on a tall narrow phone — phone reading is unchanged", () => {
+    // A phone is far taller than an A4 page fitted to its width, so width is the binding term
+    // and contain collapses to exactly the width fit.
+    const availW = 390;
+    const availH = 844;
+    expect(fitPageContain(availW, availH)!).toBeCloseTo(fitPageScale(availW)!, 10);
+  });
+
+  it("refuses a container it cannot measure", () => {
+    expect(fitPageContain(0, 500)).toBeNull();
+    expect(fitPageContain(500, 0)).toBeNull();
+    expect(fitPageContain(Number.NaN, 500)).toBeNull();
   });
 });
 
