@@ -42,14 +42,8 @@ import {
   type ZoomState,
 } from "./pdfZoom.ts";
 import {
-  axisOvershoot,
   axisRange,
   clampAxis,
-  enteredAxisTranslation,
-  rubberband,
-  targetScreenIndex,
-  TURN_THRESHOLD_PX,
-  turnFromOvershoot,
 } from "./zoomPaging.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
@@ -395,13 +389,6 @@ export function PdfReader({
    * down and rebuild it, the very stutter this fixes).
    */
   const promotedScreenRef = useRef<HTMLDivElement | null>(null);
-  /**
-   * A one-finger zoomed pan's running, UNCLAMPED translation along the turn (paging) axis — null
-   * when no such pan is in flight. Tracking it unclamped is what lets a pull PAST a page's edge be
-   * remembered: the transform only rubber-bands, but this keeps the true finger travel so the
-   * release can decide whether the pull was far enough to turn the page. See `zoomPaging.ts`.
-   */
-  const panTurnRef = useRef<number | null>(null);
   /** Last committed single tap, for double-tap detection (time + client point). */
   const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
   /** Set when a pan/pinch/double-tap consumed the gesture, so the trailing synthetic click
@@ -646,7 +633,6 @@ export function PdfReader({
     gestureActiveRef.current = false;
     penStrokeActiveRef.current = false;
     liveStrokeRef.current = null;
-    panTurnRef.current = null;
     // The old screens are about to be thrown away; the promotion effect re-runs on the fresh
     // pageGeom and hints the new on-view screen, so just forget the detached one here.
     promotedScreenRef.current = null;
@@ -1777,7 +1763,6 @@ export function PdfReader({
       // Pinch, driven by the first two pointers, from where they were last frame to where they
       // are now — both fingers together, unlike the old one-pointer-at-a-time per-event apply.
       // A pinch is not a pan, so drop any turn-axis tracking; a following one-finger pan re-seeds.
-      panTurnRef.current = null;
       const [idA, idB] = [...pts.keys()];
       const prevA = frame.get(idA);
       const prevB = frame.get(idB);
@@ -1798,11 +1783,13 @@ export function PdfReader({
         suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
       }
     } else if (pts.size === 1 && isZoomed(zoomRef.current)) {
-      // One-finger pan while zoomed. The CROSS axis pans within the page, bounded as before. The
-      // TURN (paging) axis is tracked UNCLAMPED in panTurnRef and only rubber-banded on screen, so
-      // a pull past the page's edge both gives a little (a strip of the reader's grey shows at the
-      // boundary — the demarcation that was missing when zoomed) and is remembered, so the release
-      // can turn the page if the pull was far enough. See `zoomPaging.ts` and `settleZoomedPan`.
+      // One-finger pan while zoomed: pan WITHIN this page on both axes, hard-clamped at its edges.
+      //
+      // A zoomed swipe deliberately does NOT turn the page. It used to rubber-band past the edge
+      // and settle onto the neighbour, but a page turn that happens mid-zoom is hard to aim and
+      // lands you at an arbitrary spot on the next page. Turning is now only what it is at fit —
+      // zoom back out (double-tap or pinch out) and swipe. Clamping on both axes is what makes the
+      // page feel like it ends where it ends.
       const [id] = [...pts.keys()];
       const prev = frame.get(id);
       const curr = pts.get(id);
@@ -1811,14 +1798,11 @@ export function PdfReader({
         const axisH = axisHorizontalRef.current;
         const pf = toGestureFrame(prev.x, prev.y);
         const cf = toGestureFrame(curr.x, curr.y);
-        const turnLen = axisH ? size.w : size.h;
-        const crossLen = axisH ? size.h : size.w;
-        const turnRange = axisRange(before.scale, turnLen);
-        const crossRange = axisRange(before.scale, crossLen);
-        if (panTurnRef.current === null) panTurnRef.current = axisH ? before.tx : before.ty;
-        panTurnRef.current += axisH ? cf.x - pf.x : cf.y - pf.y;
-        const turnT = rubberband(panTurnRef.current, turnRange);
+        const turnRange = axisRange(before.scale, axisH ? size.w : size.h);
+        const crossRange = axisRange(before.scale, axisH ? size.h : size.w);
+        const turnBefore = axisH ? before.tx : before.ty;
         const crossBefore = axisH ? before.ty : before.tx;
+        const turnT = clampAxis(turnBefore + (axisH ? cf.x - pf.x : cf.y - pf.y), turnRange);
         const crossT = clampAxis(crossBefore + (axisH ? cf.y - pf.y : cf.x - pf.x), crossRange);
         const next: ZoomState = axisH
           ? { scale: before.scale, tx: turnT, ty: crossT }
@@ -1831,105 +1815,21 @@ export function PdfReader({
     framePointersRef.current = new Map(pts);
   };
 
-  /** Milliseconds for the spring-back / lock animation when a zoomed pan settles onto a page. */
-  const SETTLE_MS = 190;
-
-  /**
-   * How long the slide to a neighbouring page takes while zoomed. Only used to know when the page
-   * we LEFT may drop its transform — the travel itself is the container's own smooth scroll.
-   */
-  const TURN_SLIDE_MS = 320;
-
   /**
    * How far a finger may drift and still count as a TAP rather than a drag.
    *
    * 3px was too strict to be real. While zoomed every one-finger touch starts a pan, so a tap that
-   * wobbled more than 3px was classified as a drag and consumed by the pan settle — which is why a
-   * double-tap almost never registered while zoomed in. A fingertip on glass routinely moves this
-   * much; the pan itself is unaffected (it tracks the finger regardless), this only decides how the
-   * RELEASE is read.
+   * wobbled more than 3px was read as a drag — which is why double-tap-to-fit almost never
+   * registered while zoomed in. A fingertip on glass routinely moves this much; the pan itself is
+   * unaffected (it tracks the finger regardless), this only decides how the RELEASE is read.
    */
   const TAP_SLOP_PX = 10;
 
   /**
-   * Write a zoom state with a brief transition, then drop the transition so the very next gesture
-   * is immediate again. Used only for the settle-to-page lock, so a zoomed page-turn EASES into
-   * place the way the fit scroll-snap does rather than jumping. The resting promotion keeps the
-   * screen composited through the animation, so it costs nothing.
+   * A zoomed swipe pans within the page and nothing more — see the pan handler. There is no
+   * spring-back or page turn to run on release, because the pan is hard-clamped at the page's
+   * edges rather than pulled past them. Turning pages is a fit-zoom action only.
    */
-  const applyZoomAnimated = (screen: HTMLDivElement, next: ZoomState): void => {
-    screen.style.transition = `transform ${SETTLE_MS}ms ease-out`;
-    applyZoom(screen, next);
-    window.setTimeout(() => {
-      screen.style.transition = "";
-    }, SETTLE_MS);
-  };
-
-  /**
-   * End a one-finger zoomed pan: either TURN to the neighbouring page (the pull crossed the edge
-   * far enough) or SETTLE back onto the current one — both keeping the current zoom scale, so a
-   * zoomed page-turn locks the way the fit scroll-snap does. This is the missing "lock/boundary
-   * when zoomed" the reader had none of: at fit the container snaps; zoomed, scroll-snap is off, so
-   * the turn is synthesised here from the finger's over-pull (tracked unclamped in `panTurnRef`).
-   * Returns true when it consumed the release, so the caller skips its at-fit / tap handling.
-   */
-  const settleZoomedPan = (screen: HTMLDivElement): boolean => {
-    if (panTurnRef.current === null || !isZoomed(zoomRef.current)) return false;
-    const virtual = panTurnRef.current;
-    panTurnRef.current = null;
-    const before = zoomRef.current;
-    const axisH = axisHorizontalRef.current;
-    const size = gestureSizeRef.current;
-    const turnRange = axisRange(before.scale, axisH ? size.w : size.h);
-    const dir = turnFromOvershoot(axisOvershoot(virtual, turnRange), TURN_THRESHOLD_PX);
-    const curIdx = Math.round((currentPage() - 1) / (perScreenRef.current || 1));
-    const targetIdx = targetScreenIndex(curIdx, dir, screensRef.current.length - 1);
-    const crossT = axisH ? before.ty : before.tx;
-
-    if (dir !== 0 && targetIdx !== curIdx) {
-      // A real turn. Hand this page back to fit (its transform is meaningless once it scrolls out),
-      // jump the scroll container to the neighbour's slot — which also updates the page counter,
-      // since currentPage() reads that scroll offset — and re-home the SAME zoom onto the entered
-      // page at its leading (forward) / trailing (back) edge.
-      const dest = screensRef.current[targetIdx] ?? null;
-      const enteredTurnT = enteredAxisTranslation(dir > 0 ? 1 : -1, turnRange);
-      const entered: ZoomState = axisH
-        ? { scale: before.scale, tx: enteredTurnT, ty: crossT }
-        : { scale: before.scale, tx: crossT, ty: enteredTurnT };
-      // Frame the incoming page at the SAME zoom before the slide starts, so it arrives already
-      // where the reader was looking rather than zooming in after it lands.
-      if (dest) applyZoom(dest, entered);
-      const host = hostRef.current;
-      const step = screenSizeRef.current || 1;
-      if (host) {
-        const to = targetIdx * step;
-        // SLIDE, don't teleport. Assigning scrollLeft/scrollTop jumps the container, which reads as
-        // a glitch next to the at-fit turn, where the snap container animates across the boundary.
-        // `scrollTo({behavior:"smooth"})` animates even with scroll-snap disabled (which it is while
-        // zoomed), so a zoomed turn gets the same travel between pages. Where smooth behaviour is
-        // unsupported the browser falls back to an instant jump — i.e. exactly today's behaviour.
-        if (axisH) host.scrollTo({ left: to, behavior: "smooth" });
-        else host.scrollTo({ top: to, behavior: "smooth" });
-      }
-      // Let the page we LEFT keep its transform until the slide is over. Clearing it now would pop
-      // it back to fit while it is still on screen sliding out — the very jump this avoids.
-      const leaving = screen;
-      window.setTimeout(() => {
-        leaving.style.transform = "";
-        leaving.style.transformOrigin = "";
-      }, TURN_SLIDE_MS);
-      return true;
-    }
-
-    // No turn (the pull was short, or we are already at an end): drop the rubber-band and ease
-    // back onto the page — the spring-back that tells the finger the turn didn't take.
-    const settledTurnT = clampAxis(virtual, turnRange);
-    const settled: ZoomState = axisH
-      ? { scale: before.scale, tx: settledTurnT, ty: crossT }
-      : { scale: before.scale, tx: crossT, ty: settledTurnT };
-    applyZoomAnimated(screen, settled);
-    return true;
-  };
 
   /** Capture a pointer AND record who captured it, so the watchdog can test it for liveness. */
   const capturePointer = (el: Element, id: number): void => {
@@ -2054,7 +1954,6 @@ export function PdfReader({
         screen.style.transition = "";
       }
       // A fresh pan tracks its turn-axis travel from scratch (null → the pan branch seeds it).
-      panTurnRef.current = null;
       // Baseline the per-frame coalescing from the pointer set as it stands right now (this also
       // re-baselines cleanly when a second finger turns a pan into a pinch mid-gesture).
       framePointersRef.current = new Map(pts);
@@ -2129,9 +2028,6 @@ export function PdfReader({
     // promotion effect), so the compositor layer survives between gestures and the first pinch
     // after this one is already warm.
 
-    // A one-finger zoomed pan settles onto — or turns to — a page, keeping the zoom (see
-    // settleZoomedPan). Handled before the tap/fit logic; only a moved pan qualifies.
-    if (screen && !wasTap && settleZoomedPan(screen)) return;
 
     // Same split as onSurfacePointerDown: a finger double-tap zooms once a Pencil is in use, and
     // is blocked only in a finger-only drawing session (tool armed, no Pencil seen).
@@ -2186,7 +2082,6 @@ export function PdfReader({
         captureGestureFrame(screen); // layer already warm via the resting promotion
         screen.style.transition = ""; // drop any leftover settle transition
       }
-      panTurnRef.current = null;
       framePointersRef.current = new Map(pts);
     } else if (gesture === "turn") {
       // One finger at fit: swipe to turn the page. Drive the scroll container by hand (its native
@@ -2266,7 +2161,6 @@ export function PdfReader({
 
     // A one-finger zoomed pan (nav is null for it — it wasn't a fit turn) settles onto or turns to
     // a page at the current zoom, mirroring endSurfacePointer.
-    if (screen && !wasTap && settleZoomedPan(screen)) return;
 
     if (nav) {
       // End of a page-turn swipe: settle onto the nearest page.
