@@ -1,0 +1,137 @@
+/**
+ * The shared vocabulary for user marks — bowings, fingerings, ink, text.
+ *
+ * WHY THE ANCHOR IS THE WHOLE DESIGN: notation re-lays-out. `ScoreView` computes
+ * `page-units = containerPx / zoom / 10`, so a pixel-anchored mark drifts on every zoom,
+ * rotate and resize. The fix is not to pin marks to pixels at all where we can avoid it —
+ * a down-bow belongs TO A NOTE, not to a coordinate. The playback cursor already maps
+ * musical position → screen position, so anything the cursor can point at, a mark can
+ * attach to, and it stays correct at any scale by construction.
+ *
+ * That also makes marks MACHINE-READABLE, which is the part no competitor can copy: a
+ * down-bow anchored to a note is data the bowing analysis in the deep report can read.
+ * A stroke of ink at (412, 88) is not.
+ *
+ * Three anchor kinds, matching the three surfaces, in descending order of robustness —
+ * always prefer the strongest one a mark can use:
+ *   note   — engraved notation, mark belongs to a specific note. Survives everything.
+ *   region — engraved notation, freehand ink that spans notes. Survives re-layout
+ *            approximately, because it is stored relative to a measure rather than a page.
+ *   pixel  — scans and PDFs, which never reflow, so pixels are genuinely safe there.
+ */
+
+/** A point in the coordinate space named by its context. Ink strokes carry many. */
+export interface MarkPt {
+  x: number;
+  y: number;
+}
+
+/**
+ * Where a mark lives.
+ *
+ * `measure` is the MusicXML measure NUMBER (what the score prints and what the user types
+ * into the page-break editor), not a zero-based index — the two diverge on pickup bars and
+ * repeats, and using the printed number keeps every user-facing surface consistent.
+ */
+export type Anchor =
+  /** Attached to one engraved note. The strongest anchor; use wherever possible. */
+  | {
+      kind: "note";
+      measure: number;
+      staff: number;
+      /** Index of the note WITHIN that measure+staff, in score order (chords count once). */
+      noteIndex: number;
+      /** Where the mark sits relative to the notehead, in staff-space units (1 = one
+       *  staff line gap), so it scales with the engraving rather than with pixels. */
+      dx: number;
+      dy: number;
+    }
+  /** Attached to a measure, offset in staff-space units. For ink and free text. */
+  | {
+      kind: "region";
+      measure: number;
+      staff: number;
+      dx: number;
+      dy: number;
+    }
+  /** Attached to a fixed raster page. Only for surfaces that never reflow. */
+  | {
+      kind: "pixel";
+      /** 0-based page of the PDF/scan. */
+      page: number;
+      /** NORMALISED 0..1 of the page box, so it survives zoom and device pixel ratio. */
+      x: number;
+      y: number;
+    };
+
+/**
+ * The violin palette.
+ *
+ * Deliberately small and instrument-specific. forScore ships 80 general stamps and sells
+ * ~400 more, and third parties sell per-idiom packs — evidence that a general set fits no
+ * idiom well. For this audience a tight, correct violin vocabulary beats thousands of
+ * generic symbols. Add to this list only when a real player asks for the symbol.
+ */
+export type StampSymbol =
+  // Left hand: fingerings (0 = open string) and shift positions.
+  | "finger0" | "finger1" | "finger2" | "finger3" | "finger4"
+  | "pos1" | "pos2" | "pos3" | "pos4" | "pos5" | "pos6" | "pos7"
+  // Right hand: bow direction and bow placement.
+  | "bowDown" | "bowUp"
+  | "bowTip" | "bowFrog" | "bowWhole" | "bowUpper" | "bowLower"
+  // String indications.
+  | "sulG" | "sulD" | "sulA" | "sulE";
+
+export type InkTool = "pen" | "highlighter";
+
+interface MarkBase {
+  /** Stable id — also the unit of ERASE. Object-level erase (remove the whole mark under
+   *  the finger) is the behaviour users specifically complain is missing elsewhere for
+   *  exactly the small fingering/bowing edits this audience makes. */
+  id: string;
+  anchor: Anchor;
+  /** Author layer. `student` and `teacher` marks coexist so a teacher's bowing can be
+   *  shown, hidden, or accepted separately later — the only reason this audience needs
+   *  layers at all. Nothing renders differently on this field yet. */
+  layer: "student" | "teacher";
+  /** ms since epoch, for ordering and for "what changed since the lesson". */
+  at: number;
+}
+
+export interface StampMark extends MarkBase {
+  kind: "stamp";
+  symbol: StampSymbol;
+}
+
+export interface InkMark extends MarkBase {
+  kind: "ink";
+  tool: InkTool;
+  /** Stroke points in the anchor's own units (staff-space for note/region, normalised
+   *  0..1 for pixel), RELATIVE to the anchor origin. */
+  points: MarkPt[];
+  /** CSS colour. */
+  color: string;
+  /** Stroke width in the anchor's units. */
+  width: number;
+}
+
+export interface TextMark extends MarkBase {
+  kind: "text";
+  text: string;
+  /** Font size in the anchor's units. */
+  size: number;
+}
+
+export type Mark = StampMark | InkMark | TextMark;
+
+/** Every mark on one piece. `rev` increments on each committed change — the hook a later
+ *  sync layer needs, recorded now so it is not retrofitted onto stored documents. */
+export interface MarkDoc {
+  /** The piece these marks belong to. For imports this is the content hash from
+   *  `state/useImports.ts`, which is why a re-import inherits its markings. */
+  scoreId: string;
+  marks: Mark[];
+  rev: number;
+}
+
+export const emptyDoc = (scoreId: string): MarkDoc => ({ scoreId, marks: [], rev: 0 });

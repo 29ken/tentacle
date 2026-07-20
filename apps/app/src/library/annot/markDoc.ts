@@ -1,0 +1,601 @@
+/**
+ * The mark document: mutation, undo/redo, and the storage that has to not lose a
+ * student's fingerings.
+ *
+ * WHY THIS IS A SEPARATE, DOM-FREE MODULE: the annotation surface is a canvas plus
+ * pointer handlers, and React components cannot be unit-tested in this project (no
+ * jsdom). Everything that can silently destroy work — a mutation that aliases the
+ * previous array, an undo stack that grows without bound, a parser that drops a mark
+ * it doesn't recognise — lives here, in functions a test can hammer. The component is
+ * left holding only what genuinely needs a DOM.
+ *
+ * EVERY MUTATION IS PURE AND COPIES. Undo is implemented as snapshots of whole
+ * documents, which is only affordable because mutations never touch the `Mark` objects
+ * themselves — a new doc shares every unchanged mark with its predecessor, so a
+ * snapshot costs one array of pointers, not a deep clone of the page.
+ *
+ * UNKNOWN ID IS A NO-OP, NOT A THROW. Ids go stale legitimately: object-level erase can
+ * land between a pointerdown and the edit it triggers, and a teacher's layer can be
+ * re-synced underneath the student. Throwing there takes down the render of a document
+ * that is otherwise perfectly intact. Doing nothing loses one edit at worst. A no-op
+ * returns the SAME doc reference (not a fresh one with a bumped rev), which is also how
+ * `commit` knows there is nothing worth pushing onto the undo stack.
+ *
+ * FORWARD COMPATIBILITY IS A HARD REQUIREMENT, NOT A NICETY. A teacher on a newer build
+ * writes a mark kind this build has never heard of; the student opens it on an older
+ * build. If load-then-save round-trips through a strict parser, the teacher's marks are
+ * gone and nobody finds out until the lesson. So the parser validates only what it must
+ * (a mark is an object with a string id) and preserves everything else — unknown mark
+ * kinds, unknown anchor kinds, unknown fields on known marks, unknown top-level document
+ * fields — byte-for-byte through a load/save cycle. The cost is that garbage in a corrupt
+ * file survives too, which is the right side of that trade.
+ */
+import { Capacitor } from "@capacitor/core";
+import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
+import { create } from "zustand";
+import { emptyDoc, type Mark, type MarkDoc } from "./types.ts";
+
+// --- constants: the open decisions, named -----------------------------------
+
+/**
+ * How many documents deep undo goes.
+ *
+ * Snapshots share their unchanged `Mark` objects (mutations copy the array, never the
+ * marks), so one entry is an array of pointers plus a small header — a 300-mark page
+ * costs on the order of 2.5KB per snapshot, i.e. ~125KB for a full stack. That is
+ * nothing next to a single page of the scan it annotates, so the bound exists to stop
+ * an unbounded leak across a long practice session, not to save meaningful memory.
+ * 50 is chosen against behaviour: annotating is a stream of small deliberate marks, and
+ * nobody undoes 50 of them — past a few steps users reach for erase instead.
+ */
+export const HISTORY_LIMIT = 50;
+
+/**
+ * How long writes are coalesced, in ms.
+ *
+ * An ink stroke fires a mutation per pointermove; persisting each one would put a JSON
+ * serialize + storage write on the drag path and make the stroke stutter. 400ms is long
+ * enough that a continuous stroke, and a burst of stamps tapped in quick succession,
+ * collapse into a single write, and short enough that the window in which an unexpected
+ * process kill could lose work stays under half a second. Nothing user-visible waits on
+ * this timer: every exit path (`flush`, backgrounding, switching scores) writes
+ * immediately rather than waiting it out.
+ */
+export const SAVE_DEBOUNCE_MS = 400;
+
+/**
+ * Fields `updateMark` refuses to patch.
+ *
+ * `id` is the unit of erase and the key every other lookup uses, so letting a patch
+ * change it turns a live mark into an unreachable one. `kind` selects which fields the
+ * rest of the union requires; changing it in place would produce, say, an "ink" mark
+ * with no `points`, which is a crash in the renderer rather than an edit. Both are
+ * dropped from the patch silently — the alternative is a throw, and the reasoning under
+ * "unknown id" applies just as much here.
+ */
+const IMMUTABLE_MARK_FIELDS = ["id", "kind"] as const;
+
+// --- mutation ---------------------------------------------------------------
+
+/** Next revision of `doc` with `marks` replaced. `rev` is a monotonic version counter
+ *  (see `undo` for why it only ever goes up), so a later sync layer can order writes. */
+function next(doc: MarkDoc, marks: Mark[]): MarkDoc {
+  return { ...doc, marks, rev: doc.rev + 1 };
+}
+
+/** Append a mark. Newest last, which is also paint order: later marks draw on top. */
+export function addMark(doc: MarkDoc, m: Mark): MarkDoc {
+  return next(doc, [...doc.marks, m]);
+}
+
+/** Remove one mark by id. Unknown id returns `doc` unchanged (same reference). */
+export function removeMark(doc: MarkDoc, id: string): MarkDoc {
+  const marks = doc.marks.filter((m) => m.id !== id);
+  return marks.length === doc.marks.length ? doc : next(doc, marks);
+}
+
+/** Remove several marks in one revision — what an eraser drag produces. Ids that match
+ *  nothing are ignored; if none match, `doc` comes back unchanged. */
+export function removeMarks(doc: MarkDoc, ids: readonly string[]): MarkDoc {
+  const kill = new Set(ids);
+  const marks = doc.marks.filter((m) => !kill.has(m.id));
+  return marks.length === doc.marks.length ? doc : next(doc, marks);
+}
+
+/**
+ * Patch one mark in place. Unknown id is a no-op; `id` and `kind` in the patch are
+ * ignored (see IMMUTABLE_MARK_FIELDS).
+ */
+export function updateMark(doc: MarkDoc, id: string, patch: Partial<Mark>): MarkDoc {
+  const i = doc.marks.findIndex((m) => m.id === id);
+  if (i < 0) return doc;
+  const clean: Record<string, unknown> = { ...patch };
+  for (const f of IMMUTABLE_MARK_FIELDS) delete clean[f];
+  // Safe by construction: `kind` is preserved from the existing mark, so the union
+  // discriminant and the fields it implies stay consistent.
+  const merged = { ...doc.marks[i], ...clean } as Mark;
+  const marks = doc.marks.slice();
+  marks[i] = merged;
+  return next(doc, marks);
+}
+
+// --- queries ----------------------------------------------------------------
+
+/** Marks matching a predicate, in paint order. The general query the renderer and the
+ *  hit-tester both narrow from. */
+export function marksAt(doc: MarkDoc, pred: (m: Mark) => boolean): Mark[] {
+  return doc.marks.filter(pred);
+}
+
+/** One mark by id, or undefined. */
+export function findMark(doc: MarkDoc, id: string): Mark | undefined {
+  return doc.marks.find((m) => m.id === id);
+}
+
+/** Marks anchored to an engraved measure (note + region anchors), optionally one staff.
+ *  This is the per-measure lookup the OSMD overlay does once per rendered measure. */
+export function marksInMeasure(doc: MarkDoc, measure: number, staff?: number): Mark[] {
+  return marksAt(doc, (m) => {
+    const a = m.anchor;
+    if (a.kind !== "note" && a.kind !== "region") return false;
+    return a.measure === measure && (staff === undefined || a.staff === staff);
+  });
+}
+
+/** Marks anchored to a raster page of a PDF/scan. */
+export function marksOnPage(doc: MarkDoc, page: number): Mark[] {
+  return marksAt(doc, (m) => m.anchor.kind === "pixel" && m.anchor.page === page);
+}
+
+// --- history ----------------------------------------------------------------
+
+export interface History {
+  past: MarkDoc[];
+  present: MarkDoc;
+  future: MarkDoc[];
+}
+
+export const emptyHistory = (present: MarkDoc): History => ({ past: [], present, future: [] });
+
+/**
+ * Push a new document as the present.
+ *
+ * A commit that changes nothing (a no-op mutation returning the same reference) is
+ * dropped, so a stale-id erase can't quietly fill the undo stack with duplicates of the
+ * current state and push real history off the end of the bound.
+ *
+ * Redo is cleared, per the usual contract: once you edit from a rewound state the
+ * branch you rewound past is unreachable, and keeping it offers the user a redo that
+ * would silently discard what they just did.
+ */
+export function commit(h: History, doc: MarkDoc): History {
+  if (doc === h.present) return h;
+  const past = [...h.past, h.present];
+  // Bound from the OLD end: the most recent HISTORY_LIMIT steps are the ones anyone
+  // will actually reach for.
+  return { past: past.slice(-HISTORY_LIMIT), present: doc, future: [] };
+}
+
+/**
+ * Step back one edit.
+ *
+ * The restored document gets a FRESH rev rather than the rev it had when it was current.
+ * `rev` is documented in types.ts as the hook a sync layer hangs off, and a counter that
+ * goes 4 → 3 → 4-but-different-content is worse than useless to one: two devices would
+ * see the same rev on divergent documents and pick a winner at random. Making undo move
+ * rev forward keeps it a strictly monotonic "this is the Nth state this document has
+ * been in", which is what ordering writes actually needs. Tests compare `marks`, not
+ * `rev`, when asserting that undo restored a state.
+ */
+export function undo(h: History): History {
+  if (h.past.length === 0) return h;
+  const past = h.past.slice(0, -1);
+  const restored = h.past[h.past.length - 1];
+  return {
+    past,
+    present: { ...restored, rev: h.present.rev + 1 },
+    future: [h.present, ...h.future].slice(0, HISTORY_LIMIT),
+  };
+}
+
+/** Step forward one undone edit. Same fresh-rev rule as `undo`. */
+export function redo(h: History): History {
+  if (h.future.length === 0) return h;
+  const [restored, ...future] = h.future;
+  return {
+    past: [...h.past, h.present].slice(-HISTORY_LIMIT),
+    present: { ...restored, rev: h.present.rev + 1 },
+    future,
+  };
+}
+
+export const canUndo = (h: History): boolean => h.past.length > 0;
+export const canRedo = (h: History): boolean => h.future.length > 0;
+
+// --- serialization ----------------------------------------------------------
+
+/** Storage key for a score's marks. Keyed by `scoreId` — the content hash from
+ *  state/useImports.ts — which is exactly why re-importing the same PDF inherits its
+ *  markings instead of orphaning them. */
+export const markKey = (scoreId: string): string => `tentacle.marks.${scoreId}`;
+
+export function serializeDoc(doc: MarkDoc): string {
+  return JSON.stringify(doc);
+}
+
+/**
+ * Prefix for an id minted to rescue a mark that arrived without a usable one.
+ *
+ * Recognisable on sight in stored JSON, which matters when someone is working out where a
+ * malformed document came from.
+ */
+const RECOVERED_ID_PREFIX = "recovered-";
+
+/**
+ * Parse stored JSON into a document, preserving anything this build doesn't understand.
+ *
+ * Deliberately permissive: absent, unparseable, or structurally wrong input yields an
+ * empty doc for `scoreId` rather than throwing, because the only alternative at this
+ * layer is an annotation surface that refuses to open at all. Everything about a mark,
+ * known or not, passes through untouched.
+ *
+ * IDS ARE REPAIRED, NOT USED AS A FILTER. An entry needs a unique string `id` — that is what
+ * erase, update and hit-testing key on, and without one a mark is an unremovable ghost. The
+ * previous behaviour was to DROP such entries, which is worse than the problem it solved:
+ * `loadDoc` returned a document quietly missing marks and the next save wrote the truncated
+ * version back, so one malformed field deleted a student's work permanently and silently.
+ * A drawn mark with a broken id is still a drawn mark, so it gets an id instead — minted
+ * deterministically from its position, and de-duplicated, since two marks sharing an id would
+ * make erasing one erase both. `parseDocWithLoss` reports how many needed the repair.
+ */
+export function parseDoc(scoreId: string, raw: string | null | undefined): MarkDoc {
+  return parseDocWithLoss(scoreId, raw).doc;
+}
+
+/**
+ * `parseDoc`, plus what had to be repaired — the diagnostic hook. Separate so the common call
+ * site stays a one-liner and nothing is forced to handle a tuple it does not care about.
+ */
+export function parseDocWithLoss(
+  scoreId: string,
+  raw: string | null | undefined,
+): { doc: MarkDoc; repairedIds: number; droppedEntries: number } {
+  const nothing = { doc: emptyDoc(scoreId), repairedIds: 0, droppedEntries: 0 };
+  if (!raw) return nothing;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return nothing;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return nothing;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.marks)) return nothing;
+
+  let repairedIds = 0;
+  let droppedEntries = 0;
+  const seen = new Set<string>();
+  const marks: Mark[] = [];
+  obj.marks.forEach((m, i) => {
+    // A non-object is not a mark under any reading — there is nothing to keep.
+    if (typeof m !== "object" || m === null || Array.isArray(m)) {
+      droppedEntries++;
+      return;
+    }
+    const entry = m as Record<string, unknown>;
+    const id = entry.id;
+    const usable = typeof id === "string" && id.length > 0 && !seen.has(id);
+    if (usable) {
+      seen.add(id as string);
+      marks.push(entry as unknown as Mark);
+      return;
+    }
+    let fresh = `${RECOVERED_ID_PREFIX}${i}`;
+    for (let n = 0; seen.has(fresh); n++) fresh = `${RECOVERED_ID_PREFIX}${i}-${n}`;
+    seen.add(fresh);
+    repairedIds++;
+    marks.push({ ...entry, id: fresh } as unknown as Mark);
+  });
+  const rev = typeof obj.rev === "number" && Number.isFinite(obj.rev) && obj.rev >= 0 ? obj.rev : 0;
+  // Spread `obj` first so unknown TOP-LEVEL fields from a future version survive too,
+  // then pin the three fields this build owns. `scoreId` comes from the key, not the
+  // payload: the key is where the file was found, so it is the truth.
+  return { doc: { ...obj, scoreId, marks, rev }, repairedIds, droppedEntries };
+}
+
+// --- storage ----------------------------------------------------------------
+
+const native = Capacitor.isNativePlatform();
+const FS_FOLDER = "tentacle-marks";
+const fileFor = (scoreId: string): string => `${FS_FOLDER}/${scoreId}.json`;
+
+/**
+ * The two tiers. Unlike `state/useImports.ts` — whose payloads are multi-megabyte PDFs
+ * and therefore need Cache Storage / base64 on the web — a mark document is a few KB of
+ * text, and that changes the right answer in two ways:
+ *
+ *  - The web tier is localStorage, not Cache Storage, because it is SYNCHRONOUS. The
+ *    hard requirement here is "a save cannot be lost to backgrounding", and a promise
+ *    queued in a `pagehide` handler is not guaranteed to be allowed to finish, whereas a
+ *    synchronous `setItem` has already happened by the time the handler returns.
+ *  - On native, localStorage is written as well as the filesystem, for the same reason:
+ *    the WKWebView can be suspended mid-`Filesystem.writeFile`. localStorage is the hot,
+ *    always-current tier; the file is the durable one that survives a webview data purge.
+ *    Reads take whichever tier has the higher `rev`, so a write that only made it to one
+ *    of them still wins on the next open.
+ */
+export interface MarkStorage {
+  read(scoreId: string): Promise<string | null>;
+  write(scoreId: string, raw: string): Promise<void>;
+  remove(scoreId: string): Promise<void>;
+}
+
+function localRead(scoreId: string): string | null {
+  try {
+    return localStorage.getItem(markKey(scoreId));
+  } catch {
+    return null;
+  }
+}
+/** Did the write land? Reported rather than swallowed — see `write` below. */
+function localWrite(scoreId: string, raw: string): boolean {
+  try {
+    localStorage.setItem(markKey(scoreId), raw);
+    return true;
+  } catch {
+    return false; // quota / unavailable / private mode
+  }
+}
+
+export const deviceStorage: MarkStorage = {
+  async read(scoreId) {
+    const local = localRead(scoreId);
+    if (!native) return local;
+    let file: string | null = null;
+    try {
+      const r = await Filesystem.readFile({
+        path: fileFor(scoreId),
+        directory: Directory.Data,
+        encoding: Encoding.UTF8, // JSON is text: the UTF-8 path, not the base64 one
+      });
+      file = typeof r.data === "string" ? r.data : null;
+    } catch {
+      file = null; // never written, or removed out from under us
+    }
+    if (local === null) return file;
+    if (file === null) return local;
+    // Both tiers present: newer rev wins. Parsing twice here is a few KB of work once
+    // per document open, which is cheaper than being wrong about which one is current.
+    return parseDoc(scoreId, file).rev > parseDoc(scoreId, local).rev ? file : local;
+  },
+
+  /**
+   * Throws when NO tier accepted the document.
+   *
+   * That throw is the fix for the quietest failure this feature had. On the web there is no
+   * filesystem tier at all, so a `QuotaExceededError` meant the write simply never happened —
+   * yet `saveDoc` resolved, the store reported success, and every edit for the rest of the
+   * session was lost the moment the reader was reopened. A partial success (one tier of two on
+   * native) is fine and stays silent: reads take whichever tier has the higher `rev`, so the
+   * document is still safe. Only "nowhere at all" is an error, and it is the caller's job to
+   * tell the user, because this layer cannot.
+   */
+  async write(scoreId, raw) {
+    const localOk = localWrite(scoreId, raw); // synchronous first, so backgrounding can't lose it
+    if (!native) {
+      if (!localOk) throw new Error("marks could not be saved: local storage refused the write");
+      return;
+    }
+    try {
+      await Filesystem.writeFile({
+        path: fileFor(scoreId),
+        data: raw,
+        directory: Directory.Data,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+    } catch (err) {
+      // localStorage already holds it; the file tier catches up on the next save — UNLESS
+      // localStorage refused too, in which case the document is nowhere.
+      if (!localOk) throw err instanceof Error ? err : new Error("marks could not be saved");
+    }
+  },
+
+  async remove(scoreId) {
+    try {
+      localStorage.removeItem(markKey(scoreId));
+    } catch {
+      /* unavailable */
+    }
+    if (!native) return;
+    try {
+      await Filesystem.deleteFile({ path: fileFor(scoreId), directory: Directory.Data });
+    } catch {
+      /* already gone */
+    }
+  },
+};
+
+/** Read a document. Missing or corrupt storage yields an empty doc — never a throw. */
+export async function loadDoc(scoreId: string, storage: MarkStorage = deviceStorage): Promise<MarkDoc> {
+  try {
+    return parseDoc(scoreId, await storage.read(scoreId));
+  } catch {
+    return emptyDoc(scoreId);
+  }
+}
+
+/**
+ * Write a document immediately. Prefer `createSaver` on the edit path.
+ *
+ * Returns whether it landed instead of swallowing the failure. "Nothing useful to do" was the
+ * old comment and it was wrong by one thing: there is always something useful to do about a
+ * save that did not happen, namely say so. A student who is told can screenshot the page or
+ * free some space; a student who is not told loses the lesson's markings.
+ */
+export async function saveDoc(doc: MarkDoc, storage: MarkStorage = deviceStorage): Promise<boolean> {
+  try {
+    await storage.write(doc.scoreId, serializeDoc(doc));
+    return true;
+  } catch {
+    return false; // every tier refused — the caller reports it; the app keeps running
+  }
+}
+
+// --- debounced saving -------------------------------------------------------
+
+export interface Saver {
+  /** Record the document to be written; resets the debounce window. */
+  queue(doc: MarkDoc): void;
+  /** Write any pending document NOW and wait for it. Safe to call when idle. */
+  flush(): Promise<void>;
+  /** True while a write is queued but not yet written. */
+  pending(): boolean;
+}
+
+/**
+ * Coalesce writes on the edit path.
+ *
+ * Only the LAST queued document is kept — intermediate states of a stroke have no value
+ * once a newer one exists, and writing them would be pure overhead. Writes are also
+ * serialized: a flush that arrives while a write is in flight chains behind it instead
+ * of racing it, so two writes can never land out of order and leave the older document
+ * on disk.
+ *
+ * `write` is injected so this is testable in node against a fake, and so the store can
+ * be pointed at a different tier later without touching the coalescing logic.
+ */
+export function createSaver(
+  /** Any return value is ignored — the saver chains on it but does not interpret it, so a
+   *  write that reports success (`saveDoc`) and one that returns nothing both fit. */
+  write: (doc: MarkDoc) => unknown,
+  delayMs: number = SAVE_DEBOUNCE_MS,
+): Saver {
+  let queued: MarkDoc | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let chain: Promise<void> = Promise.resolve();
+
+  const writeNow = (): Promise<void> => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const doc = queued;
+    queued = null;
+    if (!doc) return chain;
+    chain = chain
+      .then(async () => {
+        await write(doc);
+      })
+      .catch(() => {});
+    return chain;
+  };
+
+  return {
+    queue(doc) {
+      queued = doc;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => void writeNow(), delayMs);
+    },
+    flush: () => writeNow(),
+    pending: () => queued !== null,
+  };
+}
+
+// --- store ------------------------------------------------------------------
+
+interface AnnotState {
+  /** The score currently open, or null before the first `open`. */
+  scoreId: string | null;
+  history: History;
+  /** True between `open` and the document arriving — the overlay must not let a mark be
+   *  drawn onto a placeholder that is about to be replaced by the loaded document. */
+  loading: boolean;
+  /** Load a score's marks, flushing any pending write for the previous one first. */
+  open: (scoreId: string) => Promise<void>;
+  /** Apply a pure mutation, commit it to history, and schedule a save. No-op mutations
+   *  (unknown id) fall out here without touching history or storage. */
+  apply: (fn: (doc: MarkDoc) => MarkDoc) => void;
+  undo: () => void;
+  redo: () => void;
+  /** Write pending changes now. Call on unmount and on backgrounding. */
+  flush: () => Promise<void>;
+  /**
+   * True once a save has failed outright — no storage tier accepted the document.
+   *
+   * Sticky for the session on purpose: the condition that caused it (a full disk, a full
+   * localStorage quota) does not clear itself, and every later edit is unsaved too. Clearing
+   * it on the next apparently-successful write would flicker a warning the user needs to keep
+   * seeing. A surface that shows marks MUST show this — losing a lesson's corrections without
+   * being told is the one failure this feature cannot have.
+   */
+  saveFailed: boolean;
+}
+
+/**
+ * The store is deliberately thin: it owns "which score is open" and wires the pure
+ * functions above to storage. Anything worth testing is in those functions, not here.
+ */
+export const useAnnot = create<AnnotState>((set, get) => {
+  const saver = createSaver(async (doc) => {
+    const ok = await saveDoc(doc);
+    if (!ok) set({ saveFailed: true });
+  });
+
+  /** Adopt a new history, saving only if it actually moved (undo at the end of the
+   *  stack returns the same object, and must not schedule a pointless write). */
+  const track = (h: History): void => {
+    if (h === get().history) return;
+    set({ history: h });
+    saver.queue(h.present);
+  };
+
+  return {
+    scoreId: null,
+    history: emptyHistory(emptyDoc("")),
+    loading: false,
+    saveFailed: false,
+
+    open: async (scoreId) => {
+      if (get().scoreId === scoreId) return;
+      await saver.flush();
+      set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
+      const doc = await loadDoc(scoreId);
+      // A second `open` may have won while this read was in flight; don't clobber it.
+      if (get().scoreId !== scoreId) return;
+      set({ history: emptyHistory(doc), loading: false });
+    },
+
+    apply: (fn) => {
+      const h = get().history;
+      const doc = fn(h.present);
+      if (doc === h.present) return;
+      const nextH = commit(h, doc);
+      set({ history: nextH });
+      saver.queue(nextH.present);
+    },
+
+    undo: () => track(undo(get().history)),
+    redo: () => track(redo(get().history)),
+    flush: () => saver.flush(),
+  };
+});
+
+/**
+ * Flush on the paths where the app stops running without unmounting anything.
+ *
+ * `visibilitychange` is what fires when iOS backgrounds the WKWebView, and `pagehide`
+ * covers a web tab closing; both are registered because neither alone covers both hosts.
+ * Guarded on `document` so importing this module in node (tests) is inert.
+ */
+if (typeof document !== "undefined") {
+  const flush = (): void => {
+    void useAnnot.getState().flush();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flush();
+  });
+  window.addEventListener("pagehide", flush);
+}
