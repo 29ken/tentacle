@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { levelFromXp, type Glyph, type QuestProgress } from "../state/quests.ts";
-import type { AchievementDef } from "../state/achievements.ts";
+import type { AchievementDef, AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 
@@ -122,6 +122,21 @@ export function GlyphIcon({ glyph }: { glyph: Glyph }) {
         <svg {...base}>
           <path d="M3.5 6.5l3 3.2 3.5-5 3.5 5 3-3.2-1.3 9.3H4.8z" />
           <path d="M4.8 15.8h10.4" />
+        </svg>
+      );
+    case "clock":
+      return (
+        <svg {...base}>
+          <circle cx="10" cy="10" r="7.2" />
+          <path d="M10 5.8V10l3 1.8" />
+        </svg>
+      );
+    case "hourglass":
+      return (
+        <svg {...base}>
+          <path d="M5.5 2.8h9M5.5 17.2h9" />
+          <path d="M6.5 2.8v3.1L10 10l3.5-4.1V2.8" />
+          <path d="M6.5 17.2v-3.1L10 10l3.5 4.1v3.1" />
         </svg>
       );
   }
@@ -508,8 +523,9 @@ export function Badge({
   def: AchievementDef;
   unlockedDate?: string;
   /** Countable progress for the locked-badge hint (omitted → no bar). */
-  progress?: { current: number; target: number };
+  progress?: AchievementProgress;
 }) {
+  const unit = progress?.unit ? ` ${progress.unit}` : "";
   const unlocked = !!unlockedDate;
   // Only show a bar with real headway to make: not unlocked, not empty.
   const bar =
@@ -541,11 +557,12 @@ export function Badge({
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          title={`${bar.current.toLocaleString()} / ${bar.target.toLocaleString()}`}
+          title={`${bar.current.toLocaleString()} / ${bar.target.toLocaleString()}${unit}`}
         >
           <i style={{ width: `${pct}%` }} />
           <em className="mono">
             {bar.current.toLocaleString()} / {bar.target.toLocaleString()}
+            {unit}
           </em>
         </span>
       )}

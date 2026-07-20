@@ -9,10 +9,13 @@ import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../sta
 import {
   ACHIEVEMENTS,
   closestAchievement,
+  recentlyUnlocked,
   TIER_LABEL,
   TIER_ORDER,
   type Tier,
 } from "../state/achievements.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -43,6 +46,7 @@ export function QuestsView() {
   const bestStreak = useGamification((s) => s.bestStreak);
   const unlocked = useGamification((s) => s.unlocked);
   const totals = useGamification((s) => s.totals);
+  const practiceMs = useStudioSession((s) => s.totals.lifetimeMs);
 
   const now = new Date();
   const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
@@ -51,8 +55,9 @@ export function QuestsView() {
   const badges = ACHIEVEMENTS.filter((a) => a.id in unlocked).length;
 
   // Context shared by every locked-badge progress bar + the "closest" nudge.
-  const ctx = { totals, bestStreak, xp, level };
+  const ctx = { totals, bestStreak, xp, level, practiceMs };
   const closest = closestAchievement(ctx, unlocked);
+  const recent = recentlyUnlocked(unlocked, now);
 
   return (
     <>
@@ -73,6 +78,11 @@ export function QuestsView() {
             {badges}/{ACHIEVEMENTS.length} badges
           </span>
           {bestStreak > 1 && <span className="streak-chip">best streak {bestStreak}</span>}
+          {practiceMs >= 60_000 && (
+            <span className="streak-chip">
+              {formatPractisedTime(Math.floor(practiceMs / 60_000))} practised
+            </span>
+          )}
         </div>
       </div>
 
@@ -97,6 +107,27 @@ export function QuestsView() {
           <strong>Achievements</strong>
           <span className="streak-chip">{badges}/{ACHIEVEMENTS.length}</span>
         </div>
+        {recent.length > 0 && (
+          <div className="badge-recent">
+            <span className="badge-recent-head hint">Just earned</span>
+            <ul className="badge-recent-list">
+              {recent.slice(0, 4).map(({ def, at }) => (
+                <li key={def.id} className={`badge-recent-item badge-${def.tier}`}>
+                  <span className="badge-recent-glyph" aria-hidden="true">
+                    <GlyphIcon glyph={def.glyph} />
+                  </span>
+                  <span className="badge-recent-title">{def.title}</span>
+                  <span className="badge-recent-when hint">
+                    {new Date(at).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {closest && (
           <div className="closest-badge">
             <span className="closest-glyph" aria-hidden="true">
