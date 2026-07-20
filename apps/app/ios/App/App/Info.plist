@@ -88,9 +88,19 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Receive audio/video shared from other apps (Voice Memos, Files, Photos): the app
-	     appears as "Copy to Tentacle" in the share sheet; the file lands in Documents/Inbox
-	     and fires appUrlOpen, which the JS routes into a lesson. -->
+	<!-- Receive files shared from other apps: the app appears as "Copy to Tentacle" in the
+	     share sheet; the file lands in Documents/Inbox and fires appUrlOpen, which the JS
+	     (state/useSharedImport) routes by kind — media into a lesson, a PDF into the Library.
+
+	     LSHandlerRank is "Alternate" on purpose: we handle these formats but are not their
+	     default app, so registering a PDF here does NOT take plain PDF opening away from
+	     Books/Safari — it only adds Tentacle as a destination.
+
+	     Deliberately NO LSSupportsOpeningDocumentsInPlace: that hands back a file:// URL
+	     OUTSIDE our sandbox that needs security-scoped access, which the plain
+	     Filesystem.readFile path in useSharedImport cannot read. Copy-in (Documents/Inbox)
+	     is what the JS expects, and a copy is right anyway — an imported score is pinned
+	     locally, not a live link to a file the user may move or delete. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -102,6 +112,16 @@
 			<array>
 				<string>public.audio</string>
 				<string>public.movie</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Sheet music PDF</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
 			</array>
 		</dict>
 	</array>
