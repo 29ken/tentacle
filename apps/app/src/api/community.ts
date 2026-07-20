@@ -215,6 +215,18 @@ export interface NewRepertoireItem {
   musicxml_url: string;
 }
 
+/** Same-passage progress on a shared take — see community/progress.ts, which builds
+ *  it from the device's own history (the server can only range-check it). */
+export interface PostProgress {
+  prev_score: number;
+  /** Local calendar day of the earlier take, 'YYYY-MM-DD'. */
+  prev_at: string;
+  takes: number;
+  measure?: number;
+  measure_from?: number;
+  measure_to?: number;
+}
+
 export interface Post {
   id: number;
   author: CommunityUser;
@@ -223,6 +235,13 @@ export interface Post {
   piece_title: string | null;
   score: number | null;
   kind: "live" | "upload" | null;
+  /** Note-grade breakdown of the shared take, null when it wasn't sent. */
+  grades: { green: number; yellow: number; red: number } | null;
+  /** Metronome tempo the take was played at, when there was one. */
+  bpm: number | null;
+  /** How the take compares with an earlier one of the same piece, null when there
+   *  is no take old enough to compare against (see PROGRESS_MIN_SPAN_DAYS). */
+  progress: PostProgress | null;
   created_at: string;
   like_count: number;
   comment_count: number;
@@ -242,6 +261,12 @@ export interface PostAttachment {
   piece_title: string;
   score: number;
   kind: "live" | "upload";
+  /** The take's note-grade breakdown — what the score is actually made of. */
+  greens?: number;
+  yellows?: number;
+  reds?: number;
+  bpm?: number;
+  progress?: PostProgress;
 }
 
 export interface AuthResponse {

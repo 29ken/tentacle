@@ -5,7 +5,10 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
+import type { SavedImport } from "../state/useImports.ts";
 import { useSwipeBack } from "../ui/useSwipeBack.ts";
+import { releaseReaderDoc } from "../state/useReaderSession.ts";
+import { NotationSkeleton } from "../ui/Skeleton.tsx";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
 const ScoreView = lazy(() =>
@@ -19,6 +22,9 @@ const FullscreenScore = lazy(() =>
 const ExternalScoreView = lazy(() =>
   import("./ExternalScoreView.tsx").then((m) => ({ default: m.ExternalScoreView })),
 );
+// In-app PDF reader for a scan captured into the app (native "Save to Tentacle"). Lazy
+// — it pulls in pdf.js, which most sessions never touch.
+const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
 
 /** The result of toggling a piece's repertoire membership from the detail view —
  *  lets a caller showing a repertoire list keep it in sync. */
@@ -74,6 +80,11 @@ export function LibraryDetail({
   const tempo = useTempo();
   const [fullscreen, setFullscreen] = useState(false);
   const [externalOpen, setExternalOpen] = useState(false);
+  // Native "Save to Tentacle" capture — pulls an IMSLP scan straight into the app and
+  // reads it here, no local round-trip. `readingImport` opens the reader.
+  const [readingImport, setReadingImport] = useState<SavedImport | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Left-edge swipe-right goes back to the library list, like every other pushed view —
   // this screen only had the "← Library" button. Disabled while the full-screen reader is
@@ -84,6 +95,51 @@ export function LibraryDetail({
 
   const isExternal = score.kind === "external";
   const url = isExternal ? score.external_url ?? "#" : api.libraryMusicXmlUrl(score);
+
+  /** The single entry point for an external (IMSLP) score.
+   *
+   *  On iOS this opens IMSLP inside the native capture webview: the player clears
+   *  IMSLP's own gate and picks a score, and the download comes straight back into the
+   *  app (PDF → local reader, MusicXML → gradeable) with no trip through Files. Off
+   *  iOS there's no native capture, so it falls back to reading IMSLP in the sandboxed
+   *  iframe — one button either way, rather than making the player choose. */
+  const onOpenImslp = async () => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const [{ presentImslpCapture }, { captureBytes }, { pdfMeta }] = await Promise.all([
+        import("./imslpCapture.ts"),
+        import("./importCapture.ts"),
+        import("./pdfjs.ts"),
+      ]);
+      const outcome = await presentImslpCapture(url, score.title);
+      if (outcome === null) {
+        setExternalOpen(true); // no native capture on this platform — read it in-page
+        return;
+      }
+      if (outcome.status !== "saved" || !outcome.bytes) return; // saved-to-Files / cancelled
+      const res = await captureBytes(
+        outcome.bytes,
+        outcome.filename ?? `${score.title}.pdf`,
+        {
+          title: score.title,
+          composer: score.composer,
+          source: "imslp",
+          ext_id: score.ext_id,
+          workUid: score.uid,
+          externalUrl: score.external_url,
+          license: score.license,
+        },
+        pdfMeta,
+      );
+      if (res.savedImport) setReadingImport(res.savedImport);
+      else if (res.error) setSaveError(res.error);
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "Couldn't save the score.");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // Full screen renders the WHOLE score, which is a multi-second layout on a big piece
   // (the preview above only draws the first page). Warn first so the wait + "can't leave
@@ -149,13 +205,22 @@ export function LibraryDetail({
         // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
         // READ without being thrown out of the app into Safari.
         <div className="external-score">
-          <button className="primary download-link" onClick={() => setExternalOpen(true)}>
-            📄 Read on {score.source.toUpperCase()}
+          {/* ONE button. Browsing IMSLP and saving from it are the same journey — you
+              can't save a score you haven't found yet — so splitting them into "read"
+              and "save" only made the player pick before they had anything to pick. */}
+          <button
+            className="primary download-link"
+            disabled={saving}
+            onClick={() => void onOpenImslp()}
+          >
+            {saving ? "Opening…" : `Open ${score.source.toUpperCase()}`}
           </button>
           <p className="hint">
-            {score.source.toUpperCase()} hosts public-domain scans, not digital notation — so this
-            one can be read, but not played or scored.
+            Find the score you want on {score.source.toUpperCase()} — once it's open you can save
+            it into Tentacle to read here, or to your device. These are public-domain scans, not
+            digital notation, so they can be read but not played or scored.
           </p>
+          {saveError && <p className="form-error">{saveError}</p>}
           {externalOpen && (
             <Suspense fallback={null}>
               <ExternalScoreView
@@ -163,6 +228,22 @@ export function LibraryDetail({
                 title={score.title}
                 source={score.source}
                 onClose={() => setExternalOpen(false)}
+              />
+            </Suspense>
+          )}
+          {readingImport && (
+            <Suspense fallback={null}>
+              <PdfReader
+                importId={readingImport.id}
+                title={readingImport.title}
+                onClose={() => {
+                  // Free the decode, not just the UI. The reader pins its decoded PdfDoc and
+                  // raster blobs in the session store on open; nothing here ever released them,
+                  // so every scan read from a detail page leaked a full decode for the life of
+                  // the process. See `releaseReaderDoc`.
+                  releaseReaderDoc(readingImport.id);
+                  setReadingImport(null);
+                }}
               />
             </Suspense>
           )}
@@ -189,13 +270,7 @@ export function LibraryDetail({
               <span className="hint">Open full screen to view — it renders once, then it&apos;s cached.</span>
             </button>
           ) : (
-            <Suspense
-              fallback={
-                <div className="omr-status">
-                  <span className="spinner" /> Loading notation…
-                </div>
-              }
-            >
+            <Suspense fallback={<NotationSkeleton />}>
               <ScoreView
                 musicXmlUrl={url}
                 flaggedMeasures={[]}

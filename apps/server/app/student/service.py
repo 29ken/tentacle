@@ -36,7 +36,7 @@ from .baseline import (
     CatalogExerciseGenerator,
     trend_per_week,
 )
-from .behavior import ACTIVE_EXPERIMENT, BaselineBehaviorAnalyzer, assignment_arm
+from .behavior import BaselineBehaviorAnalyzer, active_experiment, assignment_arm
 from .interfaces import (
     BehaviorAnalyzer,
     Diagnosis,
@@ -59,6 +59,7 @@ from .model import (
     PracticeSession,
     ProgressSnapshot,
     Recommendation,
+    StudentEvent,
     StudentModel,
     TeacherNote,
     TechnicalProfile,
@@ -133,6 +134,7 @@ class StudentModelService:
             stats=stats,
             hypotheses=store.list_hypotheses(self.conn, user_id),
             goals=store.list_goals(self.conn, user_id, status="active"),
+            events=store.list_events(self.conn, user_id, status="active"),
             teacher_notes=store.list_teacher_notes(self.conn, user_id),
             recommendations=store.list_recommendations(self.conn, user_id, status="open"),
             progress=store.list_snapshots(self.conn, user_id, limit=snapshots),
@@ -149,14 +151,20 @@ class StudentModelService:
 
     def plan(self, user_id: int, constraints: PlanConstraints) -> PracticePlan:
         model = self.get_model(user_id)
-        plan = self.engines.planner.plan(model, model.recommendations, constraints)
+        day = now_iso()[:10]
+        # Which n-of-1 trial is enrolling comes from the ledger, read BEFORE
+        # today's arm is written — so a day already enrolled keeps its
+        # experiment and the queue can never advance mid-day (see
+        # behavior.active_experiment). None once the queue is exhausted.
+        exp = active_experiment(store.list_assignments(self.conn, user_id), day)
+        plan = self.engines.planner.plan(model, model.recommendations, constraints,
+                                         experiment=exp)
         # Journal today's experiment arm — BOTH arms (control days are half the
         # experiment). First write of the day fixes it; re-requests can't flip it.
-        day = now_iso()[:10]
-        store.record_assignment(
-            self.conn, user_id, day, ACTIVE_EXPERIMENT["id"],
-            assignment_arm(user_id, day, ACTIVE_EXPERIMENT["id"]),
-        )
+        if exp is not None:
+            store.record_assignment(
+                self.conn, user_id, day, exp.id, assignment_arm(user_id, day, exp.id),
+            )
         self.conn.commit()
         return plan
 
@@ -319,6 +327,24 @@ class StudentModelService:
         store.put_goal(self.conn, user_id, goal)
         self.conn.commit()
         return goal
+
+    def add_event(self, user_id: int, event: StudentEvent) -> StudentEvent:
+        event.id = event.id or new_id("event")
+        event.created_at = event.created_at or now_iso()
+        event.updated_at = now_iso()
+        store.put_event(self.conn, user_id, event)
+        self.conn.commit()
+        return event
+
+    def update_event_status(self, user_id: int, event_id: str, status: str) -> StudentEvent | None:
+        event = store.get_event(self.conn, user_id, event_id)
+        if event is None:
+            return None
+        event.status = status
+        event.updated_at = now_iso()
+        store.put_event(self.conn, user_id, event)
+        self.conn.commit()
+        return event
 
     def update_goal_status(self, user_id: int, goal_id: str, status: str) -> Goal | None:
         goal = store.get_goal(self.conn, user_id, goal_id)

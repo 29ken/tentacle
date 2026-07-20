@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { NoteResult, ReportAnalysis } from "../api/client.ts";
 import {
   addRun,
+  clampNote,
   CONSISTENCY_DAYS,
   consistency,
   countGrades,
   groupByPiece,
   MAX_DETAILED,
   MAX_RUNS,
+  mergeRunCopies,
+  NOTE_MAX_CHARS,
+  withNote,
   mergeRuns,
   measureDiff,
   mergeSheets,
@@ -56,6 +60,21 @@ function note(over: Partial<NoteResult> = {}): NoteResult {
     ...over,
   };
 }
+
+describe("grader stamp on stored runs", () => {
+  it("carries graderVersion/graderHash through addRun, the detail window, and JSON", () => {
+    const stamped = run({ graderVersion: 1, graderHash: "a1b2c3d4", detail: { notes: [] } });
+    let runs = addRun([], stamped);
+    // Push it past the detail window — the stamp must outlive the detail strip.
+    for (let i = 0; i <= MAX_DETAILED; i++) {
+      runs = addRun(runs, run({ date: `2026-06-${String((i % 28) + 1).padStart(2, "0")}T10:00:00.000Z`, overall: i }));
+    }
+    const kept = JSON.parse(JSON.stringify(runs)).find((r: PracticeRun) => r.id === stamped.id)!;
+    expect(kept.detail).toBeUndefined();
+    expect(kept.graderVersion).toBe(1);
+    expect(kept.graderHash).toBe("a1b2c3d4");
+  });
+});
 
 describe("runTendency", () => {
   it("prefers the server's pitch tendency when the run kept an analysis (uploads)", () => {
@@ -163,6 +182,62 @@ describe("mergeRuns", () => {
     expect(merged).toHaveLength(MAX_RUNS);
     expect(merged[0].detail?.notes).toHaveLength(1); // newest keeps detail
     expect(merged[MAX_DETAILED].detail).toBeUndefined(); // past the window
+  });
+});
+
+describe("session notes", () => {
+  it("clamps an edited note: trimmed, capped, empty becomes undefined", () => {
+    expect(clampNote("  worked the shift  ")).toBe("worked the shift");
+    expect(clampNote("   ")).toBeUndefined();
+    expect(clampNote("")).toBeUndefined();
+    expect(clampNote("x".repeat(NOTE_MAX_CHARS + 50))).toHaveLength(NOTE_MAX_CHARS);
+  });
+
+  it("clearing a note removes the field, restoring the pre-note run shape", () => {
+    const noted = withNote(run(), "shifts felt better");
+    expect(noted.note).toBe("shifts felt better");
+    expect("note" in withNote(noted, undefined)).toBe(false);
+  });
+
+  it("merging two devices never loses a note one of them has", () => {
+    const bare = run({ date: "2026-01-01T00:00:00Z" });
+    const noted = withNote(bare, "third finger still flat");
+    // Whichever side is merged first, the writing survives.
+    expect(mergeRuns([bare], [noted])[0].note).toBe("third finger still flat");
+    expect(mergeRuns([noted], [bare])[0].note).toBe("third finger still flat");
+  });
+
+  it("keeps each run's own note when merging a whole history", () => {
+    const a = withNote(run({ date: "2026-01-02T00:00:00Z" }), "note A");
+    const b = withNote(run({ date: "2026-01-01T00:00:00Z" }), "note B");
+    const merged = mergeRuns([a, run({ date: "2026-01-01T00:00:00Z" })], [b]);
+    expect(merged.map((r) => r.note)).toEqual(["note A", "note B"]);
+  });
+
+  it("carries a note through the cap + detail-window trim", () => {
+    const many: PracticeRun[] = [];
+    for (let i = 0; i < MAX_RUNS + 10; i++) {
+      many.push(
+        run({
+          overall: i,
+          date: `2026-02-01T00:00:${String(i % 60).padStart(2, "0")}.${i}Z`,
+          detail: { notes: [note()] },
+          note: `n${i}`,
+        }),
+      );
+    }
+    const merged = mergeRuns(many, []);
+    // The trim strips detail past the window; the note is small and stays.
+    expect(merged[MAX_DETAILED].detail).toBeUndefined();
+    expect(merged[MAX_DETAILED].note).toBeDefined();
+  });
+
+  it("grafts detail and note independently when each side has only one", () => {
+    const withDetail = run({ detail: { notes: [note()] } });
+    const withText = withNote(run(), "watch the bow");
+    const merged = mergeRunCopies(withText, withDetail);
+    expect(merged.note).toBe("watch the bow");
+    expect(merged.detail?.notes).toHaveLength(1);
   });
 });
 

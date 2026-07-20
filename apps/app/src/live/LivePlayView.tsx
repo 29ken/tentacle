@@ -64,6 +64,12 @@ function chipClass(grade: LiveGrade, active: boolean): string {
   return "chip";
 }
 
+/** CSS grade colour var for a per-voice dot (unheard/masked → the "missing" grey). */
+function voiceColorVar(grade: LiveGrade): string {
+  const g = grade === "green" || grade === "yellow" || grade === "red" ? grade : "missing";
+  return `var(--grade-${g})`;
+}
+
 /** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout.
  *  A measured tempo drift adds ", rushing" / ", dragging": the player pulled
  *  progressively ahead of (or fell behind) the click over the take. */
@@ -217,6 +223,29 @@ export function LivePlayView({
                 {offBeat && !isActive && (
                   <span style={{ fontSize: "0.62em", opacity: 0.8, marginLeft: 3 }}>
                     {n.timingMs! > 0 ? "late" : "early"}
+                  </span>
+                )}
+                {n.voices && !isActive && (
+                  // Double stop: a small dot per voice (low→high), each coloured by its
+                  // own grade — the chip itself already shows the weakest as a summary.
+                  <span
+                    style={{ display: "inline-flex", gap: 2, marginLeft: 4, verticalAlign: "middle" }}
+                  >
+                    {n.voices.map((v, k) => (
+                      <span
+                        key={k}
+                        title={`${k === 0 ? "low" : "high"}: ${
+                          v.cents != null ? `${v.cents > 0 ? "+" : ""}${Math.round(v.cents)}¢` : "—"
+                        }`}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: voiceColorVar(v.grade),
+                          display: "inline-block",
+                        }}
+                      />
+                    ))}
                   </span>
                 )}
               </span>

@@ -16,7 +16,9 @@ import {
   markTourSeen,
   placeCard,
   spotlightBox,
+  spotRadius,
   TOUR_STEPS,
+  visibleSteps,
   type Box,
 } from "./tour.ts";
 
@@ -34,10 +36,16 @@ function findTarget(name: string | null): Element | null {
 export function Tour({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState(0);
   const [spot, setSpot] = useState<Box | null>(null);
+  const [radius, setRadius] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const s = TOUR_STEPS[step];
-  const last = step === TOUR_STEPS.length - 1;
+  // Resolved once, at mount: the step list must not change length mid-tour or
+  // the "3 / 9" counter and the dots would renumber under the player.
+  const [steps] = useState(() => visibleSteps(TOUR_STEPS, (t) => findTarget(t) !== null));
+  // The welcome step is anchor-less so the list can never actually come back
+  // empty; the fallback just keeps the hooks below total.
+  const s = steps[step] ?? TOUR_STEPS[0];
+  const last = step >= steps.length - 1;
 
   // Done and Skip both mark the tour seen — it stays replayable from Settings.
   const finish = () => {
@@ -54,6 +62,25 @@ export function Tour({ onClose }: { onClose: () => void }) {
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
   }, [s.target]);
+
+  // Match the ring to the target's own corner radius, so the round header
+  // buttons get a round ring and the hero keeps its big corners. Keyed on the
+  // measured size rather than folded into the rAF loop below: an element's
+  // radius only moves when it resizes, and getComputedStyle every frame would
+  // force a style recalc 60x a second for a value that almost never changes.
+  useEffect(() => {
+    const el = findTarget(s.target);
+    if (!el) {
+      setRadius(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const r = spotRadius(getComputedStyle(el).borderTopLeftRadius, SPOT_PAD, {
+      width: rect.width,
+      height: rect.height,
+    });
+    setRadius((prev) => (prev === r ? prev : r));
+  }, [s.target, spot?.width, spot?.height]);
 
   // Track the target + place the card, every frame while open.
   useEffect(() => {
@@ -89,7 +116,13 @@ export function Tour({ onClose }: { onClose: () => void }) {
       {spot ? (
         <div
           className="tour-spot"
-          style={{ top: spot.top, left: spot.left, width: spot.width, height: spot.height }}
+          style={{
+            top: spot.top,
+            left: spot.left,
+            width: spot.width,
+            height: spot.height,
+            ...(radius ? { borderRadius: radius } : null),
+          }}
         />
       ) : (
         <div className="tour-dim" />
@@ -101,14 +134,14 @@ export function Tour({ onClose }: { onClose: () => void }) {
         style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 16, visibility: "hidden" }}
       >
         <span className="tour-count mono">
-          {step + 1} / {TOUR_STEPS.length}
+          {step + 1} / {steps.length}
         </span>
         <h2 className="tour-title">{s.title}</h2>
         <p className="tour-body">{s.body}</p>
         {/* Dots on their own row: Skip + dots + Back + Next in one line overflows
             the card on a phone, poking Next past the card's edge. */}
         <span className="tour-dots" aria-hidden="true">
-          {TOUR_STEPS.map((t, i) => (
+          {steps.map((t, i) => (
             <i key={t.id} className={i === step ? "on" : ""} />
           ))}
         </span>

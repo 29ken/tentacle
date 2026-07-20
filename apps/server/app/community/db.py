@@ -131,6 +131,14 @@ def init_db(conn: db_pg.Conn) -> None:
             greens      INTEGER,
             yellows     INTEGER,
             reds        INTEGER,
+            -- Metronome tempo the take was played at, when there was one. A score
+            -- alone can't show a ramp; "88 at 72bpm" then "88 at 96bpm" is progress.
+            bpm         INTEGER,
+            -- Same-passage progress vs an EARLIER take of this piece, as a small
+            -- validated JSON object (see PostProgress in _shared.py). JSON because
+            -- the shape is one feature's presentation payload, not something any
+            -- query filters or joins on — same call as users.badges.
+            progress    TEXT,
             created_at  TEXT NOT NULL,
             -- Client-supplied Idempotency-Key. A retried submit reuses it and the
             -- unique index below stops it creating a second post (see migration 0002).

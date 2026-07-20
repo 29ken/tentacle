@@ -45,9 +45,59 @@ export interface PracticeRun {
   overall: number;
   pitch?: number | null;
   rhythm?: number | null;
+  /** Version + content-hash of the effective grader config that produced this
+   *  score (scoring/grade graderStamp) — lets grader changes segment/invalidate
+   *  old results. Absent on runs recorded before stamping existed. */
+  graderVersion?: number;
+  graderHash?: string;
   grades: GradeCounts;
+  /** The player's own note on this session — prefilled from the run's own
+   *  numbers (history/runNote.ts) and then edited. Optional so runs persisted
+   *  before notes existed load unchanged. */
+  note?: string;
   /** Per-note results + sheet reference for the history detail view. */
   detail?: RunDetail;
+}
+
+/**
+ * Character cap on a session note. localStorage is ~5 MB and already shared
+ * with the stored sheets (SHEET_BUDGET) and the run list itself; at MAX_RUNS
+ * this bounds notes' share at ~56 KB, noise next to one stored sheet. It is
+ * also about as long as a useful remark about a single take.
+ */
+export const NOTE_MAX_CHARS = 280;
+
+/** Normalize an edited note for storage: trimmed, capped, and `undefined` when
+ *  empty — clearing a note puts the run back in the shape it had before notes
+ *  existed rather than persisting an empty string. */
+export function clampNote(raw: string): string | undefined {
+  const text = raw.trim().slice(0, NOTE_MAX_CHARS).trim();
+  return text.length > 0 ? text : undefined;
+}
+
+/** Set or clear a run's note. Clearing deletes the key rather than assigning
+ *  `undefined`, so an in-memory copy matches what round-trips through JSON. */
+export function withNote(run: PracticeRun, note: string | undefined): PracticeRun {
+  const { note: _drop, ...rest } = run;
+  return note ? { ...rest, note } : rest;
+}
+
+/**
+ * Combine two copies of the same run: `base` is the copy of record, but
+ * anything only `other` still carries is grafted back onto it. Two fields need
+ * this, and both are lost-forever bugs if they don't get it:
+ *  - `detail` — the display cache strips it past MAX_DETAILED, so a trimmed
+ *    copy must never overwrite one that kept it.
+ *  - `note` — the one field a run gains *after* it was recorded, so a device
+ *    (or an account backup) that predates the note must not erase it. The price
+ *    of that rule is that deleting a note on one device can be undone by a merge
+ *    with a device still holding it; resurrecting writing beats destroying it.
+ */
+export function mergeRunCopies(base: PracticeRun, other: PracticeRun): PracticeRun {
+  let out = base;
+  if (!out.detail && other.detail) out = { ...out, detail: other.detail };
+  if (!out.note && other.note) out = { ...out, note: other.note };
+  return out;
 }
 
 export const MAX_RUNS = 200;
@@ -70,13 +120,14 @@ export function addRun(runs: PracticeRun[], run: PracticeRun): PracticeRun[] {
  * Union two run lists by id (newest first), enforcing the same cap + detail
  * window as addRun. Used when merging a device's history with the account's
  * backup on sign-in: nothing is lost, and a run kept on both sides keeps the
- * copy that still has its per-note detail.
+ * richest copy of every field that can differ between devices (per-note detail
+ * and the player's note — see mergeRunCopies).
  */
 export function mergeRuns(a: PracticeRun[], b: PracticeRun[]): PracticeRun[] {
   const byId = new Map<string, PracticeRun>();
   for (const r of [...a, ...b]) {
     const seen = byId.get(r.id);
-    if (!seen || (!seen.detail && r.detail)) byId.set(r.id, r);
+    byId.set(r.id, seen ? mergeRunCopies(seen, r) : r);
   }
   return [...byId.values()]
     .sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0))

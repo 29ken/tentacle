@@ -27,6 +27,7 @@ import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
+import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
@@ -53,6 +54,7 @@ import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 import { DiagnosticNudge } from "./onboarding/Diagnostic.tsx";
+import { IntentPrompt } from "./onboarding/IntentPrompt.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
@@ -74,6 +76,7 @@ type Push =
   | "bowcheck"
   | "practiceset"
   | "skills"
+  | "growth"
   | "lessons";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
@@ -98,6 +101,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
+  growth: { title: "Your growth", icon: <TargetIcon />, hue: "green" },
   lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
 
@@ -268,10 +272,12 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  // A file shared into the app (Voice Memos / Files / Photos → "Copy to Tentacle" on
-  // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
-  // it up and processes it (LessonsView consumes + clears the pending file).
-  useSharedImport();
+  // A file shared into the app ("Copy to Tentacle" on iOS, SEND on Android) is routed by
+  // kind. Media lands in usePendingShare → open the Lessons tool, which consumes + clears
+  // it. A shared score (a PDF from Safari / Chrome / Files / Drive) is already captured
+  // into the Library by the time we hear about it, and a PDF has opened in the reader —
+  // so all that is left is to show the Library, or the import would land invisibly.
+  useSharedImport({ onScore: () => selectTab("library") });
   const sharedFile = usePendingShare((s) => s.file);
   useEffect(() => {
     if (sharedFile) push("lessons");
@@ -502,6 +508,9 @@ export function App() {
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
             {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
+            {/* Asked here, not in onboarding: it needs a graded run behind it to
+                mean anything, and it yields the slot to the skill check. */}
+            {NUDGE_PUSHES.includes(pushed) && <IntentPrompt />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
@@ -555,7 +564,13 @@ export function App() {
       case "library":
         return <LibrarySearch onPractice={playScore} />;
       case "account":
-        return <AccountView onSignIn={openWelcome} onOpenProfile={openOwnProfile} />;
+        return (
+          <AccountView
+            onSignIn={openWelcome}
+            onOpenProfile={openOwnProfile}
+            onOpenGrowth={() => push("growth")}
+          />
+        );
     }
   })();
 
@@ -633,6 +648,8 @@ function pushedNode(
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
     case "skills":
       return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
+    case "growth":
+      return <GrowthTimelineView />;
     case "lessons":
       return <LessonsView />;
   }

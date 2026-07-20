@@ -40,7 +40,6 @@ from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .student import jobs as student_jobs
-from .compare import compare_recordings
 from .library.api import router as library_router
 from .library.providers import get_provider
 from .library.titles import normalize_title
@@ -445,53 +444,6 @@ async def score_notes_from_upload(
             clear_parsed_score_cache()
             if os.path.exists(tmp):
                 os.remove(tmp)
-
-    return await _run_bounded(_work)
-
-
-@api.post("/compare")
-async def compare(
-    request: Request,
-    audio: UploadFile = File(...),
-    reference: UploadFile = File(...),
-    segments: int = Form(12),
-) -> dict:
-    """Audio-to-audio "play against a pro" (Phase 5).
-
-    Upload your take (``audio``) and a reference/professional recording
-    (``reference``); returns an overall harmonic-similarity score, a per-segment
-    breakdown along the DTW warp path, and where you ran ahead of / behind the
-    reference. No MusicXML needed — works straight from the two recordings.
-
-    The blocking librosa chroma + DTW runs on the bounded heavy pool (503 past the
-    timeout) rather than stalling the event loop.
-    """
-    _check_rate_limit(request)
-
-    def _work() -> dict:
-        paths: list[str] = []
-        try:
-            for up, what in ((audio, "your take"), (reference, "the reference recording")):
-                suffix = Path(up.filename or "").suffix or ".wav"
-                fd, p = tempfile.mkstemp(suffix=suffix)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(_read_upload(up, MAX_AUDIO_MB, what))
-                paths.append(p)
-            report = compare_recordings(paths[0], paths[1], segments=max(1, min(64, segments)))
-            return asdict(report)
-        except HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 - log internals, return a generic error
-            logging.getLogger("tentacle").exception("comparison failed")
-            raise HTTPException(
-                status_code=400,
-                detail="comparison failed — check both files are readable audio recordings",
-            )
-        finally:
-            clear_decoded_audio_cache()
-            for p in paths:
-                if p and os.path.exists(p):
-                    os.remove(p)
 
     return await _run_bounded(_work)
 

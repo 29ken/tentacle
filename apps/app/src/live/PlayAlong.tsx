@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport } from "../api/client.ts";
+import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport, type ScorePart } from "../api/client.ts";
 import { recordAnalyzedTake } from "../api/student.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
@@ -7,14 +7,20 @@ import { liveNoteResults } from "./liveReport.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
 import { countInBeatsFor, sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import {
+  defaultPlayPart,
+  fetchAccompaniment,
+  type PartFetcher,
+} from "./accompanimentParts.ts";
 import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
-import { LiveSettingsBar, useLiveSettings } from "./LiveSettings.tsx";
+import { LiveSettingsBar, useLiveSettings, type PartChoice } from "./LiveSettings.tsx";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { A4_OPTIONS } from "../state/useA4.ts";
 import { Select } from "../ui/Select.tsx";
 
@@ -74,6 +80,13 @@ export function PlayAlong({
   const live = useLiveScore();
   const settings = useLiveSettings();
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
+  // Multi-part "play with accompaniment": every part the piece has, the one the
+  // player plays (graded), and the server's default soloist. `playPart` is null
+  // until the player picks a non-default part. A single-part piece leaves `parts`
+  // empty and shows no part UI.
+  const [parts, setParts] = useState<ScorePart[]>([]);
+  const [defaultPart, setDefaultPart] = useState(0);
+  const [playPart, setPlayPart] = useState<number | null>(null);
   // Playback tempo — defaults to the score's marking, then the player can adjust
   // it (slower to learn, faster to push). null until the timeline loads.
   const [bpm, setBpm] = useState<number | null>(null);
@@ -111,6 +124,28 @@ export function PlayAlong({
       : `${target.source}:${target.id}`
     : "supplied";
 
+  // How to fetch a given part's timeline for THIS piece — a library/built-in ref
+  // routes through `/…/notes?part=`, an uploaded file through `POST /score/notes?part=`.
+  // Null for a generated drill/scale (a `suppliedTimeline` with no source): those are
+  // single-line, so there's nothing to pick a part from or accompany.
+  const fetcher: PartFetcher | null = useMemo(() => {
+    if (target) return (part) => api.getTimeline(target, part);
+    if (analyzeScoreFile) return (part) => api.scoreNotesFromXml(analyzeScoreFile, part);
+    return null;
+  }, [target, analyzeScoreFile]);
+
+  // The part the player is graded on: their pick, else the server's default soloist.
+  const playedPart = playPart ?? defaultPart;
+  // The server's deep report (`/analyze`) always grades the default soloist — it has
+  // no part parameter — so "Get full report" is only offered when the played part IS
+  // that default (or the piece is single-part). Playing a non-default part is a live,
+  // on-device feature; the server deep report for a chosen part is deferred.
+  const serverGradesPlayedPart = parts.length < 2 || playedPart === defaultPart;
+
+  // The "you play" picker + accompaniment toggle only exist for a multi-part piece.
+  const partChoice: PartChoice | undefined =
+    parts.length >= 2 ? { parts, playPart: playedPart, setPlayPart: setPlayPart } : undefined;
+
   // How many printed bars the piece spans (bar 1 includes any anacrusis).
   const barCount = useMemo(() => {
     if (!timeline) return 1;
@@ -128,13 +163,13 @@ export function PlayAlong({
     const from = Math.max(1, Math.min(fromBar ?? 1, barCount));
     const to = Math.max(from, Math.min(toBar ?? barCount, barCount));
     if (from <= 1 && to >= barCount) {
-      return { tl: timeline, lo: 0, sliceTag: null as string | null };
+      return { tl: timeline, lo: 0, hi: timeline.totalBeats, sliceTag: null as string | null };
     }
     const bar = timeline.beatsPerMeasure;
     const lo = from === 1 ? 0 : timeline.pickupBeats + (from - 1) * bar;
     const hi = Math.min(timeline.totalBeats, timeline.pickupBeats + to * bar);
     const sliceTag = `bars ${from}–${to}`;
-    return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, sliceTag };
+    return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, hi, sliceTag };
   }, [timeline, fromBar, toBar, barCount, title]);
 
   // Map a recording-playback time (seconds) onto a full-score beat for the cursor.
@@ -168,7 +203,15 @@ export function PlayAlong({
     if (live.phase !== "done" || live.overall == null || live.partial) return;
     const date = new Date().toISOString();
     const sliceTag = play?.sliceTag ?? null;
-    const id = runId(date, `live:${targetKey}:${sliceTag ?? "full"}`, live.overall);
+    // A non-default part is a distinct thing to track (playing the piano line isn't
+    // the same drill as the violin line), so tag it into the history key/title so
+    // the two don't share a trend.
+    const partName =
+      parts.length >= 2 && playedPart !== defaultPart
+        ? parts.find((p) => p.index === playedPart)?.name ?? `part ${playedPart}`
+        : null;
+    const variant = [sliceTag, partName].filter(Boolean).join(", ") || null;
+    const id = runId(date, `live:${targetKey}:${variant ?? "full"}`, live.overall);
     if (recordedRef.current === id) return;
     recordedRef.current = id;
     const baseKey = target
@@ -193,13 +236,14 @@ export function PlayAlong({
         : undefined;
     recordRun({
       id,
-      key: sliceTag ? `${baseKey}:${sliceTag}` : baseKey,
-      title: sliceTag ? `${title} (${sliceTag})` : title,
+      key: variant ? `${baseKey}:${variant}` : baseKey,
+      title: variant ? `${title} (${variant})` : title,
       date,
       kind: "live",
       bpm: bpm ?? undefined,
       a4: live.a4,
       overall: live.overall,
+      ...currentGraderStamp(expressive),
       grades: countGrades(live.notes.map((n) => n.grade)),
       detail: play
         ? {
@@ -223,15 +267,56 @@ export function PlayAlong({
     }
   }, [live.phase]);
 
+  // The OTHER parts, fetched AHEAD of the tap (see the effect below) so pressing
+  // Play can hand them straight to the scorer. It must NOT fetch inside the Play
+  // handler: an await there would land the AudioContext outside the user gesture,
+  // and mobile browsers only let a gesture-born context make sound — the whole
+  // count-in/metronome would then play late or silent (the recurring iOS gotcha).
+  const [accompanimentFull, setAccompanimentFull] = useState<PlayTimeline | null>(null);
+  useEffect(() => {
+    const want = settings.accompaniment.accompaniment && !!fetcher && parts.length >= 2;
+    if (!want) {
+      setAccompanimentFull(null);
+      return;
+    }
+    let cancelled = false;
+    // Best-effort: a failed fetch just leaves no backing track (the run still plays).
+    fetchAccompaniment(fetcher!, parts, playedPart, title)
+      .then((tl) => !cancelled && setAccompanimentFull(tl))
+      .catch(() => !cancelled && setAccompanimentFull(null));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.accompaniment.accompaniment, targetKey, parts, playedPart, title]);
+
+  // Begin a graded run of `tl`. Synchronous through `live.start` (which creates the
+  // audio context inside this gesture); the accompaniment is already in hand from the
+  // prefetch above. A bar-range run cuts the same window out of the accompaniment so
+  // it stays lined up with the (rebased) graded slice.
+  const startRun = useCallback(
+    (tl: PlayTimeline) => {
+      let accompanimentParts: PlayTimeline | null = null;
+      if (settings.accompaniment.accompaniment && accompanimentFull && play) {
+        accompanimentParts = play.sliceTag
+          ? sliceTimeline(accompanimentFull, play.lo, play.hi)
+          : accompanimentFull;
+      }
+      void live.start(tl, {
+        accompaniment: settings.accompaniment,
+        accompanimentParts,
+        expressive,
+      });
+    },
+    [settings.accompaniment, accompanimentFull, play, live, expressive],
+  );
+
   // Loop: when a run completes with Loop on, play the selection again after a
   // breath. Stop exits via phase "idle", so it can never re-trigger.
   useEffect(() => {
     if (!loop || live.phase !== "done" || !play) return;
     const t = window.setTimeout(() => {
-      void live.start(
-        { ...play.tl, bpm: bpm ?? play.tl.bpm },
-        { accompaniment: settings.accompaniment, expressive },
-      );
+      void startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm });
     }, 1500);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -318,8 +403,60 @@ export function PlayAlong({
     expressive,
   ]);
 
+  // A new piece resets the part choice so last piece's pick can't leak in before
+  // its parts load (playPart null = the server's default soloist).
   useEffect(() => {
-    // A supplied timeline (uploaded MusicXML) skips the backend fetch entirely.
+    setParts([]);
+    setDefaultPart(0);
+    setPlayPart(null);
+  }, [targetKey, suppliedTimeline]);
+
+  useEffect(() => {
+    // A fetcher (a library/built-in ref, or an uploaded file) owns parts + the graded
+    // part's timeline; route the chosen part through it. `playPart == null` on first
+    // load fetches the server's default soloist, whose index we bank as `defaultPart`.
+    if (fetcher) {
+      let cancelled = false;
+      setLoading(true);
+      setLoadError(null);
+      setTimeline(null);
+      live.stop();
+      fetcher(playPart ?? undefined)
+        .then((tl) => {
+          if (cancelled) return;
+          const playable = tl.notes.filter((n) => !n.is_rest);
+          if (playable.length === 0) {
+            setLoadError("This part has no playable notes (rests only).");
+            return;
+          }
+          if (tl.parts && tl.parts.length) setParts(tl.parts);
+          // The default soloist comes only from the un-parted first fetch: a parted
+          // fetch echoes the REQUESTED part as `part_index`, not the default.
+          if (playPart == null) setDefaultPart(defaultPlayPart(tl.parts ?? [], tl.part_index));
+          setTimeline(
+            timelineFromNotes(title, tl.tempo_bpm, tl.notes, tl.beats_per_measure, tl.pickup_beats),
+          );
+          // Seed the tempo control with the score's own marking.
+          setBpm(Math.round(tl.tempo_bpm));
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          // An uploaded piece carries a pre-parsed default-part timeline — fall back
+          // to it so a server hiccup / offline replay still plays (single-part, no
+          // accompaniment extras) rather than erroring out.
+          if (suppliedTimeline && playPart == null) {
+            setTimeline(suppliedTimeline);
+            setBpm(Math.round(suppliedTimeline.bpm));
+          } else {
+            setLoadError(e instanceof Error ? e.message : String(e));
+          }
+        })
+        .finally(() => !cancelled && setLoading(false));
+      return () => {
+        cancelled = true;
+      };
+    }
+    // No fetcher: a generated drill/scale supplied directly — single-line, no parts.
     if (suppliedTimeline) {
       live.stop();
       setLoading(false);
@@ -328,38 +465,10 @@ export function PlayAlong({
       setBpm(Math.round(suppliedTimeline.bpm));
       return;
     }
-    if (!target) {
-      setTimeline(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setLoadError(null);
     setTimeline(null);
-    live.stop();
-    api
-      .getTimeline(target)
-      .then((tl) => {
-        if (cancelled) return;
-        const playable = tl.notes.filter((n) => !n.is_rest);
-        if (playable.length === 0) {
-          setLoadError("This score has no playable notes (rests only).");
-          return;
-        }
-        setTimeline(
-          timelineFromNotes(title, tl.tempo_bpm, tl.notes, tl.beats_per_measure, tl.pickup_beats),
-        );
-        // Seed the tempo control with the score's own marking.
-        setBpm(Math.round(tl.tempo_bpm));
-      })
-      .catch((e) => !cancelled && setLoadError(e instanceof Error ? e.message : String(e)))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
+    setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey, title, suppliedTimeline]);
+  }, [targetKey, title, suppliedTimeline, playPart]);
 
   const noteCount = useMemo(
     () => play?.tl.notes.filter((n) => !n.isRest).length ?? 0,
@@ -477,7 +586,13 @@ export function PlayAlong({
               </label>
             </div>
           )}
-          {timeline && <LiveSettingsBar settings={settings} disabled={busy} />}
+          {timeline && (
+            <LiveSettingsBar
+              settings={settings}
+              disabled={busy}
+              partChoice={partChoice}
+            />
+          )}
           </div>
           {/* Transport — stays put while performing (pinned to the bottom of the
               stage), so Play live / Reset / Stop & analyze are always reachable. */}
@@ -509,13 +624,7 @@ export function PlayAlong({
               <button
                 className="primary"
                 disabled={!timeline}
-                onClick={() =>
-                  play &&
-                  void live.start(
-                    { ...play.tl, bpm: bpm ?? play.tl.bpm },
-                    { accompaniment: settings.accompaniment, expressive },
-                  )
-                }
+                onClick={() => play && void startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm })}
               >
                 Play live
               </button>
@@ -541,11 +650,7 @@ export function PlayAlong({
                   className="tonal"
                   onClick={() => {
                     setBpm(advice.bpm);
-                    if (play)
-                      void live.start(
-                        { ...play.tl, bpm: advice.bpm },
-                        { accompaniment: settings.accompaniment, expressive },
-                      );
+                    if (play) void startRun({ ...play.tl, bpm: advice.bpm });
                   }}
                 >
                   Go again at {advice.bpm}
@@ -566,6 +671,7 @@ export function PlayAlong({
           {live.phase === "done" &&
             live.recordingUrl &&
             (target || analyzeScoreFile) &&
+            serverGradesPlayedPart &&
             !fullReport && (
               <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
                 <button className="tonal" onClick={() => void getFullReport()} disabled={reportBusy}>
@@ -577,6 +683,19 @@ export function PlayAlong({
                   {live.partial && " Stopped early — only the notes you played are graded."}
                 </span>
               </div>
+            )}
+          {/* The server deep report has no part parameter — it grades the default
+              soloist — so it's withheld while a NON-default part is played. The
+              on-device live score above already graded the chosen part correctly. */}
+          {live.phase === "done" &&
+            live.recordingUrl &&
+            (target || analyzeScoreFile) &&
+            !serverGradesPlayedPart &&
+            !fullReport && (
+              <span className="hint" style={{ display: "block", marginTop: 8 }}>
+                The full server report grades the default part — switch "You play" back to it for
+                the deep report.
+              </span>
             )}
           {reportError && <p className="status-bad">{reportError}</p>}
           {fullReport && (
@@ -633,7 +752,7 @@ export function PlayAlong({
         loadError ? (
           <span className="status-bad">{loadError}</span>
         ) : (
-          "Play live counts you in one bar (4 beats in 4/4, 3 in 3/4), then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. With headphones on you can play along to a melody guide (off by default so it doesn't bleed into the mic)."
+          "Play live counts you in one bar (4 beats in 4/4, 3 in 3/4), then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. On a multi-part piece, choose which part you play and turn on Accompaniment to hear the other parts under you. With headphones on you can play along to a melody guide or the accompaniment (both off by default so they can't bleed into the mic)."
         )
       }
     />

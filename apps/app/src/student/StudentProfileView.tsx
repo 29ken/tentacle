@@ -8,8 +8,9 @@
  *     confidence stated plainly. Statements, not scores.
  *   • "What I can't see yet" — the model's declared blind spots and which
  *     sense (camera, teacher notes…) would fill each.
- *   • The active n-of-1 experiment's progress — enrolled days per arm, never
- *     an interim result (that invites expectation effects).
+ *   • "Your experiments" — the n-of-1 trial enrolling now plus any that have
+ *     retired, each showing enrolled days per arm and never an interim result
+ *     (that invites expectation effects).
  *
  * Renders a sign-in hint when the model is unreachable (signed out / offline):
  * unlike the Home cards this is a destination screen, so silence would read
@@ -17,15 +18,27 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import {
+  fetchDiagnosis,
   fetchSkillHistory,
   fetchStudentModel,
+  createStudentEvent,
   setRecommendationStatus,
   setSkillFocusGoal,
+  setStudentEventStatus,
   type SkillHistoryPoint,
+  type StudentDiagnosis,
+  type StudentEvent,
   type StudentModelOut,
   type StudentSkillEstimate,
 } from "../api/student.ts";
 import { scoreBand } from "../community/share.ts";
+import { todayISO, WEEKDAYS, whenLabel } from "./eventDates.ts";
+import {
+  EXPERIMENT_CADENCE_NOTE,
+  experimentProgress,
+  experimentQuestion,
+  experimentsToShow,
+} from "./experiments.ts";
 import { canLaunchRef } from "./launchRef.ts";
 
 const KIND_TITLES: Record<string, string> = {
@@ -45,6 +58,12 @@ function skillLabel(id: string): string {
   const words = id.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+const KIND_ICONS: Record<string, string> = {
+  commitment: "🎓",
+  milestone: "🎯",
+  blackout: "🌙",
+};
 
 /** The band meter: the level range drawn as a translucent span, with a solid
  *  marker at the point estimate. Fades with confidence_now — a stale skill
@@ -210,6 +229,159 @@ function SkillRow({ s }: { s: StudentSkillEstimate }) {
   );
 }
 
+/**
+ * "Coming up" — the dated facts the practice plan bends around: a weekly
+ * lesson, a date being worked toward, a week away from the instrument.
+ *
+ * Kept deliberately small. This is a planning input, not a calendar: if an
+ * entry wouldn't change what Tentacle recommends, it doesn't belong here.
+ */
+function ComingUp({
+  events,
+  busy,
+  onAdd,
+  onDrop,
+}: {
+  events: StudentEvent[];
+  busy: boolean;
+  onAdd: (input: Parameters<typeof createStudentEvent>[0]) => void | Promise<void>;
+  onDrop: (id: string) => void | Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<"commitment" | "milestone" | "blackout">("commitment");
+  const [title, setTitle] = useState("");
+  const [startsOn, setStartsOn] = useState(todayISO());
+  const [endsOn, setEndsOn] = useState("");
+  const [weekday, setWeekday] = useState(1); // Tuesday: the archetypal lesson day
+
+  const canSave = title.trim().length > 0 && !busy;
+
+  const save = () => {
+    if (!canSave) return;
+    void onAdd({
+      kind,
+      title: title.trim(),
+      startsOn,
+      endsOn: kind === "blackout" && endsOn ? endsOn : undefined,
+      weekday: kind === "commitment" ? weekday : undefined,
+    });
+    setTitle("");
+    setEndsOn("");
+    setOpen(false);
+  };
+
+  return (
+    <section className="feed-section">
+      <div className="feed-section-head">
+        <h2>Coming up</h2>
+        <span className="hint">dates your practice plan bends around</span>
+      </div>
+
+      {events.length === 0 ? (
+        <p className="hint" style={{ margin: 0 }}>
+          Add your lesson day or the date you're working toward — Tentacle shifts from
+          technique to play-throughs as it gets closer.
+        </p>
+      ) : (
+        <div style={{ display: "grid", gap: 8 }}>
+          {events.map((ev) => (
+            <div
+              key={ev.id}
+              style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}
+            >
+              <span className="chip">{KIND_ICONS[ev.kind] ?? "•"}</span>
+              <strong style={{ flex: 1, minWidth: 120 }}>{ev.title}</strong>
+              <span className="hint">{whenLabel(ev)}</span>
+              <button
+                type="button"
+                className="chip"
+                disabled={busy}
+                aria-label={`Remove ${ev.title}`}
+                onClick={() => void onDrop(ev.id)}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {open ? (
+        <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+          <select
+            className="chip"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as typeof kind)}
+          >
+            <option value="commitment">Weekly — lesson, rehearsal</option>
+            <option value="milestone">A date I'm working toward</option>
+            <option value="blackout">Time away from the instrument</option>
+          </select>
+          <input
+            className="chip"
+            placeholder={
+              kind === "commitment"
+                ? "Tuesday lesson"
+                : kind === "milestone"
+                  ? "Conservatoire audition"
+                  : "Family holiday"
+            }
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+          {kind === "commitment" ? (
+            <select
+              className="chip"
+              value={weekday}
+              onChange={(e) => setWeekday(Number(e.target.value))}
+            >
+              {WEEKDAYS.map((d, i) => (
+                <option key={d} value={i}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className="chip"
+              type="date"
+              value={startsOn}
+              onChange={(e) => setStartsOn(e.target.value)}
+            />
+          )}
+          {kind === "blackout" && (
+            <input
+              className="chip"
+              type="date"
+              value={endsOn}
+              min={startsOn}
+              onChange={(e) => setEndsOn(e.target.value)}
+            />
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="chip" disabled={!canSave} onClick={save}>
+              Save
+            </button>
+            <button type="button" className="chip" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="chip"
+          style={{ marginTop: 10 }}
+          disabled={busy}
+          onClick={() => setOpen(true)}
+        >
+          + Add a date
+        </button>
+      )}
+    </section>
+  );
+}
+
 export function StudentProfileView({
   onLaunchRef,
 }: {
@@ -217,15 +389,18 @@ export function StudentProfileView({
   onLaunchRef?: (ref: string, title?: string) => void;
 } = {}) {
   const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
+  const [diagnosis, setDiagnosis] = useState<StudentDiagnosis | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(() => {
     fetchStudentModel().then(setModel);
+    fetchDiagnosis().then(setDiagnosis);
   }, []);
 
   useEffect(() => {
     let live = true;
     fetchStudentModel().then((m) => live && setModel(m));
+    fetchDiagnosis().then((d) => live && setDiagnosis(d));
     return () => {
       live = false;
     };
@@ -245,6 +420,26 @@ export function StudentProfileView({
     async (skillId: string, label: string) => {
       setBusy(true);
       await setSkillFocusGoal(skillId, label);
+      reload();
+      setBusy(false);
+    },
+    [reload],
+  );
+
+  const addEvent = useCallback(
+    async (input: Parameters<typeof createStudentEvent>[0]) => {
+      setBusy(true);
+      await createStudentEvent(input);
+      reload();
+      setBusy(false);
+    },
+    [reload],
+  );
+
+  const dropEvent = useCallback(
+    async (id: string) => {
+      setBusy(true);
+      await setStudentEventStatus(id, "abandoned");
       reload();
       setBusy(false);
     },
@@ -271,8 +466,7 @@ export function StudentProfileView({
     hypotheses.some((h) => h.kind === k),
   );
   const unknowns = model.unknowns ?? [];
-  const exp = model.experiment;
-  const expEnrolled = exp ? exp.days_with + exp.days_without : 0;
+  const experiments = experimentsToShow(model);
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
@@ -316,6 +510,31 @@ export function StudentProfileView({
           </div>
         )}
       </section>
+
+      {/* Dates that reshape the plan. Deliberately not a calendar view: only
+          facts the planner acts on (see server baseline.plan_phase). */}
+      <ComingUp events={model.events ?? []} busy={busy} onAdd={addEvent} onDrop={dropEvent} />
+
+      {/* The "why": weak skills + the likely root cause the diagnosis engine
+          inferred (computed server-side; this is the first surface to show it). */}
+      {diagnosis && diagnosis.findings.length > 0 && (
+        <section className="feed-section">
+          <div className="feed-section-head">
+            <h2>What to work on</h2>
+            <span className="hint">likely reasons behind your weak spots</span>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {diagnosis.findings.map((f) => (
+              <div key={f.id} className="panel" style={{ display: "grid", gap: 4 }}>
+                <strong>{f.summary}</strong>
+                {f.causes.length > 0 && (
+                  <span className="hint">Likely cause: {f.causes[0].evidence}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {openRecs.length > 0 && (
         <section className="feed-section">
@@ -395,18 +614,26 @@ export function StudentProfileView({
         </section>
       )}
 
-      {exp && (
+      {/* One trial at a time, but the queue means a student who sticks with it
+          accumulates a few answers about how THEY learn. Retired trials stay
+          listed so that history is visible; none of these rows ever shows a
+          result — see student/experiments.ts. */}
+      {experiments.length > 0 && (
         <section className="feed-section">
           <div className="feed-section-head">
-            <h2>Running experiment</h2>
+            <h2>Your experiments</h2>
           </div>
-          <p className="hint" style={{ margin: 0 }}>
-            Testing whether tuner warm-ups improve your {exp.outcome === "pitch" ? "intonation" : exp.outcome}.{" "}
-            {expEnrolled === 0
-              ? "No days enrolled yet — opening Home on a practice day enrolls it."
-              : `${expEnrolled} day${expEnrolled === 1 ? "" : "s"} enrolled (${exp.days_with} with, ${exp.days_without} without); needs at least ${exp.needed_per_arm} graded days per side.`}{" "}
-            The result appears above once the evidence is in — no peeking at half-run experiments.
-          </p>
+          <div style={{ display: "grid", gap: 8 }}>
+            {experiments.map((e) => (
+              <p key={e.id} className="hint" style={{ margin: 0 }}>
+                <strong>{e.running === false ? "Finished" : "Running"}</strong> — testing{" "}
+                {experimentQuestion(e)}. {experimentProgress(e)}
+              </p>
+            ))}
+            <p className="hint" style={{ margin: 0 }}>
+              {EXPERIMENT_CADENCE_NOTE}
+            </p>
+          </div>
         </section>
       )}
     </div>

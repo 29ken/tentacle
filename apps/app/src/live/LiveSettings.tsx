@@ -1,13 +1,17 @@
 /**
  * Live play-along settings: what to sound while you're scored (the accompaniment),
- * a headphone gate for the melody guide (so it doesn't bleed into the mic), and a
- * one-tap mic/output latency calibration.
+ * a headphone gate for the melody guide + multi-part accompaniment (so they don't
+ * bleed into the mic), an optional "you play: [part]" picker for multi-part pieces,
+ * and a one-tap mic/output latency calibration.
  *
  * `useLiveSettings` holds the state; `LiveSettingsBar` renders it. The host passes
  * `settings.accompaniment` into `live.start(timeline, { accompaniment })`.
  */
 import { useCallback, useEffect, useState } from "react";
 import { SilentModeNote, useOnSilent } from "../audio/silentModeNote.tsx";
+import type { ScorePart } from "../api/client.ts";
+import { partLabels } from "../library/partLabels.ts";
+import { Select } from "../ui/Select.tsx";
 import {
   DEFAULT_ACCOMPANIMENT,
   needsHeadphones,
@@ -21,11 +25,13 @@ export interface LiveSettings {
   accompaniment: AccompanimentOptions;
   setMetronome: (on: boolean) => void;
   setMelody: (on: boolean) => void;
+  setAccompanimentOn: (on: boolean) => void;
   headphones: HeadphoneStatus | null;
   recheck: () => void;
   confirmed: boolean;
   setConfirmed: (on: boolean) => void;
-  /** Whether guide audio (the melody) is allowed (detected or confirmed). */
+  /** Whether guide audio (the melody guide / multi-part accompaniment) is allowed
+   *  (headphones detected or confirmed). */
   canGuide: boolean;
   /** True when iOS authoritatively reports the loudspeaker — the confirmation is
    *  then disabled and the guide hard-blocked (it would bleed into the mic). */
@@ -48,10 +54,11 @@ export function useLiveSettings(): LiveSettings {
   const canGuide = guideAllowed(headphones, confirmed);
   const onSpeaker = knownOnSpeaker(headphones);
 
-  // If headphones become unavailable, silence the guide audio to protect grading.
+  // If headphones become unavailable, silence any speaker-unsafe audio (the melody
+  // guide AND the multi-part accompaniment) to protect grading from mic bleed.
   useEffect(() => {
     if (!canGuide && needsHeadphones(accompaniment)) {
-      setAccompaniment((a) => ({ ...a, melody: false }));
+      setAccompaniment((a) => ({ ...a, melody: false, accompaniment: false }));
     }
   }, [canGuide, accompaniment]);
 
@@ -59,6 +66,7 @@ export function useLiveSettings(): LiveSettings {
     accompaniment,
     setMetronome: (on) => setAccompaniment((a) => ({ ...a, metronome: on })),
     setMelody: (on) => setAccompaniment((a) => ({ ...a, melody: on && canGuide })),
+    setAccompanimentOn: (on) => setAccompaniment((a) => ({ ...a, accompaniment: on && canGuide })),
     headphones,
     recheck,
     confirmed,
@@ -68,10 +76,46 @@ export function useLiveSettings(): LiveSettings {
   };
 }
 
-export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings; disabled?: boolean }) {
+/** The multi-part picker inputs (see PlayAlong): the score's parts, which one the
+ *  player plays, and a setter. Absent / fewer than two parts hides all part UI. */
+export interface PartChoice {
+  parts: ScorePart[];
+  playPart: number;
+  setPlayPart: (index: number) => void;
+}
+
+export function LiveSettingsBar({
+  settings,
+  disabled,
+  partChoice,
+}: {
+  settings: LiveSettings;
+  disabled?: boolean;
+  partChoice?: PartChoice;
+}) {
   const { accompaniment: a, canGuide } = settings;
+  // Only a genuinely multi-part piece gets the "you play" picker + accompaniment
+  // toggle; a single-part piece shows exactly what it always did.
+  const multiPart = !!partChoice && partChoice.parts.length >= 2;
+  const labels = multiPart ? partLabels(partChoice!.parts) : [];
   return (
     <div className="live-settings">
+      {multiPart && (
+        <div className="row" style={{ gap: 10, marginBottom: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <label className="a-ref">
+            You play
+            <Select
+              value={String(partChoice!.playPart)}
+              onChange={(v) => partChoice!.setPlayPart(Number(v))}
+              disabled={disabled}
+              options={partChoice!.parts.map((p, i) => ({ value: String(p.index), label: labels[i] }))}
+            />
+          </label>
+          <span className="hint" style={{ fontSize: 12 }}>
+            you're graded on this part; the others can play under you
+          </span>
+        </div>
+      )}
       <div className="row" style={{ gap: 14, flexWrap: "wrap", alignItems: "center" }}>
         <span className="hint" style={{ minWidth: 86 }}>
           Play along:
@@ -94,6 +138,20 @@ export function LiveSettingsBar({ settings, disabled }: { settings: LiveSettings
           />
           Melody guide
         </label>
+        {multiPart && (
+          <label
+            className="check"
+            title={canGuide ? "Play the other parts under you" : "Headphones required"}
+          >
+            <input
+              type="checkbox"
+              checked={a.accompaniment}
+              disabled={disabled || !canGuide}
+              onChange={(e) => settings.setAccompanimentOn(e.target.checked)}
+            />
+            Accompaniment
+          </label>
+        )}
       </div>
       <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
         <label

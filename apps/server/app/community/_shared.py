@@ -19,7 +19,7 @@ from typing import Iterator
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .. import db_pg
 # Request-auth dependencies live in app.auth so any router can share them without a
@@ -311,6 +311,39 @@ class ProfileEdit(BaseModel):
     featured_badges: list[str] | None = Field(default=None)
 
 
+class PostProgress(BaseModel):
+    """How a shared take compares with an EARLIER take of the same piece.
+
+    Derived on the device from its own practice history (state/history.ts —
+    groupByPiece/measureDiff); the server can't recompute it, because history lives
+    on the device. So the server's job here is to BOUND it, not to trust it: every
+    field is a number or a date, each range-checked, and the handler re-serializes
+    only these fields. That keeps a client from smuggling extra keys or an unbounded
+    blob into the column, and keeps the payload free of user-supplied free text —
+    the phrasing on the card is built client-side from these numbers, so this adds
+    no new moderation surface (unlike caption/comment, which content_filter guards).
+    """
+
+    # The earlier take being compared against.
+    prev_score: float = Field(ge=0, le=100)
+    prev_at: str = Field(max_length=10)  # plain 'YYYY-MM-DD' (see the validator)
+    # Takes of this piece from the earlier one through the shared one, inclusive —
+    # the "real practice, not one polished video" signal.
+    takes: int = Field(ge=2, le=100_000)
+    # The weakest measure that moved most between the two takes, if the reports
+    # carried measure data (history.measureDiff). Scores are intonation credit /100.
+    measure: int | None = Field(default=None, ge=1, le=10_000)
+    measure_from: float | None = Field(default=None, ge=0, le=100)
+    measure_to: float | None = Field(default=None, ge=0, le=100)
+
+    @field_validator("prev_at")
+    @classmethod
+    def _plain_day(cls, v: str) -> str:
+        if not _DAY_RE.match(v):
+            raise ValueError("prev_at must be YYYY-MM-DD")
+        return v
+
+
 class NewPost(BaseModel):
     caption: str = Field(default="", max_length=MAX_CAPTION)
     # Optional practice-run attachment: what was played and how it graded.
@@ -320,6 +353,11 @@ class NewPost(BaseModel):
     greens: int | None = Field(default=None, ge=0)
     yellows: int | None = Field(default=None, ge=0)
     reds: int | None = Field(default=None, ge=0)
+    # Metronome tempo the take was played at, when there was one.
+    bpm: int | None = Field(default=None, ge=1, le=400)
+    # Same-passage progress vs an earlier take. Only meaningful alongside a take —
+    # create_post drops it when there is no piece_title to compare.
+    progress: PostProgress | None = None
 
 
 class NewComment(BaseModel):
@@ -437,7 +475,13 @@ class NewRepertoireItem(BaseModel):
     # so it needs the same width as title/composer — not the short name cap.
     instrument: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=20)
-    musicxml_url: str = Field(min_length=1, max_length=500)
+    # Empty for a piece that has no MusicXML at all: an `external` IMSLP work or an
+    # imported `pdf` scan, which the library serves with musicxml_url="" (see
+    # library/api.py). Requiring min_length=1 made saving any scan to the repertoire
+    # fail validation outright, so scans could never be saved. The column is NOT NULL,
+    # so "" — not None — is the right empty value, and clients already skip pieces of
+    # kind pdf/external when prefetching playable scores.
+    musicxml_url: str = Field(default="", max_length=500)
 
 
 # --- Row -> payload helpers ---------------------------------------------------
@@ -569,6 +613,18 @@ def _parse_badges(raw: str | None) -> list[str]:
     return [str(b) for b in val][:MAX_REPERTOIRE] if isinstance(val, list) else []
 
 
+def _parse_progress(raw: str | None) -> dict | None:
+    """Read back the stored progress blob. Re-validated on the way OUT as well as in,
+    because a row could predate a field being added (or have been written by an older
+    server); a malformed blob degrades the card to "no progress shown", never a 500."""
+    if not raw:
+        return None
+    try:
+        return PostProgress.model_validate_json(raw).model_dump(exclude_none=True)
+    except (ValueError, TypeError):
+        return None
+
+
 def _post_payload(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -614,6 +670,10 @@ def _post_payload(
         "score": row["score"],
         "kind": row["kind"],
         "grades": grades,
+        # Both predate no rows but postdate some DBs: a schema auto-created before
+        # migration 0004 has no such column, and reading it would 500 the whole feed.
+        "bpm": row["bpm"] if "bpm" in keys else None,
+        "progress": _parse_progress(row["progress"] if "progress" in keys else None),
         "created_at": row["created_at"],
         "like_count": likes,
         "comment_count": comments,

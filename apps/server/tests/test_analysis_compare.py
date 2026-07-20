@@ -1,8 +1,7 @@
-"""Tests for the richer analysis, swappable pitch engine, and DTW comparison.
+"""Tests for the richer analysis and the swappable pitch engine.
 
 Covers the additive Phase-4 report enrichment (vibrato / steadiness / tendency /
-recommendations), the optional CREPE engine selection (self-disabling), and the
-Phase-5 audio-to-audio comparison (chroma + DTW).
+recommendations) and the optional CREPE engine selection (self-disabling).
 """
 
 import os
@@ -12,7 +11,6 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from app.compare import compare_recordings
 from app.scoring import (
     ChordAnalyzer,
     NoteMetrics,
@@ -259,62 +257,6 @@ def test_analysis_always_has_a_recommendation(tmp_path, minuet):
     report = _enriched_report(tmp_path, minuet)
     assert report.analysis is not None
     assert len(report.analysis.recommendations) >= 1
-
-
-# --- Phase 5: audio-to-audio comparison --------------------------------------
-
-@pytest.fixture(scope="module")
-def two_takes(tmp_path_factory, minuet):
-    _, expected, bpm = minuet
-    d = tmp_path_factory.mktemp("compare")
-    a = _synth_notes(expected, bpm)
-    b = _synth_notes(expected, bpm)
-    pa, pb = str(d / "a.wav"), str(d / "b.wav")
-    sf.write(pa, a, SR)
-    sf.write(pb, b, SR)
-    return pa, pb
-
-
-def test_identical_takes_score_high(two_takes):
-    pa, pb = two_takes
-    report = compare_recordings(pa, pb, segments=6)
-    assert report.overall_score >= 85.0
-    assert 0.9 <= report.tempo_ratio <= 1.1
-    assert len(report.segments) >= 1
-    assert all(0.0 <= s.similarity <= 100.0 for s in report.segments)
-
-
-def test_different_material_scores_lower(tmp_path, minuet):
-    _, expected, bpm = minuet
-    take = _synth_notes(expected, bpm)
-    # Reference = pure noise: no harmonic resemblance at all.
-    rng = np.random.default_rng(0)
-    noise = (rng.standard_normal(len(take)) * 0.2).astype(np.float32)
-    pa, pb = str(tmp_path / "take.wav"), str(tmp_path / "noise.wav")
-    sf.write(pa, take, SR)
-    sf.write(pb, noise, SR)
-    report = compare_recordings(pa, pb, segments=4)
-    matching = compare_recordings(pa, pa, segments=4)
-    assert report.overall_score < matching.overall_score
-
-
-def test_compare_http(two_takes):
-    """The /compare endpoint accepts two uploads and returns a comparison report."""
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-
-    pa, pb = two_takes
-    with TestClient(app) as client, open(pa, "rb") as fa, open(pb, "rb") as fb:
-        resp = client.post(
-            "/compare",
-            files={"audio": ("a.wav", fa, "audio/wav"), "reference": ("b.wav", fb, "audio/wav")},
-            data={"segments": "5"},
-        )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "overall_score" in body and "segments" in body
-    assert body["overall_score"] >= 85.0
 
 
 def test_analyze_http_includes_analysis(minuet):
@@ -589,23 +531,3 @@ def test_weakest_measures_pinpoint_the_sour_bar(tmp_path, minuet):
     assert worst["beat_end"] == pytest.approx(
         max(n.beat_start + n.duration_beats for n in in_bar), abs=1e-3
     )
-
-
-def test_compare_report_serializes():
-    """ComparisonReport.to_json round-trips (used by the /compare endpoint)."""
-    from app.compare import ComparisonReport, SegmentScore
-
-    rep = ComparisonReport(
-        overall_score=90.0,
-        duration_user_s=10.0,
-        duration_ref_s=10.0,
-        tempo_ratio=1.0,
-        mean_timing_offset_s=0.0,
-        segments=[SegmentScore(0, 0.0, 5.0, 90.0, 0.0, "green")],
-        recommendations=["nice"],
-    )
-    import json
-
-    parsed = json.loads(rep.to_json())
-    assert parsed["overall_score"] == 90.0
-    assert parsed["segments"][0]["grade"] == "green"

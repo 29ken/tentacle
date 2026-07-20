@@ -43,7 +43,7 @@ function pieceToScore(piece: AssignmentPiece): LibraryScore {
     title: piece.title,
     composer: piece.composer,
     instrument: piece.instrument,
-    kind: piece.kind === "external" ? "external" : "musicxml",
+    kind: piece.kind === "external" ? "external" : piece.kind === "pdf" ? "pdf" : "musicxml",
     musicxml_url: piece.musicxml_url,
   };
 }

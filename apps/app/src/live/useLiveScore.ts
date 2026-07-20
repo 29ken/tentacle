@@ -6,12 +6,15 @@ import { detectOnsets, matchOnsetTimings, type RawFrame } from "./onsets.ts";
 import {
   centsCredit,
   centsToTarget,
+  chordVoiceCents,
+  driftBands,
   gradeCents,
   overallScore,
   round1,
   timingCredit,
   type Grade,
 } from "../scoring/grade.ts";
+import { analyzeChord, isMasked } from "./chordReader.ts";
 import {
   startAccompaniment,
   DEFAULT_ACCOMPANIMENT,
@@ -27,7 +30,7 @@ import {
   type RhythmSummary,
   type TimedCents,
 } from "./liveMetrics.ts";
-import { countInBeatsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
+import { countInBeatsFor, soundingHzsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 
 /** Default count-in length when a piece's bar length is unknown. The real count
@@ -41,11 +44,27 @@ export type LivePhase = "idle" | "countin" | "playing" | "done";
 /** Grade of a single timeline slot. "rest" = not played, excluded from the score. */
 export type LiveGrade = Grade | "missing" | "rest" | null;
 
+/** One voice of a double stop, graded on its own (low→high in `LiveNoteState.voices`).
+ *  `cents` is drift-from-concert for the anchor, interval-vs-just for upper voices
+ *  (see chordVoiceCents); a masked/unheard voice is `{ grade: "missing", cents: null }`. */
+export interface LiveVoice {
+  grade: LiveGrade;
+  cents: number | null;
+}
+
+/** Weakest-first rank for folding voice grades into the parent (higher = worse),
+ *  mirroring the server's _GRADE_RANK. */
+const LIVE_GRADE_RANK: Record<string, number> = { green: 0, yellow: 1, red: 2, missing: 3 };
+
 export interface LiveNoteState {
   note: string;
   isRest: boolean;
   grade: LiveGrade; // null = not yet reached
   cents: number | null;
+  /** Per-voice breakdown for a double stop (low→high), else absent. The parent
+   *  `grade` is the weakest heard voice and `cents` the anchor's, so every existing
+   *  single-grade consumer keeps working; this only ADDS the second voice's readout. */
+  voices?: LiveVoice[];
   /** Peak-to-peak vibrato swing measured for this note, cents (null = not played). */
   extentCents: number | null;
   /** Onset offset vs the beat, ms (+ = late/dragging, − = early/rushing).
@@ -103,10 +122,16 @@ export interface UseLiveScore extends LiveScoreState {
   recordingUrl: string | null;
   setA4: (hz: number) => void;
   /** Begin a graded play-along. `accompaniment` controls what sounds while you play;
-   *  `expressive` forgives sharp leading/high notes for advanced players. */
+   *  `accompanimentParts` is the merged OTHER-parts timeline sounded under the player
+   *  when `accompaniment.accompaniment` is on (a multi-part piece); `expressive`
+   *  forgives sharp leading/high notes for advanced players. */
   start: (
     timeline: PlayTimeline,
-    opts?: { accompaniment?: AccompanimentOptions; expressive?: boolean },
+    opts?: {
+      accompaniment?: AccompanimentOptions;
+      accompanimentParts?: PlayTimeline | null;
+      expressive?: boolean;
+    },
   ) => Promise<void>;
   /** Abandon the run and reset to idle — no score. */
   stop: () => void;
@@ -223,6 +248,12 @@ export function useLiveScore(): UseLiveScore {
   const beatRef = useRef(-1); // last metronome click pushed to the UI (dedupe sets)
   const targetHzRef = useRef(0); // 0 = rest or in a gap → readings aren't graded
   const bufRef = useRef<TimedCents[]>([]); // timed cents readings for the current note
+  // Double-stop grading (score-informed, on-device — see chordReader.ts). While the
+  // current note is a double stop, `chordTargetsRef` holds every expected pitch
+  // (low→high) and `chordBufsRef` collects a per-voice cents buffer read from the
+  // window's FFT each hop. Empty/[] for single notes → the monophonic path is untouched.
+  const chordTargetsRef = useRef<number[]>([]);
+  const chordBufsRef = useRef<TimedCents[][]>([]);
   // Rushed frames peeled off the PREVIOUS window's tail (already rebased to the
   // note they belong to) — prepended to that note's evidence when it finalizes.
   const seedRef = useRef<{ index: number; frames: TimedCents[] } | null>(null);
@@ -277,6 +308,18 @@ export function useLiveScore(): UseLiveScore {
     setState((s) => ({ ...s, ...patch }));
   }, []);
 
+  // The i18n live translator re-walks the DOM on every mutation, and a graded run
+  // mutates it every frame — tell it to pause for the run. A window event, not an
+  // import, so the karaoke and ui-theme changes merge independently (see i18n.ts).
+  const grading = state.phase === "countin" || state.phase === "playing";
+  useEffect(() => {
+    if (!grading) return;
+    window.dispatchEvent(new CustomEvent("tentacle:live-grading", { detail: true }));
+    return () => {
+      window.dispatchEvent(new CustomEvent("tentacle:live-grading", { detail: false }));
+    };
+  }, [grading]);
+
   // Per-reading cents go to the dedicated readout store (setLiveCents), NOT
   // React state — readings arrive ~47×/sec and must not re-render the play view.
   // Each reading is stamped with its position on the grading clock (same formula
@@ -307,13 +350,31 @@ export function useLiveScore(): UseLiveScore {
       outputDelayMs(accRef.current) -
       latencyMsRef.current -
       pipeMsRef.current;
+    const beat = elapsedMs / beatMsRef.current;
     log.push({
-      beat: elapsedMs / beatMsRef.current,
+      beat,
       hz: f.hz,
       clarity: f.clarity,
       rms: f.rms,
       voiced: f.voiced,
     });
+
+    // Double stop: read BOTH voices from this window's spectrum (score-informed —
+    // we know the expected pitches) and bank a per-voice cents reading. The
+    // monophonic detector above only ever tracks the lowest voice; this is the
+    // sole path that grades the upper voice. Runs only while a double stop is the
+    // active note (chordTargetsRef non-empty), so single notes pay nothing.
+    const targets = chordTargetsRef.current;
+    if (targets.length >= 2 && f.samples) {
+      if (chordBufsRef.current.length !== targets.length) {
+        chordBufsRef.current = targets.map(() => []);
+      }
+      const voiceCents = chordVoiceCents(analyzeChord(f.samples, f.sampleRate, targets), targets);
+      for (let v = 0; v < voiceCents.length; v++) {
+        const c = voiceCents[v];
+        if (c != null) chordBufsRef.current[v].push({ cents: c, beat });
+      }
+    }
   }, []);
 
   const pitch = usePitch({ onReading, onFrame, record: true });
@@ -341,6 +402,55 @@ export function useLiveScore(): UseLiveScore {
       accRef.current = null;
     };
   }, [stopPitch]);
+
+  // Overlay double-stop grading onto a just-finalized note. Each voice is graded
+  // from its own per-hop cents buffer (see onFrame): the anchor on DRIFT from concert
+  // pitch with a looser band + expressive leniency, upper voices on the JUST interval
+  // with the tight band — mirroring the server's score_chord so live agrees with the
+  // deep report. The parent grade becomes the weakest voice that counts and the parent
+  // cents the anchor's, so every existing single-grade consumer is unaffected; `voices`
+  // just ADDS the breakdown. A voice the reader can't resolve because it's masked by a
+  // lower voice's harmonic (octave/unison) is shown "missing" but left OUT of the parent
+  // (not the player's fault); a non-masked absent voice counts as missing (penalised).
+  // No-op for single notes; if nothing resolved, the monophonic grade already written
+  // stands. Reads and then clears the per-voice buffers.
+  const applyChordGrade = useCallback((i: number) => {
+    const bufs = chordBufsRef.current;
+    chordBufsRef.current = [];
+    const tl = timelineRef.current;
+    if (!tl) return;
+    const cur = tl.notes[i];
+    const targets = cur?.chordHzs440;
+    if (!cur || cur.isRest || !targets || targets.length < 2 || bufs.length < targets.length) return;
+
+    const tight = bandsRef.current;
+    const drift = driftBands(tight);
+    const expressive = expressiveRef.current;
+    const voices: LiveVoice[] = bufs.map((buf, v) => {
+      const s = summarizeCents(buf.map((f) => f.cents));
+      if (s === null) return { grade: "missing", cents: null };
+      const grade =
+        v === 0
+          ? gradeCents(s.center, targetHzFor(cur, a4Ref.current), expressive, cur.expressiveBonus ?? 0, drift)
+          : gradeCents(s.center, undefined, false, 0, tight);
+      return { grade, cents: s.center };
+    });
+
+    // Parent = weakest voice that counts. A masked-and-unheard voice is dropped (we
+    // couldn't measure it); everything else (heard, or genuinely absent) counts.
+    const counted = voices.filter((vv, v) => vv.cents != null || !isMasked(targets, v));
+    if (counted.length === 0) return; // all voices masked → keep the monophonic grade
+    const parentGrade = counted.reduce<LiveGrade>(
+      (worst, vv) => (LIVE_GRADE_RANK[vv.grade as string] > LIVE_GRADE_RANK[worst as string] ? vv.grade : worst),
+      counted[0].grade,
+    );
+    notesRef.current[i] = {
+      ...notesRef.current[i],
+      grade: parentGrade,
+      cents: voices.find((vv) => vv.cents != null)?.cents ?? notesRef.current[i].cents,
+      voices,
+    };
+  }, []);
 
   const finalizeNote = useCallback((i: number) => {
     const tl = timelineRef.current;
@@ -411,6 +521,7 @@ export function useLiveScore(): UseLiveScore {
       notesRef.current[i] = {
         ...notesRef.current[i], grade: "missing", cents: null, extentCents: null, timingMs: null,
       };
+      applyChordGrade(i); // a double stop may still be readable from its spectrum
       return;
     }
     // Grade the vibrato CENTRE (trimmed median) — a wide but centred vibrato
@@ -431,6 +542,7 @@ export function useLiveScore(): UseLiveScore {
       timingMs,
     };
     steadyRef.current[i] = summary.steadinessCents;
+    applyChordGrade(i); // overlay the double-stop grade (no-op for single notes)
   }, []);
 
   // End the run and land on the "done" phase. `partial` is set by "Stop &
@@ -585,6 +697,12 @@ export function useLiveScore(): UseLiveScore {
     const cur = i >= 0 ? tl.notes[i] : null;
     const within = cur != null && elapsedBeats < cur.beatStart + cur.durationBeats;
     targetHzRef.current = within && cur && !cur.isRest ? targetHzFor(cur, a4Ref.current) : 0;
+    // Expose both expected pitches while a double stop is the active note, so onFrame
+    // reads the second voice; empty for rests/single notes (keeps the mono path).
+    chordTargetsRef.current =
+      within && cur && !cur.isRest && cur.chordHzs440 != null && cur.chordHzs440.length >= 2
+        ? soundingHzsFor(cur, a4Ref.current)
+        : [];
 
     rafRef.current = requestAnimationFrame(tick);
   }, [finalizeNote, finish, sync]);
@@ -592,7 +710,11 @@ export function useLiveScore(): UseLiveScore {
   const start = useCallback(
     async (
       timeline: PlayTimeline,
-      opts?: { accompaniment?: AccompanimentOptions; expressive?: boolean },
+      opts?: {
+        accompaniment?: AccompanimentOptions;
+        accompanimentParts?: PlayTimeline | null;
+        expressive?: boolean;
+      },
     ) => {
       timelineRef.current = timeline;
       expressiveRef.current = opts?.expressive ?? false;
@@ -609,6 +731,8 @@ export function useLiveScore(): UseLiveScore {
       beatRef.current = -1;
       targetHzRef.current = 0;
       bufRef.current = [];
+      chordTargetsRef.current = [];
+      chordBufsRef.current = [];
       seedRef.current = null;
       frameLogRef.current = [];
       doneTimelineRef.current = null;
@@ -653,25 +777,28 @@ export function useLiveScore(): UseLiveScore {
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
       // last moment before any sound is scheduled: this also catches headphones
-      // unplugged after the guide was enabled, and any path that bypassed the UI
-      // gate. The melody guide must never play through the speaker during grading —
-      // the mic would hear the in-tune guide and grade every note green. (iOS only;
+      // unplugged after the guide/accompaniment was enabled, and any path that
+      // bypassed the UI gate. Neither the melody guide NOR the multi-part
+      // accompaniment may play through the speaker during grading — the mic would
+      // hear the in-tune backing and grade every note green. (iOS only;
       // detectAudioRoute resolves null elsewhere, leaving the chosen options as-is.)
         let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
-        if (options.melody) {
+        if (options.melody || options.accompaniment) {
           const route = await detectAudioRoute();
-          if (route && !route.external) options = { ...options, melody: false };
+          if (route && !route.external) options = { ...options, melody: false, accompaniment: false };
         }
 
       // The accompaniment owns the master clock: it schedules the count-in +
-      // metronome (and any melody guide) on one AudioContext and hands back
-      // the performance.now() time of beat 0, which the scorer anchors to.
+      // metronome (and any melody guide / multi-part accompaniment) on one
+      // AudioContext and hands back the performance.now() time of beat 0, which the
+      // scorer anchors to.
         const acc = await startAccompaniment(timeline, {
           bpm: timeline.bpm,
           a4: pitch.a4,
           countInBeats,
           options,
           ctx,
+          accompaniment: opts?.accompanimentParts ?? null,
         });
         // Stopped while we awaited (mic prompt, context resume)? Don't start a
         // zombie metronome for a run that no longer exists — and release the mic

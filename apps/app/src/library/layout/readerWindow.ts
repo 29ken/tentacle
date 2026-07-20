@@ -1,0 +1,268 @@
+/**
+ * Pure page-window + raster-cache bookkeeping for the raster PDF reader.
+ *
+ * WHY A SEPARATE MODULE: the reader (`PdfReader.tsx`) is a React component full of refs,
+ * portals and pointer plumbing that cannot be unit-tested without a DOM. The *decisions* it
+ * makes — which pages deserve a live canvas, which cached rasters to evict, whether a cached
+ * raster is still valid for the current layout — are pure arithmetic, so they live here where
+ * vitest can pin them down. The component stays a thin imperative shell over these functions.
+ *
+ * TRADEOFF: the reader now threads a `keepWindow`/`cap` argument through instead of reading a
+ * module constant, which is a hair more verbose at the call site. That is the price of making
+ * the eviction policy testable at every boundary (empty doc, first/last page, cap of 1) rather
+ * than only observable as "the page went blank on a real iPad".
+ */
+
+/**
+ * Keep a full-resolution canvas for pages within this many of the one on screen.
+ *
+ * Wide enough that flicking between neighbours never drops one to the low-res placeholder
+ * ("the page went blurry"), narrow enough that the resident backing stores stay bounded: at
+ * most `2·KEEP_WINDOW + 1` live canvases. The raster cache — not this window — is what makes a
+ * revisited page come back INSTANTLY, so this can stay small without a page ever going blank.
+ */
+export const KEEP_WINDOW = 2;
+
+/**
+ * How many finished-page rasters to keep, at ~300KB of JPEG each.
+ *
+ * Unbounded coverage was the original intent ("every page a reader opened, for the session"),
+ * but a 500-page IMSLP scan paged end-to-end would then pin ~150MB of blobs for pages nobody is
+ * coming back to. An LRU cap of 64 (~19MB) keeps every page in the neighbourhood a reader
+ * actually pages around in — far more than the live-canvas window — while staying bounded on a
+ * phone. Evicted pages simply re-decode from the PDF the next time they are visited.
+ */
+export const RASTER_CACHE_CAP = 64;
+
+/** Whether page `n` (1-based) is close enough to `current` to deserve a full canvas. */
+export const isNear = (n: number, current: number, keepWindow: number = KEEP_WINDOW): boolean =>
+  Math.abs(n - current) <= keepWindow;
+
+/**
+ * The pages that should hold a live canvas right now, NEAREST-FIRST.
+ *
+ * Nearest-first so the page being read draws before the ones read ahead — a scroll that lands
+ * between renders still shows the page under the eye first. Clamped to `[1, total]` so callers
+ * never index a wrapper that does not exist.
+ */
+export const pagesToRender = (
+  current: number,
+  total: number,
+  keepWindow: number = KEEP_WINDOW,
+): number[] => {
+  if (total <= 0) return [];
+  const cur = Math.min(Math.max(current, 1), total);
+  const out: number[] = [];
+  for (let n = 1; n <= total; n++) if (isNear(n, cur, keepWindow)) out.push(n);
+  out.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur));
+  return out;
+};
+
+/**
+ * HARD CEILING on the TOTAL backing store of every live page canvas at once, in pixels.
+ *
+ * WHY THIS AND NOT `MAX_CANVAS_PX`: that constant bounds ONE canvas (it exists to dodge
+ * WKWebView's silent ~16.7M-px allocation failure). It says nothing about how many canvases
+ * coexist, and `KEEP_WINDOW = 2` asks for FIVE. Five within-limit canvases are still five, and
+ * five was enough to get the tab jetsam-killed on a real iPad. The budget below is the missing
+ * constraint: pages are dropped to their placeholder, nearest-last, until the sum fits.
+ *
+ * THE ARITHMETIC, sized for a 13-inch iPad in portrait — the device the crash was reported on,
+ * and the worst case we ship to (largest viewport × DPR 2):
+ *
+ *   host box                1024 × 1298 CSS px (viewport minus the reader's safe-area padding)
+ *   one page slot           1008 × 1282 CSS px (minus PAGE_GAP)
+ *   fitted page, aspect 1.29        994 × 1282 CSS px   (HEIGHT-limited, not width-limited)
+ *   canvas @ DPR_CAP = 2           1988 × 2564 = 5.1M px
+ *   backing store (RGBA, 4 B/px)   5.1M × 4      ≈ 20.4 MB
+ *
+ * At 16M px the budget therefore admits THREE such pages (15.3M px ≈ 61 MB) and refuses the
+ * fourth — the page being read plus one either side, so a flick to a neighbour still finds a
+ * sharp canvas and never a blank. On a phone (~2M px per page) the same budget admits all five
+ * the window asks for, which is the point of expressing it in PIXELS rather than in pages: it
+ * adapts to the device instead of hard-coding a count tuned for one screen.
+ *
+ * 61 MB of canvas is the ONE term we control directly; pdf.js's decoded page images and the
+ * JPEG raster cache sit alongside it, which is why this is deliberately well under what a
+ * single allocation could survive rather than as close to the jetsam ceiling as arithmetic
+ * allows. Undershooting costs a placeholder frame on a fast flick. Overshooting loses the
+ * reader's unsaved annotations.
+ */
+export const LIVE_CANVAS_BUDGET_PX = 16_000_000;
+
+/**
+ * The pages that may hold a live canvas under the budget, nearest-first.
+ *
+ * `pagesToRender` says which pages we WANT sharp; this says which we can AFFORD. It walks the
+ * wanted list nearest-first — the page under the eye is bought before its neighbours, and the
+ * far edge of the window is what gets dropped — accumulating `canvasPx` until the next page
+ * would cross `budgetPx`.
+ *
+ * THE ONE PAGE WE ALWAYS BUY: the first (nearest) page is admitted even if it alone exceeds the
+ * budget. A page over budget still has to be drawn — refusing it would leave the page you are
+ * reading permanently blank, trading a crash for a bug that looks exactly like the one we are
+ * fixing. `MAX_CANVAS_PX` already bounds that single canvas to something allocatable.
+ *
+ * A non-positive/unknown `canvasPx` (the layout has not been measured yet) falls back to the
+ * unbudgeted window rather than rendering nothing.
+ */
+export const budgetedPages = (
+  current: number,
+  total: number,
+  keepWindow: number,
+  canvasPx: number,
+  budgetPx: number = LIVE_CANVAS_BUDGET_PX,
+): number[] => {
+  const want = pagesToRender(current, total, keepWindow);
+  if (!(canvasPx > 0) || !(budgetPx > 0)) return want;
+  const out: number[] = [];
+  let spent = 0;
+  for (const n of want) {
+    // `out.length === 0` is the always-buy-one clause; after that the budget is absolute.
+    if (out.length > 0 && spent + canvasPx > budgetPx) break;
+    out.push(n);
+    spent += canvasPx;
+  }
+  return out;
+};
+
+/**
+ * How many live canvases a budget affords, for logging/assertions. Never less than 1 — see
+ * the always-buy-one clause in `budgetedPages`.
+ */
+export const canvasesAffordable = (
+  canvasPx: number,
+  budgetPx: number = LIVE_CANVAS_BUDGET_PX,
+): number => (canvasPx > 0 ? Math.max(1, Math.floor(budgetPx / canvasPx)) : Infinity);
+
+/**
+ * Linear scale of the low-res copy a released page is shrunk to (`shrinkToPlaceholder`).
+ *
+ * Exported so the placeholder budget below can be derived from it rather than restating the
+ * number: at 0.3 a placeholder costs 0.3² = 9% of a full canvas, so the two must agree or the
+ * budget is arithmetic about a size nothing allocates.
+ */
+export const PLACEHOLDER_SCALE = 0.3;
+
+/** What one placeholder costs, given what one full page canvas costs. */
+export const placeholderPx = (canvasPx: number): number =>
+  canvasPx > 0 ? canvasPx * PLACEHOLDER_SCALE * PLACEHOLDER_SCALE : 0;
+
+/**
+ * How far from the page on screen a placeholder is worth keeping.
+ *
+ * Deliberately much wider than `KEEP_WINDOW`: a placeholder is a tenth of the cost and its whole
+ * job is to be already there when a flick outruns the renderer. The PIXEL budget below, not this,
+ * is the real bound — this only stops a phone (small pages, generous budget) from keeping
+ * placeholders for a hundred pages it will never flick back to.
+ */
+export const PLACEHOLDER_WINDOW = 12;
+
+/**
+ * HARD CEILING on the total backing store of every PLACEHOLDER canvas at once, in pixels.
+ *
+ * WHY THIS EXISTS: placeholders were the one resident term with NO bound at all. One is created
+ * for every page ever released — i.e. every page ever visited — and nothing removed it: the live
+ * budget counts full canvases only, and `RASTER_CACHE_CAP` counts JPEG blobs only. On a 13-inch
+ * iPad a placeholder is 0.09 × 5.1M px ≈ 1.84 MB, so a 200-page IMSLP scan paged end to end left
+ * ~368 MB of INVISIBLE backing store behind the reader — six times the live budget it sits next
+ * to, and the same unbounded-accumulation shape the raster LRU was introduced to fix.
+ *
+ * 6M px ≈ 24 MB admits ~13 placeholders on that iPad and ~33 on a phone (smaller pages), which
+ * is far more than a reader flicks across before the raster cache takes over. Beyond it a page's
+ * canvas host is emptied outright: the ~300KB JPEG in the raster cache already covers that page's
+ * restore, and a page that far away is not on screen to look blank in the first place.
+ */
+export const PLACEHOLDER_BUDGET_PX = 6_000_000;
+
+/** What the reader should do with a page that currently holds pixels. */
+export type ResidentAction = "keep-full" | "placeholder" | "evict";
+
+/**
+ * The fate of one page that currently holds a canvas, given the two budgeted sets.
+ *
+ * The reconcile sweep needs this for pages that are NOT in `renderedRef` — including pages whose
+ * claim was dropped by `release()` while their render was still in flight, which then attached a
+ * full canvas to a page nobody was tracking. Deciding it here (pure) rather than inline keeps the
+ * three-way policy — sharp / cheap copy / nothing — pinned by tests instead of only observable as
+ * a jetsam kill.
+ */
+export const residentAction = (
+  n: number,
+  live: ReadonlySet<number>,
+  placeholders: ReadonlySet<number>,
+): ResidentAction => {
+  if (live.has(n)) return "keep-full";
+  if (placeholders.has(n)) return "placeholder";
+  return "evict";
+};
+
+/**
+ * THE NEVER-BLANK INVARIANT, as a function.
+ *
+ * The reader tracks "this page has pixels" in a set (`renderedRef`), and `renderPage` returns
+ * immediately for any page already in it. That set is only ever an ASSERTION, and the crash
+ * report is what it looks like when the assertion is wrong: a render cancelled mid-flight (a
+ * pinch starts, a page is released) can leave a page marked rendered whose host holds no
+ * canvas at all — and because the set still claims it, nothing ever renders it again. The page
+ * stays white for the life of the reader.
+ *
+ * So the truth is the DOM, not the set. Given the pages currently claimed, which are in flight
+ * (a render legitimately has not attached its canvas yet), and a predicate that asks the DOM
+ * whether a page actually holds a live canvas, this returns the pages whose claim is FALSE and
+ * must therefore be dropped from the set so the next reconcile re-requests them.
+ *
+ * Pages still in flight are never reported: their host is legitimately empty until the render
+ * attaches, and un-claiming them would start a second concurrent render of the same page —
+ * which pdf.js answers by painting the page WHITE (see `tasksRef`), i.e. the exact bug again.
+ */
+export const stalePages = (
+  claimed: Iterable<number>,
+  inFlight: ReadonlySet<number>,
+  hasLiveCanvas: (n: number) => boolean,
+): number[] => {
+  const out: number[] = [];
+  for (const n of claimed) {
+    if (inFlight.has(n)) continue;
+    if (!hasLiveCanvas(n)) out.push(n);
+  }
+  return out;
+};
+
+/**
+ * A signature of the layout a raster was drawn at.
+ *
+ * Cached pixels are resolution-specific: a rotation or a resize changes the page's CSS box and
+ * the device-pixel scale, so a blob captured before must not be blitted after. Comparing this
+ * string tells the reader whether the surviving raster cache (which now outlives a tab-bounce
+ * remount) is still valid, or must be dropped and re-rendered at the new size.
+ */
+export const layoutSignature = (
+  hostW: number,
+  hostH: number,
+  horizontal: boolean,
+  dpr: number,
+): string => `${Math.round(hostW)}x${Math.round(hostH)}:${horizontal ? "h" : "v"}:${dpr}`;
+
+/**
+ * Mark page `n` as just-used in an LRU order and evict past the cap.
+ *
+ * `order` is most-recently-used LAST. Returns a fresh order (the input is not mutated, so the
+ * caller can keep the old reference until it commits) plus the pages to drop from the blob map.
+ * Called on every cache write AND every cache hit, so the pages a reader is actively paging
+ * around survive and the ones left far behind are the ones that fall out.
+ */
+export const touchRaster = (
+  order: readonly number[],
+  n: number,
+  cap: number = RASTER_CACHE_CAP,
+): { order: number[]; evict: number[] } => {
+  const next = order.filter((p) => p !== n);
+  next.push(n);
+  const evict: number[] = [];
+  while (next.length > Math.max(1, cap)) {
+    const dropped = next.shift();
+    if (dropped !== undefined) evict.push(dropped);
+  }
+  return { order: next, evict };
+};

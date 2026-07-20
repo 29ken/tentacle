@@ -64,7 +64,10 @@ function mirror(up: ExerciseSlot[]): ExerciseSlot[] {
  * each beat is a double stop. The upper voice is the scale degree `DIATONIC_STEPS`
  * above the lower, so it stays diatonically spelled (D-major thirds read D/F♯,
  * E/G, F♯/A …). One extra octave of the base scale is generated as headroom so the
- * top dyad's upper voice exists.
+ * top dyad's upper voice exists — but that headroom (and, in octaves, an upper voice
+ * a whole octave above an already-high scale) can run past the instrument's top, so
+ * `maxMidi` (the instrument ceiling) truncates the run at the last physically-playable
+ * dyad rather than notating a note no one can reach.
  */
 export function buildDoubleStops(
   root: Root,
@@ -73,6 +76,7 @@ export function buildDoubleStops(
   octaves: number,
   interval: DoubleStopInterval,
   direction: ScaleDirection = "up",
+  maxMidi?: number,
 ): ExerciseSlot[] {
   const step = DIATONIC_STEPS[interval];
   const full = buildScale(root, type, startOctave, octaves + 1, "up");
@@ -82,6 +86,7 @@ export function buildDoubleStops(
     const lower = full[i];
     const upper = full[i + step];
     if (!lower || !upper) break;
+    if (maxMidi != null && upper.midi > maxMidi) break; // past the instrument's top
     up.push({ pitches: [lower, upper] });
   }
   return direction === "updown" ? mirror(up) : up;
@@ -98,15 +103,20 @@ export function buildBrokenThirds(
   startOctave: number,
   octaves: number,
   direction: ScaleDirection = "up",
+  maxMidi?: number,
 ): ExerciseSlot[] {
   const full = buildScale(root, type, startOctave, octaves + 1, "up");
   const top = octaves * 7; // index of the top tonic within the requested range
   const up: ExerciseSlot[] = [];
   for (let i = 0; i < top; i++) {
+    // The pattern reaches a third above the current degree (full[i+2]); if that runs
+    // past the instrument's top, truncate the run so no drill notes the unplayable.
+    if (maxMidi != null && full[i + 2] != null && full[i + 2].midi > maxMidi) break;
     up.push(single(full[i]));
     up.push(single(full[i + 2]));
   }
-  up.push(single(full[top])); // land on the top tonic
+  const landing = full[top];
+  if (landing != null && (maxMidi == null || landing.midi <= maxMidi)) up.push(single(landing));
   return direction === "updown" ? mirror(up) : up;
 }
 
@@ -167,6 +177,10 @@ export interface ExerciseParams {
   interval?: DoubleStopInterval; // doubleStops
   shiftPattern?: ShiftPattern; // shifting
   pedalMidi?: number; // stringCrossing
+  /** Instrument's top playable MIDI (instrument.high). When set, generators that
+   *  extend past the requested range (double stops, broken thirds) truncate at the
+   *  last playable note so no drill is unreachable. */
+  maxMidi?: number;
 }
 
 /** Build the slot sequence for a family from its parameters. */
@@ -176,9 +190,9 @@ export function buildExercise(family: ExerciseFamily, p: ExerciseParams): Exerci
     case "arpeggios":
       return buildScale(p.root, p.type, p.startOctave, p.octaves, p.direction).map(single);
     case "doubleStops":
-      return buildDoubleStops(p.root, p.type, p.startOctave, p.octaves, p.interval ?? "thirds", p.direction);
+      return buildDoubleStops(p.root, p.type, p.startOctave, p.octaves, p.interval ?? "thirds", p.direction, p.maxMidi);
     case "brokenThirds":
-      return buildBrokenThirds(p.root, p.type, p.startOctave, p.octaves, p.direction);
+      return buildBrokenThirds(p.root, p.type, p.startOctave, p.octaves, p.direction, p.maxMidi);
     case "shifting":
       return p.shiftPattern === "oneFinger"
         ? buildScale(p.root, p.type, p.startOctave, p.octaves, p.direction).map(single)

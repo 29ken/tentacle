@@ -273,15 +273,17 @@ export const api = {
       : api.getLibraryNotes(target.source, target.id, part, ornaments);
   },
 
-  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece). */
-  scoreNotesFromXml(musicXml: string | File): Promise<ScoreTimeline> {
+  /** Parse an uploaded MusicXML (or .mxl) into a note timeline (bring-your-own-piece).
+   *  `part` selects an instrument part (multi-part own pieces — play-with-accompaniment);
+   *  omit for the default soloist. Sent as a query param, which `/score/notes` reads. */
+  scoreNotesFromXml(musicXml: string | File, part?: number): Promise<ScoreTimeline> {
     const form = new FormData();
     if (musicXml instanceof File) {
       form.append("score", musicXml, musicXml.name);
     } else {
       form.append("score", new Blob([musicXml], { type: "application/xml" }), "score.musicxml");
     }
-    return request<ScoreTimeline>("/score/notes", { method: "POST", body: form });
+    return request<ScoreTimeline>(`/score/notes${notesQuery(part)}`, { method: "POST", body: form });
   },
 
   /**
@@ -371,8 +373,9 @@ export interface LibraryScore {
   n_notes?: number | null;
   tempo_bpm?: number | null;
   license?: string | null;
-  /** "musicxml" = renderable/scoreable here; "external" = links out (e.g. IMSLP PDF). */
-  kind?: "musicxml" | "external";
+  /** "musicxml" = renderable/scoreable here; "pdf" = a scan read in-app (imported from
+   *  IMSLP, view-only — never graded); "external" = links out (e.g. an IMSLP work page). */
+  kind?: "musicxml" | "pdf" | "external";
   external_url?: string | null;
   musicxml_url: string;
   /** When this score is one movement of a split multi-movement work: movements of
