@@ -31,9 +31,23 @@
 /** Fit (1×) is the floor: the reader's fit-one-page layout IS zoom 1, so we never go below
  *  it — pulling smaller would letterbox a page that is already sized to the screen. */
 export const MIN_ZOOM = 1;
-/** Ceiling. The raster is fit-width×DPR, so it stays acceptable to ~2× and is visibly soft
- *  by 4×; past 4× you are magnifying blur, not revealing detail, so it buys nothing. */
-export const MAX_ZOOM = 4;
+/**
+ * Ceiling, lowered 4 → 3.
+ *
+ * The old reasoning still holds and now cuts deeper: the raster is fit-width×DPR, so it is
+ * acceptable to ~2× and visibly soft beyond — at 4× you are magnifying blur, not revealing
+ * detail. Nothing legible was lost by giving up the top of that range.
+ *
+ * What it BUYS is memory. Anything WebKit rasterises at the transformed scale costs the square
+ * of it, so the worst case a parked zoom can present drops from 16× the viewport's pixels to
+ * 9× — a 44% cut in the term that is the prime suspect for the reported out-of-memory crash.
+ * Paired with the reader dropping the compositor hint while parked zoomed (see `syncPromotion`),
+ * this bounds a worst case the reader previously left open-ended.
+ *
+ * Keep this ABOVE `DOUBLE_TAP_ZOOM` — a double-tap that landed on the clamp would make the
+ * gesture feel broken.
+ */
+export const MAX_ZOOM = 3;
 /** Where a double-tap lands from fit — enough to read small print or place a fingering
  *  precisely, without jumping to the soft end of the range. */
 export const DOUBLE_TAP_ZOOM = 2.5;

@@ -26,7 +26,6 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { LayoutSnapshot } from "../annot/anchors.ts";
@@ -71,6 +70,15 @@ interface MarkOverlayProps {
   /** Fired the first time a `pen` pointer is observed, so the parent can latch its state and
    *  arm a writer if it was in read mode. */
   onPenSeen: () => void;
+  /**
+   * Raised true the instant a pen/finger stroke begins and false when it ends or is cancelled.
+   * The parent uses it to FREEZE its own finger-driven pan/pinch (the wrap's touch listeners) for
+   * the duration of a stroke: a resting palm or a stray second finger firing a concurrent touch is
+   * a gesture that scrolls the sheet out from under the Pencil, and iOS answers that with a
+   * `pointercancel` that snaps the line off. Blocking navigation while a stroke is live removes
+   * that whole class of interruption. Optional so a caller with no pan of its own can ignore it.
+   */
+  onStrokeActiveChange?: (active: boolean) => void;
 }
 
 /** Ids only have to be unique within one document; `randomUUID` is absent in older WebViews. */
@@ -95,12 +103,48 @@ export function MarkOverlay({
   onSkipped,
   penSeen,
   onPenSeen,
+  onStrokeActiveChange,
 }: MarkOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const penSeenRef = useRef(false);
   const strokeRef = useRef<{ pointerId: number; points: MarkPt[] } | null>(null);
   const erasedRef = useRef<Set<string>>(new Set());
-  const [preview, setPreview] = useState<string>("");
+  /**
+   * The single `<path>` that shows the stroke UNDER THE PEN, updated by writing its `d` attribute
+   * directly — never through React state. The old code held the preview in `useState` and called
+   * `setPreview` on every pointermove, i.e. a full re-render (this component plus its `drawn`
+   * marks) 60-120x/second while drawing; the frames dropped from that re-render storm stalled the
+   * pointer stream until iOS fired `pointercancel` and the line broke. A ref + one `setAttribute`
+   * costs nothing and, crucially, never re-renders — so the SVG is never remounted mid-stroke and
+   * `setPointerCapture` on the pen is held for the whole line. `d` is left OUT of the JSX so React
+   * never manages it: a stray parent re-render can't wipe an in-progress stroke.
+   */
+  const livePathRef = useRef<SVGPathElement>(null);
+  const paintPreview = (d: string): void => {
+    const el = livePathRef.current;
+    if (el) el.setAttribute("d", d);
+  };
+
+  /**
+   * Release the parent's finger-navigation freeze if this overlay is torn down MID-STROKE.
+   *
+   * `onStrokeActiveChange(true)` is raised at pointerdown and lowered in `handleUp` — which never
+   * runs if the component unmounts first (annotation switched off, the score reloaded, a parent
+   * that stops rendering the overlay). The parent's flag then stays latched true, and on ScoreView
+   * that flag is what makes `onTouchStart` return early: finger pan AND pinch would be dead for
+   * the rest of the mount, with nothing to unstick them. A ref for the callback so this is a true
+   * unmount-only cleanup rather than one that re-fires whenever the parent passes a new closure.
+   */
+  const strokeActiveCbRef = useRef(onStrokeActiveChange);
+  strokeActiveCbRef.current = onStrokeActiveChange;
+  /** Whether WE raised the freeze — `strokeRef` is also set on an erase drag, which never does. */
+  const freezeRaisedRef = useRef(false);
+  useEffect(
+    () => () => {
+      if (freezeRaisedRef.current) strokeActiveCbRef.current?.(false);
+    },
+    [],
+  );
 
   const placement = useMemo(() => placeAnchored(marks, snapshot), [marks, snapshot]);
   const render = useMemo(() => drawMarks(placement.placed, geometry), [placement, geometry]);
@@ -162,6 +206,15 @@ export function MarkOverlay({
   );
 
   const handleDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    // A SECOND pointer arriving while a stroke is already down (a resting palm, a stray finger) is
+    // ignored outright: starting anything with it — a pan, an erase — is a gesture that could
+    // cancel the pen mid-line. Swallow it so the active stroke keeps its captured pointer.
+    const active = strokeRef.current;
+    if (active && active.pointerId !== e.pointerId) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
     // touch-action re-render. The ref is what this handler reads synchronously below; the
     // callback is what makes the change visible.
@@ -198,7 +251,11 @@ export function MarkOverlay({
       return;
     }
     strokeRef.current = { pointerId: e.pointerId, points: [host] };
-    setPreview(toPath([host]));
+    // A pen/finger drawing stroke is now live — freeze the parent's finger navigation for its
+    // duration (see `onStrokeActiveChange`). Erase and stamp above never reach here.
+    freezeRaisedRef.current = true;
+    onStrokeActiveChange?.(true);
+    paintPreview(toPath([host])); // imperative: the dot shows without a re-render
   };
 
   const handleMove = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -216,14 +273,19 @@ export function MarkOverlay({
       return;
     }
     stroke.points.push(host);
-    setPreview(toPath(stroke.points));
+    // Rebuild the whole path (Catmull-Rom needs neighbours, so it is not truly incremental) but
+    // write it straight to the DOM — no setState, so no re-render, so no dropped frames and no
+    // pointercancel. This is the core of the mid-stroke fix.
+    paintPreview(toPath(stroke.points));
   };
 
   const handleUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const stroke = strokeRef.current;
     if (!stroke || stroke.pointerId !== e.pointerId) return;
     strokeRef.current = null;
-    setPreview("");
+    freezeRaisedRef.current = false;
+    onStrokeActiveChange?.(false); // stroke over — hand navigation back to the finger
+    paintPreview(""); // clear the live path; the committed mark (if any) renders below
     if (tool !== "pen" && tool !== "highlighter") return;
     const first = stroke.points[0];
     if (!first) return;
@@ -345,17 +407,19 @@ export function MarkOverlay({
           </text>
         ),
       )}
-      {preview && (
-        <path
-          d={preview}
-          fill="none"
-          stroke={inkColor}
-          strokeWidth={previewWidth}
-          strokeOpacity={tool === "highlighter" ? 0.35 : 1}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
+      {/* The live stroke, drawn IMPERATIVELY: `d` is omitted from JSX and set via `setAttribute`
+          on every pointermove (see `livePathRef`), so a stroke costs zero React renders and the
+          element is never remounted mid-line. Colour/width come from props and only change between
+          strokes, never during one, so leaving them React-controlled is free. */}
+      <path
+        ref={livePathRef}
+        fill="none"
+        stroke={inkColor}
+        strokeWidth={previewWidth}
+        strokeOpacity={tool === "highlighter" ? 0.35 : 1}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

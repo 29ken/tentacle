@@ -685,6 +685,15 @@ export async function exportAnnotatedPdf(
       width: canvas.width,
       height: canvas.height,
     });
+    // The page is encoded and its dimensions are recorded, so this surface is finished with.
+    // Release its backing store NOW rather than leaving it to the caller's GC: on iOS a
+    // discarded canvas stays fully charged against the process until collected, so a 15-page
+    // export accumulated fifteen export-resolution surfaces (~15MB each) and could be killed
+    // partway through — losing the export AND the reader's unsaved annotations with it. Zeroing
+    // both dimensions is the only way a web page can force the reclaim. Nothing reads `canvas`
+    // after this point; the loop's next iteration allocates a fresh one.
+    canvas.width = 0;
+    canvas.height = 0;
     opts.onProgress?.(n, total);
   }
 
