@@ -412,11 +412,8 @@ export function FullscreenScore({
    */
   useEffect(() => {
     if (tool !== "select" || !navDragRef.current) return;
-    navDragRef.current = null;
-    navSampleRef.current = { prev: null, last: null };
-    const host = hostRef.current;
-    if (host) restoreSnap(host);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restoreSnap is re-made every render
+    endNavDrag();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- endNavDrag is re-made every render
   }, [tool]);
 
   /**
@@ -430,11 +427,8 @@ export function FullscreenScore({
   const overlayMounted = !!(markHost && markLayer && osmdReady && annotReady);
   useEffect(() => {
     if (overlayMounted || !navDragRef.current) return;
-    navDragRef.current = null;
-    navSampleRef.current = { prev: null, last: null };
-    const host = hostRef.current;
-    if (host) restoreSnap(host);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restoreSnap is re-made every render
+    endNavDrag();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- endNavDrag is re-made every render
   }, [overlayMounted]);
 
   /**
@@ -761,6 +755,29 @@ export function FullscreenScore({
     host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
   };
 
+  /**
+   * Abandon a hand-driven drag and everything it may have started.
+   *
+   * Used by the two paths where the drag's own `up` can never arrive — the tool being disarmed,
+   * and the overlay (which holds the pointer capture) unmounting. It clears the seek grab and
+   * its timers as well as the drag itself, because `onNavDown` forwards to `onPointerDown`,
+   * which after `HOLD_MS` can leave `seekDragRef` set and an edge-turn interval running. A
+   * stuck `seekDragRef` makes the non-passive `touchmove` veto swallow every touchmove for the
+   * rest of the reader session, which reads as the sheet freezing for no reason.
+   */
+  const endNavDrag = () => {
+    navDragRef.current = null;
+    navSampleRef.current = { prev: null, last: null };
+    const host = hostRef.current;
+    if (host) restoreSnap(host);
+    cancelHold();
+    stopEdgeTurn();
+    if (seekDragRef.current) {
+      seekDragRef.current = false;
+      showGrabbed(false);
+    }
+  };
+
   const onNavDown = (e: React.PointerEvent) => {
     const host = hostRef.current;
     if (!host) return;
@@ -876,7 +893,11 @@ export function FullscreenScore({
     // A tap that moved nothing is the chrome toggle. It has to be raised here because the
     // marks layer swallows the click that would otherwise reach the root — the same job
     // `eatClickRef` does on the un-annotated path, which a swallowed click never reaches.
-    if (!nav.moved && !wasSeeking && !cancelled) setChrome((c) => !c);
+    // `!strokeActiveRef.current` for the same reason the settle above carries it, and it is the
+    // resting-palm case that makes it necessary: the palm lands first (a nav pointer that never
+    // moves), the pen starts a line, and when the hand lifts its release now reaches here.
+    // Without this guard every repositioning of the hand flips the whole chrome mid-stroke.
+    if (!nav.moved && !wasSeeking && !cancelled && !strokeActiveRef.current) setChrome((c) => !c);
   };
 
   /**
@@ -1668,8 +1689,10 @@ export function FullscreenScore({
         aria-label="Exit full screen"
         // Stays live while marking, for the same reason `Done` does: in that mode the chrome
         // toggle can be swallowed by the marks layer, and leaving the reader must never depend
-        // on getting the chrome back.
-        style={annotating ? closeStyle : hidden(closeStyle)}
+        // on getting the chrome back. Raised above the tool bar too — being interactive is not
+        // the same as being reachable, and a top-docked palette is wide enough on a phone to
+        // paint straight over this corner at an equal z-index (later sibling wins).
+        style={annotating ? { ...closeStyle, zIndex: ABOVE_PALETTE_Z } : hidden(closeStyle)}
         onClick={(e) => {
           e.stopPropagation();
           onClose();
@@ -2026,10 +2049,19 @@ const roundBtn: CSSProperties = {
   transition: "opacity .2s",
 };
 
+/**
+ * Above the annotation tool bar, which docks at `zIndex: 1002` and can be flipped to the top
+ * edge. On a phone that bar is wider than the screen, so at an equal z-index it paints over
+ * this corner and the later sibling — the bar — wins. The two ways out of marking mode have to
+ * outrank it, or "always interactive" buys nothing.
+ */
+const ABOVE_PALETTE_Z = 1004;
+
 /** The way out of marking mode. Sits immediately left of ✕ — same row, same corner, and wide
  *  enough to read as a word rather than a glyph. */
 const doneMarkingStyle: CSSProperties = {
   ...roundBtn,
+  zIndex: ABOVE_PALETTE_Z,
   top: "calc(env(safe-area-inset-top, 0px) + 10px)",
   right: "calc(env(safe-area-inset-right, 0px) + 58px)",
   width: "auto",

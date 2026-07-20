@@ -272,12 +272,19 @@ export function MarkOverlay({
     if (action === "erase") {
       erasedRef.current = new Set();
       strokeRef.current = { pointerId: e.pointerId, points: [] };
+      // An erase drag owns the surface exactly as a drawing stroke does, so it raises the same
+      // freeze. It did not before, which left the parent's "is a stroke live?" guards blind for
+      // its whole duration — and the parent uses those to decide whether it may scroll. A page
+      // sliding under an erasing pen deletes marks the user never went near, because every
+      // sample is mapped through the layer's own moving bounding box.
+      freezeRaisedRef.current = true;
+      onStrokeActiveChange?.(true);
       eraseAt(host);
       return;
     }
     strokeRef.current = { pointerId: e.pointerId, points: [host] };
     // A pen/finger drawing stroke is now live — freeze the parent's finger navigation for its
-    // duration (see `onStrokeActiveChange`). Erase and stamp above never reach here.
+    // duration (see `onStrokeActiveChange`). A stamp is a tap, not a drag, and never reaches here.
     freezeRaisedRef.current = true;
     onStrokeActiveChange?.(true);
     paintPreview(toPath([host])); // imperative: the dot shows without a re-render
