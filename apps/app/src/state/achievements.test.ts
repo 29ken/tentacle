@@ -203,3 +203,17 @@ describe("recentlyUnlocked", () => {
     expect(got).toEqual([]);
   });
 });
+
+describe("closestAchievement units", () => {
+  it("carries the progress unit so the nudge can render '95 / 300 min'", () => {
+    // Only time badges have unmet countable progress here, so one of them wins.
+    const c = ctx({ practiceMs: 95 * 60_000 });
+    const closest = closestAchievement(c, {});
+    expect(closest?.unit).toBe("min");
+  });
+
+  it("leaves unit undefined for plain counters", () => {
+    const closest = closestAchievement(ctx({ totals: { ...emptyTotals(), greens: 740 } }), {});
+    expect(closest?.unit).toBeUndefined();
+  });
+});

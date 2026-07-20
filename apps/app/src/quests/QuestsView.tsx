@@ -136,7 +136,8 @@ export function QuestsView() {
             <span className="closest-text">
               <strong>Closest: {closest.def.title}</strong>
               <span className="hint" style={{ margin: 0 }}>
-                {closest.current.toLocaleString()} / {closest.target.toLocaleString()} — {closest.def.blurb.toLowerCase()}
+                {closest.current.toLocaleString()} / {closest.target.toLocaleString()}
+                {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
               </span>
             </span>
           </div>

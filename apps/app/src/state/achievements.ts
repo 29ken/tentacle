@@ -608,14 +608,19 @@ export function progressFraction(def: AchievementDef, ctx: AchievementCtx): numb
 export function closestAchievement(
   ctx: AchievementCtx,
   unlocked: Record<string, string>,
-): { def: AchievementDef; current: number; target: number } | null {
-  let best: { def: AchievementDef; current: number; target: number; frac: number } | null = null;
+): { def: AchievementDef; current: number; target: number; unit?: string } | null {
+  let best:
+    | { def: AchievementDef; current: number; target: number; unit?: string; frac: number }
+    | null = null;
   for (const def of ACHIEVEMENTS) {
     if (def.id in unlocked || !def.progress) continue;
-    const { current, target } = def.progress(ctx);
+    const { current, target, unit } = def.progress(ctx);
     if (current >= target) continue; // already satisfied, just not yet recorded
     const frac = progressFraction(def, ctx);
-    if (!best || frac > best.frac) best = { def, current, target, frac };
+    if (!best || frac > best.frac) best = { def, current, target, unit, frac };
   }
-  return best && { def: best.def, current: best.current, target: best.target };
+  // The nudge renders these numbers as visible text (unlike the badge bar, whose
+  // label is display:none), so the unit has to travel with them or a time badge
+  // reads "95 / 300 — practice for 5 hours".
+  return best && { def: best.def, current: best.current, target: best.target, unit: best.unit };
 }
