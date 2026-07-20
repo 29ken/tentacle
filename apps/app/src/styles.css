@@ -9530,3 +9530,122 @@ html.dark {
     animation: none;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   24 · BOLDER TAB BAR — the active destination glows and lifts
+   Visible to everyone on every screen (no auth/XP gate). Brass accent on the
+   existing glass; all values derived from the palette tokens.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Give the bar more presence: a hairline brass top edge + a soft lift. */
+.bottom-nav {
+  border-top: 1px solid color-mix(in srgb, var(--accent) 26%, var(--md-outline-variant));
+  box-shadow: 0 -8px 24px -16px var(--glow-hero);
+}
+
+/* Idle icons sit a touch quieter so the active one clearly wins. */
+.bottom-nav-item:not(.active):not(.bottom-nav-primary) {
+  color: color-mix(in srgb, var(--md-on-surface-variant) 82%, transparent);
+}
+
+/* A soft brass halo blooms behind the active destination. Sits on the item
+   (not the icon) so it never fights the Account tab's XP ring. */
+.bottom-nav-item.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 60px;
+  height: 44px;
+  border-radius: var(--shape-full);
+  background: radial-gradient(62% 62% at 50% 42%, var(--glow-hero), transparent 72%);
+  pointer-events: none;
+  animation: nav-glow-in 320ms var(--emph);
+}
+
+@keyframes nav-glow-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* The active item lifts; its label turns brass and bold. */
+.bottom-nav-item.active {
+  transform: translateY(-3px);
+  color: var(--accent);
+}
+
+.bottom-nav-item.active .bottom-nav-label {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+/* Active icon pill: a brass-tinted gradient with a warm glow and a top
+   highlight, so it reads as a raised chip rather than a flat swatch. The XP
+   ring (Account tab) keeps its own conic fill — :not() leaves it alone. */
+.bottom-nav-item.active .bottom-nav-icon:not(.bottom-nav-level) {
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--accent) 38%, var(--md-primary-container)),
+    var(--md-primary-container)
+  );
+  color: var(--on-mint-container);
+  box-shadow:
+    0 4px 14px -4px var(--glow-hero),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* The active icon itself springs up a hair as it becomes active. */
+.bottom-nav-item.active .bottom-nav-icon svg {
+  animation: nav-icon-pop 360ms var(--spring);
+}
+
+@keyframes nav-icon-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Karaoke centre button: wrap the raised disc in a brass glow so the primary
+   action reads as the hero of the bar. */
+.bottom-nav-primary .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 24px -6px var(--glow-hero);
+}
+
+.bottom-nav-primary.active .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 30px -4px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ── Earned medals glow with their metal ──────────────────────────────────── */
+.badge.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 9px var(--glow-hero));
+}
+
+.badge.badge-gold.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 11px color-mix(in srgb, var(--tier-gold) 55%, transparent));
+}
+
+.badge.badge-silver.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 10px color-mix(in srgb, var(--tier-silver) 50%, transparent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-item.active::before,
+  .bottom-nav-item.active .bottom-nav-icon svg {
+    animation: none;
+  }
+}
