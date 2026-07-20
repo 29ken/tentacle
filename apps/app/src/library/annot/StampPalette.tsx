@@ -38,7 +38,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION } from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
-import type { AnnotTool } from "../layout/penRouting.ts";
+import { selectToolOffered, type AnnotTool } from "../layout/penRouting.ts";
 
 /**
  * The tools the bar can offer.
@@ -158,9 +158,25 @@ export interface StampPaletteProps {
   extra?: ReactNode;
   /** Chrome hidden by a tap on the page. Kept MOUNTED so the open panel and tool survive. */
   hidden?: boolean;
+  /**
+   * Has a Pencil touched this surface this session? Drives ONE thing: whether the ✋ read tool
+   * is offered. Once a Pencil is in the room the finger navigates on its own (palm rejection,
+   * see `penRouting.routePointer`), so a manual read mode is a dead button and is dropped —
+   * matching GoodNotes/Newzik. Before that (a phone, or an iPad the Pencil has not touched) the
+   * finger is the only pointer and the button is the only way to switch between drawing and
+   * scrolling, so it stays. The container guarantees the armed tool is never the now-hidden
+   * `select` (it switches to a writer the instant the Pencil is first seen), so this can hide
+   * the button without ever leaving the bar with no live tool.
+   */
+  penSeen?: boolean;
 }
 
-/** Tool buttons, in the order they appear. `select` first: reading is the resting state. */
+/**
+ * Tool buttons, in the order they appear. `select` leads because reading is the resting state
+ * for a finger-only user — but it is REMOVED from the bar the moment a Pencil is seen (see
+ * `penSeen` / `selectToolOffered`), because then navigation is automatic and a read button is
+ * dead weight that only strands the Pencil out of writing.
+ */
 const TOOLS: { tool: PaletteTool; label: string; glyph: string }[] = [
   { tool: "select", label: "Read", glyph: "✋" },
   { tool: "stamp", label: "Stamp", glyph: "✎" },
@@ -186,6 +202,7 @@ export function StampPalette({
   allowText = false,
   extra,
   hidden = false,
+  penSeen = false,
 }: StampPaletteProps) {
   const [panel, setPanel] = useState<"none" | "stamps" | "ink">("none");
   const [side, setSide] = useState<DockSide>("bottom");
@@ -300,7 +317,12 @@ export function StampPalette({
       )}
 
       <div style={dim(barStyle(side))} onClick={(e) => e.stopPropagation()} role="toolbar">
-        {TOOLS.filter((t) => t.tool !== "text" || allowText).map((t) => (
+        {TOOLS.filter(
+          (t) =>
+            // `text` only on a raster page; `select` only while there is no Pencil to make
+            // navigation automatic.
+            (t.tool !== "text" || allowText) && (t.tool !== "select" || selectToolOffered(penSeen)),
+        ).map((t) => (
           <button
             key={t.tool}
             type="button"

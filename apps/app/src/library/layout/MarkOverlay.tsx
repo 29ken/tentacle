@@ -41,7 +41,7 @@ import {
   toMarkUnits,
   type RenderGeometry,
 } from "./markRender.ts";
-import { isPenPointer, routePointer, type AnnotTool } from "./penRouting.ts";
+import { isPenPointer, penSeenForRouting, routePointer, type AnnotTool } from "./penRouting.ts";
 
 interface MarkOverlayProps {
   marks: readonly Mark[];
@@ -59,6 +59,18 @@ interface MarkOverlayProps {
   onErase: (ids: string[]) => void;
   /** How many marks could not be placed against the current layout. Never silent. */
   onSkipped?: (count: number) => void;
+  /**
+   * Has a Pencil been seen on this surface this session? Owned by the parent (it also drives the
+   * tool bar), passed down so the touch-action below is REACTIVE: the frame a Pencil first
+   * lands, the finger must switch from drawing to scrolling, and a ref cannot re-render to make
+   * that happen. The synchronous routing still reads `penSeenRef` (a ref is the only value
+   * available inside a pointerdown before React commits), and the two agree because the same
+   * event that sets the ref calls `onPenSeen`.
+   */
+  penSeen: boolean;
+  /** Fired the first time a `pen` pointer is observed, so the parent can latch its state and
+   *  arm a writer if it was in read mode. */
+  onPenSeen: () => void;
 }
 
 /** Ids only have to be unique within one document; `randomUUID` is absent in older WebViews. */
@@ -81,6 +93,8 @@ export function MarkOverlay({
   onAdd,
   onErase,
   onSkipped,
+  penSeen,
+  onPenSeen,
 }: MarkOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const penSeenRef = useRef(false);
@@ -148,8 +162,19 @@ export function MarkOverlay({
   );
 
   const handleDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (isPenPointer(e.pointerType)) penSeenRef.current = true;
-    const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenRef.current });
+    // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
+    // touch-action re-render. The ref is what this handler reads synchronously below; the
+    // callback is what makes the change visible.
+    if (isPenPointer(e.pointerType) && !penSeenRef.current) {
+      penSeenRef.current = true;
+      onPenSeen();
+    }
+    // Route on BOTH latches (see `penSeenForRouting`): the Pencil commonly arms the writer via
+    // ScoreView's sheet handler BENEATH this overlay, which sets the parent `penSeen` prop true
+    // but never touches our local ref — reading the ref alone would then let a finger draw in
+    // Pencil-only mode. A remount that resets the ref while the prop persists is the same trap.
+    const penSeenNow = penSeenForRouting(penSeen, penSeenRef.current);
+    const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenNow });
     if (action === "pan") return; // let the scroll container have it
 
     const host = toHost(e);
@@ -181,7 +206,11 @@ export function MarkOverlay({
     if (!stroke || stroke.pointerId !== e.pointerId) return;
     const host = toHost(e);
     if (!host) return;
-    const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenRef.current });
+    const action = routePointer({
+      tool,
+      pointerType: e.pointerType,
+      penSeen: penSeenForRouting(penSeen, penSeenRef.current),
+    });
     if (action === "erase") {
       eraseAt(host);
       return;
@@ -258,7 +287,11 @@ export function MarkOverlay({
         width: hostSize.width,
         height: hostSize.height,
         pointerEvents: interactive ? "auto" : "none",
-        touchAction: interactive && !penSeenRef.current ? "none" : "auto",
+        // Once a Pencil has been seen the finger must scroll, so hand native scrolling back
+        // (`auto`); the pen still draws because `handleDown` captures its pointer and calls
+        // preventDefault, which stops that ONE pointer from scrolling. Reads the reactive prop,
+        // not the ref, so the switch actually re-renders on first pen contact.
+        touchAction: interactive && !penSeen ? "none" : "auto",
       }}
       onPointerDown={interactive ? handleDown : undefined}
       onPointerMove={interactive ? handleMove : undefined}
