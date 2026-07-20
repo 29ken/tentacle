@@ -93,6 +93,24 @@ export function visibleSteps(steps: TourStep[], exists: (target: string) => bool
   return steps.filter((s) => s.target === null || exists(s.target));
 }
 
+/**
+ * Whether a `visibleSteps` result can be trusted, i.e. whether the screen the
+ * tour describes has actually rendered yet.
+ *
+ * "No anchors found" is ambiguous: it means either *this screen genuinely has
+ * none of them* or *the screen has not mounted yet*. That ambiguity shipped a
+ * one-step tour — replaying from Settings swaps the pushed view back to Home
+ * and opens the tour in the same React commit, so at that instant not one
+ * `[data-tour]` element is in the document and every anchored step got dropped.
+ *
+ * So: a resolved list counts as ready only once at least one anchored step
+ * survived. The caller retries until then (and gives up after a timeout, which
+ * degrades to the old behaviour rather than hanging).
+ */
+export function anchorsResolved(resolved: TourStep[]): boolean {
+  return resolved.some((s) => s.target !== null);
+}
+
 /* --- Seen flag (guarded localStorage, mirrors Sound Check's onboarded flag) --- */
 
 const SEEN_KEY = "tentacle.tour.v1";

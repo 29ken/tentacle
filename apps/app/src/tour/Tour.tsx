@@ -9,10 +9,14 @@
  * - The target is re-measured every animation frame while the tour is open:
  *   card entrance animations, the smooth scrollIntoView, and rotation all move
  *   it, and a rAF loop follows them all (one getBoundingClientRect per frame).
+ * - Which steps to show is decided *after* mount, never during render — see
+ *   `useResolvedSteps`. Reading the DOM in a render-phase `useState` initializer
+ *   is what reduced the whole tour to its one anchor-less step.
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  anchorsResolved,
   markTourSeen,
   placeCard,
   spotlightBox,
@@ -20,9 +24,12 @@ import {
   TOUR_STEPS,
   visibleSteps,
   type Box,
+  type TourStep,
 } from "./tour.ts";
 
 const SPOT_PAD = 8;
+/** Give up waiting for anchors after this long and show whatever resolved. */
+const ANCHOR_WAIT_MS = 1000;
 
 function sameBox(a: Box | null, b: Box | null): boolean {
   if (a === null || b === null) return a === b;
@@ -33,15 +40,60 @@ function findTarget(name: string | null): Element | null {
   return name ? document.querySelector(`[data-tour="${name}"]`) : null;
 }
 
+/**
+ * The step list, resolved once the screen it describes is on screen.
+ *
+ * Deliberately an effect, not a `useState` initializer: initializers run in the
+ * render phase, before React has committed anything to the DOM. Replaying the
+ * tour from Settings dismisses the pushed view, returns to Home and opens the
+ * tour in a single batched update, so during that render the document still
+ * holds the *Settings* tree — no home header, no bottom nav, no `[data-tour]`
+ * anchors at all. Every anchored step was therefore filtered out and the tour
+ * rendered as a single "Welcome to Tentacle." card with nowhere to go.
+ *
+ * Anchors can also arrive a frame or two late (entrance transforms, a section
+ * that renders once its data lands), so keep re-checking until at least one
+ * lands rather than trusting the first look.
+ *
+ * Resolved exactly once and then frozen: the step count is printed in the
+ * counter and the dots, and it must not renumber under the player mid-tour.
+ */
+function useResolvedSteps(): TourStep[] | null {
+  const [steps, setSteps] = useState<TourStep[] | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    let started: number | null = null;
+    const look = (now: number) => {
+      if (started === null) started = now;
+      const found = visibleSteps(TOUR_STEPS, (t) => findTarget(t) !== null);
+      if (anchorsResolved(found) || now - started >= ANCHOR_WAIT_MS) {
+        setSteps(found);
+        return;
+      }
+      raf = requestAnimationFrame(look);
+    };
+    // The host screen has committed by the time effects run, so the common case
+    // resolves on this first look; the rAF loop is only for late anchors.
+    look(performance.now());
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return steps;
+}
+
 export function Tour({ onClose }: { onClose: () => void }) {
+  const steps = useResolvedSteps();
+  // Nothing to show until the anchors are known — at most a frame in practice,
+  // and the alternative is flashing a tour that is missing most of its steps.
+  if (!steps) return null;
+  return <TourOverlay steps={steps} onClose={onClose} />;
+}
+
+function TourOverlay({ steps, onClose }: { steps: TourStep[]; onClose: () => void }) {
   const [step, setStep] = useState(0);
   const [spot, setSpot] = useState<Box | null>(null);
   const [radius, setRadius] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
-  // Resolved once, at mount: the step list must not change length mid-tour or
-  // the "3 / 9" counter and the dots would renumber under the player.
-  const [steps] = useState(() => visibleSteps(TOUR_STEPS, (t) => findTarget(t) !== null));
   // The welcome step is anchor-less so the list can never actually come back
   // empty; the fallback just keeps the hooks below total.
   const s = steps[step] ?? TOUR_STEPS[0];
