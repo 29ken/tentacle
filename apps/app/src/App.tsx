@@ -268,10 +268,12 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  // A file shared into the app (Voice Memos / Files / Photos → "Copy to Tentacle" on
-  // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
-  // it up and processes it (LessonsView consumes + clears the pending file).
-  useSharedImport();
+  // A file shared into the app ("Copy to Tentacle" on iOS, SEND on Android) is routed by
+  // kind. Media lands in usePendingShare → open the Lessons tool, which consumes + clears
+  // it. A shared score (a PDF from Safari / Chrome / Files / Drive) is already captured
+  // into the Library by the time we hear about it, and a PDF has opened in the reader —
+  // so all that is left is to show the Library, or the import would land invisibly.
+  useSharedImport({ onScore: () => selectTab("library") });
   const sharedFile = usePendingShare((s) => s.file);
   useEffect(() => {
     if (sharedFile) push("lessons");
