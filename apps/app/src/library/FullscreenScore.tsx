@@ -31,6 +31,17 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
+import { buildSnapshot, type FrozenSnapshot } from "./layout/snapshot.ts";
+import { MarkOverlay } from "./layout/MarkOverlay.tsx";
+import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
+import { type RenderGeometry } from "./layout/markRender.ts";
+import { markScoreId, originsFromRects, pxPerUnitFromPage } from "./layout/readerGeometry.ts";
+import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
+import { StampPalette } from "./annot/StampPalette.tsx";
+import { addMark, canRedo, canUndo, removeMarks, useAnnot } from "./annot/markDoc.ts";
+import { PEN_COLOR } from "./annot/exportPdf.ts";
+import type { Mark, StampSymbol } from "./annot/types.ts";
+import { notePenPointer, penModeNow, usePenPresence } from "./layout/penPresence.ts";
 
 /**
  * Full-screen, page-flipping sheet-music reader for a library piece.
@@ -88,6 +99,30 @@ const TURN_SETTLE_MS = 450;
 /** Let the finished bar be seen for a beat before the cover starts to leave — a bar that
  * vanishes at 90% reads as "it gave up", not "it's done". */
 const COVER_HOLD_MS = 220;
+
+// --- Marking up the notation -----------------------------------------------------------
+/**
+ * The stamp a fresh reader offers.
+ *
+ * A bow direction rather than a fingering: bowings are the marks a string player adds to
+ * almost every piece and the ones a teacher writes in first, whereas a fingering is chosen
+ * per passage. Matches `PdfReader`'s default so the two surfaces open the same way.
+ */
+const DEFAULT_STAMP: StampSymbol = "bowDown";
+/**
+ * How long the layout must hold still before the mark layer is re-measured.
+ *
+ * Rebuilding walks every engraved note (see `snapshot.ts`), so it is driven from the points
+ * where a layout has SETTLED — never from `fitPages`, which is the progressive render's
+ * `onChunk` and fires once per window on a big score. A timer alone would not have been enough
+ * to prevent that: each chunk is a synchronous `osmd.render()`, so any chunk longer than this
+ * delay lets the timer fire between chunks and walk a half-built `GraphicSheet` — repeating the
+ * expensive walk on precisely the large scores it was meant to spare.
+ */
+const MARK_LAYER_SETTLE_MS = 60;
+/** Bound on the "sheet not measurable yet" self-heal, so a score that never draws cannot poll
+ *  for the life of the reader. ~20 × 60ms ≈ 1.2s, well past any real first paint. */
+const MARK_LAYER_MAX_RETRIES = 20;
 /** …then the cover lifts off the notation over this long, instead of blinking out of
  * existence and dumping a wall of staves on the eye in one frame. */
 const COVER_FADE_MS = 340;
@@ -259,6 +294,195 @@ export function FullscreenScore({
   // ⚠️ Horizontal lays OSMD's vertical pages sideways + remaps the cursor — needs
   //    on-device tuning (scroll-snap on absolute pages, cursor left/top remap).
   const [prefHorizontal] = useState(() => useSheetPrefs.getState().direction === "horizontal");
+
+  // --- annotation ----------------------------------------------------------------------
+  /**
+   * The engraved geometry the marks layer draws against, rebuilt after every settled layout.
+   * Null until the first render lands — the overlay cannot mount without it, and mounting it
+   * against a stale snapshot would place marks using the PREVIOUS note size.
+   */
+  const [markLayer, setMarkLayer] = useState<{
+    snapshot: FrozenSnapshot;
+    geometry: RenderGeometry;
+    hostSize: { width: number; height: number };
+  } | null>(null);
+  /**
+   * Is the reader in marking mode?
+   *
+   * An explicit mode rather than an always-present tool bar, because this reader has no free
+   * edge: the bottom carries the transport, the part picker and the action row, and both top
+   * corners carry ✕ and the note-size button with the page counter between them. A palette
+   * docked over either one hides controls the user needs — at the bottom it covers the
+   * transport, at the top it covers the page counter outright and, on a phone (the bar is
+   * ~440px of non-shrinking 48px touch targets), the ✕ that is the only way out of the reader.
+   * Marking mode hands the bottom edge over to the palette and takes the transport away for as
+   * long as it is on, so the two never compete for the same pixels.
+   *
+   * Reading is unaffected: with this off the tool is always `select`, which makes the marks
+   * layer pointer-transparent, so the reader behaves exactly as it did before annotation
+   * existed. Saved marks are still DRAWN while reading — only writing needs the mode.
+   */
+  const [annotating, setAnnotating] = useState(false);
+  const [tool, setTool] = useState<AnnotTool>("select");
+
+  const enterAnnotating = () => {
+    setAnnotating(true);
+    setChrome(true); // the palette IS chrome; entering with it hidden would look like nothing happened
+    setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+  };
+  /** Leaving disarms the tool, so the layer goes pointer-transparent and every reader gesture
+   *  returns to the browser rather than to the hand-driven path. */
+  const exitAnnotating = () => {
+    setAnnotating(false);
+    setTool("select");
+  };
+  const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
+  const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  /** Marks the current layout could not place. Surfaced, never silently dropped. */
+  const [skipped, setSkipped] = useState(0);
+  /**
+   * `seen` and `penMode` are NOT interchangeable, and the split is load-bearing.
+   *
+   * `seen` is one-way — a WKWebView can detect a Pencil arriving and can never detect it being
+   * put down — so it only decides whether the Pencil toggle is worth offering. Routing asks the
+   * revocable question, `penMode`: feeding it `seen` would demote the finger to navigation for
+   * the rest of the session with no way back, which is the exact bug the split was introduced
+   * to end.
+   */
+  const penSeen = usePenPresence((s) => s.seen);
+  const penMode = usePenPresence((s) => s.penMode);
+  const setPenMode = usePenPresence((s) => s.setPenMode);
+  /**
+   * True while a pen/finger stroke owns the surface. Read by the host's own pointer handlers
+   * so a resting palm cannot grab the playback line or dwell into an edge page-turn and drag
+   * the sheet out from under the Pencil mid-line.
+   */
+  const strokeActiveRef = useRef(false);
+  /** The portal host for the marks SVG, parked inside OSMD's scrolling content. Held as both
+   *  a ref (built imperatively, from non-reactive layout code) and state (the portal has to
+   *  re-render once the node exists). */
+  const markHostRef = useRef<HTMLDivElement | null>(null);
+  const [markHost, setMarkHost] = useState<HTMLDivElement | null>(null);
+  /** Page width in OSMD units for the layout currently drawn — the divisor for px-per-unit. */
+  const renderedUnitsRef = useRef(SCALES[useSheetPrefs.getState().sizeIdx]?.units ?? SCALES[1].units);
+  const markRebuildRef = useRef(0);
+  /** Attempts spent on the "sheet not measurable yet" self-heal — see `scheduleMarkRebuild`. */
+  const markRetriesRef = useRef(0);
+
+  const scoreId = markScoreId(listen.target);
+  const annotHistory = useAnnot((s) => s.history);
+  const annotScoreId = useAnnot((s) => s.scoreId);
+  const annotLoading = useAnnot((s) => s.loading);
+  const annotSaveFailed = useAnnot((s) => s.saveFailed);
+  const applyMarks = useAnnot((s) => s.apply);
+  /**
+   * Is the marks store actually holding THIS score's document right now?
+   *
+   * The store is global and single-document, and `open()` is asynchronous — it flushes any
+   * pending save, installs an empty placeholder, then awaits a filesystem read. Both halves of
+   * that window are dangerous, and gating only the READ (as an earlier version did) fixes the
+   * visible half while leaving the destructive one:
+   *   - before `open()` sets the id, an edit commits onto the PREVIOUS score's document and is
+   *     saved there;
+   *   - after it sets the id but before the read lands, an edit commits onto the empty
+   *     placeholder and queues a save — which then overwrites the real file with a document
+   *     containing nothing but that one mark, destroying everything saved for the piece.
+   * So writing, undo and redo are all gated on this, not just painting.
+   */
+  const annotReady = annotScoreId === scoreId && !annotLoading;
+  const marks: readonly Mark[] = annotReady ? annotHistory.present.marks : [];
+
+  useEffect(() => {
+    setSkipped(0); // a count from the previous piece means nothing about this one
+    // Drop the previous piece's geometry with it: the store read can land before the rebuild
+    // timer, and the new piece's marks would be placed against the old layout for a frame.
+    setMarkLayer(null);
+    void useAnnot.getState().open(scoreId);
+  }, [scoreId]);
+
+  /**
+   * Disarming the tool mid-drag has to end the hand-driven drag too.
+   *
+   * Going back to `select` makes the marks layer pointer-transparent and drops its handlers, so
+   * the finger's eventual `up` is delivered to nothing that could clear `navDragRef` or restore
+   * snapping. Left alone, page snapping stays off for the rest of the reader session AND
+   * `onNavDown`'s "one drag at a time" guard sees a record that never clears, so the finger can
+   * never turn a page again. Reachable one-handed: start a swipe, tap Done with the other hand.
+   * The same shape of latch as the stroke freeze `MarkOverlay` clears on the same transition.
+   */
+  useEffect(() => {
+    if (tool !== "select" || !navDragRef.current) return;
+    navDragRef.current = null;
+    navSampleRef.current = { prev: null, last: null };
+    const host = hostRef.current;
+    if (host) restoreSnap(host);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restoreSnap is re-made every render
+  }, [tool]);
+
+  /**
+   * The same cleanup for the other way the layer can vanish under a live drag.
+   *
+   * The overlay is the pointer-capture target, so if it unmounts for ANY reason mid-drag — a
+   * rebuild dropping `markLayer`, the annot store re-opening, the layout going not-ready — its
+   * `up` is never delivered and the drag record leaks with snapping suspended, which blocks
+   * every later page turn. `[tool]` above does not cover this: the tool has not changed.
+   */
+  const overlayMounted = !!(markHost && markLayer && osmdReady && annotReady);
+  useEffect(() => {
+    if (overlayMounted || !navDragRef.current) return;
+    navDragRef.current = null;
+    navSampleRef.current = { prev: null, last: null };
+    const host = hostRef.current;
+    if (host) restoreSnap(host);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restoreSnap is re-made every render
+  }, [overlayMounted]);
+
+  /**
+   * Is the marks layer worth building at all?
+   *
+   * Building it walks every engraved note, so a reader that will never show a mark should not
+   * pay for it — which is the common case: most pieces have no marks and most opens are to
+   * read, not to write. A piece WITH marks still builds while merely reading, because the
+   * marks have to be drawn; only the empty-and-not-marking case is skipped.
+   */
+  const wantMarkLayer = annotating || marks.length > 0;
+  const wantMarkLayerRef = useRef(wantMarkLayer);
+  wantMarkLayerRef.current = wantMarkLayer;
+
+  // A layout that is no longer ready has no geometry to report against, so a leftover count
+  // would sit on screen with nothing behind it.
+  useEffect(() => {
+    if (!osmdReady) setSkipped(0);
+  }, [osmdReady]);
+
+  useEffect(() => {
+    if (wantMarkLayer) {
+      // Marks can arrive well after the layout settled (the document load is async) and marking
+      // mode can start at any time, so neither is covered by the render paths' own rebuilds.
+      if (osmdReady) scheduleMarkRebuild();
+      return;
+    }
+    // Nothing to show any more: drop the layer and the count with it, or a "could not be
+    // placed" notice outlives the layer that reported it.
+    setMarkLayer(null);
+    setSkipped(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scheduleMarkRebuild is re-made every render
+  }, [wantMarkLayer, osmdReady]);
+
+  /**
+   * Leaving the reader must not lose the last stroke. `useAnnot` debounces its writes, so a
+   * close inside that window would drop the edit the user just made — `flush` forces it out.
+   * The rebuild timer is cleared alongside so a settle scheduled by the final `fitPages`
+   * cannot fire into an unmounted component.
+   */
+  useEffect(
+    () => () => {
+      window.clearTimeout(markRebuildRef.current);
+      window.clearTimeout(settleClearRef.current);
+      void useAnnot.getState().flush();
+    },
+    [],
+  );
   // Turning the phone sideways re-lays the score out for the new shape. Landscape also
   // pages sideways: a wide, short screen turns like a book, whatever the axis preference.
   const [landscape, setLandscape] = useState(
@@ -356,6 +580,323 @@ export function FullscreenScore({
     setPages(wraps.length);
   };
 
+  /**
+   * The div the marks SVG is portalled into.
+   *
+   * It hangs off the SCROLLER, not off OSMD's container, and that is not a stylistic choice:
+   * `osmd.render()` begins by emptying its container (`removeAllChildrenFromContainer` walks
+   * every child, not just its own), so a marks host parked in there is destroyed on every
+   * re-render — each note-size change, each rotation, each progressive chunk. The scroller is
+   * a node OSMD never touches.
+   *
+   * Absolutely positioned so it adds no layout of its own, and both `pagesStyle` variants set
+   * `position: relative` on the scroller, so it resolves its containing block to exactly the
+   * box the horizontal mode's absolutely-positioned page wrappers use. An abspos child of a
+   * scroll container scrolls with the content, so the pages and this layer move together —
+   * which is what makes the origin arithmetic in `readerGeometry` scroll-invariant.
+   *
+   * The container's own positioning is deliberately left alone: making it `relative` would
+   * re-anchor those page wrappers to a container whose height collapses to zero in horizontal
+   * mode, and every page would lose its height.
+   */
+  const ensureMarkHost = (): HTMLDivElement | null => {
+    const host = hostRef.current;
+    if (!host) return null;
+    let el = markHostRef.current;
+    if (!el || el.parentElement !== host) {
+      // A reopened score reuses its kept-alive engine and the scroller is re-populated with
+      // `replaceChildren`, so a host from a PREVIOUS mount can still be attached while this
+      // component's refs started fresh. Without this sweep each reopen leaves another behind.
+      host.querySelectorAll("[data-marks]").forEach((stale) => stale.remove());
+      el = document.createElement("div");
+      el.dataset.marks = "";
+      Object.assign(el.style, {
+        position: "absolute",
+        left: "0",
+        top: "0",
+        width: "0",
+        height: "0",
+        // The SVG inside decides its own hit-testing per tool; this wrapper must never eat a
+        // page swipe or a tap on the notation.
+        pointerEvents: "none",
+      });
+      host.appendChild(el);
+      markHostRef.current = el;
+      setMarkHost(el);
+    }
+    return el;
+  };
+
+  /**
+   * Re-measure the engraving and hand the marks layer a fresh snapshot.
+   *
+   * Runs off a settle timer rather than inline in `fitPages`: `fitPages` is the progressive
+   * render's `onChunk`, so a big score calls it a dozen times while drawing, and the snapshot
+   * walk is O(notes). Coalescing to the last call makes it once per settled layout.
+   */
+  const rebuildMarkLayer = () => {
+    // Nothing to draw and nothing being drawn — skip the O(notes) walk entirely, and skip it
+    // BEFORE `ensureMarkHost`, so a plain read never even appends the host div or re-renders
+    // for it. Not a retry: the effect above re-arms this the moment either becomes true.
+    if (!wantMarkLayerRef.current) return;
+    const container = containerRef.current;
+    const host = hostRef.current;
+    const layerEl = ensureMarkHost();
+    if (!container || !host || !layerEl) return;
+    const osmd = osmdRef.current;
+    if (!osmd) return;
+    /**
+     * Every page SVG, EXCEPT the marks layer's own — which the mark host now sits outside of
+     * anyway, so this filter is belt-and-braces rather than load-bearing. It is kept because
+     * the overlay IS an `<svg>`, and anything that moved the host back under the container
+     * would otherwise silently start counting it as an extra page.
+     */
+    const svgs = Array.from(container.querySelectorAll("svg")).filter(
+      (el) => !el.closest("[data-marks]"),
+    );
+    // Nothing drawn yet (a render that has not produced its first chunk, or one that failed).
+    // Retry rather than return: this is the only path that arms the tools, so giving up here
+    // leaves the tool bar visible over a sheet that cannot be written on, with nothing to
+    // re-trigger it.
+    if (svgs.length === 0) return scheduleMarkRebuild(true);
+    const base = layerEl.getBoundingClientRect();
+    const pageRects = svgs.map((el) => el.getBoundingClientRect());
+    const origins = originsFromRects(base, pageRects);
+    const first = pageRects[0];
+    const pageSizePx = { width: first.width, height: first.height };
+    const pxPerUnit = pxPerUnitFromPage(first.width, renderedUnitsRef.current);
+    if (!(pxPerUnit > 0)) return scheduleMarkRebuild(true); // measured mid-layout; see above
+    const built = buildSnapshot({
+      graphic:
+        (osmd as unknown as { GraphicSheet?: unknown; graphic?: unknown }).GraphicSheet ??
+        (osmd as unknown as { graphic?: unknown }).graphic,
+      pxPerUnit,
+      pageOrigins: origins,
+      pageSizePx,
+    });
+    // The SVG's coordinate box has to reach the furthest page — in horizontal mode that is
+    // the full spread's width, not one screen.
+    const extent = origins.reduce(
+      (acc, o, i) => ({
+        width: Math.max(acc.width, o.x + (pageRects[i]?.width ?? 0)),
+        height: Math.max(acc.height, o.y + (pageRects[i]?.height ?? 0)),
+      }),
+      { width: 0, height: 0 },
+    );
+    setMarkLayer({
+      snapshot: built,
+      geometry: { staffSpacePx: built.snapshot.staffSpacePx, pageOrigins: origins, pageSizePx },
+      hostSize: extent,
+    });
+  };
+
+  /**
+   * Navigation handed back by the marks overlay.
+   *
+   * WHY THIS EXISTS AT ALL: the overlay is mounted through a PORTAL, and React propagates
+   * events along the React tree rather than the DOM tree — so although the layer sits inside
+   * the scroller in the real DOM, its events never reach the scroller's own React handlers.
+   * On top of that, an armed tool sets `touch-action: none` on the layer, so the browser will
+   * not scroll from those pointers either. Between the two, arming a pen would otherwise leave
+   * the reader with NO way to move: no native scroll, no swipe, no press-and-hold on the
+   * playback line, and — because the layer swallows the click — not even the chrome toggle.
+   * `PdfReader` hit the same wall and drives its own overlay's navigation by hand for exactly
+   * this reason.
+   *
+   * Only pointers the overlay ROUTED as navigation arrive here, so a Pencil stroke is never in
+   * this path. Tracking by pointer id means a pen HOVER crossing the sheet — which fires
+   * `pointermove` with no contact — cannot be mistaken for a drag.
+   */
+  const navDragRef = useRef<{
+    id: number;
+    start: number;
+    startScroll: number;
+    axisH: boolean;
+    moved: boolean;
+  } | null>(null);
+  /** Last two drag samples, so a release can tell a flick from a slow scrub — see `fingerTurn`. */
+  const navSampleRef = useRef<{
+    prev: { pos: number; t: number } | null;
+    last: { pos: number; t: number } | null;
+  }>({ prev: null, last: null });
+  /**
+   * Where the last release asked the page to settle, and on which axis.
+   *
+   * Kept so a SECOND flick arriving mid-animation can finish the first one instantly before it
+   * measures. Without it `startScroll` is read from a container that is a fraction of a page
+   * through its smooth scroll, and `settleTurnScroll` — which turns one page from where the
+   * swipe STARTED — rounds that fraction back to the page just left, so a fast reader advances
+   * one page per settle instead of one per flick. The axis is recorded with it because a
+   * target measured vertically means nothing once the reader has been turned sideways.
+   */
+  const settleTargetRef = useRef<{ target: number; axisH: boolean } | null>(null);
+  /** Watchdog that expires the record above once its animation has had time to land. */
+  const settleClearRef = useRef(0);
+
+  /**
+   * The scroll geometry of the turn axis, in one place so the three handlers cannot disagree.
+   *
+   * The vertical `step` comes from the MEASURED page tops, not from `clientHeight`. OSMD rounds
+   * its page format to whole layout units, so a page is not exactly a viewport tall and the
+   * error accumulates down a long score — which is why the reader's own `turnPage` scrolls to
+   * `pageTopsRef` rather than to a multiple of the viewport. Falling back to `clientHeight`
+   * only when nothing has been measured yet keeps a first swipe sane.
+   */
+  const navAxis = (host: HTMLElement, axisH: boolean) => {
+    const tops = pageTopsRef.current;
+    const pitch = tops.length >= 2 ? tops[1] - tops[0] : 0;
+    return {
+      pos: axisH ? host.scrollLeft : host.scrollTop,
+      step: axisH ? host.clientWidth : pitch > 0 ? pitch : host.clientHeight,
+      maxScroll: axisH
+        ? host.scrollWidth - host.clientWidth
+        : host.scrollHeight - host.clientHeight,
+    };
+  };
+
+  /** Put snapping back to the value the stylesheet set. Writing `""` would DELETE it: React set
+   *  it inline from a module-constant style object whose reference never changes, so the diff
+   *  never re-writes it and snapping would stay off for the rest of the mount. */
+  const restoreSnap = (host: HTMLElement) => {
+    host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+  };
+
+  const onNavDown = (e: React.PointerEvent) => {
+    const host = hostRef.current;
+    if (!host) return;
+    // One drag at a time: a second finger landing mid-swipe must not re-seat the origin onto
+    // itself, which would make the page jump to track whichever finger landed last.
+    if (navDragRef.current) return;
+    const axisH = horizontal;
+    // Snapping fights a hand-driven scroll: with it on, every assignment below is yanked back
+    // to the nearest snap point and the page judders instead of tracking the finger. Restored
+    // on release, which is also what settles the page.
+    host.style.scrollSnapType = "none";
+    // Finish any in-flight settle INSTANTLY before measuring, so this swipe starts from a real
+    // page boundary and consecutive flicks compose into consecutive turns — see settleTargetRef.
+    const settling = settleTargetRef.current;
+    settleTargetRef.current = null;
+    if (settling && settling.axisH === axisH) {
+      host.scrollTo(axisH ? { left: settling.target } : { top: settling.target });
+    }
+    const { pos } = navAxis(host, axisH);
+    navDragRef.current = {
+      id: e.pointerId,
+      start: axisH ? e.clientX : e.clientY,
+      startScroll: pos,
+      axisH,
+      moved: false,
+    };
+    navSampleRef.current = { prev: null, last: { pos, t: performance.now() } };
+    // Hold the pointer even if the drag wanders off the layer onto the chrome above it —
+    // without this a release over the transport row is never delivered and the drag, and the
+    // suspended snapping with it, would never be cleaned up.
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    // Hand it to the reader's own gesture layer too, so press-and-hold to grab the playback
+    // line keeps working over the marks layer. Those handlers read only the pointer's client
+    // coordinates, type and id, all of which survive the forwarding intact.
+    onPointerDown(e);
+  };
+
+  const onNavMove = (e: React.PointerEvent) => {
+    const nav = navDragRef.current;
+    const host = hostRef.current;
+    if (!nav || !host || nav.id !== e.pointerId) return;
+    // Once the playback line is grabbed the gesture belongs to the seek, not to the page.
+    if (seekDragRef.current) {
+      onPointerMove(e);
+      return;
+    }
+    const client = nav.axisH ? e.clientX : e.clientY;
+    if (Math.abs(client - nav.start) > HOLD_SLOP_PX) nav.moved = true;
+    const next = nav.startScroll - (client - nav.start);
+    if (nav.axisH) host.scrollLeft = next;
+    else host.scrollTop = next;
+    // Sample the WANTED offset rather than reading the scroller back — same number, no layout
+    // read per pointermove.
+    const s = navSampleRef.current;
+    s.prev = s.last;
+    s.last = { pos: next, t: performance.now() };
+    onPointerMove(e);
+  };
+
+  const onNavUp = (e: React.PointerEvent) => {
+    const nav = navDragRef.current;
+    const host = hostRef.current;
+    const wasSeeking = seekDragRef.current;
+    // A cancel is the system taking the gesture away (a notification banner, a Control-Centre
+    // swipe), not the user finishing one — so it must clean up without being read as a tap or
+    // as a committed seek.
+    const cancelled = e.type === "pointercancel";
+    // Only the pointer that OWNS the drag may end it. `onNavDown` ignores a second finger, so
+    // that finger is untracked — but its `pointerup` still arrives here, and consuming the
+    // record would settle the page mid-drag and leave the first finger inert until it lifted.
+    if (nav && nav.id !== e.pointerId) return;
+    navDragRef.current = null;
+    if (cancelled) onPointerCancel();
+    else onPointerUp(e);
+    if (!nav || !host) return;
+    restoreSnap(host);
+    // `strokeActiveRef`: a palm lifting mid-line now reaches here (see `MarkOverlay.handleUp`),
+    // and settling the page on its release would slide the sheet out from under the pen — the
+    // same damage the follow-cursor turn is guarded against. Clean up, but do not move.
+    if (!wasSeeking && !cancelled && nav.moved && !strokeActiveRef.current) {
+      const { pos, step, maxScroll } = navAxis(host, nav.axisH);
+      const s = navSampleRef.current;
+      // Velocity, not position: settling on the nearest page alone means an ordinary thumb
+      // flick — which barely travels before it lifts — always springs back to the page it
+      // started on. That was the "it locks me in the page I'm in" bug fixed in `PdfReader`;
+      // `settleTurnScroll` is that fix, and this is the second caller it was written for.
+      const velocity = sampleIsFresh(s.last, performance.now())
+        ? releaseVelocity(s.prev, s.last)
+        : 0;
+      const target = settleTurnScroll({
+        startScroll: nav.startScroll,
+        pos,
+        velocity,
+        step,
+        maxScroll,
+      });
+      // Remembered so a flick landing before this animation finishes can complete it first —
+      // and FORGOTTEN once it has landed. A record that outlives its animation outlives its
+      // layout: a note-size change, an edge-dwell turn or a follow-cursor turn all move the
+      // page afterwards, and the next touch would then jump the sheet to a stale offset that
+      // no longer names any page.
+      settleTargetRef.current = target === pos ? null : { target, axisH: nav.axisH };
+      window.clearTimeout(settleClearRef.current);
+      settleClearRef.current = window.setTimeout(() => {
+        settleTargetRef.current = null;
+      }, TURN_SETTLE_MS);
+      host.scrollTo({
+        [nav.axisH ? "left" : "top"]: target,
+        behavior: "smooth",
+      });
+    }
+    navSampleRef.current = { prev: null, last: null };
+    // A tap that moved nothing is the chrome toggle. It has to be raised here because the
+    // marks layer swallows the click that would otherwise reach the root — the same job
+    // `eatClickRef` does on the un-annotated path, which a swallowed click never reaches.
+    if (!nav.moved && !wasSeeking && !cancelled) setChrome((c) => !c);
+  };
+
+  /**
+   * Rebuild once the layout has stopped moving.
+   *
+   * `retry` marks the self-heal path (the sheet was not measurable yet) and is BOUNDED: a score
+   * that never draws would otherwise poll for the life of the reader. A fresh call from a real
+   * layout change resets the budget, so a later render still gets its full set of attempts.
+   */
+  const scheduleMarkRebuild = (retry = false) => {
+    if (retry) {
+      if (markRetriesRef.current >= MARK_LAYER_MAX_RETRIES) return;
+      markRetriesRef.current += 1;
+    } else {
+      markRetriesRef.current = 0;
+    }
+    window.clearTimeout(markRebuildRef.current);
+    markRebuildRef.current = window.setTimeout(rebuildMarkLayer, MARK_LAYER_SETTLE_MS);
+  };
+
   /** Is the kept-alive engine already laid out for exactly this screen + size + axis? */
   const liveMatches = (live: LiveScore, idx: number) => {
     const host = hostRef.current;
@@ -427,6 +968,9 @@ export function FullscreenScore({
       // instead of stretched back to full width (see setRenderWidth).
       setRenderWidth(true);
       const { pageFormat, zoom } = layoutFor(SCALES[idx].units);
+      // The divisor the marks layer measures px-per-unit against. Recorded from the layout
+      // actually being drawn, not from `scaleIdx`, which the user can change mid-render.
+      renderedUnitsRef.current = SCALES[idx].units;
       osmd.setOptions({ pageFormat });
       // BOTH must come AFTER setOptions, which quietly resets them to OSMD's defaults:
       // the `compact` preset zeroes the page margins (clipping the top staff line), and an
@@ -456,6 +1000,7 @@ export function FullscreenScore({
       // back up to the full screen — fitPages then lays the pages out across it, side by side.
       setRenderWidth(false);
       fitPages();
+      scheduleMarkRebuild(); // the layout has settled — measure the engraving for the marks layer
       stashLive(idx); // keep the ENGINE alive so reopening is instant AND still interactive
       host.scrollTop = 0;
       host.scrollLeft = 0;
@@ -528,6 +1073,9 @@ export function FullscreenScore({
         keepLive(musicXmlUrl, live); // touch it: most-recently-used
         setScaleIdx(initIdx);
         fitPages();
+        // `replaceChildren` above just detached the previous mount's mark host, and this path
+        // never renders, so this is the only chance to rebuild it.
+        scheduleMarkRebuild();
         setOsmdReady(true);
         setLoading(false);
         setCovered(false); // nothing was rendered — don't fade a cover in front of a sheet
@@ -780,6 +1328,25 @@ export function FullscreenScore({
 
   /** Press and HOLD the line to grab it; a plain drag stays a page swipe. */
   const onPointerDown = (e: React.PointerEvent) => {
+    // A line is being drawn: a second contact here is a resting palm or the hand steadying the
+    // iPad, and letting it grab the playback line would drag the sheet out from under the pen.
+    if (strokeActiveRef.current) return;
+    // A Pencil touching the sheet is unambiguous intent to write, and in read mode the overlay
+    // is pointer-transparent so this handler is the ONLY place that can see that first contact.
+    // Without it the pen falls through to the press-and-hold below and grabs the playback line
+    // instead of drawing, and the writer is never armed. `ScoreView` latches in the same place.
+    notePenPointer(e.pointerType);
+    // `penModeNow()`, read synchronously, for two reasons: on the very first Pencil contact the
+    // `note()` above has just turned the mode on but React has not re-rendered, and a user who
+    // has since said "the Pencil is down" must not have marking mode forced back on by a stray
+    // contact — the same rule that stops `note()` re-latching after the first sighting.
+    if (isPenPointer(e.pointerType) && penModeNow() && tool === "select") {
+      enterAnnotating();
+      // Swallow the click this contact will synthesize, or the same touch that opened marking
+      // mode would toggle the chrome — taking the tool bar it just raised straight back off.
+      eatClickRef.current = true;
+      return; // this contact arms the tool; the next one draws
+    }
     eatClickRef.current = false;
     const el = cursorEl();
     if (!osmdReady || !el) return;
@@ -809,6 +1376,7 @@ export function FullscreenScore({
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (strokeActiveRef.current) return; // see onPointerDown
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host) return;
@@ -946,6 +1514,12 @@ export function FullscreenScore({
     // offsets always resolved to page 0 — which is why the page never turned.
     const pageIdx = Math.max(0, (cursor?.currentPageNumber ?? 1) - 1);
     const turned = pageIdx !== lastFollowPageRef.current;
+    // A stroke is in progress: turning the page now would slide the sheet out from under a
+    // physically stationary pen, and because the overlay maps client pixels through its own
+    // (moving) bounding box, the line would be recorded smeared a whole page across and
+    // committed on lift. `lastFollowPageRef` is deliberately NOT advanced, so the turn simply
+    // happens on the next beat once the pen is up — playback keeps its place either way.
+    if (turned && strokeActiveRef.current) return;
     lastFollowPageRef.current = pageIdx;
     if (!turned) return; // the line moves within the page every note; only turn on a change
 
@@ -1000,6 +1574,45 @@ export function FullscreenScore({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
       />
+      {/* The marks layer, portalled into OSMD's scrolling content so it turns pages with the
+          notation. `viewScale` is 1: this reader scales the music through OSMD's zoom at
+          render time, never with a CSS transform, so the layer's pixels ARE the rendering's. */}
+      {/* Gated on the same flag the unmount cleanup watches, so the two cannot drift apart —
+          a layer that mounts on a condition the cleanup does not know about is precisely how
+          the drag state leaks. */}
+      {overlayMounted &&
+        markHost &&
+        markLayer &&
+        createPortal(
+          <MarkOverlay
+            marks={marks}
+            snapshot={markLayer.snapshot.snapshot}
+            geometry={markLayer.geometry}
+            hostSize={markLayer.hostSize}
+            viewScale={1}
+            tool={tool}
+            stampSymbol={stampSymbol}
+            inkColor={inkColor}
+            layer="student"
+            onAdd={(m) => applyMarks((d) => addMark(d, m))}
+            onErase={(ids) => applyMarks((d) => removeMarks(d, ids))}
+            onSkipped={setSkipped}
+            penSeen={penMode} // routing — the revocable one; see the note where these are read
+            onPenSeen={() => {
+              usePenPresence.getState().note();
+              // A Pencil in read mode means the user came to write, not to browse — arm the
+              // writer so the first stroke draws instead of being spent switching tools.
+              setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+            }}
+            onStrokeActiveChange={(active) => {
+              strokeActiveRef.current = active;
+            }}
+            onNavDown={onNavDown}
+            onNavMove={onNavMove}
+            onNavUp={onNavUp}
+          />,
+          markHost,
+        )}
       {covered && !error && (
         // Opaque cover over the render + a progress bar, so the user watches a clean
         // "Rendering…" instead of the notation flickering in. Cancel is the escape
@@ -1053,7 +1666,10 @@ export function FullscreenScore({
 
       <button
         aria-label="Exit full screen"
-        style={hidden(closeStyle)}
+        // Stays live while marking, for the same reason `Done` does: in that mode the chrome
+        // toggle can be swallowed by the marks layer, and leaving the reader must never depend
+        // on getting the chrome back.
+        style={annotating ? closeStyle : hidden(closeStyle)}
         onClick={(e) => {
           e.stopPropagation();
           onClose();
@@ -1062,7 +1678,32 @@ export function FullscreenScore({
         ✕
       </button>
 
-      <div style={hidden(barStyle)} onClick={(e) => e.stopPropagation()}>
+      {/* The way out of marking mode, and deliberately NOT inside the palette: that bar is a
+          fixed row of 48px targets with no wrapping, so on a phone its right-hand end — which
+          is where a trailing button lands — is clipped by the reader's `overflow: hidden`. The
+          exit cannot be the control that disappears on the smallest screen. Here it sits beside
+          ✕, which is already the reader's "get me out" corner. */}
+      {annotating && (
+        <button
+          aria-label="Finish marking up"
+          // Deliberately NOT wrapped in `hidden()`, unlike every other control here. On a
+          // device with no Pencil the finger DRAWS, so once the chrome is hidden every tap on
+          // the sheet is a stroke and the marks layer swallows the click that would bring the
+          // chrome back — leaving the palette, ✕ and this button all `pointerEvents: none`
+          // with only a lucky tap in a page gutter to recover. The exit from a mode must not
+          // depend on the mode's own hit-testing, so this one control always stays live.
+          style={doneMarkingStyle}
+          onClick={(e) => {
+            e.stopPropagation();
+            exitAnnotating();
+          }}
+        >
+          Done
+        </button>
+      )}
+
+      {/* The transport stands down while marking — the palette takes this edge. */}
+      <div style={hidden(annotating ? { ...barStyle, display: "none" } : barStyle)} onClick={(e) => e.stopPropagation()}>
         {/* Headless playback engine — the transport below drives it through listenRef. */}
         <div style={{ display: "none" }}>
           {/* Deliberately NOT passed a `timeline` prop: ListenButton's effect depends on
@@ -1175,6 +1816,9 @@ export function FullscreenScore({
           <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
             <PlayIcon /> Play along
           </button>
+          <button className="text-btn" style={actionItemStyle} onClick={enterAnnotating}>
+            ✎ Mark up
+          </button>
           <a
             className="text-btn"
             style={downloadStyle}
@@ -1187,6 +1831,51 @@ export function FullscreenScore({
           </a>
         </div>
       </div>
+
+      {/* The violin tool bar. Text marks are not offered: a re-flowing engraving has no stable
+          pixel page to type onto, so `PdfReader` stays the only surface that allows one — the
+          same rule `ScoreView` follows. Hidden with the rest of the chrome so a tap still gives
+          the music the whole screen. */}
+      {annotating && osmdReady && !error && (
+        <StampPalette
+          tool={tool}
+          onToolChange={(t) => {
+            if (t !== "text") setTool(t);
+          }}
+          stampSymbol={stampSymbol}
+          onStampChange={setStampSymbol}
+          inkColor={inkColor}
+          onInkColorChange={setInkColor}
+          canUndo={annotReady && canUndo(annotHistory)}
+          canRedo={annotReady && canRedo(annotHistory)}
+          onUndo={() => annotReady && useAnnot.getState().undo()}
+          onRedo={() => annotReady && useAnnot.getState().redo()}
+          hidden={!chrome}
+          penSeen={penSeen}
+          penMode={penMode}
+          onPenModeChange={setPenMode}
+        />
+      )}
+
+      {/* Marks the current layout could not place — a re-import with different measures, or a
+          part that is no longer rendered. Never silent: a missing bowing the user cannot see
+          is indistinguishable from one the app lost. */}
+      {skipped > 0 && chrome && (
+        <div style={skippedNoticeStyle} onClick={(e) => e.stopPropagation()}>
+          {skipped} mark{skipped === 1 ? "" : "s"} could not be placed on this layout
+        </div>
+      )}
+
+      {/* Marks that could not be stored anywhere. `markDoc` requires every surface showing
+          marks to surface this, and it is not dismissible or transient on purpose: the
+          condition (a full disk, an exhausted quota) does not clear itself, every later edit
+          is unsaved too, and a student who is not told loses the lesson's corrections without
+          ever knowing. Shown regardless of the chrome — it is not chrome. */}
+      {annotSaveFailed && (
+        <div style={saveFailedStyle} onClick={(e) => e.stopPropagation()}>
+          Your marks aren’t being saved — this device is out of storage.
+        </div>
+      )}
     </div>,
     document.body,
   );
@@ -1205,6 +1894,45 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",
   paddingRight: "env(safe-area-inset-right, 0px)",
+};
+
+/**
+ * Sits just under the top-docked tool bar — the same offset the palette's own panels use
+ * (`EDGE_TOP + TOUCH_TARGET_PX + 18`), so the two stack instead of overlapping. An open stamp
+ * grid does cover it, which is fine: the notice is passive and the grid is transient.
+ */
+const skippedNoticeStyle: CSSProperties = {
+  position: "absolute",
+  left: 12,
+  right: 12,
+  top: "calc(env(safe-area-inset-top, 0px) + 80px)",
+  zIndex: 1002,
+  margin: "0 auto",
+  maxWidth: 420,
+  padding: "8px 12px",
+  borderRadius: 10,
+  background: "rgba(180, 83, 9, 0.95)",
+  color: "#fff",
+  fontSize: "0.8rem",
+  textAlign: "center",
+  pointerEvents: "none",
+};
+
+/** Sits below the skipped-marks notice, and outlives the chrome — see its render site. */
+const saveFailedStyle: CSSProperties = {
+  position: "absolute",
+  left: 12,
+  right: 12,
+  top: "calc(env(safe-area-inset-top, 0px) + 118px)",
+  zIndex: 1003,
+  margin: "0 auto",
+  maxWidth: 420,
+  padding: "8px 12px",
+  borderRadius: 10,
+  background: "rgba(185, 28, 28, 0.96)",
+  color: "#fff",
+  fontSize: "0.8rem",
+  textAlign: "center",
 };
 
 // Holding a finger still on the sheet must grab the playback line — NOT raise iOS's
@@ -1296,6 +2024,20 @@ const roundBtn: CSSProperties = {
   lineHeight: 1,
   cursor: "pointer",
   transition: "opacity .2s",
+};
+
+/** The way out of marking mode. Sits immediately left of ✕ — same row, same corner, and wide
+ *  enough to read as a word rather than a glyph. */
+const doneMarkingStyle: CSSProperties = {
+  ...roundBtn,
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  right: "calc(env(safe-area-inset-right, 0px) + 58px)",
+  width: "auto",
+  minWidth: 64,
+  padding: "0 14px",
+  borderRadius: 999,
+  fontSize: 14,
+  fontWeight: 700,
 };
 
 const closeStyle: CSSProperties = {
