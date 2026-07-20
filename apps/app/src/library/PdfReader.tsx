@@ -43,6 +43,13 @@ import {
   type ZoomState,
 } from "./pdfZoom.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
+import {
+  fingerDrawLock,
+  isPenPointer,
+  routePointer,
+  WRITER_DEFAULT_TOOL,
+  type AnnotTool,
+} from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 
 /**
@@ -222,6 +229,26 @@ export function PdfReader({
   /** The screen element a gesture is acting on, pinned at gesture start so a wobble in the
    *  derived page number mid-pinch can't retarget the transform to a neighbour. */
   const gestureScreenRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * The gesture screen's UNTRANSFORMED layout origin (where its top-left sits, in client
+   * coords, with no transform) and its untransformed size, both captured ONCE when the pinch/pan
+   * begins. Every frame of the gesture reuses these instead of re-measuring, which is the whole
+   * fix: `toFrame` used to call `getBoundingClientRect()` (a LAYOUT READ) four times per
+   * pointermove, each landing right after the previous move wrote `style.transform` — a forced
+   * synchronous reflow per event, and the jank. The screen neither moves in layout nor resizes
+   * during a gesture (scrolling is locked, nothing reflows), so a fixed capture is exact and the
+   * focal point still tracks the fingers — see `toGestureFrame`.
+   */
+  const gestureOriginRef = useRef<ZoomVec>({ x: 0, y: 0 });
+  const gestureSizeRef = useRef<ZoomSize>({ w: 0, h: 0 });
+  /**
+   * Pointer positions as of the last APPLIED frame — the "prev" baseline each rAF measures its
+   * delta from. Kept apart from `pointersRef` (the latest raw positions, updated on every move)
+   * so that many pointermoves coalesce into a single transform write per animation frame.
+   */
+  const framePointersRef = useRef<Map<number, ZoomVec>>(new Map());
+  /** Pending zoom animation frame, 0 when none: at most one transform write per frame. */
+  const zoomFrameRef = useRef(0);
   const gestureMovedRef = useRef(false);
   const gestureMaxPointersRef = useRef(0);
   /** Last committed single tap, for double-tap detection (time + client point). */
@@ -251,6 +278,14 @@ export function PdfReader({
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
   const [tool, setTool] = useState<Tool>("select");
+  /**
+   * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
+   * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
+   * routing, which runs inside a pointerdown before React commits). One-way, per-session — see
+   * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
+   */
+  const [penSeen, setPenSeen] = useState(false);
+  const penSeenRef = useRef(false);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   /**
    * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
@@ -280,6 +315,19 @@ export function PdfReader({
   const redoMarks = useAnnot((s) => s.redo);
   const flushMarks = useAnnot((s) => s.flush);
   const drawing = tool !== "select";
+  /**
+   * Latch the Pencil on its first contact. Sets the ref synchronously (the pointer handlers
+   * read it this same tick) and the state (the bar + container re-render), and arms a writer if
+   * we were in read mode — a Pencil means "write", so leaving it in `select` would strand it in
+   * a dead mode. `setTool` is functional so a Pencil seen mid-gesture can't clobber a tool the
+   * user just picked.
+   */
+  const notePenSeen = (): void => {
+    if (penSeenRef.current) return;
+    penSeenRef.current = true;
+    setPenSeen(true);
+    setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Re-laid out whenever the window changes: rotating the iPad switches between a single
@@ -372,6 +420,11 @@ export function PdfReader({
     // opening a document mounts a fresh reader, and a size/rotation change rebuilds here.
     screensRef.current = [];
     pointersRef.current.clear();
+    framePointersRef.current.clear();
+    if (zoomFrameRef.current) {
+      cancelAnimationFrame(zoomFrameRef.current);
+      zoomFrameRef.current = 0;
+    }
     zoomRef.current = { ...ZOOM_IDENTITY };
     gestureScreenRef.current = null;
     setScrollLocked(false);
@@ -774,6 +827,14 @@ export function PdfReader({
    *  covers closing the reader, which unmounts without any lifecycle event firing. */
   useEffect(() => () => void flushMarks(), [flushMarks]);
 
+  /** Drop a pending zoom frame on unmount so it never runs against a torn-down screen. */
+  useEffect(
+    () => () => {
+      if (zoomFrameRef.current) cancelAnimationFrame(zoomFrameRef.current);
+    },
+    [],
+  );
+
   /**
    * Where a pointer event landed on a page, in NORMALISED 0..1 page coordinates.
    *
@@ -801,10 +862,30 @@ export function PdfReader({
     if (hits.length > 0) applyMarks((d) => removeMarks(d, hits));
   };
 
+  /**
+   * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
+   * It places on a single deliberate tap, exactly like a stamp, so it is ROUTED as one; only the
+   * `tool === "text"` branch below actually opens the text box. This keeps one policy table in
+   * charge of who-draws without teaching it a tool the other surface can't have.
+   */
+  const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
+
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
-    if (!drawing || annotLoading) return;
-    // Own the gesture: without capture a fast drag that leaves the SVG stops firing moves
-    // and the stroke ends mid-air. stopPropagation keeps the tap off the chrome toggle.
+    if (annotLoading) return;
+    if (isPenPointer(e.pointerType)) notePenSeen();
+    const action = routePointer({
+      tool: routeTool(tool),
+      pointerType: e.pointerType,
+      penSeen: penSeenRef.current,
+    });
+    // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: do NOT
+    // consume the event — let it fall through to the scroll container so the page pans/turns.
+    if (action === "pan") return;
+    // Own the gesture: without capture a fast drag that leaves the SVG stops firing moves and
+    // the stroke ends mid-air. preventDefault stops the pen from scrolling the now-scrollable
+    // container (touch-action is `auto` once penSeen); stopPropagation keeps the tap off the
+    // chrome toggle.
+    e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const p = pointOn(e);
@@ -826,14 +907,19 @@ export function PdfReader({
   };
 
   const onPageMove = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
-    if (!drawing) return;
-    if (tool === "eraser") {
-      // Only while the finger is down — `buttons` is 0 for a hover, and erasing on hover
+    const action = routePointer({
+      tool: routeTool(tool),
+      pointerType: e.pointerType,
+      penSeen: penSeenRef.current,
+    });
+    if (action === "pan") return;
+    if (action === "erase") {
+      // Only while the finger/pen is down — `buttons` is 0 for a hover, and erasing on hover
       // would delete marks a mouse merely passed over.
       if (e.buttons !== 0) eraseAt(pageIndex, pointOn(e), box);
       return;
     }
-    if (tool !== "pen" && tool !== "highlighter") return;
+    if (action !== "draw") return; // a stamp/text tap has nothing to extend on move
     // Read the point NOW, synchronously: a state updater runs on React's next render, by
     // which time React has nulled `e.currentTarget`, so calling pointOn(e) inside the
     // updater threw "null is not an object (e.currentTarget.getBoundingClientRect)" on the
@@ -920,18 +1006,51 @@ export function PdfReader({
     h: screen.offsetHeight,
   });
 
-  /** Write the transform straight onto the screen (identity clears it, so a page at fit is
-   *  byte-for-byte the layout it always had) and keep the scroll-lock flag in sync. */
+  /**
+   * Snapshot the gesture screen's untransformed layout origin and size ONCE, at gesture start.
+   *
+   * With transform-origin `0 0`, the transformed rect's top-left is `layoutOrigin + t`, so
+   * `layoutOrigin = rect.left − tx` — a value that does NOT depend on the live transform and so
+   * never has to be re-read as the gesture moves the element. This is the single layout read of
+   * the whole gesture; every per-move `toGestureFrame` then costs two subtractions.
+   */
+  const captureGestureFrame = (screen: HTMLDivElement): void => {
+    const r = screen.getBoundingClientRect();
+    const s = zoomRef.current;
+    gestureOriginRef.current = { x: r.left - s.tx, y: r.top - s.ty };
+    gestureSizeRef.current = { w: screen.offsetWidth, h: screen.offsetHeight };
+  };
+
+  /**
+   * A client point in pdfZoom's frame, using the origin captured at gesture start — no layout read.
+   *
+   * Exactly equal to the live-rect `toFrame`: that returns `client − rect.left + tx`, and since
+   * `rect.left = layoutOrigin + tx` the `tx` terms cancel to `client − layoutOrigin`, which is
+   * what this computes. So the focal point stays pinned under the fingers, unchanged — the only
+   * difference is that the offset is read once rather than every move.
+   */
+  const toGestureFrame = (clientX: number, clientY: number): ZoomVec => ({
+    x: clientX - gestureOriginRef.current.x,
+    y: clientY - gestureOriginRef.current.y,
+  });
+
+  /**
+   * Write the transform straight onto the screen (identity clears it, so a page at fit is
+   * byte-for-byte the layout it always had) and keep the scroll-lock flag in sync.
+   *
+   * `will-change` is NOT touched here: toggling it on and off forces the compositor to tear down
+   * and rebuild the promoted layer, so it is set ONCE when a gesture starts and cleared ONCE when
+   * it ends (see the pointer handlers) — never per frame, even when a pinch momentarily passes
+   * back through fit.
+   */
   const applyZoom = (screen: HTMLDivElement, next: ZoomState): void => {
     zoomRef.current = next;
     if (isZoomed(next) || next.tx !== 0 || next.ty !== 0) {
       screen.style.transformOrigin = "0 0";
       screen.style.transform = `translate(${next.tx}px, ${next.ty}px) scale(${next.scale})`;
-      screen.style.willChange = "transform";
     } else {
       screen.style.transform = "";
       screen.style.transformOrigin = "";
-      screen.style.willChange = "";
     }
     setScrollLocked((was) => {
       const now = isZoomed(next);
@@ -939,8 +1058,68 @@ export function PdfReader({
     });
   };
 
+  /**
+   * Apply the pending pinch/pan for this frame, once. Reads the LATEST pointer positions and the
+   * baseline from the previous frame, so however many pointermoves fired since the last frame,
+   * exactly one transform is written. All frame math goes through `toGestureFrame`, so there is
+   * no layout read on this path at all.
+   */
+  const flushZoom = (): void => {
+    zoomFrameRef.current = 0;
+    const screen = gestureScreenRef.current;
+    if (!screen) return;
+    const pts = pointersRef.current;
+    const frame = framePointersRef.current;
+    const size = gestureSizeRef.current;
+
+    if (pts.size >= 2) {
+      // Pinch, driven by the first two pointers, from where they were last frame to where they
+      // are now — both fingers together, unlike the old one-pointer-at-a-time per-event apply.
+      const [idA, idB] = [...pts.keys()];
+      const prevA = frame.get(idA);
+      const prevB = frame.get(idB);
+      const currA = pts.get(idA);
+      const currB = pts.get(idB);
+      if (prevA && prevB && currA && currB) {
+        applyZoom(
+          screen,
+          pinchZoom(
+            zoomRef.current,
+            toGestureFrame(prevA.x, prevA.y),
+            toGestureFrame(prevB.x, prevB.y),
+            toGestureFrame(currA.x, currA.y),
+            toGestureFrame(currB.x, currB.y),
+            size,
+          ),
+        );
+        suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
+      }
+    } else if (pts.size === 1 && isZoomed(zoomRef.current)) {
+      // One-finger pan, only while zoomed in.
+      const [id] = [...pts.keys()];
+      const prev = frame.get(id);
+      const curr = pts.get(id);
+      if (prev && curr) {
+        applyZoom(
+          screen,
+          panDrag(zoomRef.current, toGestureFrame(prev.x, prev.y), toGestureFrame(curr.x, curr.y), size),
+        );
+        suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
+      }
+    }
+    // The positions we just consumed become the next frame's baseline.
+    framePointersRef.current = new Map(pts);
+  };
+
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    if (drawing) return; // a tool owns the pointer — zoom only in Read mode
+    // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
+    // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
+    // bar drops its ✋ without the user picking a tool first.
+    if (isPenPointer(e.pointerType)) notePenSeen();
+    // A finger reaches here to ZOOM. Block it only in a finger-only drawing session — once a
+    // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
+    // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
+    if (fingerDrawLock(drawing, penSeen)) return; // the finger IS the tool — zoom only in Read mode
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -949,7 +1128,18 @@ export function PdfReader({
     const startPinch = pts.size === 2;
     const startPan = pts.size === 1 && isZoomed(zoomRef.current);
     if (startPinch || startPan) {
-      gestureScreenRef.current = screenOnView() ?? null;
+      const screen = screenOnView() ?? null;
+      gestureScreenRef.current = screen;
+      if (screen) {
+        // The one layout read of the gesture: cache the screen's untransformed origin + size so
+        // no pointermove has to measure. Also promote it to a composited layer for the whole
+        // gesture — set here and cleared at gesture end, never toggled per frame.
+        captureGestureFrame(screen);
+        screen.style.willChange = "transform";
+      }
+      // Baseline the per-frame coalescing from the pointer set as it stands right now (this also
+      // re-baselines cleanly when a second finger turns a pan into a pinch mid-gesture).
+      framePointersRef.current = new Map(pts);
       // Lock scrolling NOW — imperatively too, because the state re-render lands a frame late
       // and the very next pointermove must not reach the native scroller.
       e.currentTarget.style.touchAction = "none";
@@ -970,44 +1160,19 @@ export function PdfReader({
     if (!prev) return;
     const curr: ZoomVec = { x: e.clientX, y: e.clientY };
     if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > 3) gestureMovedRef.current = true;
-    const screen = gestureScreenRef.current;
-
-    if (pts.size >= 2 && screen) {
-      // Pinch: drive it from the first two pointers, moving only the one that fired.
-      const [idA, idB] = [...pts.keys()];
-      const rawPrevA = pts.get(idA)!;
-      const rawPrevB = pts.get(idB)!;
-      const rawCurrA = idA === e.pointerId ? curr : rawPrevA;
-      const rawCurrB = idB === e.pointerId ? curr : rawPrevB;
-      applyZoom(
-        screen,
-        pinchZoom(
-          zoomRef.current,
-          toFrame(screen, rawPrevA.x, rawPrevA.y),
-          toFrame(screen, rawPrevB.x, rawPrevB.y),
-          toFrame(screen, rawCurrA.x, rawCurrA.y),
-          toFrame(screen, rawCurrB.x, rawCurrB.y),
-          screenSize(screen),
-        ),
-      );
-      suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
-      pts.set(e.pointerId, curr);
-      return;
-    }
-
-    if (pts.size === 1 && screen && isZoomed(zoomRef.current)) {
-      // One-finger pan, only while zoomed in.
-      applyZoom(
-        screen,
-        panDrag(zoomRef.current, toFrame(screen, prev.x, prev.y), toFrame(screen, curr.x, curr.y), screenSize(screen)),
-      );
-      suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS;
-      pts.set(e.pointerId, curr);
-      return;
-    }
-
-    // At fit with one finger we are a passenger: leave the native scroll-snap swipe alone.
+    // Record the latest position synchronously; the transform is written on the next animation
+    // frame, so a burst of moves within one frame collapses to a single write.
     pts.set(e.pointerId, curr);
+
+    const screen = gestureScreenRef.current;
+    // Only an active pinch (≥2 fingers) or a one-finger pan while zoomed drives the transform.
+    // At fit with one finger we are a passenger: leave the native scroll-snap swipe alone, and
+    // schedule no frame.
+    const zoomGesture =
+      !!screen && (pts.size >= 2 || (pts.size === 1 && isZoomed(zoomRef.current)));
+    if (zoomGesture && !zoomFrameRef.current) {
+      zoomFrameRef.current = requestAnimationFrame(flushZoom);
+    }
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
@@ -1021,14 +1186,25 @@ export function PdfReader({
     }
     if (pts.size > 0) return; // gesture continues on the remaining finger(s)
 
+    // Gesture over: drop any transform frame that hasn't run, and reset the coalescing baseline.
+    if (zoomFrameRef.current) {
+      cancelAnimationFrame(zoomFrameRef.current);
+      zoomFrameRef.current = 0;
+    }
+    framePointersRef.current.clear();
+
     const wasTap = gestureMaxPointersRef.current <= 1 && !gestureMovedRef.current;
     gestureMaxPointersRef.current = 0;
     const screen = gestureScreenRef.current ?? screenOnView();
     gestureScreenRef.current = null;
+    // Clear the compositing hint set at gesture start (once, not per apply — see applyZoom).
+    if (screen) screen.style.willChange = "";
     // Hand touch-action back to pagesStyle's decision (auto at fit, none when parked zoomed).
     e.currentTarget.style.touchAction = "";
 
-    if (wasTap && !drawing && screen) {
+    // Same split as onSurfacePointerDown: a finger double-tap zooms once a Pencil is in use, and
+    // is blocked only in a finger-only drawing session (tool armed, no Pencil seen).
+    if (wasTap && !fingerDrawLock(drawing, penSeen) && screen) {
       const now = Date.now();
       const last = lastTapRef.current;
       if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
@@ -1158,7 +1334,7 @@ export function PdfReader({
     >
       <div
         ref={hostRef}
-        style={pagesStyle(horizontal, drawing, scrollLocked)}
+        style={pagesStyle(horizontal, drawing, scrollLocked, penSeen)}
         onPointerDown={onSurfacePointerDown}
         onPointerMove={onSurfacePointerMove}
         onPointerUp={endSurfacePointer}
@@ -1181,6 +1357,7 @@ export function PdfReader({
             box={box}
             marks={marksOnPage(markDoc, i)}
             tool={tool}
+            penSeen={penSeen}
             live={liveStroke && liveStroke.page === i ? liveStroke.points : null}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
@@ -1255,6 +1432,7 @@ export function PdfReader({
           onUndo={undoMarks}
           onRedo={redoMarks}
           allowText
+          penSeen={penSeen}
           hidden={!chrome}
           extra={
             <button
@@ -1326,6 +1504,7 @@ function MarkOverlay({
   box,
   marks,
   tool,
+  penSeen,
   live,
   inkColor,
   inkWidthScale,
@@ -1337,6 +1516,9 @@ function MarkOverlay({
   box: PageBox;
   marks: Mark[];
   tool: Tool;
+  /** See PdfReader: once true, a touch on this overlay scrolls instead of drawing, so the
+   *  overlay hands native scrolling back (`touch-action: auto`) even with a tool armed. */
+  penSeen: boolean;
   live: MarkPt[] | null;
   inkColor: string;
   inkWidthScale: number;
@@ -1357,9 +1539,11 @@ function MarkOverlay({
         // Only take touches when a tool is armed — otherwise swipes must reach the
         // scroll-snap container underneath and turn the page.
         pointerEvents: active ? "auto" : "none",
-        // Without this the browser claims the drag for scrolling and the stroke dies
-        // after a few pixels.
-        touchAction: active ? "none" : "auto",
+        // Without this the browser claims the drag for scrolling and the stroke dies after a
+        // few pixels — so a tool that a FINGER draws with needs `none`. But once a Pencil is in
+        // use the finger is meant to scroll (the pen draws via a captured, preventDefault-ed
+        // pointer, which does not scroll), so hand native scrolling back with `auto`.
+        touchAction: active && !penSeen ? "none" : "auto",
       }}
       onPointerDown={onDown}
       onPointerMove={onMove}
@@ -1487,18 +1671,31 @@ const overlayStyle: CSSProperties = {
  * snapping AND native scroll go off and the transform owns the surface. At fit it is false,
  * so a one-finger swipe turns the page exactly as it always did.
  */
-const pagesStyle = (horizontal: boolean, drawing: boolean, scrollLocked: boolean): CSSProperties => ({
+const pagesStyle = (
+  horizontal: boolean,
+  drawing: boolean,
+  scrollLocked: boolean,
+  penSeen: boolean,
+): CSSProperties => {
+  // A finger-only user still needs the container FROZEN while a tool is armed, or a drawing
+  // gesture and a page turn fight over the same drag (iOS gives it to the scroller). But once a
+  // Pencil is in use the finger is meant to scroll — the pen draws on the overlay above, whose
+  // captured, preventDefault-ed pointer does not scroll — so the container keeps snapping and
+  // scrolling even with a tool armed. That is the GoodNotes split: pen writes, finger navigates.
+  const drawLock = fingerDrawLock(drawing, penSeen);
+  return {
   width: "100%",
   height: "100%",
   display: horizontal ? "flex" : "block",
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
-  scrollSnapType: drawing || scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawing || scrollLocked ? "none" : "auto",
+  scrollSnapType: drawLock || scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
+  touchAction: drawLock || scrollLocked ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
-});
+  };
+};
 
 const centerStyle: CSSProperties = {
   position: "absolute",

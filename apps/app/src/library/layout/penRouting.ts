@@ -56,6 +56,48 @@ export function isDeliberatePointer(pointerType: string | undefined): boolean {
   return UNKNOWN_POINTER_DRAWS;
 }
 
+/**
+ * The effective "a Pencil has been seen" for routing, given the TWO latches a surface keeps.
+ *
+ * WHY TWO, AND WHY THEY MUST BE OR'D: a surface owns a reactive `penSeen` (it drives the tool
+ * bar and the finger's touch-action, and it re-renders) AND a synchronous ref (the only value a
+ * `pointerdown` handler can read before React commits). They can momentarily DISAGREE, and every
+ * disagreement points the same way — the reactive latch is ahead of the ref:
+ *
+ *   - The Pencil first arms the writer somewhere OTHER than this overlay. On the notation
+ *     surface a Pencil in read mode lands on the sheet BENEATH the (pointer-transparent) overlay,
+ *     which latches the parent's `penSeen` and flips the tool to a writer. The overlay becomes
+ *     interactive only afterwards, so it never saw that pen event and its own ref is still false.
+ *   - A remount (a flagged/url change briefly nulls the overlay) resets the local ref to false
+ *     while the parent's latch persists true.
+ *
+ * Routing on the ref ALONE in either case reads `penSeen=false` and a resting palm/finger is sent
+ * to the active writer — a stray mark in Pencil-only mode, the exact promise this table exists to
+ * keep. Either latch being set means a Pencil is in the room, so the honest reading is the OR:
+ * once anyone has seen the pen, a bare finger navigates. (The ref alone is still needed for the
+ * pen's OWN first stroke, where the reactive latch has not committed yet — hence not "prop only".)
+ */
+export const penSeenForRouting = (latched: boolean, localRef: boolean): boolean =>
+  latched || localRef;
+
+/**
+ * Is the FINGER itself the drawing tool right now — so it must NOT also navigate (scroll/zoom)?
+ *
+ * Only in a finger-only session: a writer tool is armed (`drawing`, the surface's own
+ * `tool !== "select"`) AND no Pencil has ever been seen. There a finger's drag is a stroke, so
+ * the scroll container is frozen and the custom zoom gestures stand down or they'd fight the
+ * stroke. The moment a Pencil is in use this is FALSE even with a writer armed: the pen draws on
+ * the overlay (a captured, preventDefault-ed pointer that never scrolls) and the finger gets
+ * navigation back — pan AND pinch/double-tap zoom, the GoodNotes split.
+ *
+ * WHY IT IS ITS OWN FUNCTION: after `penSeen` latches, the tool is permanently a writer (the ✋
+ * read tool is removed, see `selectToolOffered`), so `drawing` alone is true for the rest of the
+ * session. Gating zoom on bare `drawing` therefore left the finger able to pan but never zoom
+ * once a Pencil had been seen. This predicate is the one the scroll lock and both zoom gates now
+ * share, so they cannot drift apart again.
+ */
+export const fingerDrawLock = (drawing: boolean, penSeen: boolean): boolean => drawing && !penSeen;
+
 /** The action a tool performs when the pointer IS allowed to act on the sheet. */
 function actionFor(tool: AnnotTool): PointerAction {
   switch (tool) {
@@ -94,3 +136,33 @@ export function routePointer({ tool, pointerType, penSeen }: RouteInput): Pointe
  * laptop makes the tools inert for no reason.
  */
 export const isPenPointer = (pointerType: string | undefined): boolean => pointerType === "pen";
+
+/**
+ * The tool a surface arms itself with the instant a Pencil is first seen, IF it was parked in
+ * the read-only `select` mode at that moment.
+ *
+ * A Pencil on the glass means the player came to write, not to read — GoodNotes, Newzik and
+ * every note-taking app make the pen a writing tool the moment the stylus arrives. `pen` (not
+ * the highlighter or a stamp) is the least surprising of the writers: it does on the screen
+ * what a pencil does on paper, so a Pencil that lands in this default is never in a mode the
+ * user has to undo before their first stroke means anything.
+ */
+export const WRITER_DEFAULT_TOOL: InkTool = "pen";
+
+/**
+ * Whether the bar offers the read-only ✋ ("Read") tool at all.
+ *
+ * It exists for EXACTLY ONE case: a surface with no palm-rejection signal — a phone, or an
+ * iPad before any Pencil has touched the glass — where a finger is the only pointer there is,
+ * so the user needs a manual toggle between drawing and navigating. Once a Pencil has been
+ * seen, navigation is automatic (a finger pans; see `routePointer`), and a manual read mode is
+ * then a dead button whose only effect is to strand the Pencil in a non-writing state — so it
+ * is removed, which is what GoodNotes and Newzik do.
+ *
+ * HONEST LIMITATION, stated because it shapes the whole design: there is no web API in
+ * WKWebView that reveals a paired Pencil BEFORE it touches the screen. So "a Pencil has been
+ * seen" can only ever be the first-pen-contact latch (`isPenPointer`), not a capability query.
+ * That is not a shortcut around a better API — it is the same thing GoodNotes effectively does,
+ * because an app cannot know a Pencil exists until it draws with it.
+ */
+export const selectToolOffered = (penSeen: boolean): boolean => !penSeen;

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { isDeliberatePointer, isPenPointer, routePointer, type AnnotTool } from "./penRouting.ts";
+import {
+  fingerDrawLock,
+  isDeliberatePointer,
+  isPenPointer,
+  penSeenForRouting,
+  routePointer,
+  selectToolOffered,
+  WRITER_DEFAULT_TOOL,
+  type AnnotTool,
+} from "./penRouting.ts";
+
+/** Every tool the bar can arm that this policy table names (`text` is PDF-only chrome). */
+const ALL_TOOLS: AnnotTool[] = ["select", "stamp", "pen", "highlighter", "eraser"];
 
 const route = (tool: AnnotTool, pointerType: string | undefined, penSeen: boolean) =>
   routePointer({ tool, pointerType, penSeen });
@@ -41,11 +53,104 @@ describe("the Apple Pencil policy", () => {
   });
 });
 
+describe("the GoodNotes guarantee — the Pencil is the only thing that writes", () => {
+  it("routes the pen to its tool's action for EVERY tool, whatever penSeen is", () => {
+    // The pen is never demoted to pan: picking it up always writes, which is the whole point.
+    for (const penSeen of [true, false]) {
+      expect(route("select", "pen", penSeen)).toBe("pan"); // select's action IS pan
+      expect(route("stamp", "pen", penSeen)).toBe("stamp");
+      expect(route("pen", "pen", penSeen)).toBe("draw");
+      expect(route("highlighter", "pen", penSeen)).toBe("draw");
+      expect(route("eraser", "pen", penSeen)).toBe("erase");
+    }
+  });
+
+  it("gives a finger NOTHING but pan once a Pencil has been seen — no stray touch draw", () => {
+    // This is the palm-rejection contract the two overlays depend on: after penSeen, a touch
+    // (a resting palm, or the hand holding the iPad) can only ever scroll, never mark.
+    for (const tool of ALL_TOOLS) {
+      expect(route(tool, "touch", true)).toBe("pan");
+    }
+  });
+
+  it("still lets a finger use every tool when no Pencil has ever been seen", () => {
+    // Phones and Pencil-less iPads keep working — a finger is deliberate when it is all there is.
+    expect(route("select", "touch", false)).toBe("pan");
+    expect(route("stamp", "touch", false)).toBe("stamp");
+    expect(route("pen", "touch", false)).toBe("draw");
+    expect(route("highlighter", "touch", false)).toBe("draw");
+    expect(route("eraser", "touch", false)).toBe("erase");
+  });
+});
+
 describe("the latch", () => {
   it("is flipped only by a real pen — a mouse click must not disable finger drawing", () => {
     expect(isPenPointer("pen")).toBe(true);
     expect(isPenPointer("mouse")).toBe(false);
     expect(isPenPointer("touch")).toBe(false);
     expect(isPenPointer(undefined)).toBe(false);
+  });
+});
+
+describe("the two-latch merge — a finger cannot draw when EITHER latch has seen the pen", () => {
+  it("OR's the reactive prop and the local ref", () => {
+    expect(penSeenForRouting(false, false)).toBe(false);
+    expect(penSeenForRouting(true, false)).toBe(true);
+    expect(penSeenForRouting(false, true)).toBe(true);
+    expect(penSeenForRouting(true, true)).toBe(true);
+  });
+
+  it("pans a finger when the Pencil armed the writer via the sheet BENEATH the overlay", () => {
+    // Regression for the notation-surface bug: the pen lands on the sheet in read mode, so the
+    // parent's `penSeen` latches true but the overlay's own ref never saw that pen event. A
+    // finger arriving next must still pan, not draw with the auto-armed writer.
+    const propLatched = true;
+    const localRefMissedIt = false;
+    expect(route("pen", "touch", penSeenForRouting(propLatched, localRefMissedIt))).toBe("pan");
+    expect(route("stamp", "touch", penSeenForRouting(propLatched, localRefMissedIt))).toBe("pan");
+    expect(route("eraser", "touch", penSeenForRouting(propLatched, localRefMissedIt))).toBe("pan");
+  });
+
+  it("still lets the pen's OWN first stroke draw before the reactive latch commits", () => {
+    // The pen lands directly on the overlay: the local ref is set synchronously in the same
+    // handler, but the parent prop has not re-rendered yet. The ref half of the OR carries it.
+    const propNotCommittedYet = false;
+    const localRefJustSet = true;
+    expect(route("pen", "pen", penSeenForRouting(propNotCommittedYet, localRefJustSet))).toBe("draw");
+  });
+
+  it("keeps a finger drawing when NEITHER latch has seen a pen (phones / Pencil-less iPads)", () => {
+    expect(route("pen", "touch", penSeenForRouting(false, false))).toBe("draw");
+  });
+});
+
+describe("the finger-only draw lock — a finger navigates the instant a Pencil is in use", () => {
+  it("locks navigation ONLY while a tool is armed AND no Pencil has been seen", () => {
+    expect(fingerDrawLock(true, false)).toBe(true); // finger-only, tool armed: finger IS the tool
+    expect(fingerDrawLock(true, true)).toBe(false); // Pencil in use: finger pans AND zooms
+    expect(fingerDrawLock(false, false)).toBe(false); // read mode: finger navigates
+    expect(fingerDrawLock(false, true)).toBe(false);
+  });
+
+  it("frees zoom once the Pencil has been seen — the writer tool is permanent by then", () => {
+    // Regression for the PDF reader: after penSeen the tool can never return to select, so
+    // `drawing` stays true forever; the zoom gates must key off this predicate, not bare
+    // `drawing`, or a finger could pan but never pinch/double-tap zoom for the rest of the
+    // session. `false` here means the gates DO run and zoom is reachable.
+    const drawingPermanentlyTrue = true;
+    expect(fingerDrawLock(drawingPermanentlyTrue, true)).toBe(false);
+  });
+});
+
+describe("the bar's read-mode policy", () => {
+  it("offers the ✋ read tool ONLY before a Pencil has been seen", () => {
+    expect(selectToolOffered(false)).toBe(true);
+    expect(selectToolOffered(true)).toBe(false);
+  });
+
+  it("defaults a Pencil to a writer, not a stamp or a dead mode", () => {
+    // Whatever the surface switches to when the Pencil first lands must actually draw — so the
+    // route of the default tool, on a pen, is a mark and not a pan.
+    expect(route(WRITER_DEFAULT_TOOL, "pen", true)).toBe("draw");
   });
 });

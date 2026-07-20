@@ -86,6 +86,7 @@ import {
   type BreakOverrides,
 } from "../library/layout/pageBreaks.ts";
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
+import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
   EMPTY_OVERRIDES,
@@ -95,7 +96,6 @@ import {
 } from "../library/layout/breakOverrides.ts";
 import { StampPalette } from "../library/annot/StampPalette.tsx";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
-import type { AnnotTool } from "../library/layout/penRouting.ts";
 import type { Mark, StampSymbol } from "../library/annot/types.ts";
 
 interface Overlay {
@@ -330,6 +330,24 @@ export function ScoreView({
   const loadedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /**
+   * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
+   * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
+   * finger the instant a Pencil first lands. One-way and per-session — see `penRouting.ts` for
+   * why the latch is the right shape and why there is no earlier signal to use.
+   */
+  const [penSeen, setPenSeen] = useState(false);
+  /**
+   * Latch the Pencil, and — if we were parked in read mode — arm a writer so the Pencil draws
+   * rather than sitting in a mode the user has to leave first. A plain function (not memoised)
+   * so it always sees the CURRENT tool; the parent owns `annotation.tool`, so the switch is a
+   * request through `onToolChange`, exactly as a bar tap would be. Idempotent: `setPenSeen(true)`
+   * is a no-op once latched, and by then the tool is no longer `select`.
+   */
+  const notePenSeen = (): void => {
+    setPenSeen(true);
+    if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
+  };
 
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
   const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
@@ -574,6 +592,13 @@ export function ScoreView({
           return;
         }
         refit();
+        // Re-place the cursor after the orientation settles. In theory the cursor is a child of
+        // the transformed layer and should ride the new scale for free — but OSMD fixes the
+        // element's geometry at placement and does not re-derive it when the container changes,
+        // so on a real iPad it drifts off its note after a rotate and stays drifted (rotating
+        // back only re-fits again). One update() per settled resize is cheap and pins it back.
+        const osmd = osmdRef.current;
+        if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
       });
     });
     ro.observe(wrap);
@@ -674,6 +699,11 @@ export function ScoreView({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // The Pencil reaches THIS handler (not the marks overlay) while the reader is in read mode:
+    // the overlay takes no events when the tool is `select`, so the sheet itself is where the
+    // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
+    // drops its ✋ even for a user who had not yet picked a tool.
+    if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
     if (!onSeekBeat || loading || pinchActiveRef.current) return;
     // Only a grab ON (near) the cursor line starts a drag — anywhere else must
     // keep scrolling the sheet. Taps elsewhere seek via the click handler.
@@ -755,8 +785,31 @@ export function ScoreView({
     let startDist = 0;
     let startView = 1;
     let focal = { x: 0, y: 0 };
+    // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
+    // faster than it paints, so applying the scale on every event queues redundant React renders
+    // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
+    // remember the latest finger distance and commit it once per frame instead. preventDefault
+    // still has to run synchronously in the handler — deferring it would let the page pan.
+    let raf = 0;
+    let latestDist = 0;
     const dist = (t: TouchList) =>
       Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const applyPinch = () => {
+      raf = 0;
+      if (!pinchActiveRef.current || startDist <= 0) return;
+      const before = viewRef.current;
+      const target = clampView((startView * latestDist) / startDist, fitRef.current);
+      if (Math.abs(target - before) < 1e-4) return;
+      pendingScrollRef.current = scrollForZoom(
+        { left: wrap.scrollLeft, top: wrap.scrollTop },
+        focal,
+        before,
+        target,
+      );
+      viewRef.current = target;
+      setView(target);
+    };
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return;
@@ -764,6 +817,7 @@ export function ScoreView({
       if (d <= 0) return;
       startDist = d;
       startView = viewRef.current;
+      latestDist = d;
       pinchActiveRef.current = true;
       seekDragRef.current = null;
       const r = wrap.getBoundingClientRect();
@@ -777,22 +831,17 @@ export function ScoreView({
     const onTouchMove = (e: TouchEvent) => {
       if (!pinchActiveRef.current || e.touches.length !== 2) return;
       e.preventDefault();
-      const before = viewRef.current;
-      const target = clampView((startView * dist(e.touches)) / startDist, fitRef.current);
-      if (Math.abs(target - before) < 1e-4) return;
-      pendingScrollRef.current = scrollForZoom(
-        { left: wrap.scrollLeft, top: wrap.scrollTop },
-        focal,
-        before,
-        target,
-      );
-      viewRef.current = target;
-      setView(target);
+      latestDist = dist(e.touches);
+      if (!raf) raf = requestAnimationFrame(applyPinch);
     };
 
     const onTouchEnd = (e: TouchEvent) => {
       if (!pinchActiveRef.current) return;
       if (e.touches.length >= 2) return; // a finger lifted but two remain — keep going
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       pinchActiveRef.current = false;
       wrap.style.touchAction = "";
       // Remember the gesture as a page-fit multiple, so a later rotation preserves it.
@@ -808,6 +857,7 @@ export function ScoreView({
       wrap.removeEventListener("touchmove", onTouchMove);
       wrap.removeEventListener("touchend", onTouchEnd);
       wrap.removeEventListener("touchcancel", onTouchEnd);
+      if (raf) cancelAnimationFrame(raf);
       pinchActiveRef.current = false;
       wrap.style.touchAction = "";
     };
@@ -1134,6 +1184,8 @@ export function ScoreView({
                 onAdd={annotation.onAdd}
                 onErase={annotation.onErase}
                 onSkipped={annotation.onSkippedChange}
+                penSeen={penSeen}
+                onPenSeen={notePenSeen}
               />
             )}
           </div>
@@ -1171,6 +1223,7 @@ export function ScoreView({
           canRedo={annotation.canRedo ?? false}
           onUndo={annotation.onUndo ?? (() => {})}
           onRedo={annotation.onRedo ?? (() => {})}
+          penSeen={penSeen}
         />
       )}
 
