@@ -19,7 +19,8 @@ import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { deleteImport, listImports } from "../api/imports.ts";
 import { captureFile } from "./importCapture.ts";
-import { useImports, type SavedImport } from "../state/useImports.ts";
+import { useImports } from "../state/useImports.ts";
+import { useReaderSession } from "../state/useReaderSession.ts";
 import { track } from "../analytics/track.ts";
 
 // The PDF reader (and pdf.js behind it) is heavy and only needed once a scan is
@@ -571,7 +572,12 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   // imports above — they never need an account or a round-trip.
   const pdfs = useImports((s) => s.list);
   const removePdf = useImports((s) => s.remove);
-  const [reading, setReading] = useState<SavedImport | null>(null);
+  // The open scan lives in a module-level store, not component state, so leaving Library and
+  // coming back (the tab shell remounts `<main key={tab}>`) does NOT drop the reader — it
+  // re-shows the same scan, already decoded (see useReaderSession).
+  const reading = useReaderSession((s) => s.open);
+  const openReader = useReaderSession((s) => s.openReader);
+  const closeReader = useReaderSession((s) => s.closeReader);
   const [scanning, setScanning] = useState(false);
 
   useEffect(() => {
@@ -599,7 +605,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       const res = await captureFile(file, { title, source: "file" }, pdfMeta);
       if (res.error) setError(res.error);
       else if (res.score) setMine((xs) => [res.score!, ...(xs ?? [])]);
-      else if (res.savedImport) setReading(res.savedImport); // open the scan right away
+      else if (res.savedImport) openReader(res.savedImport); // open the scan right away
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -696,7 +702,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
               <button
                 className="chip"
                 style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                onClick={() => setReading(p)}
+                onClick={() => openReader(p)}
                 title={p.composer ?? undefined}
               >
                 📄 {p.title}
@@ -720,7 +726,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
             onCancel={() => setScanning(false)}
             onSaved={(saved) => {
               setScanning(false);
-              setReading(saved); // straight into the reader, like a picked PDF
+              openReader(saved); // straight into the reader, like a picked PDF
             }}
           />
         </Suspense>
@@ -728,7 +734,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
 
       {reading && (
         <Suspense fallback={null}>
-          <PdfReader importId={reading.id} title={reading.title} onClose={() => setReading(null)} />
+          <PdfReader importId={reading.id} title={reading.title} onClose={() => closeReader()} />
         </Suspense>
       )}
     </section>

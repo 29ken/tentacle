@@ -98,6 +98,32 @@ export const penSeenForRouting = (latched: boolean, localRef: boolean): boolean 
  */
 export const fingerDrawLock = (drawing: boolean, penSeen: boolean): boolean => drawing && !penSeen;
 
+/** What the finger(s) currently on the glass are asking the surface to do. */
+export type FingerGesture = "pinch" | "pan" | "turn" | "none";
+
+/**
+ * What the FINGERS do once a Pencil is in the room and the drawing surface is `touch-action:
+ * none` — so every native gesture is off and the component drives them by hand.
+ *
+ * WHY THIS EXISTS AS A PURE TABLE: this is the GoodNotes split's second half. A pen holds
+ * `touch-action: none` for the whole stroke (that is what stops iOS deciding a 1cm drag is a
+ * scroll and firing `pointercancel` mid-line), which necessarily kills the native finger
+ * scroll/zoom too — so the finger's pan, pinch and page-turn all have to be synthesised from
+ * raw pointers. The rule for WHICH of the three a given moment is has one genuinely non-obvious
+ * case (one finger means PAN when zoomed but TURN THE PAGE at fit), and it is identical on both
+ * the raster and the notation surface, so it lives here where a test can pin it rather than
+ * being re-derived in two pointer handlers that could drift apart.
+ *
+ *   - Two or more fingers → pinch-zoom, always. (A pen plus a palm must be filtered to finger
+ *     pointers by the caller BEFORE counting, or a rest-and-write reads as a two-finger pinch;
+ *     see the surfaces' pointer bookkeeping.)
+ *   - One finger, already zoomed in → pan the enlarged page.
+ *   - One finger, at fit → a swipe that turns the page (drives the scroll container).
+ *   - No fingers → nothing.
+ */
+export const fingerGesture = (fingerCount: number, zoomed: boolean): FingerGesture =>
+  fingerCount >= 2 ? "pinch" : fingerCount === 1 ? (zoomed ? "pan" : "turn") : "none";
+
 /** The action a tool performs when the pointer IS allowed to act on the sheet. */
 function actionFor(tool: AnnotTool): PointerAction {
   switch (tool) {

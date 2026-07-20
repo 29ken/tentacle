@@ -45,12 +45,23 @@ import {
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
   fingerDrawLock,
+  fingerGesture,
   isPenPointer,
   routePointer,
   WRITER_DEFAULT_TOOL,
   type AnnotTool,
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
+import { usePenPresence, penSeenNow, notePenPointer } from "./layout/penPresence.ts";
+import {
+  isNear,
+  KEEP_WINDOW,
+  layoutSignature,
+  pagesToRender,
+  RASTER_CACHE_CAP,
+  touchRaster,
+} from "./layout/readerWindow.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -99,13 +110,6 @@ const idle = (fn: () => void): void => {
   if (typeof ric === "function") ric(fn, { timeout: 2000 });
   else window.setTimeout(fn, 200);
 };
-/**
- * Keep a full-resolution canvas for pages within this many of the one on screen.
- * Wide enough that flicking between neighbouring pages never drops one to the low-res
- * placeholder — that read as "the page went blurry".
- */
-const KEEP_WINDOW = 2;
-
 /**
  * What a touch on the page does.
  *
@@ -188,8 +192,17 @@ export function PdfReader({
    * again. This is what a normal PDF viewer does: decode once, then page from cache.
    *
    * Invalidated whenever the layout changes, since the pixels are resolution-specific.
+   *
+   * This map is OWNED BY the session store (`useReaderSession`), not by this component: the
+   * load effect points `rasterRef` at the open scan's `ReaderCacheEntry.rasters`, so the
+   * finished pixels SURVIVE a tab-bounce remount and a returning reader restores them in a
+   * frame instead of re-decoding the PDF. Bounded by an LRU cap (see `touchRaster`).
    */
   const rasterRef = useRef<Map<number, Blob>>(new Map());
+  // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
+  // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
+  // are still valid for the current layout. Null until the load effect resolves.
+  const entryRef = useRef<ReaderCacheEntry | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
@@ -277,15 +290,17 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>("select");
+  const [tool, setTool] = useState<Tool>(() => (penSeenNow() ? WRITER_DEFAULT_TOOL : "select"));
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
    * routing, which runs inside a pointerdown before React commits). One-way, per-session — see
    * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
    */
-  const [penSeen, setPenSeen] = useState(false);
-  const penSeenRef = useRef(false);
+  // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
+  // scan must not forget that a Pencil is in use and re-show the ✋ button. `penSeen` reads the
+  // global store reactively (drives the bar + touch-action); synchronous handlers read penSeenNow().
+  const penSeen = usePenPresence((s) => s.seen);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   /**
    * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
@@ -323,9 +338,8 @@ export function PdfReader({
    * user just picked.
    */
   const notePenSeen = (): void => {
-    if (penSeenRef.current) return;
-    penSeenRef.current = true;
-    setPenSeen(true);
+    if (penSeenNow()) return;
+    usePenPresence.getState().note();
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
   };
   const [loading, setLoading] = useState(true);
@@ -354,12 +368,34 @@ export function PdfReader({
     };
   }, []);
 
-  // --- load the document from the local pin -------------------------------------
+  // --- load the document from the session cache or the local pin ----------------
   useEffect(() => {
     let cancelled = false;
+    setRenderError(null);
+    // FAST PATH: this scan was decoded earlier this session and the store kept the doc alive
+    // across the tab-bounce remount. Reuse it — no re-fetch, no JPEG2000 re-decode — and adopt
+    // its surviving raster cache so every page already rendered comes back from a blob, not blank.
+    const cached = getReaderEntry(importId);
+    if (cached) {
+      docRef.current = cached.doc;
+      entryRef.current = cached;
+      rasterRef.current = cached.rasters;
+      setError(null);
+      setNumPages(cached.numPages);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+        // Cancel in-flight renders, but DO NOT destroy the doc or clear the rasters: the store
+        // owns them so they outlive this unmount. Only closeReader()/switching scans destroys.
+        tasksRef.current.forEach((t) => t.cancel());
+        tasksRef.current.clear();
+        docRef.current = null;
+        entryRef.current = null;
+        renderedRef.current.clear();
+      };
+    }
     setLoading(true);
     setError(null);
-    setRenderError(null);
     void (async () => {
       const b64 = await useImports.getState().readBase64(importId);
       if (cancelled) return;
@@ -375,6 +411,11 @@ export function PdfReader({
           return;
         }
         docRef.current = doc;
+        // Hand the fresh decode to the session store so a later remount reuses it, and adopt its
+        // (empty) raster map + LRU order as the pages fill in.
+        const entry = putReaderDoc(importId, doc, doc.numPages);
+        entryRef.current = entry;
+        rasterRef.current = entry.rasters;
         setNumPages(doc.numPages);
         setLoading(false);
       } catch (e) {
@@ -386,14 +427,14 @@ export function PdfReader({
     })();
     return () => {
       cancelled = true;
-      // Stop every in-flight render before tearing the document down — a render that
-      // outlives its document throws on objects that no longer exist.
+      // Stop every in-flight render, but leave the DECODE ALONE: the session store owns the doc
+      // + rasters now (destroyed only on a real close or a scan switch — see useReaderSession), so
+      // a tab-bounce remount finds them intact instead of re-fetching and re-decoding from blank.
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
-      void docRef.current?.loadingTask.destroy();
       docRef.current = null;
+      entryRef.current = null;
       renderedRef.current.clear();
-      rasterRef.current.clear();
     };
   }, [importId]);
 
@@ -408,9 +449,9 @@ export function PdfReader({
     tasksRef.current.forEach((t) => t.cancel());
     tasksRef.current.clear();
     renderedRef.current.clear();
-    // Cached pixels are tied to the resolution they were drawn at, so a re-layout
-    // (rotation, size change) retires them.
-    rasterRef.current.clear();
+    // NB: the raster cache is NOT cleared here unconditionally — that would throw away every
+    // finished page on a mere tab-bounce remount (same layout), which is the blank we are fixing.
+    // It is retired further down only when the layout SIGNATURE actually changes (see layoutKey).
     host.replaceChildren();
     wrappersRef.current = [];
     canvasHostsRef.current = [];
@@ -445,6 +486,21 @@ export function PdfReader({
     axisHorizontalRef.current = horizontal;
     dprRef.current = dpr;
     slotWRef.current = slotW;
+
+    // Retire the surviving raster cache ONLY when the layout it was drawn at has changed
+    // (rotation, resize, dpr) — its pixels are resolution-specific and would blit at the wrong
+    // size. A same-signature remount (leaving Library and coming back) keeps every blob, so those
+    // pages restore instantly instead of re-decoding. First decode has layoutKey "" so this clears
+    // an already-empty map and records the signature.
+    const entry = entryRef.current;
+    if (entry) {
+      const key = layoutSignature(hostW, hostH, horizontal, dpr);
+      if (entry.layoutKey !== key) {
+        entry.rasters.clear();
+        entry.rasterOrder.length = 0;
+        entry.layoutKey = key;
+      }
+    }
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -559,9 +615,6 @@ export function PdfReader({
     return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
   };
 
-  /** Whether a page is close enough to the one on screen to deserve a full canvas. */
-  const isNear = (n: number, cur: number): boolean => Math.abs(n - cur) <= KEEP_WINDOW;
-
   /** Run a page's work after whatever was already queued for that page. */
   const queue = (n: number, job: () => Promise<void>): void => {
     const prev = chainRef.current.get(n) ?? Promise.resolve();
@@ -569,6 +622,20 @@ export function PdfReader({
       n,
       prev.then(job, job).catch(() => {}),
     );
+  };
+
+  /**
+   * Mark a page's raster as just-used and evict anything past the LRU cap (see `touchRaster`).
+   * Called on every cache write AND every cache hit, so the pages a reader is actively paging
+   * around stay resident and the ones left far behind are the ones that fall out — bounded memory,
+   * whole-session coverage of the neighbourhood.
+   */
+  const bumpRaster = (n: number): void => {
+    const entry = entryRef.current;
+    if (!entry) return;
+    const { order, evict } = touchRaster(entry.rasterOrder, n, RASTER_CACHE_CAP);
+    entry.rasterOrder = order;
+    for (const p of evict) entry.rasters.delete(p);
   };
 
   const renderPage = (n: number): void => {
@@ -605,6 +672,7 @@ export function PdfReader({
             cctx.drawImage(bmp, 0, 0);
             bmp.close();
             canvasHost.replaceChildren(cv);
+            bumpRaster(n); // a hit is a use — keep it near the top of the LRU
             return;
           }
           bmp.close(); // no context — fall through and re-render from the PDF
@@ -640,7 +708,9 @@ export function PdfReader({
         idle(() => {
           canvas.toBlob(
             (blob) => {
-              if (blob) rasterRef.current.set(n, blob);
+              if (!blob) return;
+              rasterRef.current.set(n, blob);
+              bumpRaster(n); // record it in the LRU and evict the least-recently-used page
             },
             "image/jpeg",
             0.92,
@@ -725,13 +795,12 @@ export function PdfReader({
     // nothing is lost by sitting this one out.
     if (scrollingRef.current) return;
     const cur = currentPage();
-    const want: number[] = [];
-    for (let n = 1; n <= total; n++) {
-      if (isNear(n, cur)) want.push(n);
-      else if (renderedRef.current.has(n)) release(n);
-    }
-    // Nearest first: the page being read draws before the ones read ahead.
-    want.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur));
+    // The pages that should hold a live canvas now, nearest-first and clamped to the document
+    // (pure, unit-tested — see readerWindow.ts). Everything currently rendered but outside that
+    // window is released to its placeholder; iterate a COPY since release() mutates the set.
+    const want = pagesToRender(cur, total, KEEP_WINDOW);
+    const wantSet = new Set(want);
+    for (const n of [...renderedRef.current]) if (!wantSet.has(n)) release(n);
     for (const n of want) renderPage(n);
   };
 
@@ -876,11 +945,17 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenRef.current,
+      penSeen: penSeenNow(),
     });
-    // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: do NOT
-    // consume the event — let it fall through to the scroll container so the page pans/turns.
-    if (action === "pan") return;
+    // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: this is a
+    // NAVIGATION pointer. The overlay is `touch-action: none` so nothing native will pan/zoom it,
+    // and being a portal its events never reach the surface handlers — so drive pan/pinch/turn by
+    // hand from here. (In read mode the overlay takes no events at all, so this is only ever a
+    // finger with a Pencil in use.)
+    if (action === "pan") {
+      overlayNavDown(e);
+      return;
+    }
     // Own the gesture: without capture a fast drag that leaves the SVG stops firing moves and
     // the stroke ends mid-air. preventDefault stops the pen from scrolling the now-scrollable
     // container (touch-action is `auto` once penSeen); stopPropagation keeps the tap off the
@@ -910,9 +985,12 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenRef.current,
+      penSeen: penSeenNow(),
     });
-    if (action === "pan") return;
+    if (action === "pan") {
+      overlayNavMove(e);
+      return;
+    }
     if (action === "erase") {
       // Only while the finger/pen is down — `buttons` is 0 for a hover, and erasing on hover
       // would delete marks a mouse merely passed over.
@@ -936,7 +1014,13 @@ export function PdfReader({
    * meaningful over a finished stroke, and running it live would make the ink appear to
    * shift under the finger as points were dropped behind it.
    */
-  const onPageUp = (): void => {
+  const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
+    // pan/pinch/turn rather than trying to commit a stroke it never drew.
+    if (pointersRef.current.has(e.pointerId)) {
+      overlayNavUp(e);
+      return;
+    }
     const s = liveStroke;
     setLiveStroke(null);
     if (!s) return;
@@ -1155,6 +1239,11 @@ export function PdfReader({
   };
 
   const onSurfacePointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    // A hovering Pencil (M-series iPad) fires pen pointermoves with no prior down, which the
+    // gesture bookkeeping below ignores — but they are the earliest "a Pencil is here" signal, so
+    // latch here, before the early return, to drop the ✋ as the pen approaches rather than on
+    // first contact.
+    if (isPenPointer(e.pointerType)) notePenPointer(e.pointerType);
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;
@@ -1218,6 +1307,141 @@ export function PdfReader({
       return;
     }
     // Non-tap gesture ended: settle the lock to whether we are still zoomed.
+    setScrollLocked((was) => {
+      const now = isZoomed(zoomRef.current);
+      return was === now ? was : now;
+    });
+  };
+
+  // --- finger navigation ON the drawing overlay ---------------------------------
+  /**
+   * Once a Pencil is in use the overlay is `touch-action: none` (so the pen's stroke can never be
+   * cancelled mid-line), which also turns OFF the finger's native scroll/pinch there — and the
+   * overlay is a React portal, so a finger's events do NOT bubble to the surface handlers above.
+   * So the overlay routes a finger ("pan") into these, which reproduce the surface's
+   * pinch/pan/double-tap from the SAME zoom refs, PLUS the one thing native scroll-snap used to
+   * give for free: a one-finger swipe at fit that turns the page. This is the GoodNotes split —
+   * the pen writes, the finger navigates — for the raster reader.
+   */
+  const navDragRef = useRef<{ start: number; startScroll: number } | null>(null);
+
+  const overlayNavDown = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    const pts = pointersRef.current;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
+    if (pts.size === 1) gestureMovedRef.current = false;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture is best-effort */
+    }
+    const gesture = fingerGesture(pts.size, isZoomed(zoomRef.current));
+    if (gesture === "pinch" || gesture === "pan") {
+      navDragRef.current = null;
+      const screen = screenOnView() ?? null;
+      gestureScreenRef.current = screen;
+      if (screen) {
+        captureGestureFrame(screen);
+        screen.style.willChange = "transform";
+      }
+      framePointersRef.current = new Map(pts);
+    } else if (gesture === "turn") {
+      // One finger at fit: swipe to turn the page. Drive the scroll container by hand (its native
+      // scroll is off), and lift snapping for the drag so the page tracks the finger — snapping
+      // is restored and the page settled on release.
+      const host = hostRef.current;
+      const axisH = axisHorizontalRef.current;
+      if (host) {
+        host.style.scrollSnapType = "none";
+        navDragRef.current = {
+          start: axisH ? e.clientX : e.clientY,
+          startScroll: axisH ? host.scrollLeft : host.scrollTop,
+        };
+      }
+    }
+  };
+
+  const overlayNavMove = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    const pts = pointersRef.current;
+    const prev = pts.get(e.pointerId);
+    if (!prev) return;
+    const curr: ZoomVec = { x: e.clientX, y: e.clientY };
+    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > 3) gestureMovedRef.current = true;
+    pts.set(e.pointerId, curr);
+    const nav = navDragRef.current;
+    if (nav && pts.size === 1 && !isZoomed(zoomRef.current)) {
+      const host = hostRef.current;
+      if (host) {
+        const axisH = axisHorizontalRef.current;
+        const client = axisH ? e.clientX : e.clientY;
+        const next = nav.startScroll - (client - nav.start);
+        if (axisH) host.scrollLeft = next;
+        else host.scrollTop = next;
+      }
+      return;
+    }
+    const screen = gestureScreenRef.current;
+    const zoomGesture = !!screen && (pts.size >= 2 || (pts.size === 1 && isZoomed(zoomRef.current)));
+    if (zoomGesture && !zoomFrameRef.current) zoomFrameRef.current = requestAnimationFrame(flushZoom);
+  };
+
+  const overlayNavUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    const pts = pointersRef.current;
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* best-effort */
+    }
+    if (pts.size > 0) return; // gesture continues on the remaining finger(s)
+    if (zoomFrameRef.current) {
+      cancelAnimationFrame(zoomFrameRef.current);
+      zoomFrameRef.current = 0;
+    }
+    framePointersRef.current.clear();
+    const nav = navDragRef.current;
+    navDragRef.current = null;
+    const wasTap = gestureMaxPointersRef.current <= 1 && !gestureMovedRef.current;
+    gestureMaxPointersRef.current = 0;
+    const screen = gestureScreenRef.current ?? screenOnView();
+    gestureScreenRef.current = null;
+    if (screen) screen.style.willChange = "";
+    // Restore the container's page snapping whenever we come to rest at fit (a turn drag lifted
+    // it; a pinch that ended zoomed leaves it to pagesStyle). Harmless when it was never lifted.
+    const host = hostRef.current;
+    if (host && !isZoomed(zoomRef.current)) {
+      host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+    }
+
+    if (nav) {
+      // End of a page-turn swipe: settle onto the nearest page.
+      if (host && !wasTap) {
+        const step = screenSizeRef.current || 1;
+        const axisH = axisHorizontalRef.current;
+        const pos = axisH ? host.scrollLeft : host.scrollTop;
+        const target = Math.round(pos / step) * step;
+        host.scrollTo(
+          axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+        );
+      }
+      return;
+    }
+    // A finger double-tap zooms once a Pencil is in use (mirrors endSurfacePointer).
+    if (wasTap && screen) {
+      const now = Date.now();
+      const last = lastTapRef.current;
+      if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
+        lastTapRef.current = null;
+        applyZoom(
+          screen,
+          doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
+        );
+      } else {
+        lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+      }
+      return;
+    }
     setScrollLocked((was) => {
       const now = isZoomed(zoomRef.current);
       return was === now ? was : now;
@@ -1357,7 +1581,6 @@ export function PdfReader({
             box={box}
             marks={marksOnPage(markDoc, i)}
             tool={tool}
-            penSeen={penSeen}
             live={liveStroke && liveStroke.page === i ? liveStroke.points : null}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
@@ -1504,7 +1727,6 @@ function MarkOverlay({
   box,
   marks,
   tool,
-  penSeen,
   live,
   inkColor,
   inkWidthScale,
@@ -1516,15 +1738,12 @@ function MarkOverlay({
   box: PageBox;
   marks: Mark[];
   tool: Tool;
-  /** See PdfReader: once true, a touch on this overlay scrolls instead of drawing, so the
-   *  overlay hands native scrolling back (`touch-action: auto`) even with a tool armed. */
-  penSeen: boolean;
   live: MarkPt[] | null;
   inkColor: string;
   inkWidthScale: number;
   onDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onMove: (e: ReactPointerEvent<SVGSVGElement>) => void;
-  onUp: () => void;
+  onUp: (e: ReactPointerEvent<SVGSVGElement>) => void;
 }) {
   const active = tool !== "select";
   return (
@@ -1539,11 +1758,14 @@ function MarkOverlay({
         // Only take touches when a tool is armed — otherwise swipes must reach the
         // scroll-snap container underneath and turn the page.
         pointerEvents: active ? "auto" : "none",
-        // Without this the browser claims the drag for scrolling and the stroke dies after a
-        // few pixels — so a tool that a FINGER draws with needs `none`. But once a Pencil is in
-        // use the finger is meant to scroll (the pen draws via a captured, preventDefault-ed
-        // pointer, which does not scroll), so hand native scrolling back with `auto`.
-        touchAction: active && !penSeen ? "none" : "auto",
+        // With a tool armed this layer is ALWAYS `touch-action: none`, for the pen AND the
+        // finger. `auto` let iOS reinterpret a Pencil drag past ~1cm as a scroll and fire
+        // `pointercancel`, snapping the line off — and preventDefault on pointerdown does not
+        // reliably stop that on iOS, only touch-action does. `none` gives the pen its pointer for
+        // the whole stroke (continuous line; never scrolls or turns a page). The finger loses its
+        // native scroll here as a result, so PdfReader drives the finger's pan/pinch/page-turn by
+        // hand (see `overlayNav*`) — the GoodNotes split: pen writes, finger navigates.
+        touchAction: active ? "none" : "auto",
       }}
       onPointerDown={onDown}
       onPointerMove={onMove}

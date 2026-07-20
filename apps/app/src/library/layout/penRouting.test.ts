@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   fingerDrawLock,
+  fingerGesture,
   isDeliberatePointer,
   isPenPointer,
   penSeenForRouting,
@@ -139,6 +140,25 @@ describe("the finger-only draw lock — a finger navigates the instant a Pencil 
     // session. `false` here means the gates DO run and zoom is reachable.
     const drawingPermanentlyTrue = true;
     expect(fingerDrawLock(drawingPermanentlyTrue, true)).toBe(false);
+  });
+});
+
+describe("the finger gesture split — pen holds touch-action:none, so fingers are hand-driven", () => {
+  it("pinches on two or more fingers, whatever the zoom", () => {
+    expect(fingerGesture(2, false)).toBe("pinch");
+    expect(fingerGesture(2, true)).toBe("pinch");
+    expect(fingerGesture(3, false)).toBe("pinch"); // a stray third finger still pinches, never draws
+  });
+
+  it("distinguishes a one-finger PAN when zoomed from a one-finger page TURN at fit", () => {
+    // The one non-obvious case: the same single finger means different things by zoom state.
+    expect(fingerGesture(1, true)).toBe("pan");
+    expect(fingerGesture(1, false)).toBe("turn");
+  });
+
+  it("does nothing with no fingers down", () => {
+    expect(fingerGesture(0, false)).toBe("none");
+    expect(fingerGesture(0, true)).toBe("none");
   });
 });
 
