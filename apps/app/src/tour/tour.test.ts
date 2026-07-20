@@ -4,10 +4,28 @@ import {
   markTourSeen,
   placeCard,
   spotlightBox,
+  spotRadius,
   TOUR_STEPS,
+  visibleSteps,
+  type TourStep,
 } from "./tour.ts";
 
 const VP = { width: 390, height: 844 }; // phone-ish viewport
+
+/** The data-tour attributes the home screen + bottom nav actually render. */
+const ANCHORS = new Set([
+  "play",
+  "widgets",
+  "settings",
+  "tuner",
+  "metronome",
+  "notifications",
+  "nav-home",
+  "nav-community",
+  "nav-karaoke",
+  "nav-library",
+  "nav-account",
+]);
 
 describe("TOUR_STEPS", () => {
   it("has unique ids and copy on every step", () => {
@@ -19,27 +37,83 @@ describe("TOUR_STEPS", () => {
     }
   });
 
-  it("opens and closes with centered (target-less) steps", () => {
+  it("opens with a centered (target-less) step", () => {
     expect(TOUR_STEPS[0].target).toBeNull();
-    expect(TOUR_STEPS[TOUR_STEPS.length - 1].target).toBeNull();
   });
 
   it("only points at anchors the home screen defines", () => {
-    // The data-tour attributes the home screen + bottom nav render.
-    const anchors = new Set([
-      "widgets",
-      "settings",
-      "tuner",
-      "metronome",
-      "nav-home",
-      "nav-community",
-      "nav-karaoke",
-      "nav-library",
-      "nav-account",
-    ]);
     for (const s of TOUR_STEPS) {
-      if (s.target !== null) expect(anchors.has(s.target), s.target).toBe(true);
+      if (s.target !== null) expect(ANCHORS.has(s.target), s.target).toBe(true);
     }
+  });
+
+  // The bug this tour had: steps that described a feature while spotlighting
+  // nothing (or the nav button next to it). Every step that names a feature
+  // must own an anchor.
+  it("anchors every step except the opening welcome", () => {
+    for (const s of TOUR_STEPS.slice(1)) {
+      expect(s.target, `step "${s.id}" must point at what it describes`).not.toBeNull();
+    }
+  });
+
+  it("points each step at a distinct feature", () => {
+    const targets = TOUR_STEPS.map((s) => s.target).filter((t): t is string => t !== null);
+    expect(new Set(targets).size).toBe(targets.length);
+  });
+});
+
+describe("visibleSteps", () => {
+  const steps: TourStep[] = [
+    { id: "a", target: null, title: "t", body: "b" },
+    { id: "b", target: "here", title: "t", body: "b" },
+    { id: "c", target: "gone", title: "t", body: "b" },
+  ];
+  const exists = (t: string) => t === "here";
+
+  it("drops steps whose anchor is not on screen", () => {
+    expect(visibleSteps(steps, exists).map((s) => s.id)).toEqual(["a", "b"]);
+  });
+
+  it("always keeps target-less steps", () => {
+    expect(visibleSteps(steps, () => false).map((s) => s.id)).toEqual(["a"]);
+  });
+
+  it("keeps the welcome step even on a bare screen (never returns empty)", () => {
+    expect(visibleSteps(TOUR_STEPS, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("shows the whole tour when every anchor is present", () => {
+    expect(visibleSteps(TOUR_STEPS, () => true)).toHaveLength(TOUR_STEPS.length);
+  });
+});
+
+describe("spotRadius", () => {
+  it("grows a rounded rect by the pad so the ring stays concentric", () => {
+    expect(spotRadius("12px", 8, { width: 200, height: 80 })).toBe("20px");
+  });
+
+  it("keeps a circular button circular", () => {
+    // A 40x40 button at --shape-full resolves to a big px radius; the spot is
+    // 56x56 after padding, so its radius must be 28 — not 20 — to stay round.
+    expect(spotRadius("999px", 8, { width: 40, height: 40 })).toBe("28px");
+  });
+
+  it("treats a 50% radius as a pill too", () => {
+    expect(spotRadius("50%", 8, { width: 40, height: 40 })).toBe("28px");
+  });
+
+  it("scales a sub-pill percentage off the short side", () => {
+    // 10% of the 80px short side = 8px, +8 pad.
+    expect(spotRadius("10%", 8, { width: 200, height: 80 })).toBe("16px");
+  });
+
+  it("keeps square corners square", () => {
+    expect(spotRadius("0px", 8, { width: 100, height: 40 })).toBe("0px");
+  });
+
+  it("defers to the stylesheet when the value is not parseable", () => {
+    expect(spotRadius("", 8, { width: 40, height: 40 })).toBeNull();
+    expect(spotRadius("auto", 8, { width: 40, height: 40 })).toBeNull();
   });
 });
 

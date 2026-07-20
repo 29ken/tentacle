@@ -2,16 +2,21 @@ import { canStore } from "../state/canStore.ts";
 /**
  * Guided tour — the first-run walkthrough of the app.
  *
- * A spotlight overlay hits only the essentials — what the app is, the play-along
- * core loop, and where to find pieces — then points the player at Sound Check and
- * lets them explore the rest themselves. (An exhaustive walk of every tab is the
- * kind of front-loaded tour people skip; this is deliberately four steps.) Shown
- * once on first launch (persisted flag, same recipe as Sound Check's) and
- * replayable any time from Settings → Help → App tour.
+ * Every step points at the thing it is talking about. That is the whole design
+ * rule here, and it is worth stating because the tour used to break it: it
+ * described the play-along loop while circling the *nav button*, and named the
+ * tuner, metronome, Sound Check, Community and the profile in prose while
+ * spotlighting nothing at all. A step whose words and ring disagree is worse
+ * than no step, so each one below owns a single feature and a single anchor.
  *
- * This file is the pure half (step definitions, spotlight padding, card
- * placement, the seen flag) so it's unit-testable; the overlay component
- * lives in tour/Tour.tsx.
+ * Steps whose anchor isn't on screen are dropped before the tour starts (see
+ * `visibleSteps`) rather than falling back to a full-screen dim — several home
+ * sections render nothing until there's data, and a first-run user has none of
+ * it. That also keeps the tour honest if the home anchors land in a separate
+ * merge: unknown anchor → the step quietly disappears.
+ *
+ * This file is the pure half (step definitions, filtering, spotlight geometry,
+ * the seen flag) so it's unit-testable; the overlay lives in tour/Tour.tsx.
  */
 
 export interface TourStep {
@@ -27,27 +32,66 @@ export const TOUR_STEPS: TourStep[] = [
     id: "welcome",
     target: null,
     title: "Welcome to Tentacle.",
-    body: "Karaoke for strings — play along and get graded note by note. A quick look at the essentials; the rest is yours to explore.",
+    body: "Karaoke for strings: you play, and every note is graded as you go. Here's a quick look at what's where — about a minute.",
   },
   {
-    id: "karaoke",
-    target: "nav-karaoke",
-    title: "Play along",
-    body: "The heart of it: bring your own sheet music or find a piece, then play with a count-in and a cursor that follows you — graded note by note. The tuner, metronome and practice drills are a tap away on Home.",
+    id: "play",
+    target: "play",
+    title: "Start here",
+    body: "The heart of it. Tap to pick a piece and play along — you get a count-in, a cursor that follows you, and a note-by-note score at the end.",
   },
   {
     id: "library",
     target: "nav-library",
     title: "Find a piece",
-    body: "Search hundreds of thousands of ready-to-play scores, open one, and start a play-along straight from it.",
+    body: "Hundreds of thousands of ready-to-play scores. Open one and start a play-along straight from it — or bring your own sheet music.",
   },
   {
-    id: "done",
-    target: null,
-    title: "One thing first",
-    body: "Run the 60-second Sound Check (Settings → Practice) so grading can trust your mic — then dive in. Community, your profile and Settings are there whenever you want them.",
+    id: "tuner",
+    target: "tuner",
+    title: "Tune up",
+    body: "A tuner, always one tap away. Worth a few seconds before you play — grading listens to your pitch, so an out-of-tune string costs you marks.",
+  },
+  {
+    id: "metronome",
+    target: "metronome",
+    title: "Keep time",
+    body: "The metronome. Set a tempo and practise against a steady beat — your timing is graded too, not just the notes.",
+  },
+  {
+    id: "widgets",
+    target: "widgets",
+    title: "Your progress",
+    body: "Your streak, XP and quests live here. Tap through for badges and daily goals — practising on consecutive days keeps the streak alive.",
+  },
+  {
+    id: "community",
+    target: "nav-community",
+    title: "Play with others",
+    body: "Share what you're working on, see what other players post, and join a classroom if your teacher runs one.",
+  },
+  {
+    id: "account",
+    target: "nav-account",
+    title: "Your profile",
+    body: "Your history, skills and stats — every graded run you've played, and where you're improving.",
+  },
+  {
+    id: "settings",
+    target: "settings",
+    title: "One thing before you play",
+    body: "In Settings, run the 60-second Sound Check so grading can trust your mic. You can replay this tour from here any time, too.",
   },
 ];
+
+/**
+ * The steps to actually show, in order: a step keeps its place only if its
+ * anchor is on screen. `exists` is the DOM lookup (injected so this stays pure).
+ * Target-less steps always survive — they make no claim about the screen.
+ */
+export function visibleSteps(steps: TourStep[], exists: (target: string) => boolean): TourStep[] {
+  return steps.filter((s) => s.target === null || exists(s.target));
+}
 
 /* --- Seen flag (guarded localStorage, mirrors Sound Check's onboarded flag) --- */
 
@@ -97,6 +141,40 @@ export function spotlightBox(target: Box, pad: number, viewport: Size): Box {
     width: Math.round(Math.max(0, right - left)),
     height: Math.round(Math.max(0, bottom - top)),
   };
+}
+
+/**
+ * The spotlight's corner radius, matched to the target's own.
+ *
+ * The ring used to be a fixed small rounded rect, which drew a squarish box
+ * around the circular header buttons (tuner, metronome, Settings) and cut the
+ * corners of the big rounded hero. So: read the target's computed radius and
+ * grow it by the same `pad` the box grew by, which keeps the ring concentric.
+ * A target already rounder than half its short side is a pill or a circle —
+ * clamp those to a pill radius so they stay one.
+ *
+ * `css` is a computed `border-radius` (px or %); anything unparseable returns
+ * null, meaning "leave the stylesheet's default alone".
+ */
+export function spotRadius(css: string, pad: number, target: Size): string | null {
+  const short = Math.min(target.width, target.height);
+  const pill = short / 2;
+  let r: number;
+  if (css.endsWith("%")) {
+    const pct = Number.parseFloat(css);
+    if (!Number.isFinite(pct)) return null;
+    r = (pct / 100) * short;
+  } else if (css.endsWith("px")) {
+    const px = Number.parseFloat(css);
+    if (!Number.isFinite(px)) return null;
+    r = px;
+  } else {
+    return null;
+  }
+  if (r <= 0) return "0px";
+  // Already a pill/circle (rounded to its own half-height) → keep it one.
+  if (r >= pill - 0.5) return `${Math.round(pill + pad)}px`;
+  return `${Math.round(r + pad)}px`;
 }
 
 /**

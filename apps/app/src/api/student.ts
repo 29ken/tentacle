@@ -122,16 +122,20 @@ export interface StudentHypothesis {
   extras?: Record<string, unknown>;
 }
 
-/** Progress of the active n-of-1 experiment: enrolled days per arm and the
- *  evidence bar. Deliberately no interim delta — results appear only as a
- *  hypothesis once they clear the bar. */
+/** Progress of one n-of-1 experiment: enrolled days per arm and the evidence
+ *  bar. Deliberately no interim delta — results appear only as a hypothesis
+ *  once they clear the bar. */
 export interface StudentExperimentStatus {
   id: string;
   label: string;
   outcome: string;
+  /** "whether tuner warm-ups improve your intonation" — absent on older servers. */
+  question?: string;
   days_with: number;
   days_without: number;
   needed_per_arm: number;
+  /** True for the one enrolling today; retired trials stay listed at false. */
+  running?: boolean;
 }
 
 export interface StudentModelOut {
@@ -152,8 +156,12 @@ export interface StudentModelOut {
   hypotheses?: StudentHypothesis[];
   /** The model's stated blind spots. Absent on older servers. */
   unknowns?: StudentUnknown[];
-  /** Active n-of-1 experiment progress. Absent on older servers. */
+  /** The n-of-1 experiment enrolling today. Absent on older servers, and once
+   *  the queue is exhausted. */
   experiment?: StudentExperimentStatus;
+  /** Every experiment this student has been enrolled in, running one included,
+   *  oldest first. Absent on servers that predate the experiment queue. */
+  experiments?: StudentExperimentStatus[];
 }
 
 /**
@@ -378,8 +386,144 @@ export async function fetchSkillHistory(skillId: string): Promise<SkillHistoryPo
   }
 }
 
+// --- Progress + the session log (GET /student/progress, GET /student/sessions) ---
+
+export interface StudentSkillTrend {
+  skill_id: string;
+  slope_per_week: number | null; // null = not enough data over the window
+  points: { at: string; level: number | null }[]; // oldest first
+  plateau: boolean; // flat despite continued observations
+}
+
+export interface StudentProgressReport {
+  window_days: number;
+  trends: StudentSkillTrend[];
+  milestones: string[]; // human-readable wins ("intonation crossed 70")
+  summary: string;
+  generated_at?: string;
+  engine?: string;
+}
+
+/** The longest window the server will fit a trend over (api.py caps it at 365). */
+export const PROGRESS_MAX_WINDOW_DAYS = 365;
+
+/** Trends/milestones/plateaus over a window, or null when signed out /
+ *  offline / older server. Read-only. */
+export async function fetchProgress(
+  windowDays = PROGRESS_MAX_WINDOW_DAYS,
+): Promise<StudentProgressReport | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const days = Math.max(7, Math.min(PROGRESS_MAX_WINDOW_DAYS, Math.round(windowDays)));
+    const res = await fetch(`${apiBaseUrl()}/student/progress?window_days=${days}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as StudentProgressReport;
+  } catch {
+    return null;
+  }
+}
+
+/** One analysis as the session log returns it. `summary` is the headline the
+ *  server derived at ingest (overall/pitch/rhythm) — readable without touching
+ *  `payload`, which carries the full per-note report and can be large. */
+export interface StudentAnalysisRecord {
+  kind: string;
+  created_at?: string;
+  summary?: Record<string, number | null | undefined>;
+}
+
+/** A stored session from the append-only log. Deliberately narrower than the
+ *  server's record: `payload` is omitted here so callers don't accidentally
+ *  build UI on megabytes of per-note detail. */
+export interface StudentSessionRecord {
+  id: string;
+  started_at: string;
+  ended_at?: string | null;
+  duration_minutes?: number | null;
+  source?: string;
+  piece?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  analyses?: StudentAnalysisRecord[];
+}
+
+/** Server-side page cap on GET /student/sessions (Query(le=200)). */
+const SESSIONS_PAGE = 200;
+
+/**
+ * How far back the session log is walked for a timeline.
+ *
+ * The log itself is uncapped, but every session carries its full analysis
+ * payloads, so "fetch everything" is a multi-megabyte request on a long-lived
+ * account. Lifetime TOTALS never come from here — they come from
+ * `/student/model` stats, which are complete — so this bound only limits how
+ * far back the month-by-month detail reaches, and surfaces must say so.
+ */
+export const SESSION_LOG_MAX = 600;
+
+/** One page of the session log, newest first. `before` is an exclusive
+ *  `started_at` cursor. Null when signed out / offline / older server. */
+export async function fetchStudentSessions(
+  limit = SESSIONS_PAGE,
+  before?: string,
+): Promise<StudentSessionRecord[] | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const n = Math.max(1, Math.min(SESSIONS_PAGE, Math.round(limit)));
+    const url =
+      `${apiBaseUrl()}/student/sessions?limit=${n}` +
+      (before ? `&before=${encodeURIComponent(before)}` : "");
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { sessions?: StudentSessionRecord[] };
+    return data.sessions ?? [];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Walk the session log back from now, newest first, up to `max` sessions.
+ *
+ * The cursor is the oldest `started_at` of the previous page and the server
+ * compares it strictly, so two sessions stamped at the identical microsecond
+ * across a page boundary would drop one; ingest stamps `started_at` per take,
+ * which makes that vanishingly unlikely and harmless to a timeline. Ids are
+ * de-duplicated anyway so a clock collision can't double-count minutes.
+ *
+ * Null means the FIRST page failed (signed out / offline / older server). A
+ * later page failing mid-walk resolves the pages already in hand instead of
+ * throwing away a mostly-complete history — so a returned list is "newest first,
+ * up to `max`", NOT a promise of every session. Callers that present it as a
+ * history must say which slice it is: compare `length` against the complete
+ * `/student/model` `stats.sessions_count` rather than against `max`, since a
+ * short walk under the bound is exactly what a dropped page looks like.
+ */
+export async function fetchStudentSessionLog(
+  max = SESSION_LOG_MAX,
+): Promise<StudentSessionRecord[] | null> {
+  const first = await fetchStudentSessions(SESSIONS_PAGE);
+  if (first == null) return null;
+  const out: StudentSessionRecord[] = [];
+  const seen = new Set<string>();
+  let page: StudentSessionRecord[] | null = first;
+  while (page != null && page.length > 0) {
+    for (const s of page) {
+      if (s.id && seen.has(s.id)) continue;
+      if (s.id) seen.add(s.id);
+      out.push(s);
+    }
+    if (page.length < SESSIONS_PAGE || out.length >= max) break;
+    page = await fetchStudentSessions(SESSIONS_PAGE, out[out.length - 1].started_at);
+  }
+  return out.slice(0, max);
+}
+
 export interface StudentPlanSegment {
-  activity: string; // "warmup" | "exercise" | "repertoire" | "review"
+  activity: string; // "warmup" | "exercise" | "repertoire" | "review" | "break"
   title: string;
   minutes: number;
   why: string; // rationale shown to the student — engines must explain

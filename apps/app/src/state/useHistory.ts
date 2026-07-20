@@ -4,11 +4,19 @@
  *
  * Two keys: the run list, and a piece-key → MusicXML map so history can
  * re-render annotated sheets for client-side-only pieces (own uploads, scales).
+ *
+ * This store is a DISPLAY CACHE, not the record: it is capped at MAX_RUNS with
+ * detail for only the newest MAX_DETAILED, because localStorage is ~5 MB and
+ * shared with the sheets. Every write here also feeds state/runArchive, an
+ * uncapped IndexedDB archive, so hitting the cap trims what's *shown* without
+ * destroying what happened. Archive writes are fire-and-forget: they must never
+ * delay or fail a practice flow.
  */
 import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
+import { annotateArchivedRun, archiveRuns, clearArchive, deleteArchivedRun } from "./runArchive.ts";
 import {
   addRun,
   MAX_RUNS,
@@ -16,6 +24,7 @@ import {
   mergeSheets,
   pruneSheets,
   putSheet,
+  withNote,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -90,6 +99,11 @@ interface HistoryState {
   record: (run: PracticeRun) => void;
   /** Keep a piece's MusicXML so history can re-render its annotated sheet. */
   saveSheet: (key: string, xml: string) => void;
+  /** Attach or clear the player's note on one run (already clamped — see
+   *  history.clampNote). Takes the run, not just its id, because the history
+   *  screen can also annotate a run paged in from the archive that the capped
+   *  cache no longer holds. */
+  annotate: (run: PracticeRun, note: string | undefined) => void;
   remove: (id: string) => void;
   /** Replace runs + sheets wholesale (used by account sync after a merge). */
   hydrate: (runs: PracticeRun[], sheets: SheetMap) => void;
@@ -102,6 +116,9 @@ export const useHistory = create<HistoryState>((set) => ({
   record: (run) =>
     set((s) => {
       track("score_recorded", { kind: run.kind, score: Math.round(run.overall) });
+      // Archive BEFORE the cap: addRun may drop the oldest run and strip detail
+      // past MAX_DETAILED, and this full-fidelity copy is what outlives that.
+      void archiveRuns([run]);
       const runs = addRun(s.runs, run);
       const sheets = pruneSheets(runs, s.sheets);
       save(runs);
@@ -115,8 +132,23 @@ export const useHistory = create<HistoryState>((set) => ({
       saveSheets(sheets);
       return { sheets };
     }),
+  annotate: (run, note) =>
+    set((s) => {
+      // The archive write is unconditional and comes first: the note may belong
+      // to a run that only exists there (older than the display cap), and it is
+      // the copy that has to outlive this device's cache either way.
+      void annotateArchivedRun(run.id, note);
+      const i = s.runs.findIndex((r) => r.id === run.id);
+      if (i < 0) return s; // archive-only run — the write above is the whole update
+      const runs = s.runs.map((r, at) => (at === i ? withNote(r, note) : r));
+      save(runs);
+      return { runs };
+    }),
   remove: (id) =>
     set((s) => {
+      // Deleting a run is an explicit act — the archived copy goes too, or the
+      // archive would resurrect takes the player asked to forget.
+      void deleteArchivedRun(id);
       const runs = s.runs.filter((r) => r.id !== id);
       const sheets = pruneSheets(runs, s.sheets);
       save(runs);
@@ -125,6 +157,9 @@ export const useHistory = create<HistoryState>((set) => ({
     }),
   hydrate: (runs, sheets) =>
     set(() => {
+      // The account backup is itself capped, so this is also where runs from
+      // ANOTHER device first reach this one — archive them before trimming.
+      void archiveRuns(runs);
       const trimmed = pruneSheets(runs, sheets);
       save(runs);
       saveSheets(trimmed);
@@ -132,6 +167,7 @@ export const useHistory = create<HistoryState>((set) => ({
     }),
   clear: () =>
     set(() => {
+      void clearArchive();
       save([]);
       saveSheets({});
       return { runs: [], sheets: {} };

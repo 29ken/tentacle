@@ -29,6 +29,7 @@ import hashlib
 import math
 import statistics
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 
 from .interfaces import BehaviorAnalyzer
@@ -46,6 +47,18 @@ _CONF_CAP = 0.9
 # Evidence bar for the n-of-1 experiment: this many outcome-days per arm before
 # the template may speak. Exported so the API can report honest progress.
 EXPERIMENT_MIN_DAYS_PER_ARM = 4
+
+# PRODUCT/PEDAGOGY KNOB — how many *enrolled* days per arm before an experiment
+# retires and the next one in EXPERIMENTS starts. Enrolled days (the ledger) are
+# not outcome days (days with a clean graded take), so this bar sits well above
+# EXPERIMENT_MIN_DAYS_PER_ARM to leave room for days the student didn't record.
+#
+# 30 per arm is deliberately slow. Arms split ~50/50, so retirement takes ~60
+# enrolled days ≈ 12 weeks at 5 practice days a week — i.e. **1-2 experiments
+# per student per year**. That is the honest cadence for a randomized n-of-1
+# with this much per-day noise, and the reason EXPERIMENTS is a short queue and
+# not a catalogue: nobody gets a rich "coaching philosophy profile" in a term.
+EXPERIMENT_ENROLLED_DAYS_PER_ARM = 30
 
 # Feedback loop: a recommendation class needs this many completions before its
 # effect is reported, and the outcome is the target skill's change over this
@@ -89,19 +102,89 @@ _INTERVENTION_PAIRS = (
     ("drone", "pitch", "Intonation"),  # activates when a drone tool ships
 )
 
-# The single active n-of-1 experiment. One at a time on purpose: parallel
-# experiments confound each other and split statistical power. The planner
-# assigns the arm per (user, day) — see ``assignment_arm`` — records it in the
-# assignments ledger, and this engine compares outcomes BY ASSIGNMENT
-# (intent-to-treat): analyzing by what the student actually did would
-# reintroduce the self-selection this exists to remove. Both arms are
-# legitimate practice (equipoise) and the plan segment says it is an experiment.
-ACTIVE_EXPERIMENT = {
-    "id": "tuner_warmup",
-    "outcome": "pitch",           # graded-summary key measured per day
-    "label": "Intonation",
-    "segment_title": "Tuner warm-up (experiment)",
-}
+@dataclass(frozen=True)
+class Experiment:
+    """One pre-registered n-of-1 trial: what is manipulated (the plan segment
+    injected on "with" days), what is measured (a graded-summary key), and how
+    to say both in plain words.
+
+    The measured outcome must be a **transfer** outcome, not the manipulated
+    activity itself. Grading the intervention would be circular — of course a
+    slow drill scores well on rhythm. Every experiment here injects an ungraded
+    segment and reads the day's ordinary graded takes.
+    """
+
+    id: str
+    outcome: str                          # graded-summary key measured per day
+    outcome_label: str                    # human label for that key
+    question: str                         # "whether X improves your Y" — student-facing
+    arm_label: str                        # "assigned tuner-warm-up days"
+    segment_activity: str
+    segment_title: str
+    segment_minutes: int
+    segment_why: str
+    segment_ref: str = ""
+    segment_skills: tuple[str, ...] = ()
+    # Where the segment goes in the plan: "lead" (before the warm-up) or "mid"
+    # (between the exercises and the repertoire). A break only tests anything
+    # if it actually interrupts playing.
+    segment_position: str = "lead"
+
+
+# The experiment queue. Exactly ONE runs at a time — parallel experiments
+# confound each other and split statistical power — but the queue means the
+# student's profile keeps growing after the first trial retires instead of
+# repeating one question forever. ``active_experiment`` picks today's from the
+# journaled ledger; an experiment retires at EXPERIMENT_ENROLLED_DAYS_PER_ARM
+# and the next one starts. Given that cadence this list is a year or two of
+# questions, so adding to it is a pedagogy decision, never a runtime search.
+#
+# For each: the planner assigns the arm per (user, day) — see ``assignment_arm``
+# — records it in the assignments ledger, and this engine compares outcomes BY
+# ASSIGNMENT (intent-to-treat): analyzing by what the student actually did would
+# reintroduce the self-selection this exists to remove. Both arms are legitimate
+# practice (equipoise) and the plan segment says it is an experiment.
+EXPERIMENTS: tuple[Experiment, ...] = (
+    Experiment(
+        id="tuner_warmup",
+        outcome="pitch",
+        outcome_label="Intonation",
+        question="whether tuner warm-ups improve your intonation",
+        arm_label="assigned tuner-warm-up days",
+        segment_activity="warmup",
+        segment_title="Tuner warm-up (experiment)",
+        segment_minutes=3,
+        segment_why=("Tentacle is testing whether tuner warm-ups improve YOUR intonation. "
+                     "Today is a with-tuner day; some days deliberately aren't — that "
+                     "contrast is what makes the answer trustworthy. Skip freely."),
+        segment_ref="tool:tuner",
+        segment_skills=("intonation",),
+    ),
+    # The causal upgrade of the `focus_window` / `fatigue_curve` habit beliefs.
+    # Those are observational and can only ever say "associated": short sessions
+    # cluster on busy days, and busy days score worse for reasons that have
+    # nothing to do with session length, so the naive reading ("practises best
+    # in short sessions") is backwards. Randomly assigning the break is the only
+    # way to actually answer it. The break costs playing minutes on purpose —
+    # the question is whether you still come out ahead, so that cost is part of
+    # the intervention, not a flaw in it.
+    Experiment(
+        id="planned_break",
+        outcome="overall",
+        outcome_label="Overall score",
+        question="whether a planned mid-session break keeps your playing sharper",
+        arm_label="assigned break days",
+        segment_activity="break",
+        segment_title="Planned break (experiment)",
+        segment_minutes=4,
+        segment_why=("Tentacle is testing whether a planned break partway through keeps "
+                     "YOUR playing sharper — it costs a few playing minutes, so the "
+                     "question is whether you still come out ahead. Some days deliberately "
+                     "have no break; that contrast is what makes the answer trustworthy."),
+        segment_skills=(),
+        segment_position="mid",
+    ),
+)
 
 
 def assignment_arm(user_id: int, day: str, experiment_id: str) -> str:
@@ -110,6 +193,36 @@ def assignment_arm(user_id: int, day: str, experiment_id: str) -> str:
     with weekday — unlike date-parity alternation."""
     digest = hashlib.sha256(f"{user_id}:{day}:{experiment_id}".encode()).digest()
     return "with" if digest[0] % 2 == 0 else "without"
+
+
+def active_experiment(assignments: list[dict], day: str) -> Experiment | None:
+    """Which experiment ``day`` belongs to, derived only from the journaled
+    ledger — never from request input, so a client cannot pick its own trial.
+
+    Two guarantees, in this order:
+
+    1. **A day never changes experiment.** If the ledger already has an entry
+       for ``day``, that experiment stays today's, even if it retires mid-day.
+       Otherwise re-requesting a plan after the 60th enrolment could enroll the
+       same day in two trials at once.
+    2. **Strictly sequential.** Otherwise the first experiment in the queue
+       whose *both* arms are still short of EXPERIMENT_ENROLLED_DAYS_PER_ARM.
+       ``None`` once the queue is exhausted — no experiment segment, and the
+       API says so, which beats inventing a question to look busy.
+    """
+    todays = {a.get("experiment") for a in assignments if a.get("day") == day}
+    for exp in EXPERIMENTS:
+        if exp.id in todays:
+            return exp
+    for exp in EXPERIMENTS:
+        enrolled = Counter(a.get("arm") for a in assignments if a.get("experiment") == exp.id)
+        if min(enrolled["with"], enrolled["without"]) < EXPERIMENT_ENROLLED_DAYS_PER_ARM:
+            return exp
+    return None
+
+
+def experiment_by_id(experiment_id: str) -> Experiment | None:
+    return next((e for e in EXPERIMENTS if e.id == experiment_id), None)
 
 
 def _conf(n: int, k: float = 8.0) -> float:
@@ -456,41 +569,50 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
     def _experiment_outcomes(
         self, sessions: list[PracticeSession], assignments: list[dict]
     ) -> list[LearningHypothesis]:
-        """The n-of-1 experiment: outcomes compared BY ASSIGNED ARM (intent-to-
+        """The n-of-1 experiments: outcomes compared BY ASSIGNED ARM (intent-to-
         treat), not by what the student did — non-compliance dilutes the effect
-        but cannot bias it. This is the one template allowed causal wording."""
+        but cannot bias it. This is the one template allowed causal wording.
+
+        Every experiment the ledger has entries for is scored, not just the
+        running one: a trial that retired last term still earned its conclusion,
+        and dropping it would silently rewrite the profile. This is not the
+        interim peeking the design forbids — each still has to clear its own
+        evidence bar, and nothing is reported day by day while it runs."""
         if not assignments:
             return []
-        exp = ACTIVE_EXPERIMENT
-        daily = self._daily_outcomes(sessions, {exp["outcome"]})[exp["outcome"]]
-        arms: dict[str, list[float]] = {"with": [], "without": []}
-        for a in assignments:
-            if a.get("experiment") != exp["id"]:
+        daily_all = self._daily_outcomes(sessions, {e.outcome for e in EXPERIMENTS})
+        out: list[LearningHypothesis] = []
+        for exp in EXPERIMENTS:
+            daily = daily_all[exp.outcome]
+            arms: dict[str, list[float]] = {"with": [], "without": []}
+            for a in assignments:
+                if a.get("experiment") != exp.id:
+                    continue
+                val = daily.get(a.get("day"))
+                if val is not None and a.get("arm") in arms:
+                    arms[a["arm"]].append(val)
+            n_w, n_o = len(arms["with"]), len(arms["without"])
+            if n_w < EXPERIMENT_MIN_DAYS_PER_ARM or n_o < EXPERIMENT_MIN_DAYS_PER_ARM:
                 continue
-            val = daily.get(a.get("day"))
-            if val is not None and a.get("arm") in arms:
-                arms[a["arm"]].append(val)
-        n_w, n_o = len(arms["with"]), len(arms["without"])
-        if n_w < EXPERIMENT_MIN_DAYS_PER_ARM or n_o < EXPERIMENT_MIN_DAYS_PER_ARM:
-            return []
-        delta = statistics.fmean(arms["with"]) - statistics.fmean(arms["without"])
-        if abs(delta) < 2.0:
-            return []  # no detectable effect yet; keep collecting
-        pooled = statistics.pstdev(arms["with"] + arms["without"]) or 5.0
-        effect = min(1.0, abs(delta) / pooled)
-        return [LearningHypothesis(
-            id=f"experiment:{exp['id']}", kind="learning",
-            statement=(f"{exp['label']} ran {delta:+.0f} points on assigned tuner-warm-up "
-                       f"days vs control days ({n_w}+{n_o} days). Tentacle assigned the "
-                       "days, so this is your own n-of-1 experiment — evidence, "
-                       "not just association"),
-            confidence=round(_conf(min(n_w, n_o), 5.0) * effect, 2),
-            evidence=n_w + n_o,
-            extras={"experiment": exp["id"], "outcome": exp["outcome"],
-                    "delta": round(delta, 1), "days_with": n_w, "days_without": n_o,
-                    "mean_with": round(statistics.fmean(arms["with"]), 1),
-                    "mean_without": round(statistics.fmean(arms["without"]), 1)},
-        )]
+            delta = statistics.fmean(arms["with"]) - statistics.fmean(arms["without"])
+            if abs(delta) < 2.0:
+                continue  # no detectable effect yet; keep collecting
+            pooled = statistics.pstdev(arms["with"] + arms["without"]) or 5.0
+            effect = min(1.0, abs(delta) / pooled)
+            out.append(LearningHypothesis(
+                id=f"experiment:{exp.id}", kind="learning",
+                statement=(f"{exp.outcome_label} ran {delta:+.0f} points on "
+                           f"{exp.arm_label} vs control days ({n_w}+{n_o} days). "
+                           "Tentacle assigned the days, so this is your own n-of-1 "
+                           "experiment — evidence, not just association"),
+                confidence=round(_conf(min(n_w, n_o), 5.0) * effect, 2),
+                evidence=n_w + n_o,
+                extras={"experiment": exp.id, "outcome": exp.outcome,
+                        "delta": round(delta, 1), "days_with": n_w, "days_without": n_o,
+                        "mean_with": round(statistics.fmean(arms["with"]), 1),
+                        "mean_without": round(statistics.fmean(arms["without"]), 1)},
+            ))
+        return out
 
     @staticmethod
     def _recommendation_effects(

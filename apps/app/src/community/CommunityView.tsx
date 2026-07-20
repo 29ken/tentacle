@@ -34,7 +34,8 @@ import { ImageCropper } from "../ui/ImageCropper.tsx";
 import { LibraryDetail, type RepertoireChange } from "../library/LibraryDetail.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
-import { runLabel, runToAttachment, scoreBand } from "./share.ts";
+import { progressLabel, runLabel, runToAttachment, scoreBand } from "./share.ts";
+import { PROGRESS_ON_BY_DEFAULT, takeProgress } from "./progress.ts";
 import { timeAgo } from "./timeago.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
@@ -356,18 +357,28 @@ function Composer({ token, onPosted }: { token: string; onPosted: () => void }) 
   const runs = useHistory((s) => s.runs);
   const [caption, setCaption] = useState("");
   const [runId, setRunId] = useState<string>("");
+  const [withProgress, setWithProgress] = useState(PROGRESS_ON_BY_DEFAULT);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const recent = runs.slice(0, 12);
   const chosen = recent.find((r) => r.id === runId) ?? null;
+  // Computed against the WHOLE history, not just the 12 runs the picker offers —
+  // the comparison take is weeks back and would fall outside that window.
+  const progress = chosen ? takeProgress(runs, chosen) : null;
 
   const share = async () => {
     setBusy(true);
     setError(null);
     try {
-      await community.createPost(token, caption, chosen ? runToAttachment(chosen) : null);
-      track("community_post_created", { has_attachment: chosen != null });
+      const attachment = chosen
+        ? runToAttachment(chosen, withProgress ? runs : undefined)
+        : null;
+      await community.createPost(token, caption, attachment);
+      track("community_post_created", {
+        has_attachment: chosen != null,
+        has_progress: attachment?.progress != null,
+      });
       setCaption("");
       setRunId("");
       onPosted();
@@ -402,6 +413,20 @@ function Composer({ token, onPosted }: { token: string; onPosted: () => void }) 
             </option>
           ))}
         </select>
+      )}
+      {chosen && progress && (
+        <label className="row" style={{ gap: 8, marginTop: 8, alignItems: "center" }}>
+          <input
+            type="checkbox"
+            checked={withProgress}
+            onChange={(e) => setWithProgress(e.target.checked)}
+          />
+          {/* Show the exact line that will be posted — a progress claim about your
+              own playing shouldn't be a surprise after you tap Share. */}
+          <span className="hint" style={{ margin: 0 }}>
+            Show progress: {progressLabel(Math.round(chosen.overall * 10) / 10, progress)}
+          </span>
+        </label>
       )}
       {error && <p className="form-error">{error}</p>}
       <div className="row" style={{ justifyContent: "flex-end", marginTop: 10 }}>
@@ -572,6 +597,29 @@ function PostCard({
             </span>
           )}
         </div>
+      )}
+
+      {/* Styling for these two lines stays on `hint` deliberately: styles.css is the
+          ui-theme section's file, so a community change must not reach into it. */}
+      {post.piece_title && (post.grades || post.bpm != null) && (
+        // What the score is made of. A bare "88" is unreadable — 88 at 60bpm and 88
+        // at 120bpm are different achievements, and the note split says which kind.
+        <p className="hint" style={{ margin: "6px 0 0" }}>
+          {[
+            post.grades && `${post.grades.green} green`,
+            post.grades && post.grades.yellow > 0 && `${post.grades.yellow} yellow`,
+            post.grades && post.grades.red > 0 && `${post.grades.red} red`,
+            post.bpm != null && `♩=${post.bpm}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      )}
+
+      {post.progress && (
+        <p className="hint" style={{ margin: "6px 0 0", fontWeight: 600 }}>
+          {progressLabel(post.score, post.progress)}
+        </p>
       )}
 
       {!readOnly && (
