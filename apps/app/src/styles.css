@@ -9380,3 +9380,153 @@ html.dark {
     animation: none;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   23 · GAMIFIED NAVIGATION + RECENTLY-EARNED BADGES
+   The bar wears the player's level, and the medal cabinet leads with what was
+   just won. Palette unchanged — accent brass on the existing surfaces.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Anchor for the fresh-badge dot. */
+.bottom-nav-item {
+  position: relative;
+}
+
+/* Account tab: the pill becomes a disc wearing a conic XP ring, so level
+   progress is visible from anywhere instead of two taps deep. Out-specifies
+   the .active / .scrub-hover pill fills below by tinting the inner disc. */
+.bottom-nav-item .bottom-nav-icon.bottom-nav-level {
+  --p: 0;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--md-outline-variant) 0);
+  transition: background 420ms var(--emph), color 140ms;
+}
+
+.bottom-nav-icon.bottom-nav-level::before {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: var(--md-surface);
+  transition: background 180ms var(--emph);
+}
+
+/* The active/scrubbed tint moves to the inner disc — the ring stays legible. */
+.bottom-nav-item.active .bottom-nav-icon.bottom-nav-level::before,
+.bottom-nav-item.scrub-hover .bottom-nav-icon.bottom-nav-level::before {
+  background: var(--md-primary-container);
+}
+
+.bottom-nav-icon.bottom-nav-level svg {
+  position: relative; /* above the ::before disc */
+  width: 18px;
+  height: 18px;
+}
+
+/* A badge landed in the last two days. Ages out on its own — no seen-state. */
+.bottom-nav-dot {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  margin-left: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--md-surface);
+  animation: nav-dot-in 360ms var(--spring) both;
+}
+
+@keyframes nav-dot-in {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* — "Just earned": the last week's badges, newest first, above the cabinet — */
+.badge-recent {
+  margin: 2px 0 12px;
+}
+
+.badge-recent-head {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.badge-recent-list {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+  scrollbar-width: none;
+}
+
+.badge-recent-list::-webkit-scrollbar {
+  display: none;
+}
+
+.badge-recent-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px 7px 8px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-1);
+}
+
+/* The glyph disc picks up the same metal as the badge's tier medal. */
+.badge-recent-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #3a2a10;
+  background: var(--tier-bronze-grad);
+}
+
+.badge-recent-item.badge-silver .badge-recent-glyph {
+  background: var(--tier-silver-grad);
+  color: #23282f;
+}
+
+.badge-recent-item.badge-gold .badge-recent-glyph {
+  background: var(--tier-gold-grad);
+}
+
+.badge-recent-glyph svg {
+  width: 15px;
+  height: 15px;
+}
+
+.badge-recent-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.badge-recent-when {
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-dot {
+    animation: none;
+  }
+}
