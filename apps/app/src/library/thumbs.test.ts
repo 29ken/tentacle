@@ -125,6 +125,19 @@ describe("ThumbCache", () => {
     expect(c.size).toBe(0);
   });
 
+  it("peek does NOT count as use, so a render pass cannot reorder the cache", () => {
+    const evicted: string[] = [];
+    const c = new ThumbCache<string>(2, (v) => evicted.push(v));
+    c.set(1, "a");
+    c.set(2, "b");
+    c.peek(1); // a render reading tile 1
+    c.set(3, "c");
+    // 1 was still the least-recently-USED, so it goes — unlike with get().
+    expect(evicted).toEqual(["a"]);
+    expect(c.peek(1)).toBeUndefined();
+    expect(c.peek(2)).toBe("b");
+  });
+
   it("keys() is what the render diff reads", () => {
     const c = new ThumbCache<string>(4);
     c.set(2, "b");

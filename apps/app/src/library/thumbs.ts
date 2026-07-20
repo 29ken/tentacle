@@ -123,6 +123,19 @@ export class ThumbCache<T> {
     return this.map.has(page);
   }
 
+  /**
+   * Read WITHOUT touching recency — for the render pass.
+   *
+   * The strip renders a tile for every page, so a render walks the whole cache in page order. Were
+   * that to count as use, LRU order would become page order and eviction would drop whatever
+   * happened to be numerically last rather than whatever the reader has not looked at — which is
+   * the opposite of the policy. Reading during render is also a side effect, and React may render
+   * more than once per commit.
+   */
+  peek(page: number): T | undefined {
+    return this.map.get(page);
+  }
+
   /** Read, and mark as most-recently-used. */
   get(page: number): T | undefined {
     const v = this.map.get(page);

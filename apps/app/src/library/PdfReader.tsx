@@ -77,6 +77,13 @@ import {
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import {
+  THUMB_CACHE_CAP,
+  THUMB_MAX_PX,
+  ThumbCache,
+  thumbsToRender,
+  visibleThumbRange,
+} from "./thumbs.ts";
 
 /**
  * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
@@ -112,6 +119,28 @@ const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
 const pagesPerScreen = (landscape: boolean): number => (landscape ? 2 : 1);
 /** Breathing room between the two pages of a spread, and around a single page. */
 const PAGE_GAP = 8;
+
+/**
+ * Filmstrip geometry. The tile is sized from the PAGE's own aspect so a strip of orchestral
+ * portrait pages reads as pages rather than as uniform grey chips — matching the reference the
+ * user pointed at, where the thumbnails are recognisably the music.
+ */
+const THUMB_TILE_H = 92;
+/** Gap between tiles, and the strip's own padding. Tight, so many pages are reachable at once. */
+const THUMB_TILE_GAP = 4;
+/**
+ * How many thumbnails to start per pass.
+ *
+ * They share the reader's per-page render queue, so this is a fairness limit, not a throughput
+ * one: the page being READ must not wait behind a scrub's worth of tiles.
+ */
+const THUMB_CONCURRENCY = 3;
+
+/** The full horizontal step of one tile, including its gap — the strip's scroll grid. */
+const thumbTilePx = (box: PageBox | undefined): number => {
+  const aspect = box && box.height > 0 ? box.width / box.height : 0.72;
+  return Math.round(THUMB_TILE_H * aspect) + THUMB_TILE_GAP;
+};
 /** Cap the backing-store resolution: past 2× the extra pixels cost memory for no
  *  visible gain on a scan. */
 const DPR_CAP = 2;
@@ -364,6 +393,24 @@ export function PdfReader({
   const [toolsOpen, setToolsOpen] = useState(false);
   /** The settings popover in the top bar (page-turn direction). */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * Thumbnails for the page strip, as object URLs, capped and LRU-evicted (see `thumbs.ts`).
+   * A ref, not state: it is written from async render jobs, and a Map in state would re-render
+   * the whole reader on every tile that lands.
+   */
+  const thumbCacheRef = useRef<ThumbCache<string>>(
+    new ThumbCache<string>(THUMB_CACHE_CAP, (url) => URL.revokeObjectURL(url)),
+  );
+  /** Pages whose thumbnail is being generated, so the driver does not ask twice. */
+  const thumbPendingRef = useRef<Set<number>>(new Set());
+  /** Bumped when a thumbnail lands, purely to re-render the strip. */
+  const [thumbTick, setThumbTick] = useState(0);
+  /** The strip's scroll container, and its scroll offset (a ref — reading it must not re-render). */
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const stripScrollRef = useRef(0);
+  /** Bumped (rAF-coalesced) when the strip is scrolled, to re-run the thumbnail driver. */
+  const [stripTick, setStripTick] = useState(0);
+  const stripFrameRef = useRef(0);
 
   // --- pinch-zoom state ---------------------------------------------------------
   /**
@@ -943,6 +990,92 @@ export function PdfReader({
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /**
+   * Draw a page's pixels into a small thumbnail and cache it as an object URL.
+   *
+   * TWO SOURCES, and choosing between them is the whole design:
+   *
+   *  - The RASTER CACHE first. Every page the reader has actually displayed is already held as a
+   *    full-resolution JPEG (see `rasterRef`), so a thumbnail is a decode and a downscale — no
+   *    pdf.js, no queue, nothing that can disturb the reader.
+   *  - Otherwise render from the PDF, but ONLY for a page the reader is not currently showing.
+   *    `renderPage` calls `pg.cleanup()` before it draws, so cleaning up here is safe for pages the
+   *    reader will draw LATER — but doing it to a page whose canvas is live right now destroys the
+   *    decoded image objects underneath it and the page goes white (this is why `runExport` has to
+   *    clear every claim and re-reconcile afterwards). Skipping claimed pages costs nothing: the
+   *    reader keeps only ~3 live, and it caches a JPEG for each of them on idle, so they arrive by
+   *    the first route moments later.
+   *
+   * Goes through `queue(n, ...)` either way, because pdf.js hands out one PDFPageProxy per page and
+   * rendering it concurrently makes one of the two come out blank.
+   */
+  const makeThumb = async (n: number): Promise<void> => {
+    const cache = thumbCacheRef.current;
+    if (cache.has(n) || thumbPendingRef.current.has(n)) return;
+    thumbPendingRef.current.add(n);
+    try {
+      const cached = rasterRef.current.get(n);
+      const bitmap = cached
+        ? await createImageBitmap(cached)
+        : await renderThumbBitmap(n);
+      if (!bitmap) return;
+      const scale = THUMB_MAX_PX / Math.max(bitmap.width, bitmap.height);
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (ctx) ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/jpeg", 0.6),
+      );
+      // The thumbnail is in the blob now; zero the canvas rather than waiting for GC, which on iOS
+      // arrives later than the jetsam killer (see `discardCanvas`).
+      discardCanvas(canvas);
+      if (!blob) return;
+      cache.set(n, URL.createObjectURL(blob));
+      setThumbTick((t) => t + 1);
+    } catch {
+      /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
+    } finally {
+      thumbPendingRef.current.delete(n);
+    }
+  };
+
+  /** Rasterise a page small, for a thumbnail. Null when the reader is using that page right now. */
+  const renderThumbBitmap = async (n: number): Promise<ImageBitmap | null> => {
+    const doc = docRef.current;
+    if (!doc) return null;
+    if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return null;
+    return new Promise<ImageBitmap | null>((resolve) => {
+      queue(n, async () => {
+        // Re-check inside the queue: the reader may have claimed this page while we waited.
+        if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return resolve(null);
+        let canvas: HTMLCanvasElement | null = null;
+        try {
+          const pg = await doc.getPage(n);
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          const scale = THUMB_MAX_PX / Math.max(base.width, base.height);
+          const vp = pg.getViewport({ scale });
+          canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(vp.width));
+          canvas.height = Math.max(1, Math.round(vp.height));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(null);
+          await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+          resolve(await createImageBitmap(canvas));
+        } catch {
+          resolve(null);
+        } finally {
+          discardCanvas(canvas);
+        }
+      });
+    });
   };
 
   /**
@@ -1653,6 +1786,68 @@ export function PdfReader({
       setKbInset(0);
     };
   }, [pendingText]);
+
+  /**
+   * Keep the visible slice of the strip supplied with thumbnails.
+   *
+   * Only what is on screen (plus a little overscan) is ever requested — a 200-page IMSLP scan
+   * rendered eagerly is the jetsam kill this reader already has a memory budget to prevent. The
+   * pages are asked for nearest-first so the tiles under the user's eye fill in before the ones
+   * at the edges, and generation is capped per pass so a fast scrub cannot queue hundreds of jobs
+   * ahead of the reader's own renders.
+   */
+  useEffect(() => {
+    if (!chrome || numPages === 0 || pageGeom.length === 0) return;
+    const strip = stripRef.current;
+    if (!strip) return;
+    const range = visibleThumbRange(
+      stripScrollRef.current,
+      strip.clientWidth,
+      thumbTilePx(pageGeom[0]),
+      numPages,
+    );
+    const want = thumbsToRender(
+      range,
+      thumbCacheRef.current.keys(),
+      thumbPendingRef.current,
+      page,
+    );
+    // A few at a time: these share the reader's per-page queue, and the pages on screen matter
+    // more than the tiles do.
+    for (const n of want.slice(0, THUMB_CONCURRENCY)) void makeThumb(n);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
+
+  /** Keep the current page's tile in view as the reader turns pages. */
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || !chrome || pageGeom.length === 0) return;
+    const tile = thumbTilePx(pageGeom[0]);
+    const left = (page - 1) * tile - strip.clientWidth / 2 + tile / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, chrome]);
+
+  /**
+   * Drop every thumbnail when the document or its layout changes.
+   *
+   * The object URLs are the reason this is not optional: a dropped URL that is never revoked keeps
+   * its Blob alive for the life of the tab.
+   */
+  useEffect(() => {
+    const cache = thumbCacheRef.current;
+    cache.clear();
+    thumbPendingRef.current.clear();
+  }, [importId]);
+
+  /** Release the thumbnails on unmount, and drop a strip frame that would set state after it. */
+  useEffect(() => {
+    const cache = thumbCacheRef.current;
+    return () => {
+      cache.clear();
+      if (stripFrameRef.current) cancelAnimationFrame(stripFrameRef.current);
+    };
+  }, []);
 
   // --- marks --------------------------------------------------------------------
 
@@ -2801,6 +2996,55 @@ export function PdfReader({
         </div>
       )}
 
+      {/* --- page filmstrip ---------------------------------------------------------
+          Every page, side by side, tap to jump — the reference the user pointed at. It is the
+          reader's table of contents: on a 65-page orchestral score, "the page with the big tutti"
+          is something you recognise far faster than you can name its number. */}
+      {numPages > 1 && !loading && !error && (
+        <div
+          ref={stripRef}
+          style={hide(stripStyle)}
+          onClick={(e) => e.stopPropagation()}
+          onScroll={() => {
+            const strip = stripRef.current;
+            if (!strip) return;
+            stripScrollRef.current = strip.scrollLeft;
+            // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
+            if (stripFrameRef.current) return;
+            stripFrameRef.current = requestAnimationFrame(() => {
+              stripFrameRef.current = 0;
+              setStripTick((t) => t + 1);
+            });
+          }}
+        >
+          {Array.from({ length: numPages }, (_, i) => {
+            const n = i + 1;
+            // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
+            // spread and both of its tiles are what you are looking at (as in the reference).
+            const per = perScreenRef.current || 1;
+            const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+            const url = thumbCacheRef.current.peek(n);
+            return (
+              <button
+                key={n}
+                type="button"
+                aria-label={`Page ${n}`}
+                aria-current={onScreen}
+                style={thumbTileStyle(onScreen, pageGeom[0])}
+                onClick={() => goToPage(n)}
+              >
+                {url ? (
+                  <img src={url} alt="" style={thumbImgStyle} draggable={false} />
+                ) : (
+                  <span style={thumbNumStyle}>{n}</span>
+                )}
+                {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* --- annotation chrome ----------------------------------------------------
           The bar, the violin palette, the colour/width panel and undo all come from the
           shared `StampPalette`; the export button is the one control unique to this
@@ -2824,6 +3068,7 @@ export function PdfReader({
           penMode={penMode}
           onPenModeChange={setPenMode}
           hidden={!chrome || !toolsOpen}
+          bottomInset={numPages > 1 && chrome ? STRIP_H : 0}
           extra={
             <button
               aria-label="Export marked PDF"
@@ -3238,6 +3483,83 @@ const renderErrorStyle: CSSProperties = {
   borderRadius: 8,
   textAlign: "center",
   transition: "opacity .2s",
+};
+
+/** Total height the filmstrip occupies, so the tool bar above it can clear it. */
+const STRIP_H = THUMB_TILE_H + 18;
+
+/**
+ * The filmstrip. Edge to edge along the bottom, scrolled sideways, over its own scrim so the
+ * tiles read against the music behind them.
+ *
+ * `touchAction: pan-x` is deliberate: the reader underneath is a snap scroller on one axis or the
+ * other, and without pinning the strip to its own axis a slightly diagonal drag along the tiles
+ * gets claimed by the page container and turns the page instead of scrubbing.
+ */
+const stripStyle: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  height: STRIP_H,
+  zIndex: 1002,
+  display: "flex",
+  alignItems: "center",
+  gap: THUMB_TILE_GAP,
+  padding: `6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px)`,
+  overflowX: "auto",
+  overflowY: "hidden",
+  touchAction: "pan-x",
+  WebkitOverflowScrolling: "touch",
+  overscrollBehavior: "contain",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
+};
+
+/** One page tile. The current SCREEN's tiles carry the outline, matching the reference. */
+const thumbTileStyle = (current: boolean, box: PageBox | undefined): CSSProperties => ({
+  position: "relative",
+  flex: "0 0 auto",
+  width: thumbTilePx(box) - THUMB_TILE_GAP,
+  height: THUMB_TILE_H,
+  padding: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 2,
+  // A ring rather than a fill: the tile's job is to show the music, so the selection must sit
+  // around it and never over it.
+  border: current ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.25)",
+  background: "#fff",
+  color: "#555",
+  fontSize: 11,
+  cursor: "pointer",
+  overflow: "hidden",
+});
+
+const thumbImgStyle: CSSProperties = {
+  width: "100%",
+  height: "100%",
+  objectFit: "contain",
+  display: "block",
+  // The tile is a jump target; a long-press should not offer to save the page image.
+  pointerEvents: "none",
+};
+
+/** Shown until the page's thumbnail has been generated, so a tile is never blank. */
+const thumbNumStyle: CSSProperties = {
+  color: "#888",
+  fontSize: 12,
+};
+
+const thumbBookmarkStyle: CSSProperties = {
+  position: "absolute",
+  top: 1,
+  right: 2,
+  fontSize: 10,
+  color: "#f5a623",
+  textShadow: "0 0 2px rgba(0,0,0,.6)",
+  pointerEvents: "none",
 };
 
 const topBarStyle: CSSProperties = {

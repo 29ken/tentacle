@@ -176,6 +176,12 @@ export interface StampPaletteProps {
    * so the user gets a switch.
    */
   penMode?: boolean;
+  /**
+   * Extra clearance above the bottom edge, in px, for a surface that has something else docked
+   * down there — the PDF reader's page filmstrip. Without it the bar floats on top of the strip
+   * and each swallows the other's taps.
+   */
+  bottomInset?: number;
   /** Turn Pencil mode on/off. When absent the toggle is not rendered (a surface that does not
    *  manage pen mode should not show a control for it). */
   onPenModeChange?: (on: boolean) => void;
@@ -216,6 +222,7 @@ export function StampPalette({
   penSeen = false,
   penMode = false,
   onPenModeChange,
+  bottomInset = 0,
 }: StampPaletteProps) {
   const [panel, setPanel] = useState<"none" | "stamps" | "ink">("none");
   const [side, setSide] = useState<DockSide>("bottom");
@@ -249,7 +256,7 @@ export function StampPalette({
     <>
       {openPanel !== "none" && (
         <div
-          style={dim(panelStyle(side))}
+          style={dim(panelStyle(side, bottomInset))}
           onClick={(e) => e.stopPropagation()}
           role="group"
           aria-label={openPanel === "stamps" ? "Stamps" : "Ink"}
@@ -329,7 +336,7 @@ export function StampPalette({
         </div>
       )}
 
-      <div style={dim(barStyle(side))} onClick={(e) => e.stopPropagation()} role="toolbar">
+      <div style={dim(barStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
         {TOOLS.filter(
           (t) =>
             // `text` only on a raster page; `select` only while there is no Pencil to make
@@ -504,9 +511,9 @@ const SYMBOL_NAMES: Record<StampSymbol, string> = {
 const EDGE = "calc(env(safe-area-inset-bottom, 0px) + 14px)";
 const EDGE_TOP = "calc(env(safe-area-inset-top, 0px) + 14px)";
 
-const barStyle = (side: DockSide): CSSProperties => ({
+const barStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
   position: "absolute",
-  ...(side === "bottom" ? { bottom: EDGE } : { top: EDGE_TOP }),
+  ...(side === "bottom" ? { bottom: `calc(${EDGE} + ${bottomInset}px)` } : { top: EDGE_TOP }),
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1002,
@@ -521,10 +528,10 @@ const barStyle = (side: DockSide): CSSProperties => ({
 });
 
 /** The panel opens on the far side of the bar from the edge, so the bar is never covered. */
-const panelStyle = (side: DockSide): CSSProperties => ({
+const panelStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
   position: "absolute",
   ...(side === "bottom"
-    ? { bottom: `calc(${EDGE} + ${TOUCH_TARGET_PX + 18}px)` }
+    ? { bottom: `calc(${EDGE} + ${TOUCH_TARGET_PX + 18 + bottomInset}px)` }
     : { top: `calc(${EDGE_TOP} + ${TOUCH_TARGET_PX + 18}px)` }),
   left: "50%",
   transform: "translateX(-50%)",
