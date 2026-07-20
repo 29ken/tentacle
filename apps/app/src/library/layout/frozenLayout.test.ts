@@ -4,6 +4,7 @@ import {
   MAX_VIEW_FACTOR,
   MIN_VIEW_FACTOR,
   FROZEN_PAGE_ASPECT,
+  FROZEN_PAGE_WIDTH_UNITS,
   clampView,
   fitContentScale,
   fitPageContain,
@@ -20,7 +21,7 @@ describe("the frozen surface", () => {
   it("is a fixed size that no container can influence", () => {
     // The whole freeze rests on this: the page's pixel width is a constant, so OSMD's
     // pageWidth = containerPx / zoom / 10 is a constant too, on every device.
-    expect(frozenPageWidthPx()).toBe(100 * 10 * CANONICAL_SCALE);
+    expect(frozenPageWidthPx()).toBe(FROZEN_PAGE_WIDTH_UNITS * 10 * CANONICAL_SCALE);
     expect(frozenStaffSpacePx()).toBe(10 * CANONICAL_SCALE);
   });
 });
@@ -171,8 +172,11 @@ describe("liveStageScale", () => {
   });
 
   it("still enlarges a one-line scale to fill the stage — the case it exists for", () => {
-    const pageFit = fitPageScale(1000)!;
-    const content = fitContentScale(1000, 500, { x: 0, y: 0, width: 1900, height: 300 });
+    // Page-relative so the assertion survives a change to the engraving width: a one-line scale
+    // occupies a fraction of the page width and is short, so it can be scaled past page-fit.
+    const w = frozenPageWidthPx();
+    const pageFit = fitPageScale(w)!;
+    const content = fitContentScale(w, w * 0.5, { x: 0, y: 0, width: w * 0.6, height: w * 0.1 });
     expect(content!).toBeGreaterThan(pageFit);
     expect(liveStageScale(pageFit, content)).toBe(content);
   });

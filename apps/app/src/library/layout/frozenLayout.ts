@@ -48,19 +48,26 @@ export const OSMD_UNIT_PX = 10;
 export const STAFF_SPACES_PER_OSMD_UNIT = 1;
 
 /**
- * The frozen page WIDTH, in engraving units. The single number that fixes the engraving.
+ * The frozen page WIDTH, in engraving units — the single number that sets note SIZE and how
+ * many measures land on a line. Fewer units → a bigger staff and fewer, wider measures.
  *
- * 100 units is not arbitrary: professional A4 sheet music engraves a ~7mm staff (1.75mm per
- * staff space) inside a ~180mm live area, which is ~103 staff spaces. So a 100-unit page
- * reproduces the note density of printed music — the density this audience has read from a
- * stand their whole playing life — rather than the density of whatever browser window happens
- * to be open. It also lands close to what the old code produced on the device that matters
- * most: a 390px phone at the old phone default zoom of 0.35 gave 390/0.35/10 ≈ 111 units, so
- * phone reading is essentially unchanged by the freeze. Desktop gets NARROWER pages than
- * before (was ~200 units at zoom 0.5), i.e. fewer, larger measures per line — an improvement
- * that is nevertheless a visible change, so it is a knob and not a hidden constant.
+ * **This is a tunable knob Ken should calibrate on a real iPad — not a settled fact.** It was
+ * 100, chosen to reproduce printed A4 density (~103 staff spaces across a ~180mm live area).
+ * That was the wrong target: printed density is sized for paper held at reading distance, and on
+ * a retina iPad on a stand at arm's length it reads as small — which is exactly the feedback we
+ * got ("notes are really small"). Worse, the reader now fits ONE WHOLE PAGE (see
+ * `fitPageContain`), and containing a tall A4 page inside a squarish iPad shrinks it further, so
+ * printed density and one-page reading fought each other.
+ *
+ * 72 makes the staff ~1.4x printed: on a 13-inch iPad held upright, one contained page shows a
+ * staff space of roughly 13–14 CSS px (printed is ~9 CSS px at 2x), which reads comfortably for
+ * a student, and a short piece like Twinkle spreads over more of the page instead of sitting
+ * tiny at the top. A phone gets proportionally bigger notes too. The exact value wants an eye on
+ * the device — if it reads too large or too small, this is the one number to move, and nothing
+ * else has to change with it: capacity-based pagination measures the real render, and every mark
+ * offset is in staff spaces, so both track the engraving automatically.
  */
-export const FROZEN_PAGE_WIDTH_UNITS = 100;
+export const FROZEN_PAGE_WIDTH_UNITS = 72;
 
 /**
  * The page shape handed to `osmd.setPageFormat`.
