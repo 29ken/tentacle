@@ -147,6 +147,13 @@ const discardCanvasesIn = (node: Element | null | undefined): void => {
  */
 const hostHasLiveCanvas = (host: HTMLDivElement | undefined | null): boolean => {
   const c = host?.querySelector("canvas");
+  // A PLACEHOLDER does not count. This predicate is what `stalePages` tests the `renderedRef`
+  // claim against, and the claim means "this page holds its FULL render". Counting the cheap
+  // stand-in left behind by `shrinkToPlaceholder` as proof kept the claim alive across the
+  // demotion, so `renderPage` refused the page for ever and it stayed low-resolution the next
+  // time it scrolled back into view. Treating it as unrendered drops the claim, and the page is
+  // re-rendered at full resolution the moment it re-enters the live window.
+  if (c instanceof HTMLCanvasElement && c.dataset.ph === "1") return false;
   return !!c && c.width > 0 && c.height > 0;
 };
 /**
@@ -525,7 +532,11 @@ export function PdfReader({
     // across the tab-bounce remount. Reuse it — no re-fetch, no JPEG2000 re-decode — and adopt
     // its surviving raster cache so every page already rendered comes back from a blob, not blank.
     const cached = getReaderEntry(importId);
-    if (cached) {
+    // Only reuse the decode if it is still ALIVE. `closeReader` hands the doc back but keeps the
+    // page snapshots, so a reopened scan lands here with `docReleased` set: re-decode below (the
+    // bytes are local and the per-page work is what actually costs), and the kept snapshots make
+    // every page it had already drawn paint instantly instead of starting blank.
+    if (cached && !cached.docReleased) {
       docRef.current = cached.doc;
       entryRef.current = cached;
       rasterRef.current = cached.rasters;
@@ -1517,6 +1528,32 @@ export function PdfReader({
    */
   const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
 
+  /**
+   * Freeze the scroll container for as long as a pen is on the glass.
+   *
+   * WHY, and it is the whole bug: `pagesStyle` only locks the container when the FINGER is the
+   * drawing tool (`fingerDrawLock` = drawing && !penSeen). Once a Pencil is in use it deliberately
+   * leaves `touch-action: auto` + scroll-snap live so the finger can still page — resting on the
+   * assumption that the pen's captured, preventDefault-ed pointer cannot scroll. On iOS that
+   * assumption does not hold: the snap scroller still claims the pen's drag, which both TURNS THE
+   * PAGE under the pen and makes WebKit fire pointercancel, snapping the line off mid-stroke.
+   *
+   * The tell was the user's own: writing works while ZOOMED and fails at fit — and zoomed is
+   * precisely the state where `scrollLocked` already forces `touch-action: none`.
+   *
+   * So lock it for the DURATION OF THE PEN CONTACT only: the finger keeps native scrolling and
+   * page-turning the rest of the time, and the pen — which is only ever for writing, erasing and
+   * stamping — can never scroll or turn a page. Written imperatively, never through state: a
+   * re-render mid-stroke is the other thing that kills a line.
+   */
+  const setPenScrollLock = (on: boolean): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    // "" hands the decision back to pagesStyle (which still owns the finger-only and zoomed cases).
+    host.style.touchAction = on ? "none" : "";
+    host.style.scrollSnapType = on ? "none" : "";
+  };
+
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
     // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
@@ -1549,6 +1586,8 @@ export function PdfReader({
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
+    // Hold the container still for this contact — see setPenScrollLock.
+    setPenScrollLock(true);
     const p = pointOn(e);
 
     if (tool === "stamp") {
@@ -1608,6 +1647,8 @@ export function PdfReader({
    * shift under the finger as points were dropped behind it.
    */
   const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    // The contact is over however it ended (up, cancel, lost capture): give scrolling back.
+    setPenScrollLock(false);
     // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
     // pan/pinch/turn rather than trying to commit a stroke it never drew.
     if (pointersRef.current.has(e.pointerId)) {
@@ -1920,6 +1961,9 @@ export function PdfReader({
   }, []);
 
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    // In read mode the overlay is transparent, so a Pencil's contact lands HERE. It must not be
+    // able to scroll or turn a page either — the Pencil never navigates. See setPenScrollLock.
+    if (isPenPointer(e.pointerType)) setPenScrollLock(true);
     // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
     // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
     // bar drops its ✋ without the user picking a tool first.
@@ -1992,6 +2036,8 @@ export function PdfReader({
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    // Mirror of the pen lock taken in onSurfacePointerDown — never leave the container frozen.
+    if (isPenPointer(e.pointerType)) setPenScrollLock(false);
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
