@@ -7,6 +7,7 @@ import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 import type { SavedImport } from "../state/useImports.ts";
 import { useSwipeBack } from "../ui/useSwipeBack.ts";
+import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
@@ -235,7 +236,14 @@ export function LibraryDetail({
               <PdfReader
                 importId={readingImport.id}
                 title={readingImport.title}
-                onClose={() => setReadingImport(null)}
+                onClose={() => {
+                  // Free the decode, not just the UI. The reader pins its decoded PdfDoc and
+                  // raster blobs in the session store on open; nothing here ever released them,
+                  // so every scan read from a detail page leaked a full decode for the life of
+                  // the process. See `releaseReaderDoc`.
+                  releaseReaderDoc(readingImport.id);
+                  setReadingImport(null);
+                }}
               />
             </Suspense>
           )}

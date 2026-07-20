@@ -71,6 +71,19 @@ export const putReaderDoc = (id: string, doc: PdfDoc, numPages: number): ReaderC
   return entry;
 };
 
+/**
+ * Release a cached decode by import id, for a reader that was never opened through this store.
+ *
+ * `LibraryDetail` mounts `PdfReader` from its own local state and closes it by clearing that
+ * state — it never calls `openReader`/`closeReader`, so `destroyEntry` was unreachable from
+ * that path. But the reader itself always calls `putReaderDoc`, so every scan opened from a
+ * detail page pinned its decoded doc (WASM heap + every decoded page image) and its raster
+ * blobs for the LIFE OF THE APP PROCESS. Opening several scans that way stacked several full
+ * decodes with nothing able to free them — an unbounded accumulation feeding straight into the
+ * out-of-memory crash. Exported so a reader can be closed correctly regardless of who opened it.
+ */
+export const releaseReaderDoc = (id: string): void => destroyEntry(id);
+
 interface ReaderSessionState {
   /** The scan currently open in the reader, or null when the reader is closed. */
   open: SavedImport | null;

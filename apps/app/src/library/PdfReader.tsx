@@ -64,13 +64,21 @@ import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
 import { usePenPresence, penSeenNow, notePenPointer } from "./layout/penPresence.ts";
 import {
+  budgetedPages,
   isNear,
   KEEP_WINDOW,
   layoutSignature,
-  pagesToRender,
+  LIVE_CANVAS_BUDGET_PX,
+  PLACEHOLDER_BUDGET_PX,
+  PLACEHOLDER_SCALE,
+  PLACEHOLDER_WINDOW,
+  placeholderPx,
   RASTER_CACHE_CAP,
+  residentAction,
+  stalePages,
   touchRaster,
 } from "./layout/readerWindow.ts";
+import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 
 /**
@@ -109,6 +117,44 @@ const DPR_CAP = 2;
  * cross it — and a slightly soft page beats no page at all.
  */
 const MAX_CANVAS_PX = 12_000_000;
+/**
+ * Hand a discarded canvas's backing store back to the system, NOW.
+ *
+ * THE CRASH THIS FIXES. On iOS a canvas that is merely detached from the document keeps its
+ * full backing store until the JavaScript GC gets round to it — and in WKWebView that is far
+ * later than the jetsam killer, which counts the memory immediately. Repeated zoom cycles on
+ * one page churn through canvases (each pinch cancels the in-flight renders, each release
+ * shrinks a page to a placeholder), so a reader who zoomed in and out a few times and then
+ * turned the page had ~15 orphaned ~20MB canvases still charged against the tab. Setting both
+ * dimensions to 0 frees the buffer synchronously; it is the documented way to do this and the
+ * only lever a web page has.
+ *
+ * Safe unconditionally because every caller has ALREADY removed the canvas from the DOM (or
+ * never attached it) and holds no other reference. The one hazard it creates — encoding a
+ * canvas that has since been zeroed — is guarded at the encode site with `isConnected`.
+ */
+const discardCanvas = (c: HTMLCanvasElement | null | undefined): void => {
+  if (!c) return;
+  c.width = 0;
+  c.height = 0;
+};
+/** Zero every canvas under a node before it is detached — see `discardCanvas`. */
+const discardCanvasesIn = (node: Element | null | undefined): void => {
+  if (!node) return;
+  node.querySelectorAll("canvas").forEach((c) => discardCanvas(c as HTMLCanvasElement));
+};
+/**
+ * Does this canvas still hold real pixels?
+ *
+ * A canvas is "live" only if it is attached AND has a non-zero backing store. Both halves
+ * matter: `discardCanvas` leaves zeroed canvases behind for a moment, and a page whose render
+ * was cancelled has no canvas at all. This is the DOM-side half of the never-blank invariant
+ * (`stalePages`) — the truth the `renderedRef` claim is checked against.
+ */
+const hostHasLiveCanvas = (host: HTMLDivElement | undefined | null): boolean => {
+  const c = host?.querySelector("canvas");
+  return !!c && c.width > 0 && c.height > 0;
+};
 /**
  * Run work once the main thread is free, so it can never stall a swipe.
  * requestIdleCallback only reached Safari recently, hence the timeout fallback.
@@ -185,7 +231,53 @@ export function PdfReader({
    */
   const canvasHostsRef = useRef<HTMLDivElement[]>([]);
   const overlayHostsRef = useRef<HTMLDivElement[]>([]);
-  const renderedRef = useRef<Set<number>>(new Set()); // 1-based pages with a live canvas
+  /**
+   * Pages CLAIMING a live canvas (1-based).
+   *
+   * Read the word "claiming" literally — this is an assertion, not a fact, and the blank-page
+   * bug is what it looks like when the assertion is wrong. A page is added here at REQUEST time,
+   * before its render has drawn anything, so between the request and the attach the claim is
+   * unbacked; if the render is then cancelled (a pinch starts, the page is released) on a path
+   * that fails to un-claim it, `renderPage` refuses to try again — for ever — and the page stays
+   * white. `reconcile` therefore re-derives it from the DOM every pass (see `stalePages` +
+   * `hostHasLiveCanvas`) rather than trusting it. Never treat membership here as proof of pixels.
+   */
+  const renderedRef = useRef<Set<number>>(new Set());
+  /**
+   * Pages whose render job is between "requested" and "settled".
+   *
+   * The missing distinction the self-heal needs: an empty canvas host means "blank, re-render
+   * me" ONLY if no render is currently on its way to filling it. Without this, the self-heal
+   * would un-claim every page mid-render and start a second concurrent one — and pdf.js answers
+   * a double render by painting the page WHITE (see `tasksRef`), which is the bug, not the fix.
+   * `tasksRef` cannot serve: it covers only the pdf.js rasterise, not the getPage /
+   * createImageBitmap awaits either side of it.
+   */
+  const inFlightRef = useRef<Set<number>>(new Set());
+  /**
+   * Pages whose canvas host currently holds SOME canvas — full, placeholder, however it got there.
+   *
+   * `renderedRef` is a record of INTENT (who is allowed to be sharp); this is a record of FACT
+   * (who is costing memory). They diverge, and the divergence is the leak the budget missed: a
+   * render whose claim was dropped mid-flight, and every placeholder, hold real backing store
+   * while appearing in no claim set. The reconcile sweep iterates THIS to decide each resident
+   * page's fate (see `residentAction`), so a canvas cannot become invisible to the budget merely
+   * by losing its claim.
+   *
+   * Maintained at the three sites that attach a canvas (the raster fast path, the pdf.js render,
+   * and `shrinkToPlaceholder`) and at the two that remove one. Over-counting is harmless — the
+   * sweep verifies each entry against the DOM and prunes it — but under-counting leaks, which is
+   * why it is written at attach time rather than derived.
+   */
+  const paintedRef = useRef<Set<number>>(new Set());
+  /**
+   * Backing-store pixels ONE fitted page canvas costs at the current layout, so the eviction
+   * policy can be expressed as a memory budget rather than a page count (see
+   * `LIVE_CANVAS_BUDGET_PX`). Computed by the build pass, which is the only place that knows the
+   * fitted page size and the DPR. 0 until the layout has been measured — `budgetedPages` treats
+   * that as "unknown" and falls back to the plain window.
+   */
+  const canvasPxRef = useRef(0);
   // In-flight pdf.js render tasks, by page. pdf.js hands out ONE PDFPageProxy per page,
   // and rendering it twice concurrently makes the second render lose its image objects:
   // it warns "Dependent image isn't ready yet" and paints the page background WHITE with
@@ -265,6 +357,12 @@ export function PdfReader({
   /** Live pointers by id — a MAP, not an assumed pair, so a stray third finger can't corrupt
    *  the pinch (two of them drive it; the rest are simply tracked). */
   const pointersRef = useRef<Map<number, ZoomVec>>(new Map());
+  /**
+   * The element that CAPTURED each live pointer, so the watchdog can ask the DOM whether that
+   * pointer is still down (see `deadPointers`). Only successfully captured pointers are recorded
+   * — an id missing here is one we cannot judge, and the watchdog leaves it alone.
+   */
+  const captureElRef = useRef<Map<number, Element>>(new Map());
   /** The screen element a gesture is acting on, pinned at gesture start so a wobble in the
    *  derived page number mid-pinch can't retarget the transform to a neighbour. */
   const gestureScreenRef = useRef<HTMLDivElement | null>(null);
@@ -516,7 +614,16 @@ export function PdfReader({
     // NB: the raster cache is NOT cleared here unconditionally — that would throw away every
     // finished page on a mere tab-bounce remount (same layout), which is the blank we are fixing.
     // It is retired further down only when the layout SIGNATURE actually changes (see layoutKey).
+    // Zero every canvas in the OLD layout before detaching it. `replaceChildren()` orphans the
+    // whole document's worth in one statement — up to the full live budget plus every
+    // placeholder — and on iOS an orphaned canvas keeps its backing store until a GC that may
+    // never come in time. This runs on every rotate and resize, so it is the difference between
+    // rotating the iPad being free and it costing ~100MB a turn (see `discardCanvas`).
+    discardCanvasesIn(host);
     host.replaceChildren();
+    inFlightRef.current.clear();
+    // Every canvas that existed is gone with the old layout, so nothing is resident any more.
+    paintedRef.current.clear();
     wrappersRef.current = [];
     canvasHostsRef.current = [];
     overlayHostsRef.current = [];
@@ -525,6 +632,7 @@ export function PdfReader({
     // opening a document mounts a fresh reader, and a size/rotation change rebuilds here.
     screensRef.current = [];
     pointersRef.current.clear();
+    captureElRef.current.clear();
     framePointersRef.current.clear();
     if (zoomFrameRef.current) {
       cancelAnimationFrame(zoomFrameRef.current);
@@ -667,6 +775,16 @@ export function PdfReader({
       }
       if (cancelled) return;
 
+      // What one live canvas will cost at this layout, taken from the LARGEST page actually
+      // measured rather than from a nominal slot: pages in a scan differ in aspect, and the
+      // budget must be sized for the worst one it will be asked to hold, not the average.
+      // Mirrors the sizing in renderPage (fit to the slot, then × DPR), including its
+      // MAX_CANVAS_PX back-off so an oversized page is not counted at a size it never allocates.
+      canvasPxRef.current = geom.reduce((worst, g) => {
+        const px = g.width * dpr * (g.height * dpr);
+        return Math.max(worst, Math.min(px, MAX_CANVAS_PX));
+      }, 0);
+
       // Publish the geometry only once every host exists, so the overlays mount together
       // with a complete set of containers rather than racing the build loop.
       setPageGeom(geom);
@@ -676,6 +794,28 @@ export function PdfReader({
 
     return () => {
       cancelled = true;
+      /**
+       * HAND BACK EVERY CANVAS THE READER IS HOLDING, on the way out.
+       *
+       * The rebuild path (rotate/resize) zeroes canvases at the top of this effect, but that
+       * only ever runs when the reader is STAYING open — and closing it is the far more common
+       * path: ✕, Escape, `onClose`, a root-tab bounce. React simply drops the portal, and by
+       * this file's own premise (see `discardCanvas`) an orphaned canvas keeps its full backing
+       * store charged against the WKWebView process until a GC that may arrive after the jetsam
+       * killer. That is the whole live budget (~61MB on a 13-inch iPad) plus every placeholder,
+       * per open-close cycle, with nothing forcing the reclaim.
+       *
+       * Cancel first, THEN zero: a render still painting into a canvas we are about to zero
+       * would be drawing into a 0×0 surface, and cancelling it also stops the job before its
+       * `abandoned()` check rather than after.
+       *
+       * `host` is the node this effect built into, captured in the closure — not `hostRef`,
+       * which React may already have nulled by the time cleanups run.
+       */
+      tasksRef.current.forEach((t) => t.cancel());
+      tasksRef.current.clear();
+      discardCanvasesIn(host);
+      paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [numPages, viewport.w, viewport.h, horizontal]);
@@ -731,58 +871,112 @@ export function PdfReader({
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
     renderedRef.current.add(n);
+    inFlightRef.current.add(n);
     queue(n, async () => {
       const doc = docRef.current;
       // Bail ONLY if the document went away or this wrapper belongs to a superseded
       // layout. Never bail on "it looks far now": reconcile owns that decision, and a
       // request dropped here would have nothing left to re-issue it.
-      if (!doc || wrappersRef.current[n - 1] !== wrapper) return;
-      /**
-       * A gesture started between this job being QUEUED and it reaching the head of its chain —
-       * or between two of its awaits (Bug B). The guard in `renderPage` is checked at request
-       * time only, and `queue` means a job can sit behind another for a second before it runs, so
-       * without a re-check here a pinch is still met with a fresh rasterisation. Dropping the page
-       * from `renderedRef` is what makes this recoverable: the gesture-end reconcile sees it as
-       * unrendered and re-requests it.
-       */
-      const abandonedForGesture = (): boolean => {
-        if (!gestureActiveRef.current) return false;
+      // Un-claim on the way out: this return used to leave `n` in `renderedRef` with nothing
+      // behind it, and `renderPage` refuses to retry a claimed page — a permanent blank. The
+      // self-heal in `reconcile` would now catch it either way, but a path that can leave a
+      // false claim should not exist in the first place.
+      if (!doc || wrappersRef.current[n - 1] !== wrapper) {
         renderedRef.current.delete(n);
-        return true;
+        return;
+      }
+      /**
+       * Should this job stop before it spends anything more, or attaches anything at all?
+       *
+       * TWO ways a job outlives the request that started it, and only one used to be checked:
+       *
+       * 1. A GESTURE started between this job being QUEUED and it reaching the head of its chain —
+       *    or between two of its awaits (Bug B). The guard in `renderPage` is checked at request
+       *    time only, and `queue` means a job can sit behind another for a second before it runs,
+       *    so without a re-check here a pinch is still met with a fresh rasterisation. Dropping
+       *    the page from `renderedRef` is what makes this recoverable: the gesture-end reconcile
+       *    sees it as unrendered and re-requests it.
+       *
+       * 2. `release(n)` dropped this page's claim while the job was awaiting something that CANNOT
+       *    be cancelled — `doc.getPage(n)` or `createImageBitmap`, neither of which is in
+       *    `tasksRef`, which only exists once `pg.render()` has been called. That is the ordinary
+       *    non-gesture case: settle on page 1, which queues cold ~1s renders for 1-3, then swipe
+       *    to page 5 before they land. `release` cancelled nothing, and the job went on to attach
+       *    a full ~20MB canvas to a page whose claim was gone — invisible to BOTH mechanisms that
+       *    free canvases (`stalePages` and reconcile's release loop iterate `renderedRef`), so it
+       *    could never be released again. Replaying the reported case gave 122MB of live canvases
+       *    against a 64MB budget; the budget was simply not enforced over the DOM.
+       *
+       *    So the CLAIM is the job's licence to draw: if it is gone, this job was cancelled by a
+       *    mechanism that had no other way to reach it, and it must free what it allocated and
+       *    stop. It does NOT delete the claim (case 1 and the wrapper check do) — there is
+       *    nothing of ours left in the set to delete, and a later `renderPage(n)` may already
+       *    have re-claimed it for a job that IS wanted.
+       */
+      const abandoned = (): boolean => {
+        // A superseded layout: the wrapper we were asked to fill is no longer in the document.
+        if (wrappersRef.current[n - 1] !== wrapper) {
+          renderedRef.current.delete(n);
+          return true;
+        }
+        if (gestureActiveRef.current) {
+          renderedRef.current.delete(n);
+          return true;
+        }
+        return !renderedRef.current.has(n);
       };
-      if (abandonedForGesture()) return;
+      if (abandoned()) return;
       try {
         // FAST PATH: this page has been drawn before, so restore its pixels instead of
         // decoding the PDF again. Identical resolution, a fraction of the time.
         const cachedRaster = rasterRef.current.get(n);
         if (cachedRaster) {
           const bmp = await createImageBitmap(cachedRaster);
-          // The fast path is cheap but not free — a full-page decode plus a drawImage plus a
-          // replaceChildren inside a scroll-snap container, which is exactly the DOM mutation
-          // that makes Safari re-evaluate snapping mid-gesture. And unlike a pdf.js render it
-          // has no cancel(), so this check is the ONLY thing that can stop it.
-          if (wrappersRef.current[n - 1] !== wrapper || abandonedForGesture()) {
+          // try/finally, not a close() on each path: an ImageBitmap is a full decoded frame
+          // (~20MB here) held OUTSIDE the JS heap, and a throw from getContext/drawImage used to
+          // escape past every close() to the outer catch, stranding it until GC. The finally is
+          // the only form that cannot be routed around.
+          try {
+            // The fast path is cheap but not free — a full-page decode plus a drawImage plus a
+            // replaceChildren inside a scroll-snap container, which is exactly the DOM mutation
+            // that makes Safari re-evaluate snapping mid-gesture. And unlike a pdf.js render it
+            // has no cancel(), so this check is the ONLY thing that can stop it.
+            // Un-claim before returning: an abandoned fast path leaves the host EMPTY, so a page
+            // left claimed here is a page that never renders again. (`abandoned` already
+            // un-claims for the cases that own the claim; this is the belt-and-braces.)
+            if (abandoned()) return;
+            const cv = document.createElement("canvas");
+            cv.width = bmp.width;
+            cv.height = bmp.height;
+            Object.assign(cv.style, { width: "100%", height: "100%", display: "block" });
+            const cctx = cv.getContext("2d");
+            if (cctx) {
+              cctx.drawImage(bmp, 0, 0);
+              const outgoing = canvasHost.querySelector("canvas");
+              canvasHost.replaceChildren(cv);
+              // The placeholder (or stale canvas) we just displaced is detached and unreachable
+              // — free it now rather than at some GC after the jetsam killer has run.
+              discardCanvas(outgoing as HTMLCanvasElement | null);
+              paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
+              bumpRaster(n); // a hit is a use — keep it near the top of the LRU
+              return;
+            }
+            // No 2D context — `cv` was allocated at full bitmap size (~20MB) and will never be
+            // attached, so it must be released explicitly before we fall through to the slow
+            // path, which is about to allocate another one exactly like it.
+            discardCanvas(cv);
+          } finally {
+            // Safe on every exit: once drawImage has copied the pixels into the canvas, the
+            // bitmap itself is dead weight, and close() on an already-consumed bitmap is a no-op.
             bmp.close();
-            return;
           }
-          const cv = document.createElement("canvas");
-          cv.width = bmp.width;
-          cv.height = bmp.height;
-          Object.assign(cv.style, { width: "100%", height: "100%", display: "block" });
-          const cctx = cv.getContext("2d");
-          if (cctx) {
-            cctx.drawImage(bmp, 0, 0);
-            bmp.close();
-            canvasHost.replaceChildren(cv);
-            bumpRaster(n); // a hit is a use — keep it near the top of the LRU
-            return;
-          }
-          bmp.close(); // no context — fall through and re-render from the PDF
         }
         const pg = await doc.getPage(n);
         // Last chance before the expensive part: getPage can itself await a network/worker fetch,
-        // and a pinch that began during it must not be answered with a rasterisation.
-        if (abandonedForGesture()) return;
+        // and a pinch that began — or a `release(n)` that landed — during it must not be answered
+        // with a rasterisation. This is the await the reported repro sits in: the swipe to page 5
+        // releases pages 1-3 while they are exactly here.
+        if (abandoned()) return;
         // pdf.js's decoded image objects do not survive a previous render, so a FIRST
         // render must start from a clean page state or it draws a blank white page.
         // Sequenced inside the queue, so this can never land on top of a live render.
@@ -803,9 +997,23 @@ export function PdfReader({
         const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
         tasksRef.current.set(n, task);
         await task.promise;
+        // Released (or superseded, or pinched) while the raster ran. `pg.render()` is cancellable
+        // and `release` does cancel it, but a task that had already FINISHED when the cancel
+        // arrived resolves normally — so the last word on whether to attach ~20MB to the DOM is
+        // taken here, after the await, not before it. Discard rather than attach: the reconcile
+        // that released this page decided it is not wanted, and attaching now would put a canvas
+        // beyond the budget onto a page nothing is tracking.
+        if (abandoned()) {
+          discardCanvas(canvas);
+          return;
+        }
         // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
         // page showed an empty white rectangle for as long as the scan took to decode.
+        const outgoing = canvasHost.querySelector("canvas");
         canvasHost.replaceChildren(canvas);
+        // Free the placeholder we just displaced (see `discardCanvas`).
+        discardCanvas(outgoing as HTMLCanvasElement | null);
+        paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
         // Keep the pixels so this page never has to be decoded again this session.
         // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
         // quiet moment: the page is already on screen, and the cache only pays off the
@@ -818,6 +1026,13 @@ export function PdfReader({
         // visit rather than spin idle callbacks for the life of the session.
         let encodeTries = 0;
         const encode = (): void => {
+          // The page was released (or the layout rebuilt) while this encode waited for a quiet
+          // moment, so its canvas has been detached and ZEROED by `discardCanvas`. Encoding it
+          // now would cache a 0×0 blob as this page's pixels, and the next visit would restore
+          // that — a blank page, cached, for the rest of the session. Bail: the cache is only an
+          // optimisation, and losing this entry costs one re-decode. (This hazard is created by
+          // the eager zeroing; before it, the canvas merely lingered.)
+          if (!canvas.isConnected || canvas.width === 0) return;
           if (gestureActiveRef.current) {
             if (++encodeTries > MAX_ENCODE_DEFERRALS) return;
             idle(encode);
@@ -847,6 +1062,10 @@ export function PdfReader({
         }
       } finally {
         tasksRef.current.delete(n);
+        // The job has settled, however it ended. From here the page's claim in `renderedRef` is
+        // checkable against the DOM, so the self-heal in `reconcile` may judge it (see
+        // `stalePages` — an in-flight page is deliberately exempt).
+        inFlightRef.current.delete(n);
       }
     });
   };
@@ -860,19 +1079,34 @@ export function PdfReader({
  * frame or two rather than a full JPEG2000 decode (see rasterRef), so this is a guard
  * against a blank flash rather than something a reader should ever get a look at. If the copy fails
    * for any reason we keep the full canvas: spending memory beats showing nothing.
+   *
+   * IDEMPOTENT: a canvas this produced is TAGGED (`dataset.ph`), and shrinking one again is a
+   * no-op. The reconcile sweep calls this on every page holding pixels outside the live set on
+   * every pass, so without the tag a page parked off-window would lose 70% of its remaining
+   * resolution per scroll — a placeholder ground down to a single pixel within a dozen passes.
    */
-  const shrinkToPlaceholder = (canvasHost: HTMLDivElement | undefined): void => {
+  const shrinkToPlaceholder = (n: number): void => {
+    const canvasHost = canvasHostsRef.current[n - 1];
     const full = canvasHost?.querySelector("canvas");
     if (!canvasHost || !full) return;
+    if ((full as HTMLCanvasElement).dataset.ph === "1") return; // already a placeholder
     const small = document.createElement("canvas");
-    small.width = Math.max(1, Math.round(full.width * 0.3));
-    small.height = Math.max(1, Math.round(full.height * 0.3));
+    small.width = Math.max(1, Math.round(full.width * PLACEHOLDER_SCALE));
+    small.height = Math.max(1, Math.round(full.height * PLACEHOLDER_SCALE));
+    small.dataset.ph = "1";
     Object.assign(small.style, { width: "100%", height: "100%", display: "block" });
     try {
       const sctx = small.getContext("2d");
       if (!sctx) return;
       sctx.drawImage(full, 0, 0, small.width, small.height);
       canvasHost.replaceChildren(small);
+      paintedRef.current.add(n); // still holds pixels, just cheap ones — see the reconcile sweep
+      // ORDER MATTERS: the shrink has copied the pixels and `full` is now detached, so its ~20MB
+      // backing store can go — and MUST go, explicitly. This is the single highest-volume site
+      // in the reader: every page that scrolls out of the window, and every page released by a
+      // pinch, passes through here. Leaving it to GC is what let five zoom cycles accumulate
+      // hundreds of MB of invisible, unreachable, still-charged canvases (see `discardCanvas`).
+      discardCanvas(full as HTMLCanvasElement);
     } catch {
       /* keep the full canvas rather than risk emptying the page */
     }
@@ -887,8 +1121,37 @@ export function PdfReader({
     // renderPage does it, in order, immediately before drawing.
     tasksRef.current.get(n)?.cancel();
     tasksRef.current.delete(n);
+    // Dropping the claim is ALSO how a render that is past cancelling — awaiting `getPage` or
+    // `createImageBitmap`, neither of which is in `tasksRef` — is told to throw its canvas away
+    // instead of attaching it. See `abandoned()` in renderPage.
     renderedRef.current.delete(n);
-    shrinkToPlaceholder(canvasHostsRef.current[n - 1]);
+    shrinkToPlaceholder(n);
+    /**
+     * Hand pdf.js's decoded page image back too — the LARGEST single term in the budget.
+     *
+     * A `PDFPageProxy` retains the full-resolution decoded scan in `objs` after a render, and a
+     * 15-page document paged end-to-end therefore accumulated every page it had ever shown:
+     * ~35MB each, hundreds of MB, for the life of the session. Releasing a page's canvas while
+     * leaving its decode pinned only frees the smaller half.
+     *
+     * The comment this replaces was right about the hazard and wrong about the remedy: cleanup()
+     * IS asynchronous and CAN land inside a later render and blank the page — which is precisely
+     * why it goes through `queue`, the per-page chain that exists to serialise exactly this. On
+     * the chain it cannot interleave with a render of the same page; it runs after whatever is in
+     * flight has unwound and before the next render starts (which calls cleanup() itself anyway,
+     * making a double call harmless). Cross-page interleaving is fine: pdf.js state is per-page.
+     */
+    const doc = docRef.current;
+    if (!doc) return;
+    queue(n, async () => {
+      // Re-check: the doc may have been closed while this waited its turn on the chain.
+      if (docRef.current !== doc) return;
+      try {
+        (await doc.getPage(n)).cleanup();
+      } catch {
+        /* best-effort — a page we cannot reach is a page we cannot leak */
+      }
+    });
   };
 
   /**
@@ -936,12 +1199,85 @@ export function PdfReader({
     // gesture ends — see endSurfacePointer / overlayNavUp.
     if (gestureActiveRef.current) return;
     const cur = currentPage();
-    // The pages that should hold a live canvas now, nearest-first and clamped to the document
-    // (pure, unit-tested — see readerWindow.ts). Everything currently rendered but outside that
-    // window is released to its placeholder; iterate a COPY since release() mutates the set.
-    const want = pagesToRender(cur, total, KEEP_WINDOW);
+    /**
+     * SELF-HEAL, before any decision is taken on the strength of `renderedRef`.
+     *
+     * Drop every claim the DOM does not back. This is what guarantees a cancelled render is
+     * always retried: a pinch cancels page 5 mid-flight, page 5 keeps its (now false) claim, and
+     * `renderPage` would refuse it for ever — the reported blank page. Re-deriving from the DOM
+     * means the claim cannot outlive the pixels, whatever path lost them, including paths added
+     * later that forget to un-claim. It is cheap (a querySelector per claimed page, at most the
+     * budget's worth) and it runs on the pass that follows every gesture end and every scroll end.
+     *
+     * Pages still in flight are exempt — un-claiming one starts a second concurrent render of the
+     * same page, which pdf.js paints WHITE. See `stalePages`.
+     */
+    for (const n of stalePages(renderedRef.current, inFlightRef.current, (p) =>
+      hostHasLiveCanvas(canvasHostsRef.current[p - 1]),
+    )) {
+      renderedRef.current.delete(n);
+    }
+    /**
+     * The pages that should hold a live canvas now: the window we WANT, cut to what the memory
+     * budget can AFFORD (pure, unit-tested — see `budgetedPages` / `LIVE_CANVAS_BUDGET_PX`).
+     *
+     * This cut is the crash fix. `KEEP_WINDOW = 2` asks for five live canvases, and on a 13-inch
+     * iPad five ~20MB canvases is ~100MB of backing store held permanently — before pdf.js's
+     * decodes, the raster cache, or a single orphan. The budget trims that to three there and
+     * leaves it at five on a phone, where the pages are small enough to afford. Everything
+     * currently rendered but outside the affordable set is released to its placeholder (never to
+     * nothing); iterate a COPY since release() mutates the set.
+     */
+    const want = budgetedPages(cur, total, KEEP_WINDOW, canvasPxRef.current, LIVE_CANVAS_BUDGET_PX);
     const wantSet = new Set(want);
     for (const n of [...renderedRef.current]) if (!wantSet.has(n)) release(n);
+    /**
+     * THE SWEEP: bound the pages that hold pixels but hold no CLAIM.
+     *
+     * The loop above can only reach pages in `renderedRef`, and two large terms are never in it:
+     *
+     *  - PLACEHOLDERS, which is every page ever released, i.e. every page ever visited. One is
+     *    ~9% of a full canvas (~1.84MB on a 13-inch iPad) and nothing removed them, so a
+     *    200-page scan paged end to end left ~368MB of invisible backing store — six times the
+     *    live budget, and the only resident term with no bound at all.
+     *  - STRAY FULL CANVASES, from a render that attached after its claim was released. The
+     *    `abandoned()` check in renderPage is what stops those being created; this is the
+     *    backstop, because a canvas nothing tracks is a canvas nothing can free, and the whole
+     *    point of the budget is that it holds however the DOM got into its current state.
+     *
+     * `paintedRef` is the reader's own record of which hosts hold pixels — an over-set is
+     * harmless (verified against the DOM below and pruned), an under-set would leak, and every
+     * one of the three sites that attaches a canvas records itself here. Iterating it rather
+     * than all `total` pages keeps this O(resident), not O(document).
+     */
+    const keepPlaceholders = new Set(
+      budgetedPages(
+        cur,
+        total,
+        PLACEHOLDER_WINDOW,
+        placeholderPx(canvasPxRef.current),
+        PLACEHOLDER_BUDGET_PX,
+      ),
+    );
+    for (const n of [...paintedRef.current]) {
+      const host = canvasHostsRef.current[n - 1];
+      if (!host || !host.querySelector("canvas")) {
+        paintedRef.current.delete(n); // the DOM disagrees — it holds nothing, so neither do we
+        continue;
+      }
+      const action = residentAction(n, wantSet, keepPlaceholders);
+      if (action === "keep-full") continue;
+      if (action === "placeholder") {
+        // A no-op if it is already a placeholder; the demotion of a stray full canvas otherwise.
+        shrinkToPlaceholder(n);
+        continue;
+      }
+      // Too far to be worth even a placeholder. The ~300KB JPEG in the raster cache already
+      // covers this page's restore, and it is nowhere near the screen to look blank meanwhile.
+      discardCanvasesIn(host);
+      host.replaceChildren();
+      paintedRef.current.delete(n);
+    }
     for (const n of want) renderPage(n);
   };
 
@@ -984,16 +1320,32 @@ export function PdfReader({
       scrollingRef.current = false;
       reconcile();
     };
-    // `scrollend` fires once scrolling AND the snap animation have finished, which is
-    // the only moment it is safe to touch the DOM: mutating while the scroller is still
-    // settling makes Safari re-snap, which quietly undid a gentle swipe and made it look
-    // like the first swipe back never registered. Timer fallback where it is missing —
-    // it must be long enough to outlast a snap animation, not just the finger.
+    /**
+     * `scrollend` fires once scrolling AND the snap animation have finished, which is the only
+     * moment it is safe to touch the DOM: mutating while the scroller is still settling makes
+     * Safari re-snap, which quietly undid a gentle swipe and made it look like the first swipe
+     * back never registered. So it stays the FAST path.
+     *
+     * But it is no longer the ONLY path. The timer used to be armed only where `scrollend` is
+     * missing, which made a single dropped event unrecoverable: `scrollingRef` is cleared
+     * nowhere else, and `reconcile` returns immediately while it is true — so one missing
+     * `scrollend` wedges the reader permanently. Nothing renders again, nothing is released
+     * again, and the page you land on stays white for ever. That is the *persistence* in the
+     * bug report ("page 5 was blank"), and the reader manufactures the conditions itself: it
+     * mutates `scroll-snap-type` mid-scroll on a nav drag, flips snap AND touch-action every
+     * time zoom crosses 1×, and issues smooth `scrollTo`s that the next touch interrupts —
+     * all things WebKit is known to drop the trailing `scrollend` for.
+     *
+     * So the timer is now armed UNCONDITIONALLY as a watchdog behind `scrollend`. Whichever
+     * arrives first runs `done()`; the other finds its work already done. Cheap, because
+     * `done()` is idempotent by construction (clear a flag, run an idempotent reconcile) and
+     * `reconcile` returns in microseconds when nothing has changed. The 260ms must outlast a
+     * snap animation, not just the finger.
+     */
     const hasScrollEnd = "onscrollend" in window;
     const onScroll = () => {
       scrollingRef.current = true;
       if (!frame) frame = requestAnimationFrame(apply);
-      if (hasScrollEnd) return;
       if (settle) clearTimeout(settle);
       settle = window.setTimeout(done, 260);
     };
@@ -1094,14 +1446,46 @@ export function PdfReader({
    * teardown/rebuild we are avoiding — see `applyZoom`). Re-runs when the page changes or the
    * screens are rebuilt (`pageGeom`); cleared on unmount by the effect below.
    */
-  useEffect(() => {
-    const idx = Math.round((page - 1) / (perScreenRef.current || 1));
-    const screen = screensRef.current[idx] ?? null;
+  /**
+   * ...but ONLY while the reader is parked at fit — the bound on the promotion's cost.
+   *
+   * WebKit rasterises a composited layer at its effective scale, so a viewport-sized layer left
+   * promoted while the reader sits at 4× zoom can cost ~16× its pixels: ~340MB for one screen,
+   * re-allocated on every zoom cycle. Whether WebKit actually folds a CSS-transform ancestor
+   * scale into `contentsScale` is genuinely uncertain (Chromium does; WebKit's own behaviour is
+   * not something this code should bet a crash on), and the honest answer to an uncertain
+   * multiplier of that size, in the one code path a user reported a crash from, is to not hold
+   * the hint there at all. Parked zoomed, the hint is dropped and WebKit is free to release the
+   * scaled raster.
+   *
+   * WHAT THIS COSTS, stated plainly: a pinch that begins from an ALREADY-ZOOMED parked page may
+   * drop a frame while the layer is rebuilt. What it keeps is the case the promotion was won
+   * for (e1027937) — the FIRST pinch from fit, which is how every zoom session starts, and the
+   * one that was visibly janky. Smoothness on a repeat pinch is worth less than not losing a
+   * reader's unsaved annotations to a jetsam kill, so the trade is taken deliberately.
+   *
+   * NEVER TOGGLED MID-GESTURE: tearing the layer down or building it under live fingers is the
+   * exact stutter the resting promotion exists to avoid, and `applyZoom` flips `scrollLocked`
+   * on the first zoomed frame of a pinch. So this bails while a gesture is active, and the
+   * pointer handlers call it again once the gesture has settled.
+   */
+  const syncPromotion = (forPage: number = pageRef.current): void => {
+    if (gestureActiveRef.current) return;
+    const parked = isZoomed(zoomRef.current);
+    const idx = Math.round((forPage - 1) / (perScreenRef.current || 1));
+    const screen = parked ? null : screensRef.current[idx] ?? null;
     const prev = promotedScreenRef.current;
     if (prev && prev !== screen) prev.style.willChange = "";
     if (screen) screen.style.willChange = "transform";
     promotedScreenRef.current = screen;
-  }, [page, pageGeom]);
+  };
+
+  // Re-hint on a page turn or a rebuild; `scrollLocked` is in the deps so parking zoomed (or
+  // returning to fit) re-runs the decision above.
+  useEffect(() => {
+    syncPromotion(page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, pageGeom, scrollLocked]);
 
   /** Release the resting promotion hint on unmount, so a torn-down screen isn't left promoted. */
   useEffect(
@@ -1547,6 +1931,94 @@ export function PdfReader({
     return true;
   };
 
+  /** Capture a pointer AND record who captured it, so the watchdog can test it for liveness. */
+  const capturePointer = (el: Element, id: number): void => {
+    try {
+      el.setPointerCapture(id);
+      captureElRef.current.set(id, el);
+    } catch {
+      // Best-effort: an uncaptured pointer simply isn't judgeable by the watchdog (see
+      // `deadPointers`), so leaving it unrecorded is exactly right.
+    }
+  };
+
+  /** Undo `capturePointer`. Releasing a capture the element no longer holds is a no-op. */
+  const releasePointer = (el: Element, id: number): void => {
+    captureElRef.current.delete(id);
+    try {
+      el.releasePointerCapture(id);
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  /**
+   * Recover from a gesture whose pointers are gone but whose end never arrived.
+   *
+   * Deliberately the MINIMUM: unfreeze rendering, hand scrolling back, and reconcile. It does not
+   * try to reproduce the settle logic in `endSurfacePointer` (turn-to-page, double-tap, zoomed-pan
+   * settle) because there is no pointer left to settle from — this is an error path, and its whole
+   * job is to leave the reader in a state a normal gesture can start from again.
+   */
+  const recoverWedgedGesture = (): void => {
+    gestureActiveRef.current = false;
+    if (zoomFrameRef.current) {
+      cancelAnimationFrame(zoomFrameRef.current);
+      zoomFrameRef.current = 0;
+    }
+    framePointersRef.current.clear();
+    gestureScreenRef.current = null;
+    gestureMaxPointersRef.current = 0;
+    navDragRef.current = null;
+    const host = hostRef.current;
+    if (host) {
+      // `onSurfacePointerDown` set this to "none" imperatively and only the pointerup we never
+      // got would have cleared it — without this the reader stays unscrollable.
+      host.style.touchAction = "";
+      if (!isZoomed(zoomRef.current)) {
+        host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+      }
+    }
+    setScrollLocked((was) => {
+      const now = isZoomed(zoomRef.current);
+      return was === now ? was : now;
+    });
+    requestAnimationFrame(() => {
+      reconcile();
+      syncPromotion();
+    });
+  };
+
+  /**
+   * THE GESTURE WATCHDOG — the sibling `scrollingRef` already has (see `deadPointers` for why a
+   * lost pointerup otherwise freezes every render for the life of the reader, and why liveness is
+   * asked of the pointer rather than of a clock).
+   *
+   * Runs unconditionally, like the scroll watchdog, rather than being armed and disarmed around
+   * each gesture: an arm/disarm pair has its own dropped-event failure mode, which is the bug
+   * class being fixed here.
+   */
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!gestureActiveRef.current) return;
+      const pts = pointersRef.current;
+      const dead = deadPointers(pts.keys(), (pid) => {
+        const el = captureElRef.current.get(pid);
+        if (!el) return undefined; // never captured — unknowable, so not judged
+        return el.isConnected && el.hasPointerCapture(pid);
+      });
+      for (const pid of dead) {
+        pts.delete(pid);
+        captureElRef.current.delete(pid);
+      }
+      // Only a gesture with NO pointers left is over. A pinch that lost one finger legitimately
+      // continues on the other, and the surviving handlers will end it.
+      if (dead.length > 0 && pts.size === 0) recoverWedgedGesture();
+    }, GESTURE_WATCHDOG_MS);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
     // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
     // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
@@ -1590,13 +2062,7 @@ export function PdfReader({
       // and the very next pointermove must not reach the native scroller.
       e.currentTarget.style.touchAction = "none";
       // Capture every live pointer so a finger that slides off the element still reports.
-      for (const id of pts.keys()) {
-        try {
-          e.currentTarget.setPointerCapture(id);
-        } catch {
-          /* capture is best-effort */
-        }
-      }
+      for (const id of pts.keys()) capturePointer(e.currentTarget, id);
     }
   };
 
@@ -1630,11 +2096,7 @@ export function PdfReader({
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      /* best-effort */
-    }
+    releasePointer(e.currentTarget, e.pointerId);
     if (pts.size > 0) return; // gesture continues on the remaining finger(s)
 
     // Gesture over: heavy work may resume, and one reconcile refreshes what should be sharp at the
@@ -1642,7 +2104,13 @@ export function PdfReader({
     // so it lands after any settle/turn scroll this handler is about to do (Bug B).
     if (gestureActiveRef.current) {
       gestureActiveRef.current = false;
-      requestAnimationFrame(() => reconcile());
+      requestAnimationFrame(() => {
+        reconcile();
+        // Re-decide the resting promotion now the zoom has settled: dropped if we parked zoomed,
+        // restored if the pinch came back to fit. Must run HERE and not only from the effect —
+        // a pinch that ends at the same `scrollLocked` it started at re-renders nothing.
+        syncPromotion();
+      });
     }
     // Drop any transform frame that hasn't run, and reset the coalescing baseline.
     if (zoomFrameRef.current) {
@@ -1704,11 +2172,7 @@ export function PdfReader({
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
     if (pts.size === 1) gestureMovedRef.current = false;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* capture is best-effort */
-    }
+    capturePointer(e.currentTarget, e.pointerId);
     const gesture = fingerGesture(pts.size, isZoomed(zoomRef.current));
     if (gesture === "pinch" || gesture === "pan") {
       // Freeze canvas work for the gesture's life (Bug B) — same as onSurfacePointerDown. A "turn"
@@ -1768,18 +2232,17 @@ export function PdfReader({
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      /* best-effort */
-    }
+    releasePointer(e.currentTarget, e.pointerId);
     if (pts.size > 0) return; // gesture continues on the remaining finger(s)
     // Gesture over (Bug B): resume canvas work and reconcile once, a frame later so any settle/turn
     // scroll below has landed first. A one-finger "turn" never set the flag (scrollingRef covers
     // it), so this only fires for a pinch/zoomed-pan that did.
     if (gestureActiveRef.current) {
       gestureActiveRef.current = false;
-      requestAnimationFrame(() => reconcile());
+      requestAnimationFrame(() => {
+        reconcile();
+        syncPromotion(); // same settle-time re-decision as endSurfacePointer
+      });
     }
     if (zoomFrameRef.current) {
       cancelAnimationFrame(zoomFrameRef.current);
