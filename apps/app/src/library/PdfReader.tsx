@@ -71,6 +71,7 @@ import {
   RASTER_CACHE_CAP,
   touchRaster,
 } from "./layout/readerWindow.ts";
+import { livePathD } from "./layout/livePath.ts";
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -112,6 +113,12 @@ const MAX_CANVAS_PX = 12_000_000;
  * Run work once the main thread is free, so it can never stall a swipe.
  * requestIdleCallback only reached Safari recently, hence the timeout fallback.
  */
+/**
+ * How many times a deferred raster encode will step aside for a gesture before giving up.
+ * ~8 idle turns covers any realistic pinch; past that the cache entry is not worth the risk of
+ * an encode landing on a gesture, and losing it only costs one re-decode next visit.
+ */
+const MAX_ENCODE_DEFERRALS = 8;
 const idle = (fn: () => void): void => {
   const ric = (window as unknown as {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -225,6 +232,16 @@ export function PdfReader({
   // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
   // encoding) is held back until it settles, so nothing can stall the gesture.
   const scrollingRef = useRef(false);
+  /**
+   * True for the whole life of a pinch/zoomed-pan gesture — set the instant it begins (two
+   * pointers, or one while already zoomed) and cleared when it ends. While it is true, `reconcile`,
+   * `renderPage` and the scroll handler's `apply` ALL early-return: a pdf.js rasterisation or a
+   * `setPage` mid-pinch is a multi-millisecond main-thread block, and that block is what made the
+   * zoom stutter and then STOP mid-gesture (the pinch's pointer stream stalls behind the render).
+   * A pinch, unlike a swipe, sets no scroll offset, so `scrollingRef` never covers it — this does.
+   * One reconcile runs when the gesture ends, to redraw what should be sharp at the settled zoom.
+   */
+  const gestureActiveRef = useRef(false);
   const dprRef = useRef(1);
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -335,11 +352,35 @@ export function PdfReader({
   /** Where a text mark is being placed, while the user types it. */
   const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
   const [textDraft, setTextDraft] = useState("");
-  /** The stroke under the finger right now. Kept in React state so it renders live, and
-   *  committed to the document only on pointerup — an in-progress stroke is not an edit,
-   *  and pushing every pointermove through the undo stack would make one flick of ink
-   *  cost fifty undos. */
-  const [liveStroke, setLiveStroke] = useState<{ page: number; points: MarkPt[] } | null>(null);
+  /**
+   * The stroke under the finger right now, in a REF — never React state.
+   *
+   * It used to be state, which meant a `setLiveStroke` on every pointermove: 60-120 full re-renders
+   * of the whole reader per second while drawing, and the frames dropped from them stalled the
+   * Pencil's pointer stream until iOS fired `pointercancel` and the line broke mid-stroke. Now the
+   * points accumulate here and the on-screen preview is updated by writing the `d` attribute of one
+   * dedicated `<path>` directly (see `livePathsRef` / `paintLive`), with zero React work — so
+   * nothing re-renders, the overlay is never remounted, and `setPointerCapture` on the pen is held
+   * for the whole line. Still committed to the undo stack exactly once, on pointerup.
+   */
+  const liveStrokeRef = useRef<{ pointerId: number; page: number; points: MarkPt[] } | null>(null);
+  /**
+   * The live-stroke `<path>` element for each near page, registered by its `MarkOverlay`. The
+   * pointer handlers look up the active page's path and mutate its `d` imperatively.
+   */
+  const livePathsRef = useRef<Map<number, SVGPathElement>>(new Map());
+  /**
+   * True while an ink stroke is being drawn. A concurrent finger/palm `pointerdown` is ignored
+   * while it is set (see `onPageDown`): a resting palm starting a pan/pinch would scroll the page
+   * out from under the pen and trip a second `pointercancel`. Cleared on pointerup/cancel.
+   */
+  const penStrokeActiveRef = useRef(false);
+  /** Update the active page's live `<path>` straight in the DOM — no setState, no re-render. */
+  const paintLive = (pageIndex: number, box: PageBox): void => {
+    const path = livePathsRef.current.get(pageIndex);
+    const s = liveStrokeRef.current;
+    if (path && s) path.setAttribute("d", livePathD(s.points, box.width, box.height));
+  };
   const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
   const [exportNote, setExportNote] = useState<string | null>(null);
 
@@ -491,6 +532,12 @@ export function PdfReader({
     }
     zoomRef.current = { ...ZOOM_IDENTITY };
     gestureScreenRef.current = null;
+    // A relayout throws away every wrapper, so any in-flight gesture/stroke is over — clear the
+    // guards so the fresh reconcile below is not blocked and a half-drawn stroke can't commit
+    // against a page that no longer exists.
+    gestureActiveRef.current = false;
+    penStrokeActiveRef.current = false;
+    liveStrokeRef.current = null;
     panTurnRef.current = null;
     // The old screens are about to be thrown away; the promotion effect re-runs on the fresh
     // pageGeom and hints the new on-view screen, so just forget the detached one here.
@@ -672,6 +719,10 @@ export function PdfReader({
   };
 
   const renderPage = (n: number): void => {
+    // Never rasterise mid-gesture — that is the block that stalls a pinch (Bug B). reconcile
+    // already guards this, but renderPage is guarded too so no path can slip a render underneath
+    // a live zoom. The gesture-end reconcile re-issues whatever was deferred.
+    if (gestureActiveRef.current) return;
     const wrapper = wrappersRef.current[n - 1];
     // Everything below writes into the CANVAS host, never the wrapper: the wrapper also
     // holds the mark overlay, and replaceChildren on it would delete the annotations.
@@ -686,13 +737,31 @@ export function PdfReader({
       // layout. Never bail on "it looks far now": reconcile owns that decision, and a
       // request dropped here would have nothing left to re-issue it.
       if (!doc || wrappersRef.current[n - 1] !== wrapper) return;
+      /**
+       * A gesture started between this job being QUEUED and it reaching the head of its chain —
+       * or between two of its awaits (Bug B). The guard in `renderPage` is checked at request
+       * time only, and `queue` means a job can sit behind another for a second before it runs, so
+       * without a re-check here a pinch is still met with a fresh rasterisation. Dropping the page
+       * from `renderedRef` is what makes this recoverable: the gesture-end reconcile sees it as
+       * unrendered and re-requests it.
+       */
+      const abandonedForGesture = (): boolean => {
+        if (!gestureActiveRef.current) return false;
+        renderedRef.current.delete(n);
+        return true;
+      };
+      if (abandonedForGesture()) return;
       try {
         // FAST PATH: this page has been drawn before, so restore its pixels instead of
         // decoding the PDF again. Identical resolution, a fraction of the time.
         const cachedRaster = rasterRef.current.get(n);
         if (cachedRaster) {
           const bmp = await createImageBitmap(cachedRaster);
-          if (wrappersRef.current[n - 1] !== wrapper) {
+          // The fast path is cheap but not free — a full-page decode plus a drawImage plus a
+          // replaceChildren inside a scroll-snap container, which is exactly the DOM mutation
+          // that makes Safari re-evaluate snapping mid-gesture. And unlike a pdf.js render it
+          // has no cancel(), so this check is the ONLY thing that can stop it.
+          if (wrappersRef.current[n - 1] !== wrapper || abandonedForGesture()) {
             bmp.close();
             return;
           }
@@ -711,6 +780,9 @@ export function PdfReader({
           bmp.close(); // no context — fall through and re-render from the PDF
         }
         const pg = await doc.getPage(n);
+        // Last chance before the expensive part: getPage can itself await a network/worker fetch,
+        // and a pinch that began during it must not be answered with a rasterisation.
+        if (abandonedForGesture()) return;
         // pdf.js's decoded image objects do not survive a previous render, so a FIRST
         // render must start from a clean page state or it draws a blank white page.
         // Sequenced inside the queue, so this can never land on top of a live render.
@@ -738,7 +810,19 @@ export function PdfReader({
         // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
         // quiet moment: the page is already on screen, and the cache only pays off the
         // NEXT time this page is visited.
-        idle(() => {
+        // "Idle" is not "not during a gesture": requestIdleCallback fires on its own schedule
+        // (and the Safari fallback is a flat 200ms timer, which is worse — deterministically
+        // mid-pinch), and a ~5MP toBlob is tens of ms of SYNCHRONOUS main thread. So re-check on
+        // arrival and wait for another quiet moment instead (Bug B). Bounded, because the cache
+        // is only an optimisation: after a few deferrals give up and let the page re-decode next
+        // visit rather than spin idle callbacks for the life of the session.
+        let encodeTries = 0;
+        const encode = (): void => {
+          if (gestureActiveRef.current) {
+            if (++encodeTries > MAX_ENCODE_DEFERRALS) return;
+            idle(encode);
+            return;
+          }
           canvas.toBlob(
             (blob) => {
               if (!blob) return;
@@ -748,7 +832,8 @@ export function PdfReader({
             "image/jpeg",
             0.92,
           );
-        });
+        };
+        idle(encode);
       } catch (e) {
         renderedRef.current.delete(n); // let it retry when it scrolls back into view
         // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
@@ -807,6 +892,25 @@ export function PdfReader({
   };
 
   /**
+   * Abandon every in-flight rasterisation because a pinch just started (Bug B).
+   *
+   * The request-time guards in `reconcile`/`renderPage` only stop work that has not BEGUN. A
+   * swipe queues up to KEEP_WINDOW pages, each chained on its own key so they run CONCURRENTLY,
+   * and a cold JPEG2000 scan takes ~0.5-1s each — so at the moment two fingers land there can be
+   * five pdf.js renders painting the main thread, and nothing used to stop them. They then block
+   * every frame of the pinch, which IS the stall the guards were added to prevent.
+   *
+   * Cancelling is safe and self-repairing: pdf.js rejects the task with
+   * RenderingCancelledException, the job's catch drops the page from `renderedRef`, and the
+   * single gesture-end reconcile re-requests whatever is still on screen. The page keeps its
+   * placeholder meanwhile — the same state a scrolled-away page sits in.
+   */
+  const cancelRenders = (): void => {
+    tasksRef.current.forEach((t) => t.cancel());
+    tasksRef.current.clear();
+  };
+
+  /**
    * Make the rendered set match where the reader is, in one idempotent pass.
    *
    * This replaces an IntersectionObserver, and the difference is the whole point. An
@@ -827,6 +931,10 @@ export function PdfReader({
     // last scroll event) does all the work instead, and reconcile is idempotent so
     // nothing is lost by sitting this one out.
     if (scrollingRef.current) return;
+    // And NOTHING while a pinch/zoomed-pan is in flight: a pdf.js render mid-pinch is a
+    // multi-ms main-thread block that stalls the gesture (Bug B). One reconcile runs when the
+    // gesture ends — see endSurfacePointer / overlayNavUp.
+    if (gestureActiveRef.current) return;
     const cur = currentPage();
     // The pages that should hold a live canvas now, nearest-first and clamped to the document
     // (pure, unit-tested — see readerWindow.ts). Everything currently rendered but outside that
@@ -852,6 +960,10 @@ export function PdfReader({
     let settle = 0;
     const apply = () => {
       frame = 0;
+      // A pinch can nudge the scroll container before scroll-lock engages; do NOT let that scroll
+      // event run setPage + reconcile (a render) underneath the gesture (Bug B). The gesture-end
+      // reconcile refreshes the page once the pinch is over.
+      if (gestureActiveRef.current) return;
       const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));
@@ -896,6 +1008,34 @@ export function PdfReader({
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
   }, [numPages, horizontal, viewport.w, viewport.h]);
+
+  /**
+   * Stop the native pan from sliding the page out from under a pinch (Bug B).
+   *
+   * The pinch handler flips `touch-action: none` on the container at the SECOND pointerdown, but
+   * WebKit resolves touch-action when a touch sequence BEGINS: finger 1 landed while the
+   * container was still `auto` (pagesStyle's read-mode default), so it has already qualified for
+   * a native scroll-snap pan and mutating the property mid-sequence does not retroactively revoke
+   * it. The container therefore keeps scrolling under the two fingers while `apply()` — correctly
+   * — refuses to run, so the page counter and the render window lag behind where the scroller
+   * actually ended up.
+   *
+   * The fix is the one ScoreView already uses: a NON-PASSIVE touchmove that preventDefaults, which
+   * cancels the pan whatever touch-action said when the sequence started. Scoped to
+   * `gestureActiveRef` — true only for a pinch or a zoomed one-finger pan, both of which we drive
+   * ourselves from pointer events — so the one-finger swipe at fit still gets the native
+   * scroll-snap page turn untouched. Registered once for the mount rather than per gesture: the
+   * listener must already be attached when the second finger lands.
+   */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (gestureActiveRef.current && e.cancelable) e.preventDefault();
+    };
+    host.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => host.removeEventListener("touchmove", onTouchMove);
+  }, []);
 
   // Esc to close; lock the background scroll while the overlay is up.
   useEffect(() => {
@@ -1009,6 +1149,14 @@ export function PdfReader({
 
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
+    // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
+    // not start anything — a pan/pinch/turn would scroll the page under the pen and make iOS fire
+    // pointercancel, snapping the line. Swallow it; the pen keeps its captured pointer.
+    if (penStrokeActiveRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (isPenPointer(e.pointerType)) notePenSeen();
     const action = routePointer({
       tool: routeTool(tool),
@@ -1046,7 +1194,11 @@ export function PdfReader({
       eraseAt(pageIndex, p, box);
       return;
     }
-    setLiveStroke({ page: pageIndex, points: [p] });
+    // Begin the stroke in the ref (not state), freeze concurrent pointers, and paint the initial
+    // dot imperatively — a tap must show ink without waiting for a render.
+    liveStrokeRef.current = { pointerId: e.pointerId, page: pageIndex, points: [p] };
+    penStrokeActiveRef.current = true;
+    paintLive(pageIndex, box);
   };
 
   const onPageMove = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
@@ -1066,12 +1218,15 @@ export function PdfReader({
       return;
     }
     if (action !== "draw") return; // a stamp/text tap has nothing to extend on move
-    // Read the point NOW, synchronously: a state updater runs on React's next render, by
-    // which time React has nulled `e.currentTarget`, so calling pointOn(e) inside the
-    // updater threw "null is not an object (e.currentTarget.getBoundingClientRect)" on the
-    // first move of every stroke — the pen looked broken and the error boundary took over.
-    const p = pointOn(e);
-    setLiveStroke((s) => (s && s.page === pageIndex ? { ...s, points: [...s.points, p] } : s));
+    const s = liveStrokeRef.current;
+    // Only the pointer that STARTED the stroke may extend it. A concurrent finger (blocked at
+    // pointerdown, so it owns no stroke of its own) still emits moves over this SVG, and without
+    // the id check its coordinates would be spliced into the pen's line.
+    if (!s || s.pointerId !== e.pointerId || s.page !== pageIndex) return;
+    // Append to the ref and repaint the live path straight in the DOM — no setState, so no
+    // re-render, so no dropped frames and no pointercancel. This is the core of the mid-stroke fix.
+    s.points.push(pointOn(e));
+    paintLive(pageIndex, box);
   };
 
   /**
@@ -1089,8 +1244,18 @@ export function PdfReader({
       overlayNavUp(e);
       return;
     }
-    const s = liveStroke;
-    setLiveStroke(null);
+    // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
+    // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
+    // imperative render should make cancel rare, but if one still fires the line is kept.
+    const s = liveStrokeRef.current;
+    // Only the pointer that started the stroke may END it. A concurrent finger/palm — blocked at
+    // pointerdown, so it is in neither `pointersRef` nor this stroke — still fires a pointerup over
+    // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
+    if (s && s.pointerId !== e.pointerId) return;
+    liveStrokeRef.current = null;
+    penStrokeActiveRef.current = false;
+    // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
+    if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
     if (!s) return;
     const origin = s.points[0];
     if (!origin) return;
@@ -1286,6 +1451,23 @@ export function PdfReader({
   const SETTLE_MS = 190;
 
   /**
+   * How long the slide to a neighbouring page takes while zoomed. Only used to know when the page
+   * we LEFT may drop its transform — the travel itself is the container's own smooth scroll.
+   */
+  const TURN_SLIDE_MS = 320;
+
+  /**
+   * How far a finger may drift and still count as a TAP rather than a drag.
+   *
+   * 3px was too strict to be real. While zoomed every one-finger touch starts a pan, so a tap that
+   * wobbled more than 3px was classified as a drag and consumed by the pan settle — which is why a
+   * double-tap almost never registered while zoomed in. A fingertip on glass routinely moves this
+   * much; the pan itself is unaffected (it tracks the finger regardless), this only decides how the
+   * RELEASE is read.
+   */
+  const TAP_SLOP_PX = 10;
+
+  /**
    * Write a zoom state with a brief transition, then drop the transition so the very next gesture
    * is immediate again. Used only for the settle-to-page lock, so a zoomed page-turn EASES into
    * place the way the fit scroll-snap does rather than jumping. The resting promotion keeps the
@@ -1330,17 +1512,28 @@ export function PdfReader({
       const entered: ZoomState = axisH
         ? { scale: before.scale, tx: enteredTurnT, ty: crossT }
         : { scale: before.scale, tx: crossT, ty: enteredTurnT };
-      screen.style.transform = "";
-      screen.style.transformOrigin = "";
+      // Frame the incoming page at the SAME zoom before the slide starts, so it arrives already
+      // where the reader was looking rather than zooming in after it lands.
+      if (dest) applyZoom(dest, entered);
       const host = hostRef.current;
       const step = screenSizeRef.current || 1;
       if (host) {
-        if (axisH) host.scrollLeft = targetIdx * step;
-        else host.scrollTop = targetIdx * step;
+        const to = targetIdx * step;
+        // SLIDE, don't teleport. Assigning scrollLeft/scrollTop jumps the container, which reads as
+        // a glitch next to the at-fit turn, where the snap container animates across the boundary.
+        // `scrollTo({behavior:"smooth"})` animates even with scroll-snap disabled (which it is while
+        // zoomed), so a zoomed turn gets the same travel between pages. Where smooth behaviour is
+        // unsupported the browser falls back to an instant jump — i.e. exactly today's behaviour.
+        if (axisH) host.scrollTo({ left: to, behavior: "smooth" });
+        else host.scrollTo({ top: to, behavior: "smooth" });
       }
-      // Instant, not animated: the neighbour is already sitting in the slot, so show it at the
-      // zoom immediately rather than zooming it in.
-      if (dest) applyZoom(dest, entered);
+      // Let the page we LEFT keep its transform until the slide is over. Clearing it now would pop
+      // it back to fit while it is still on screen sliding out — the very jump this avoids.
+      const leaving = screen;
+      window.setTimeout(() => {
+        leaving.style.transform = "";
+        leaving.style.transformOrigin = "";
+      }, TURN_SLIDE_MS);
       return true;
     }
 
@@ -1371,6 +1564,13 @@ export function PdfReader({
     const startPinch = pts.size === 2;
     const startPan = pts.size === 1 && isZoomed(zoomRef.current);
     if (startPinch || startPan) {
+      // Freeze all canvas work for the gesture's life (Bug B): a reconcile/render mid-pinch blocks
+      // the main thread and stalls the zoom. Set BEFORE touch-action so even a scroll that slips in
+      // before the lock can't drive apply()→reconcile.
+      gestureActiveRef.current = true;
+      // And ABANDON what is already rasterising — the flag alone only stops work that has not
+      // started, and a swipe leaves several concurrent renders in flight (see cancelRenders).
+      cancelRenders();
       const screen = screenOnView() ?? null;
       gestureScreenRef.current = screen;
       if (screen) {
@@ -1410,7 +1610,7 @@ export function PdfReader({
     const prev = pts.get(e.pointerId);
     if (!prev) return;
     const curr: ZoomVec = { x: e.clientX, y: e.clientY };
-    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > 3) gestureMovedRef.current = true;
+    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > TAP_SLOP_PX) gestureMovedRef.current = true;
     // Record the latest position synchronously; the transform is written on the next animation
     // frame, so a burst of moves within one frame collapses to a single write.
     pts.set(e.pointerId, curr);
@@ -1437,7 +1637,14 @@ export function PdfReader({
     }
     if (pts.size > 0) return; // gesture continues on the remaining finger(s)
 
-    // Gesture over: drop any transform frame that hasn't run, and reset the coalescing baseline.
+    // Gesture over: heavy work may resume, and one reconcile refreshes what should be sharp at the
+    // settled zoom (a pinch changes no scroll, so nothing else would trigger it). Deferred a frame
+    // so it lands after any settle/turn scroll this handler is about to do (Bug B).
+    if (gestureActiveRef.current) {
+      gestureActiveRef.current = false;
+      requestAnimationFrame(() => reconcile());
+    }
+    // Drop any transform frame that hasn't run, and reset the coalescing baseline.
     if (zoomFrameRef.current) {
       cancelAnimationFrame(zoomFrameRef.current);
       zoomFrameRef.current = 0;
@@ -1504,6 +1711,10 @@ export function PdfReader({
     }
     const gesture = fingerGesture(pts.size, isZoomed(zoomRef.current));
     if (gesture === "pinch" || gesture === "pan") {
+      // Freeze canvas work for the gesture's life (Bug B) — same as onSurfacePointerDown. A "turn"
+      // (one finger at fit) drives the scroll container and is already covered by scrollingRef.
+      gestureActiveRef.current = true;
+      cancelRenders(); // in-flight rasters too, not just future ones — see onSurfacePointerDown
       navDragRef.current = null;
       const screen = screenOnView() ?? null;
       gestureScreenRef.current = screen;
@@ -1534,7 +1745,7 @@ export function PdfReader({
     const prev = pts.get(e.pointerId);
     if (!prev) return;
     const curr: ZoomVec = { x: e.clientX, y: e.clientY };
-    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > 3) gestureMovedRef.current = true;
+    if (Math.abs(curr.x - prev.x) + Math.abs(curr.y - prev.y) > TAP_SLOP_PX) gestureMovedRef.current = true;
     pts.set(e.pointerId, curr);
     const nav = navDragRef.current;
     if (nav && pts.size === 1 && !isZoomed(zoomRef.current)) {
@@ -1563,6 +1774,13 @@ export function PdfReader({
       /* best-effort */
     }
     if (pts.size > 0) return; // gesture continues on the remaining finger(s)
+    // Gesture over (Bug B): resume canvas work and reconcile once, a frame later so any settle/turn
+    // scroll below has landed first. A one-finger "turn" never set the flag (scrollingRef covers
+    // it), so this only fires for a pinch/zoomed-pan that did.
+    if (gestureActiveRef.current) {
+      gestureActiveRef.current = false;
+      requestAnimationFrame(() => reconcile());
+    }
     if (zoomFrameRef.current) {
       cancelAnimationFrame(zoomFrameRef.current);
       zoomFrameRef.current = 0;
@@ -1754,9 +1972,12 @@ export function PdfReader({
             box={box}
             marks={marksOnPage(markDoc, i)}
             tool={tool}
-            live={liveStroke && liveStroke.page === i ? liveStroke.points : null}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
+            registerLivePath={(el) => {
+              if (el) livePathsRef.current.set(i, el);
+              else livePathsRef.current.delete(i);
+            }}
             onDown={(e) => onPageDown(i, e, box)}
             onMove={(e) => onPageMove(i, e, box)}
             onUp={onPageUp}
@@ -1900,9 +2121,9 @@ function MarkOverlay({
   box,
   marks,
   tool,
-  live,
   inkColor,
   inkWidthScale,
+  registerLivePath,
   onDown,
   onMove,
   onUp,
@@ -1911,9 +2132,10 @@ function MarkOverlay({
   box: PageBox;
   marks: Mark[];
   tool: Tool;
-  live: MarkPt[] | null;
   inkColor: string;
   inkWidthScale: number;
+  /** Hand the parent this page's live-stroke `<path>` so it can mutate `d` imperatively. */
+  registerLivePath: (el: SVGPathElement | null) => void;
   onDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onMove: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onUp: (e: ReactPointerEvent<SVGSVGElement>) => void;
@@ -1951,24 +2173,26 @@ function MarkOverlay({
       {marks.map((m) => (
         <MarkShape key={m.id} mark={m} box={box} />
       ))}
-      {/* The stroke under the finger, drawn from raw points — unsimplified, because it is
-          not a document edit yet and the user must see exactly where the pen is. */}
-      {live && live.length > 0 && (
-        <path
-          d={toPath(live.map((p) => ({ x: p.x * box.width, y: p.y * box.height })))}
-          fill="none"
-          stroke={tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor}
-          strokeOpacity={tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1}
-          strokeWidth={
-            (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) *
-            inkWidthScale *
-            box.height
-          }
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          data-page={pageIndex}
-        />
-      )}
+      {/* The stroke under the finger, drawn from raw points — unsimplified, because it is not a
+          document edit yet and the user must see exactly where the pen is. Rendered IMPERATIVELY:
+          `d` is omitted from JSX and written via `setAttribute` on every pointermove (see the
+          parent's `paintLive`), so a stroke costs zero React renders, the element is never
+          remounted mid-line, and the pen's pointer capture is never dropped. Colour/width come
+          from props and change only between strokes, so leaving them React-controlled is free. */}
+      <path
+        ref={registerLivePath}
+        fill="none"
+        stroke={tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor}
+        strokeOpacity={tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1}
+        strokeWidth={
+          (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) *
+          inkWidthScale *
+          box.height
+        }
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        data-page={pageIndex}
+      />
     </svg>
   );
 }
