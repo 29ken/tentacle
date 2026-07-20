@@ -45,6 +45,8 @@ import {
   axisRange,
   clampAxis,
 } from "./zoomPaging.ts";
+import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
+import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
   fingerDrawLock,
@@ -74,6 +76,17 @@ import {
 } from "./layout/readerWindow.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
+
+/**
+ * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
+ * It places on a single deliberate tap, exactly like a stamp, so it is ROUTED as one; only the
+ * `tool === "text"` branch of the pointer handlers actually opens the text box. This keeps one
+ * policy table in charge of who-draws without teaching it a tool the other surface can't have.
+ *
+ * At module scope because it closes over nothing — it is a pure rename, and keeping it out of the
+ * component body means the pointer handlers all read the same function identity.
+ */
+const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
 
 /**
  * Full-screen reader for an imported PDF scan (IMSLP or a picked file). Read-only —
@@ -444,6 +457,29 @@ export function PdfReader({
   /** Where a text mark is being placed, while the user types it. */
   const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
   const [textDraft, setTextDraft] = useState("");
+  /**
+   * Pixels of the reader the software keyboard is covering, while a text mark is being typed.
+   *
+   * Drives ONLY the text panel's offset — deliberately not the page layout. Feeding it into
+   * `viewport` would re-run the rebuild effect and re-rasterise every page the moment the keyboard
+   * animated in, which is both a visible stall and pointless: the sheet itself does not move. See
+   * `keyboardInset.ts` for why the panel has to move at all.
+   */
+  const [kbInset, setKbInset] = useState(0);
+  /**
+   * Deadline (a `performance.now()` stamp) until which the document scroll is pinned. `Infinity`
+   * while the text field is up; a short grace period after it closes, to cover the keyboard's
+   * dismiss animation. See the scroll-pin effect.
+   */
+  const pinUntilRef = useRef(0);
+  /**
+   * The document scroll offset to pin BACK to — captured when the reader opens, not 0.
+   *
+   * The screen underneath (the Library list) may legitimately be scrolled when the reader is
+   * opened over it. Slamming the document to 0 to undo a keyboard shift would silently lose the
+   * user's place in that list, which they would only discover on closing the reader.
+   */
+  const pinToRef = useRef(0);
   /**
    * The stroke under the finger right now, in a REF — never React state.
    *
@@ -1082,6 +1118,43 @@ export function PdfReader({
    * every pass, so without the tag a page parked off-window would lose 70% of its remaining
    * resolution per scroll — a placeholder ground down to a single pixel within a dozen passes.
    */
+  /**
+   * Keep a page's finished pixels as a JPEG, then release the canvas.
+   *
+   * THIS IS WHY A REVISITED PAGE WAS ALWAYS LOW-RESOLUTION. The render path caches the raster on
+   * an IDLE callback, but demotion zeroes the full canvas the instant a page leaves the window —
+   * so the idle encode arrived to a 0x0 canvas, correctly bailed, and the page was never cached
+   * at all. Every return then needed a fresh multi-hundred-ms pdf.js decode, and what you looked
+   * at meanwhile was the cheap placeholder (or nothing). The eager zeroing that fixed the
+   * out-of-memory crash had quietly disabled the cache that made paging back instant.
+   *
+   * So demotion is the LAST chance to keep these pixels, and it takes it: encode first, discard in
+   * the callback. The canvas outlives the demotion by the length of one encode instead of being
+   * freed synchronously — one page's worth of backing store, briefly, against never re-decoding
+   * that page again this session.
+   */
+  const cacheRasterThenDiscard = (n: number, full: HTMLCanvasElement): void => {
+    if (rasterRef.current.has(n) || full.width === 0) {
+      discardCanvas(full); // already cached (or already gone) — nothing to save
+      return;
+    }
+    try {
+      full.toBlob(
+        (blob) => {
+          if (blob) {
+            rasterRef.current.set(n, blob);
+            bumpRaster(n); // record it in the LRU and evict the least-recently-used page
+          }
+          discardCanvas(full);
+        },
+        "image/jpeg",
+        0.92,
+      );
+    } catch {
+      discardCanvas(full); // an encode we cannot do must never cost us the release
+    }
+  };
+
   const shrinkToPlaceholder = (n: number): void => {
     const canvasHost = canvasHostsRef.current[n - 1];
     const full = canvasHost?.querySelector("canvas");
@@ -1098,12 +1171,10 @@ export function PdfReader({
       sctx.drawImage(full, 0, 0, small.width, small.height);
       canvasHost.replaceChildren(small);
       paintedRef.current.add(n); // still holds pixels, just cheap ones — see the reconcile sweep
-      // ORDER MATTERS: the shrink has copied the pixels and `full` is now detached, so its ~20MB
-      // backing store can go — and MUST go, explicitly. This is the single highest-volume site
-      // in the reader: every page that scrolls out of the window, and every page released by a
-      // pinch, passes through here. Leaving it to GC is what let five zoom cycles accumulate
-      // hundreds of MB of invisible, unreachable, still-charged canvases (see `discardCanvas`).
-      discardCanvas(full as HTMLCanvasElement);
+      // Save this page's pixels BEFORE letting the canvas go — see `cacheRasterThenDiscard`.
+      // The backing store still MUST be released (leaving it to GC is what let five zoom cycles
+      // accumulate hundreds of MB of invisible, still-charged canvases), just a beat later.
+      cacheRasterThenDiscard(n, full as HTMLCanvasElement);
     } catch {
       /* keep the full canvas rather than risk emptying the page */
     }
@@ -1315,6 +1386,9 @@ export function PdfReader({
         settle = 0;
       }
       scrollingRef.current = false;
+      // The flick settle (if any) has landed, so there is nothing left for a new swipe to finish
+      // early. See `settleTargetRef`.
+      settleTargetRef.current = null;
       reconcile();
     };
     /**
@@ -1353,6 +1427,9 @@ export function PdfReader({
       if (frame) cancelAnimationFrame(frame);
       if (settle) clearTimeout(settle);
       scrollingRef.current = false;
+      // This effect re-runs on a rotation, a page-count change or an axis switch — all of which
+      // invalidate a recorded settle offset. See `settleTargetRef`.
+      settleTargetRef.current = null;
       host.removeEventListener("scroll", onScroll);
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
@@ -1399,6 +1476,78 @@ export function PdfReader({
       document.body.style.overflow = prev;
     };
   }, [onClose]);
+
+  /**
+   * Keep the reader NAILED to the viewport while a text mark is being typed.
+   *
+   * The reader is `position: fixed`, so it is pinned to the viewport rather than the document —
+   * and WKWebView answers a focused input near the bottom of the screen by scrolling its own view
+   * up to reveal it. That carries the whole fixed overlay with it and exposes the Library screen
+   * underneath: the "sheet music shifts up and I can see the screen beneath" the user reported.
+   *
+   * Two halves, per `keyboardInset.ts`: lift the panel clear of the keyboard so WebKit has nothing
+   * to reveal, and pin any shift it performs anyway straight back to 0.
+   *
+   * The visual-viewport listeners below are scoped to `pendingText` — they exist only to place the
+   * panel, and would otherwise tick through the whole reading session for a number nothing reads.
+   * The scroll pin itself is a lifetime listener gated on a deadline; see it for why.
+   */
+  useEffect(() => {
+    // Undo a keyboard-avoidance scroll the instant it lands. `window.scrollTo` is the one that
+    // moves a fixed overlay back; `document.body.scrollTop` is a different (and here inert) axis.
+    //
+    // Registered for the reader's whole life and gated on a deadline ref rather than added and
+    // removed around `pendingText`. The keyboard's DISMISS animation runs for ~¼ second after the
+    // panel unmounts, and a shift landing in that window would have had no listener left to undo
+    // it — leaving the reader offset with the Library showing through, i.e. the reported symptom
+    // at the END of the interaction instead of the start. A lifetime listener also cannot be
+    // double-registered by a fast reopen, which an add/remove pair around a timeout could.
+    pinToRef.current = window.scrollY;
+    const pin = (): void => {
+      if (performance.now() > pinUntilRef.current) return;
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    window.addEventListener("scroll", pin, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", pin);
+      // Closing the READER while the field is still up (the ✕ sits under the panel, and Escape in
+      // the input reaches the close handler) tears this listener down before iOS has finished
+      // dismissing the keyboard — and React runs cleanups in declaration order, so the grace
+      // period the `pendingText` effect sets below would arrive too late to be honoured by
+      // anything. One last correction here is what actually closes that window.
+      if (pinUntilRef.current > 0 && window.scrollY !== pinToRef.current) {
+        window.scrollTo(0, pinToRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingText) {
+      setKbInset(0);
+      return;
+    }
+    const vv = window.visualViewport ?? null;
+    const measure = (): void => setKbInset(appliedKeyboardInset(vv, window.innerHeight));
+    const onViewportChange = (): void => {
+      measure();
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    pinUntilRef.current = Infinity; // pin for as long as the field is up
+    measure();
+    if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    vv?.addEventListener("resize", onViewportChange);
+    vv?.addEventListener("scroll", onViewportChange);
+    return () => {
+      vv?.removeEventListener("resize", onViewportChange);
+      vv?.removeEventListener("scroll", onViewportChange);
+      // Keep pinning across the keyboard's dismissal, then stop.
+      pinUntilRef.current = performance.now() + KEYBOARD_DISMISS_MS;
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+      // The keyboard is on its way out with the panel; drop the offset so a reopened panel does
+      // not start lifted by a keyboard that is no longer there.
+      setKbInset(0);
+    };
+  }, [pendingText]);
 
   // --- marks --------------------------------------------------------------------
 
@@ -1520,40 +1669,6 @@ export function PdfReader({
     if (hits.length > 0) applyMarks((d) => removeMarks(d, hits));
   };
 
-  /**
-   * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
-   * It places on a single deliberate tap, exactly like a stamp, so it is ROUTED as one; only the
-   * `tool === "text"` branch below actually opens the text box. This keeps one policy table in
-   * charge of who-draws without teaching it a tool the other surface can't have.
-   */
-  const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
-
-  /**
-   * Freeze the scroll container for as long as a pen is on the glass.
-   *
-   * WHY, and it is the whole bug: `pagesStyle` only locks the container when the FINGER is the
-   * drawing tool (`fingerDrawLock` = drawing && !penSeen). Once a Pencil is in use it deliberately
-   * leaves `touch-action: auto` + scroll-snap live so the finger can still page — resting on the
-   * assumption that the pen's captured, preventDefault-ed pointer cannot scroll. On iOS that
-   * assumption does not hold: the snap scroller still claims the pen's drag, which both TURNS THE
-   * PAGE under the pen and makes WebKit fire pointercancel, snapping the line off mid-stroke.
-   *
-   * The tell was the user's own: writing works while ZOOMED and fails at fit — and zoomed is
-   * precisely the state where `scrollLocked` already forces `touch-action: none`.
-   *
-   * So lock it for the DURATION OF THE PEN CONTACT only: the finger keeps native scrolling and
-   * page-turning the rest of the time, and the pen — which is only ever for writing, erasing and
-   * stamping — can never scroll or turn a page. Written imperatively, never through state: a
-   * re-render mid-stroke is the other thing that kills a line.
-   */
-  const setPenScrollLock = (on: boolean): void => {
-    const host = hostRef.current;
-    if (!host) return;
-    // "" hands the decision back to pagesStyle (which still owns the finger-only and zoomed cases).
-    host.style.touchAction = on ? "none" : "";
-    host.style.scrollSnapType = on ? "none" : "";
-  };
-
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
     // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
@@ -1586,8 +1701,6 @@ export function PdfReader({
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    // Hold the container still for this contact — see setPenScrollLock.
-    setPenScrollLock(true);
     const p = pointOn(e);
 
     if (tool === "stamp") {
@@ -1647,8 +1760,6 @@ export function PdfReader({
    * shift under the finger as points were dropped behind it.
    */
   const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
-    // The contact is over however it ended (up, cancel, lost capture): give scrolling back.
-    setPenScrollLock(false);
     // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
     // pan/pinch/turn rather than trying to commit a stroke it never drew.
     if (pointersRef.current.has(e.pointerId)) {
@@ -1961,9 +2072,6 @@ export function PdfReader({
   }, []);
 
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    // In read mode the overlay is transparent, so a Pencil's contact lands HERE. It must not be
-    // able to scroll or turn a page either — the Pencil never navigates. See setPenScrollLock.
-    if (isPenPointer(e.pointerType)) setPenScrollLock(true);
     // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
     // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
     // bar drops its ✋ without the user picking a tool first.
@@ -2036,8 +2144,6 @@ export function PdfReader({
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    // Mirror of the pen lock taken in onSurfacePointerDown — never leave the container frozen.
-    if (isPenPointer(e.pointerType)) setPenScrollLock(false);
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -2108,6 +2214,28 @@ export function PdfReader({
    * the pen writes, the finger navigates — for the raster reader.
    */
   const navDragRef = useRef<{ start: number; startScroll: number } | null>(null);
+  /**
+   * The last two scroll samples of a hand-driven turn drag, so its release has a VELOCITY.
+   *
+   * Without these the settle was position-only and a flick — the way a page is actually turned —
+   * sprang back unless it crossed half a screen. See `fingerTurn.ts`.
+   */
+  const navSampleRef = useRef<{ prev: { pos: number; t: number } | null; last: { pos: number; t: number } | null }>({
+    prev: null,
+    last: null,
+  });
+  /**
+   * Where the last flick's smooth settle is heading, while it is still animating.
+   *
+   * A flick's turn is measured from the page the swipe STARTED on, and a new swipe reads that
+   * start from the container's live scroll offset. Mid-animation that offset is a FRACTION of a
+   * page, which rounds back to the page being left — so flicking quickly to page through a score
+   * re-targeted the page the previous flick was already heading to, and the reader advanced one
+   * page per settle instead of one per flick. Snapping the in-flight animation to its destination
+   * before the new drag begins makes consecutive flicks compose. Cleared when the scroll settles
+   * (see the scroll watchdog), after which it is a no-op anyway — the container is already there.
+   */
+  const settleTargetRef = useRef<{ target: number; axisHorizontal: boolean } | null>(null);
 
   const overlayNavDown = (e: ReactPointerEvent<SVGSVGElement>): void => {
     const pts = pointersRef.current;
@@ -2137,10 +2265,21 @@ export function PdfReader({
       const axisH = axisHorizontalRef.current;
       if (host) {
         host.style.scrollSnapType = "none";
-        navDragRef.current = {
-          start: axisH ? e.clientX : e.clientY,
-          startScroll: axisH ? host.scrollLeft : host.scrollTop,
-        };
+        // Finish any in-flight flick settle INSTANTLY before measuring, so this swipe starts from
+        // a real page boundary and consecutive flicks compose into consecutive turns. A second
+        // flick means "keep going", so completing the first one early is what the finger asked
+        // for. No-op once the settle has landed. See `settleTargetRef`.
+        // The axis is recorded with it: a settle measured vertically is a meaningless offset once
+        // the reader has been switched to side-to-side paging, and replaying it would jump the
+        // page somewhere arbitrary. Mismatched records are dropped, not applied.
+        const settling = settleTargetRef.current;
+        settleTargetRef.current = null;
+        if (settling && settling.axisHorizontal === axisH) {
+          host.scrollTo(axisH ? { left: settling.target } : { top: settling.target });
+        }
+        const startScroll = axisH ? host.scrollLeft : host.scrollTop;
+        navDragRef.current = { start: axisH ? e.clientX : e.clientY, startScroll };
+        navSampleRef.current = { prev: null, last: { pos: startScroll, t: performance.now() } };
       }
     }
   };
@@ -2161,6 +2300,12 @@ export function PdfReader({
         const next = nav.startScroll - (client - nav.start);
         if (axisH) host.scrollLeft = next;
         else host.scrollTop = next;
+        // Keep the last two samples so the release can tell a flick from a slow drag. Sampled from
+        // the WANTED offset rather than reading `host.scrollTop` back, which would be a layout read
+        // on every pointermove for a number we already have.
+        const s = navSampleRef.current;
+        s.prev = s.last;
+        s.last = { pos: next, t: performance.now() };
       }
       return;
     }
@@ -2201,26 +2346,55 @@ export function PdfReader({
     // Restore the container's page snapping whenever we come to rest at fit (a turn drag lifted
     // it; a pinch that ended zoomed leaves it to pagesStyle). Harmless when it was never lifted.
     const host = hostRef.current;
-    if (host && !isZoomed(zoomRef.current)) {
-      host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
-    }
+    const restoreSnap = (): void => {
+      if (host && !isZoomed(zoomRef.current)) {
+        host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+      }
+    };
 
     // A one-finger zoomed pan (nav is null for it — it wasn't a fit turn) settles onto or turns to
     // a page at the current zoom, mirroring endSurfacePointer.
 
     if (nav) {
-      // End of a page-turn swipe: settle onto the nearest page.
+      const samples = navSampleRef.current;
+      navSampleRef.current = { prev: null, last: null };
+      // End of a page-turn swipe: settle onto a page, honouring a FLICK as well as distance. This
+      // used to be a bare `Math.round(pos / step) * step`, which silently required half a screen of
+      // travel to turn — so an ordinary thumb flick always sprang back and the reader felt stuck on
+      // the page you were on. See `fingerTurn.ts`.
       if (host && !wasTap) {
-        const step = screenSizeRef.current || 1;
         const axisH = axisHorizontalRef.current;
-        const pos = axisH ? host.scrollLeft : host.scrollTop;
-        const target = Math.round(pos / step) * step;
+        const target = settleTurnScroll({
+          startScroll: nav.startScroll,
+          pos: axisH ? host.scrollLeft : host.scrollTop,
+          // A finger that dragged, paused, then lifted has no flick in it — but it also emits no
+          // pointermove while it rests, so its last sample can be from the fast part of the swipe.
+          // Age the samples out rather than turning a page the user had already decided against.
+          velocity: sampleIsFresh(samples.last, performance.now())
+            ? releaseVelocity(samples.prev, samples.last)
+            : 0,
+          step: screenSizeRef.current || 0,
+          maxScroll: axisH
+            ? host.scrollWidth - host.clientWidth
+            : host.scrollHeight - host.clientHeight,
+        });
+        // Only worth recording when it will actually MOVE. A spring-back, a flick at the first or
+        // last page, or a pre-layout `step` all settle to where the container already is, which
+        // fires no scroll event — so `done()` would never run and the record would outlive its
+        // 260ms instead of being cleared.
+        const at = axisH ? host.scrollLeft : host.scrollTop;
+        settleTargetRef.current = target === at ? null : { target, axisHorizontal: axisH };
         host.scrollTo(
           axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
         );
       }
+      // Snapping goes back on after the settle is issued rather than before. Both happen in the
+      // same task so WebKit only sees the end state either way — this is ordering for the reader's
+      // benefit, not a guarantee: it keeps "where is it going" and "who owns snapping" adjacent.
+      restoreSnap();
       return;
     }
+    restoreSnap();
     // A finger double-tap zooms once a Pencil is in use (mirrors endSurfacePointer).
     if (wasTap && screen) {
       const now = Date.now();
@@ -2472,7 +2646,7 @@ export function PdfReader({
           tap point can sit under the keyboard, and an input that scrolls itself out of
           view is unusable exactly when it matters. */}
       {pendingText && (
-        <div style={textPanelStyle} onClick={(e) => e.stopPropagation()}>
+        <div style={textPanelStyle(kbInset)} onClick={(e) => e.stopPropagation()}>
           <input
             autoFocus
             value={textDraft}
@@ -2688,6 +2862,15 @@ const overlayStyle: CSSProperties = {
  * instead. Page turning stays available through the tool switch back to "Read", which is
  * one tap — and the page counter still tracks whatever scrolling does happen.
  *
+ * KNOWN GAP, deliberately not fixed here. This freezes for EVERY armed tool, including the
+ * tap-placed ones (stamp, text) that own no drag and therefore have nothing to protect — so on a
+ * Pencil-less device, arming the text tool costs you page turning until you switch back to ✋.
+ * Exempting them means either re-enabling native scroll (which does nothing while zoomed, where
+ * `scrollLocked` forces `touch-action: none` anyway) or routing them through the synthetic
+ * navigator (which mis-counts a resting palm as a pinch and blocks placement). Both were tried
+ * and reverted; the real fix is to filter pen/palm pointers before counting, which is a larger
+ * change than this bug warrants.
+ *
  * `scrollLocked` does the same for zoom: a snapping, scrolling container fights a two-finger
  * pinch or a one-finger pan, so once the reader leaves fit (or while a pinch is in flight)
  * snapping AND native scroll go off and the transform owns the surface. At fit it is false,
@@ -2704,15 +2887,24 @@ const pagesStyle = (
   // Pencil is in use the finger is meant to scroll — the pen draws on the overlay above, whose
   // captured, preventDefault-ed pointer does not scroll — so the container keeps snapping and
   // scrolling even with a tool armed. That is the GoodNotes split: pen writes, finger navigates.
-  const drawLock = fingerDrawLock(drawing, penSeen);
+  // Any armed tool freezes NATIVE panning. touch-action is resolved by WebKit at the START of a
+  // touch sequence, so this must be declarative — setting it in pointerdown is already too late
+  // for that gesture, which is why a Pencil could still drag the snap scroller and turn the page
+  // out from under a stroke. `fingerDrawLock` deliberately left it scrollable once a Pencil was in
+  // use, trusting the pen's captured pointer not to scroll; iOS does not honour that.
+  //
+  // SNAP IS LEFT ON. It is not what steals the gesture — touch-action is — and keeping it means the
+  // finger's manual drag (overlayNav writes scrollTop directly) still SNAPS to a page on release,
+  // which is the page-turn feel worth protecting. Only a zoomed pan turns snapping off.
+  void penSeen; // the split now lives in touch-action alone; see above
   return {
   width: "100%",
   height: "100%",
   display: horizontal ? "flex" : "block",
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
-  scrollSnapType: drawLock || scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawLock || scrollLocked ? "none" : "auto",
+  scrollSnapType: scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
+  touchAction: drawing || scrollLocked ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
@@ -2803,9 +2995,17 @@ const toolBtnStyle = (on: boolean): CSSProperties => ({
   flex: "0 0 auto",
 });
 
-const textPanelStyle: CSSProperties = {
+/**
+ * The type-a-text-mark panel, lifted clear of the software keyboard.
+ *
+ * `kbInset` is how much of the reader the keyboard covers (see `keyboardInset.ts`). Adding it to
+ * the panel's own bottom offset keeps the field visible WITHOUT the WebView having to scroll the
+ * fixed overlay up to reveal it — which is what exposed the screen underneath the sheet music.
+ * At 0 (no keyboard, or a desktop browser) this is byte-for-byte the layout it always had.
+ */
+const textPanelStyle = (kbInset: number): CSSProperties => ({
   position: "absolute",
-  bottom: "calc(env(safe-area-inset-bottom, 0px) + 68px)",
+  bottom: `calc(env(safe-area-inset-bottom, 0px) + 68px + ${kbInset}px)`,
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1003,
@@ -2816,7 +3016,7 @@ const textPanelStyle: CSSProperties = {
   borderRadius: 12,
   background: "rgba(0,0,0,.85)",
   maxWidth: "94vw",
-};
+});
 
 const textInputStyle: CSSProperties = {
   minWidth: 180,
