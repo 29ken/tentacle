@@ -72,6 +72,25 @@ def test_parse_gladia_extracts_segments_languages_and_duration():
     assert _parse_gladia({"transcription": {}}).duration_s == 0.0
 
 
+def test_parse_gladia_keeps_speaker_zero_distinct_from_no_speaker():
+    """Gladia diarizes with 0-based integer speaker ids. Speaker 0 must survive
+    as a real id ("0"), not collapse to "" — otherwise a two-person lesson shows
+    the first speaker unlabeled and only the second as "Person A"."""
+    result = {
+        "transcription": {
+            "utterances": [
+                {"start": 0.0, "end": 2.0, "text": "Let's begin.", "speaker": 0},
+                {"start": 2.0, "end": 4.0, "text": "Okay.", "speaker": 1},
+                {"start": 4.0, "end": 6.0, "text": "From the top.", "speaker": 0},
+                {"start": 6.0, "end": 7.0, "text": "(unattributed)"},  # missing speaker
+            ],
+        },
+    }
+    tr = _parse_gladia(result)
+    # Two distinct, non-empty ids for the two people; missing stays "".
+    assert [s.speaker for s in tr.segments] == ["0", "1", "0", ""]
+
+
 def test_language_config_shapes():
     # Auto: detect freely, per utterance. One: forced. Several: constrained set.
     assert _language_config(None) == {"languages": [], "code_switching": True}

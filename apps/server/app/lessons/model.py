@@ -14,7 +14,8 @@ class TranscriptSegment:
     end_s: float
     text: str
     language: str = ""     # detected language for this segment (code-switching aware)
-    speaker: str = ""      # "teacher" / "student" when diarization is available, else ""
+    speaker: str = ""      # diarization id ("0", "1", … per speaker) when available, else "";
+                           # the client maps distinct ids to Person A/B/… in order of appearance
 
     def to_dict(self) -> dict:
         return asdict(self)
