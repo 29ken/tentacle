@@ -5,12 +5,8 @@ import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import {
   fetchPracticePlan,
-  fetchStudentModel,
-  type StudentEvent,
-  type StudentModelOut,
   type StudentPlanOut,
 } from "../api/student.ts";
-import { nextCommitment, nextMilestone } from "../student/eventDates.ts";
 import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
@@ -54,9 +50,6 @@ interface HomeViewProps {
   onResumePiece: (xml: string, title: string) => void;
   /** Open the full daily practice-set screen (start / edit / record). */
   onOpenPracticeSet: () => void;
-  /** Open the "Your playing" student-profile screen. Optional so the card
-   *  degrades gracefully while the profile view ships separately. */
-  onOpenProfile?: () => void;
 }
 
 /** Rebuild the minimal LibraryScore a play session needs from a history group.
@@ -112,7 +105,6 @@ export function HomeView({
   onPlayScore,
   onResumePiece,
   onOpenPracticeSet,
-  onOpenProfile,
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
@@ -200,8 +192,6 @@ export function HomeView({
       <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
 
       <PlanPeek onLaunchRef={onLaunchRef} />
-
-      <SkillsPeek onOpenProfile={onOpenProfile} />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -510,12 +500,6 @@ function HomeSpotlight({
   );
 }
 
-/** "intonation" -> "Intonation", "double_stops" -> "Double stops". */
-function skillLabel(id: string): string {
-  const words = id.replace(/_/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 /**
  * Today's plan — the student model's practice plan for today, segment by
  * segment with each engine's rationale as the tooltip. Renders nothing when
@@ -613,157 +597,6 @@ function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string)
   );
 }
 
-/**
- * Your skills — the student model's per-skill estimates as bars (weakest
- * first), the top open recommendation, and one behavioral insight (rotating
- * daily — the teaser for the full "Your playing" screen). Renders nothing when
- * signed out / offline (the model lives server-side); shows a starter hint
- * when signed in but no graded take has been ingested yet.
- */
-/**
- * The next date that matters, as one quiet line: "🎯 Conservatoire audition —
- * in 12 days". A milestone outranks the weekly lesson (it's the thing being
- * worked toward); the lesson shows only inside its run-up, so a Tuesday lesson
- * isn't a permanent fixture on Wednesday morning.
- */
-function CountdownChip({ events }: { events: StudentEvent[] }) {
-  const milestone = nextMilestone(events);
-  const lesson = nextCommitment(events);
-  const show = milestone ?? (lesson && lesson.days <= 2 ? lesson : null);
-  if (!show) return null;
-  const icon = milestone ? "🎯" : "🎓";
-  const when =
-    show.days === 0 ? "today" : show.days === 1 ? "tomorrow" : `in ${show.days} days`;
-  return (
-    <p className="hint" style={{ margin: "0 0 8px" }}>
-      {icon} {show.event.title} — <strong>{when}</strong>
-    </p>
-  );
-}
-
-function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
-  // undefined = loading, null = signed out / unreachable (render nothing).
-  const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
-
-  useEffect(() => {
-    let live = true;
-    fetchStudentModel().then((m) => live && setModel(m));
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  if (!model) return null;
-  const skills = Object.values(model.technical.skills)
-    .filter((s) => s.level != null)
-    .sort((a, b) => a.level! - b.level!);
-  const rec = model.recommendations.find((r) => r.status === "open");
-  // One insight a day, rotating through the model's beliefs (highest
-  // confidence first) — a teaser, not the full list; that's the profile's job.
-  const hyps = (model.hypotheses ?? []).slice().sort((a, b) => b.confidence - a.confidence);
-  const dayIndex = Math.floor(Date.now() / 86_400_000);
-  const insight = hyps.length > 0 ? hyps[dayIndex % hyps.length] : null;
-
-  return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Your skills</h2>
-        {onOpenProfile && (
-          <button className="text-btn" onClick={onOpenProfile}>
-            Your playing
-          </button>
-        )}
-      </div>
-      <CountdownChip events={model.events ?? []} />
-      {skills.length === 0 ? (
-        <p className="hint" style={{ margin: 0 }}>
-          Play a graded take (karaoke, a piece, or a scale) to start your skill map.
-        </p>
-      ) : (
-        <>
-          {/* A cluster of score dials instead of a bar per row: each skill is a
-              radial gauge (fill = level, colour = grade band, opacity =
-              confidence — a faint dial is an early guess). Weakest first. */}
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 14,
-              justifyContent: "center",
-              padding: "2px 0 4px",
-            }}
-          >
-            {skills.map((s) => (
-              <div
-                key={s.skill_id}
-                title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
-                  s.confidence * 100,
-                )}%`}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  gap: 5,
-                  width: 74,
-                  opacity: 0.45 + 0.55 * s.confidence,
-                }}
-              >
-                <span
-                  style={{
-                    position: "relative",
-                    width: 54,
-                    height: 54,
-                    borderRadius: "50%",
-                    display: "grid",
-                    placeItems: "center",
-                    background: `conic-gradient(var(--grade-${scoreBand(
-                      s.level!,
-                    )}) ${Math.max(3, s.level!)}%, var(--md-outline-variant) 0)`,
-                  }}
-                >
-                  <span
-                    style={{
-                      position: "absolute",
-                      inset: 4,
-                      borderRadius: "50%",
-                      background: "var(--md-surface-container-high)",
-                    }}
-                  />
-                  <span
-                    className="mono"
-                    style={{ position: "relative", fontWeight: 800, fontSize: "0.92rem" }}
-                  >
-                    {Math.round(s.level!)}
-                  </span>
-                </span>
-                <span
-                  style={{
-                    fontSize: "0.66rem",
-                    fontWeight: 600,
-                    textAlign: "center",
-                    lineHeight: 1.15,
-                  }}
-                >
-                  {skillLabel(s.skill_id)}
-                </span>
-              </div>
-            ))}
-          </div>
-          {insight && (
-            <p className="hint" style={{ margin: "8px 0 0" }}>
-              Noticed: {insight.statement} ({Math.round(insight.confidence * 100)}% sure)
-            </p>
-          )}
-          {rec && (
-            <p className="hint" style={{ margin: "4px 0 0" }}>
-              Try: <strong>{rec.title}</strong> — {rec.reason}
-            </p>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
 
 function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
   const [posts, setPosts] = useState<Post[] | null>(null);
