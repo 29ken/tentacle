@@ -2712,17 +2712,54 @@ export function PdfReader({
       }
     };
 
-    // A one-finger zoomed pan (nav is null for it — it wasn't a fit turn) settles onto or turns to
-    // a page at the current zoom, mirroring endSurfacePointer.
+    // A TAP is resolved FIRST, whatever the gesture was provisionally classified as at pointerdown.
+    //
+    // At fit a one-finger contact is a "turn" — `navDragRef` is set before we can know the finger
+    // will not move — so a genuine tap would otherwise fall into the turn-settle branch below and
+    // return, leaving the chrome toggle unreachable. That is what stranded the top bar (Close and
+    // all) during Pencil annotation at fit: the bars auto-hid and the finger tap meant to bring
+    // them back did nothing. Handling the tap here covers both fit (nav set) and zoomed (nav null).
+    //
+    // Single tap TOGGLES THE CHROME; double tap zooms. With a tool armed a tap on the sheet is the
+    // pen's to draw and the finger is the navigator (palm rejection), so the finger is free to mean
+    // "show/hide the bars" — the way it swipes to turn a page. The toggle is DEFERRED one
+    // double-tap window so a double-tap-to-zoom can cancel it instead of also flipping the bars.
+    if (wasTap) {
+      navSampleRef.current = { prev: null, last: null };
+      restoreSnap();
+      if (screen) {
+        const now = Date.now();
+        const last = lastTapRef.current;
+        if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
+          lastTapRef.current = null;
+          if (tapChromeTimerRef.current) {
+            window.clearTimeout(tapChromeTimerRef.current);
+            tapChromeTimerRef.current = 0;
+          }
+          applyZoom(
+            screen,
+            doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
+          );
+        } else {
+          lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+          if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
+          tapChromeTimerRef.current = window.setTimeout(() => {
+            tapChromeTimerRef.current = 0;
+            setChrome((c) => !c);
+          }, 300);
+        }
+      }
+      return;
+    }
 
     if (nav) {
       const samples = navSampleRef.current;
       navSampleRef.current = { prev: null, last: null };
-      // End of a page-turn swipe: settle onto a page, honouring a FLICK as well as distance. This
-      // used to be a bare `Math.round(pos / step) * step`, which silently required half a screen of
-      // travel to turn — so an ordinary thumb flick always sprang back and the reader felt stuck on
-      // the page you were on. See `fingerTurn.ts`.
-      if (host && !wasTap) {
+      // End of a page-turn SWIPE (a tap was handled above): settle onto a page, honouring a FLICK
+      // as well as distance. This used to be a bare `Math.round(pos / step) * step`, which silently
+      // required half a screen of travel to turn — so an ordinary thumb flick always sprang back
+      // and the reader felt stuck on the page you were on. See `fingerTurn.ts`.
+      if (host) {
         const axisH = axisHorizontalRef.current;
         const target = settleTurnScroll({
           startScroll: nav.startScroll,
@@ -2748,44 +2785,11 @@ export function PdfReader({
           axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
         );
       }
-      // Snapping goes back on after the settle is issued rather than before. Both happen in the
-      // same task so WebKit only sees the end state either way — this is ordering for the reader's
-      // benefit, not a guarantee: it keeps "where is it going" and "who owns snapping" adjacent.
       restoreSnap();
       return;
     }
     restoreSnap();
-    // A finger tap, once a Pencil is in use: single tap TOGGLES THE CHROME, double tap zooms.
-    //
-    // This is how the banners hide and come back while annotating. With a tool armed a tap on the
-    // sheet is the pen's to draw, and the finger is the navigator (palm rejection) — so the finger
-    // is free to mean "show/hide the bars", the way it swipes to turn a page. Without it, arming a
-    // tool left the chrome with no way to move: a tap drew instead of hiding it, which is exactly
-    // what the user hit. The chrome toggle is DEFERRED behind the double-tap window so a
-    // double-tap-to-zoom does not also flip the bars on its way through.
-    if (wasTap && screen) {
-      const now = Date.now();
-      const last = lastTapRef.current;
-      if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
-        lastTapRef.current = null;
-        if (tapChromeTimerRef.current) {
-          window.clearTimeout(tapChromeTimerRef.current);
-          tapChromeTimerRef.current = 0;
-        }
-        applyZoom(
-          screen,
-          doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
-        );
-      } else {
-        lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
-        if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
-        tapChromeTimerRef.current = window.setTimeout(() => {
-          tapChromeTimerRef.current = 0;
-          setChrome((c) => !c);
-        }, 300);
-      }
-      return;
-    }
+    // A one-finger zoomed pan that wasn't a tap: settle the zoom lock.
     setScrollLocked((was) => {
       const now = isZoomed(zoomRef.current);
       return was === now ? was : now;
@@ -3161,7 +3165,10 @@ export function PdfReader({
           // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
           // to clear the music, but the drawing controls must stay while a tool is armed.
           hidden={!toolsOpen}
-          bottomInset={numPages > 1 && chrome ? STRIP_H : 0}
+          // Constant, not tied to `chrome`: the strip's slot is reserved whenever the document has
+          // one, so the palette holds its place instead of lurching down when the bars auto-hide
+          // mid-annotation.
+          bottomInset={numPages > 1 ? STRIP_H : 0}
           extra={
             <button
               aria-label="Export marked PDF"
