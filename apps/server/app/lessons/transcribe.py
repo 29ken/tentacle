@@ -143,6 +143,20 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
         raise TranscriptionError(f"transcription provider error: {e}") from e
 
 
+def _speaker_id(raw) -> str:
+    """Gladia's per-utterance diarization id, as a stable string.
+
+    Gladia returns ``speaker`` as a 0-based integer (0, 1, 2, …); a missing or
+    null value means the utterance wasn't attributed to anyone. The obvious
+    ``str(raw or "")`` collapses speaker ``0`` to ``""`` — ``0`` is falsy — so in
+    every two-person lesson the FIRST speaker lost their id (rendered with no
+    label) while the second became "Person A". Only ``None`` maps to "".
+    """
+    if raw is None:
+        return ""
+    return str(raw).strip()
+
+
 def _parse_gladia(result: dict) -> Transcript:
     tr = result.get("transcription") or {}
     meta = result.get("metadata") or {}
@@ -163,7 +177,7 @@ def _parse_gladia(result: dict) -> Transcript:
             end_s=round(float(u.get("end", 0.0)), 2),
             text=str(u.get("text") or "").strip(),
             language=lang,
-            speaker=str(u.get("speaker") or ""),
+            speaker=_speaker_id(u.get("speaker")),
         ))
     full = str(tr.get("full_transcript") or "").strip()
     if not full:
