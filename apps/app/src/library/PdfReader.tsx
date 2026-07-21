@@ -136,6 +136,9 @@ const THUMB_TILE_GAP = 4;
  */
 const THUMB_CONCURRENCY = 2;
 
+/** How long the chrome stays up, with no activity, before it hides itself. */
+const CHROME_AUTOHIDE_MS = 3000;
+
 /** The full horizontal step of one tile, including its gap — the strip's scroll grid. */
 const thumbTilePx = (box: PageBox | undefined): number => {
   const aspect = box && box.height > 0 ? box.width / box.height : 0.72;
@@ -1858,6 +1861,24 @@ export function PdfReader({
     strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, chrome]);
+
+  /**
+   * Auto-hide the chrome a few seconds after it appears, so the top bar and filmstrip get out of
+   * the way of the music on their own — the way a video player's controls do.
+   *
+   * It stands down entirely while the reader is MID-TASK: tools out, a tool armed, the text field
+   * open, or the settings popover open. In those states the chrome is what the user is working
+   * with, and yanking it away on a timer would be hostile. The timer re-arms on real activity —
+   * turning a page, scrubbing the strip, changing a bookmark — so it only fires after the reader
+   * has actually been left alone, not a fixed three seconds after the last tap.
+   */
+  useEffect(() => {
+    if (!chrome) return;
+    if (toolsOpen || settingsOpen || drawing || pendingText) return;
+    const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chrome, toolsOpen, settingsOpen, drawing, pendingText, page, stripTick, bookmarks]);
 
   /**
    * Drop every thumbnail when the document or its layout changes.
