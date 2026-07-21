@@ -204,11 +204,22 @@ function bowNoiseBuffer(ctx: AudioContext): AudioBuffer {
   return buf;
 }
 
+/** Vibrato rate for a voice, varied a little by pitch so a LINE doesn't pulse in lockstep. */
+export function vibratoRateFor(hz: number): number {
+  return 5.1 + (hz % 13) / 13;
+}
+
 /**
  * One bowed-string voice: two saws a few cents apart (the gentle beating of a
  * real string) through a pitch-tracking lowpass, a bow-grip noise transient and
  * fast-then-blooming attack so the note speaks on its beat, a brief flat-to-pitch
  * settle, a release, and vibrato that fades in once a held note settles.
+ *
+ * `vibratoHz` pins the vibrato rate. Callers sounding a double stop / chord MUST pass one
+ * shared rate for all its pitches: two same-rate LFOs started at the same time move in
+ * lockstep, so the interval stays fixed in cents — one hand vibrating both strings. Left to
+ * their own per-pitch rates, an octave's two voices each wander ±9 cents independently and
+ * the interval visibly wobbles by up to ~18 cents, which the ear hears as out of tune.
  */
 export function scheduleVoice(
   ctx: AudioContext,
@@ -218,6 +229,7 @@ export function scheduleVoice(
   dur: number,
   level: number,
   articulation: Articulation = "normal",
+  vibratoHz?: number,
 ): void {
   const { speak, bloom, release } = voiceEnvelope(dur, articulation);
 
@@ -275,7 +287,7 @@ export function scheduleVoice(
   // note to note (deterministically, by pitch) so a line doesn't pulse in lockstep.
   if (dur > 0.45) {
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = 5.1 + (hz % 13) / 13;
+    lfo.frequency.value = vibratoHz ?? vibratoRateFor(hz);
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(0, start);
     depth.gain.linearRampToValueAtTime(9, start + Math.min(0.4, dur * 0.6));
@@ -479,12 +491,15 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
           // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
           // the end of the sample grid doesn't cost the whole chord its sampled sound.
           const grid = gridFor(opts.samples, n.instrument);
+          // One vibrato rate for the whole note: a double stop's pitches must wobble
+          // together or the interval itself wavers (see scheduleVoice).
+          const vibrato = vibratoRateFor(hzs[0]);
           for (const hz of hzs) {
             if (grid) {
               sampleBus ??= buildSampleBus(ctx);
               if (playSample(ctx, sampleBus, grid, hz, startAt, dur, level)) continue;
             }
-            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation);
+            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation, vibrato);
           }
         }
         next++;

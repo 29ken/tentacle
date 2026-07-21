@@ -19,7 +19,7 @@
  */
 import { isDownbeat } from "./metronome.ts";
 import { playTick } from "../metronome/useMetronome.ts";
-import { buildBody, buildSampleBus, scheduleVoice } from "./melodyPlayer.ts";
+import { buildBody, buildSampleBus, scheduleVoice, vibratoRateFor } from "./melodyPlayer.ts";
 import { soundingHzsFor, type PlayTimeline } from "./timeline.ts";
 import {
   ACCOMPANIMENT_DEFAULT_ON,
@@ -136,7 +136,9 @@ export async function startAccompaniment(
       const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
       // Quieter than the standalone preview so it sits under the player.
       const level = 0.11 / Math.sqrt(hzs.length);
-      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level);
+      // Shared vibrato rate per note so a double stop's interval doesn't wobble.
+      const vibrato = vibratoRateFor(hzs[0]);
+      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level, "normal", vibrato);
     }
   }
 
@@ -176,7 +178,9 @@ export async function startAccompaniment(
         const hzs = soundingHzsFor(n, args.a4);
         const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
         const level = ACCOMPANIMENT_LEVEL / Math.sqrt(hzs.length);
-        for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level, n.articulation ?? "normal");
+        const vibrato = vibratoRateFor(hzs[0]); // one rate per note — see scheduleVoice
+        for (const hz of hzs)
+          scheduleVoice(ctx, bus, hz, startAt, dur, level, n.articulation ?? "normal", vibrato);
         next++;
       }
       if (next >= scheduled.length && pump != null) {
