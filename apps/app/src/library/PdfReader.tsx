@@ -1776,17 +1776,23 @@ export function PdfReader({
         e.preventDefault();
         return;
       }
-      // The Apple Pencil must NEVER drive a native scroll or page turn — only the finger navigates.
-      // On a page overlay the overlay's `touch-action: none` already blocks it, but a pen landing
-      // on the bare surface (read mode, the grey gap between pages, a page outside the render
-      // window) reaches the scroll-snap container with nothing to stop it, and turned the page. A
-      // pen touch reports `touchType: "stylus"` (a WebKit extension); cancel its scroll wherever it
-      // lands. This does not stop the pointer stream, so drawing is unaffected — only the native
-      // gesture is cancelled, the same way the `gestureActiveRef` branch above cancels a pan.
-      for (let i = 0; i < e.touches.length; i += 1) {
-        if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
-          e.preventDefault();
-          return;
+      // WHILE A TOOL IS ARMED, the Apple Pencil never drives a native scroll or page turn — it is
+      // writing, and a swipe that turned the page mid-stroke was the reported bug. On a page
+      // overlay the overlay's `touch-action: none` already blocks it, but a pen landing on the
+      // bare surface (the grey gap between pages, a page outside the render window) reaches the
+      // scroll-snap container with nothing to stop it. A pen touch reports `touchType: "stylus"`
+      // (a WebKit extension); cancel its scroll wherever it lands. Only the native gesture is
+      // cancelled — the pointer stream still flows, so drawing is unaffected.
+      //
+      // In READ mode (annotation off) the pen is deliberately left alone: with nothing to write,
+      // a Pencil swipe is just a hand holding a pointer, and it turns the page like a finger —
+      // per the user's ask. `latestToolRef` is the live tool; this listener mounts once.
+      if (latestToolRef.current.tool !== "select") {
+        for (let i = 0; i < e.touches.length; i += 1) {
+          if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
+            e.preventDefault();
+            return;
+          }
         }
       }
     };
@@ -3377,10 +3383,11 @@ export function PdfReader({
           // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
           // to clear the music, but the drawing controls must stay while a tool is armed.
           hidden={!toolsOpen}
-          // Constant, not tied to `chrome`: the strip's slot is reserved whenever the document has
-          // one, so the palette holds its place instead of lurching down when the bars auto-hide
-          // mid-annotation.
-          bottomInset={numPages > 1 ? STRIP_H : 0}
+          // The dock rides WITH the banners: when the bottom filmstrip is up it sits above it, and
+          // when the banners hide (a tap, or the 3s auto-hide) it drops into the freed space; the
+          // top bar does the same for a top-docked bar. Both collapse to 0 when the banner is gone.
+          bottomInset={chrome && numPages > 1 ? STRIP_H : 0}
+          topInset={chrome ? TOP_BAR_H : 0}
           extra={
             <button
               aria-label="Export marked PDF"
@@ -3858,6 +3865,10 @@ const renderErrorStyle: CSSProperties = {
 
 /** Total height the filmstrip occupies, so the tool bar above it can clear it. */
 const STRIP_H = THUMB_TILE_H + 18;
+
+/** Approximate height of the top bar, so a TOP-docked tool bar clears it while the chrome is up.
+ *  A little generous — the bar sits just under the top bar, not touching it. */
+const TOP_BAR_H = 56;
 
 /**
  * The filmstrip. Edge to edge along the bottom, scrolled sideways, over its own scrim so the
