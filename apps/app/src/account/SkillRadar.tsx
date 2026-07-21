@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { scoreBand } from "../community/share.ts";
 
 /** One skill plotted on the radar: level is the radius (0–100), the rest feeds
- *  the per-vertex tooltip so exact numbers stay one tap away. */
+ *  the tap-to-reveal readout (exact score, observations, confidence). */
 export interface RadarSkill {
   id: string;
   label: string;
@@ -34,10 +35,13 @@ const RINGS = [25, 50, 75, 100];
  * turning the polygon into a rainbow. Rings at 25/50/75/100 are hairline and
  * recessive; skill names label each axis in ink, never the series colour.
  *
- * A radar needs ≥3 axes to be a polygon rather than a line — callers gate on that
- * and fall back to a plain list for cold-start (1–2 skills).
+ * Tapping a vertex reveals that skill's exact score (at the point) and its full
+ * stat line in the caption below — so the glance-able shape and the precise
+ * numbers coexist. A radar needs ≥3 axes to be a polygon rather than a line —
+ * callers gate on that and fall back to a plain list for cold-start (1–2 skills).
  */
 export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
+  const [sel, setSel] = useState<string | null>(null);
   const n = skills.length;
   const angleAt = (i: number) => (i * 360) / n;
 
@@ -49,80 +53,132 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
   );
   const dataPolygon = vertices.map((p) => p.join(",")).join(" ");
 
+  const selected = skills.find((s) => s.id === sel) ?? null;
+
   return (
-    // overflow visible lets an axis label breathe past the viewBox edge; the
-    // card's own padding keeps it off the card border.
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      role="img"
-      aria-label="Your skills, as a radar chart"
-      style={{ width: "100%", maxWidth: 460, height: "auto", display: "block", margin: "0 auto", overflow: "visible" }}
-    >
-      {RINGS.map((pct) => (
-        <polygon
-          key={pct}
-          points={ringPolygon(pct)}
-          fill="none"
-          stroke="var(--md-outline-variant)"
-          strokeWidth={1}
-          opacity={pct === 100 ? 0.9 : 0.45}
-        />
-      ))}
-      {skills.map((s, i) => {
-        const [x, y] = polar(CX, CY, R, angleAt(i));
-        return (
-          <line
-            key={s.id}
-            x1={CX}
-            y1={CY}
-            x2={x}
-            y2={y}
+    <div>
+      {/* overflow visible lets an axis label breathe past the viewBox edge; the
+          card's own padding keeps it off the card border. */}
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label="Your skills, as a radar chart. Tap a point for its score."
+        style={{ width: "100%", maxWidth: 460, height: "auto", display: "block", margin: "0 auto", overflow: "visible" }}
+      >
+        {RINGS.map((pct) => (
+          <polygon
+            key={pct}
+            points={ringPolygon(pct)}
+            fill="none"
             stroke="var(--md-outline-variant)"
             strokeWidth={1}
-            opacity={0.35}
+            opacity={pct === 100 ? 0.9 : 0.45}
           />
-        );
-      })}
-      <polygon
-        points={dataPolygon}
-        fill="var(--md-primary)"
-        fillOpacity={0.18}
-        stroke="var(--md-primary)"
-        strokeWidth={2}
-        strokeLinejoin="round"
-      />
-      {skills.map((s, i) => {
-        const [vx, vy] = vertices[i];
-        const [lx, ly] = polar(CX, CY, R + 15, angleAt(i));
-        const anchor = Math.abs(lx - CX) < 6 ? "middle" : lx > CX ? "start" : "end";
-        return (
-          <g key={s.id}>
-            <circle
-              cx={vx}
-              cy={vy}
-              r={4}
-              fill={`var(--grade-${scoreBand(s.level)})`}
-              stroke="var(--md-surface-container-high)"
-              strokeWidth={1.5}
+        ))}
+        {skills.map((s, i) => {
+          const [x, y] = polar(CX, CY, R, angleAt(i));
+          return (
+            <line
+              key={s.id}
+              x1={CX}
+              y1={CY}
+              x2={x}
+              y2={y}
+              stroke="var(--md-outline-variant)"
+              strokeWidth={1}
+              opacity={0.35}
+            />
+          );
+        })}
+        <polygon
+          points={dataPolygon}
+          fill="var(--md-primary)"
+          fillOpacity={0.18}
+          stroke="var(--md-primary)"
+          strokeWidth={2}
+          strokeLinejoin="round"
+        />
+        {skills.map((s, i) => {
+          const [vx, vy] = vertices[i];
+          const [lx, ly] = polar(CX, CY, R + 15, angleAt(i));
+          const anchor = Math.abs(lx - CX) < 6 ? "middle" : lx > CX ? "start" : "end";
+          const isSel = s.id === sel;
+          // The score sits just inward of the dot (on its spoke), so a high value
+          // near the rim never collides with the axis label just outside it.
+          const dotR = (Math.max(0, Math.min(100, s.level)) / 100) * R;
+          const [nx, ny] = polar(CX, CY, Math.max(dotR - 16, 12), angleAt(i));
+          return (
+            <g
+              key={s.id}
+              role="button"
+              aria-pressed={isSel}
+              aria-label={`${s.label}: ${Math.round(s.level)} out of 100, ${s.observations} observation${
+                s.observations === 1 ? "" : "s"
+              }, ${Math.round(s.confidence * 100)} percent confident`}
+              onClick={() => setSel((cur) => (cur === s.id ? null : s.id))}
+              style={{ cursor: "pointer" }}
             >
-              <title>{`${s.label}: ${Math.round(s.level)} · ${s.observations} obs · ${Math.round(
-                s.confidence * 100,
-              )}% sure`}</title>
-            </circle>
-            <text
-              x={lx}
-              y={ly}
-              textAnchor={anchor}
-              dominantBaseline="middle"
-              fontSize={10.5}
-              fontWeight={600}
-              fill="var(--md-on-surface-variant)"
-            >
-              {s.label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+              {/* Roomy invisible hit target for a fingertip (~30px). */}
+              <circle cx={vx} cy={vy} r={15} fill="transparent" pointerEvents="all" />
+              <circle
+                cx={vx}
+                cy={vy}
+                r={isSel ? 6 : 4}
+                fill={`var(--grade-${scoreBand(s.level)})`}
+                stroke={isSel ? "var(--md-primary)" : "var(--md-surface-container-high)"}
+                strokeWidth={isSel ? 2.5 : 1.5}
+              >
+                <title>{`${s.label}: ${Math.round(s.level)} · ${s.observations} obs · ${Math.round(
+                  s.confidence * 100,
+                )}% sure`}</title>
+              </circle>
+              {isSel && (
+                <text
+                  x={nx}
+                  y={ny}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontSize={13}
+                  fontWeight={800}
+                  fill="var(--md-on-surface)"
+                  stroke="var(--md-surface-container-high)"
+                  strokeWidth={4}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: "stroke" }}
+                >
+                  {Math.round(s.level)}
+                </text>
+              )}
+              <text
+                x={lx}
+                y={ly}
+                textAnchor={anchor}
+                dominantBaseline="middle"
+                fontSize={10.5}
+                fontWeight={isSel ? 700 : 600}
+                fill={isSel ? "var(--md-on-surface)" : "var(--md-on-surface-variant)"}
+              >
+                {s.label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <p
+        className="hint"
+        aria-live="polite"
+        style={{ textAlign: "center", margin: "6px 0 0", minHeight: "1.3em" }}
+      >
+        {selected ? (
+          <>
+            <strong style={{ color: "var(--md-on-surface)" }}>{selected.label}</strong> —{" "}
+            {Math.round(selected.level)}/100 · {selected.observations} observation
+            {selected.observations === 1 ? "" : "s"} · {Math.round(selected.confidence * 100)}% confident
+          </>
+        ) : (
+          "Tap a point to see its score"
+        )}
+      </p>
+    </div>
   );
 }
