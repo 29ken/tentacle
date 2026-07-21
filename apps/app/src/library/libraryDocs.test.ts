@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { mergeLibraryDocs, pieceKey } from "./libraryDocs.ts";
+import type { LibraryScore } from "../api/client.ts";
+import type { RepertoireItem } from "../api/community.ts";
+import type { DownloadedPiece } from "../state/useDownloads.ts";
+import type { SavedImport } from "../state/useImports.ts";
+
+const scan = (id: string, title: string, addedAt: number): SavedImport => ({
+  id,
+  kind: "pdf",
+  title,
+  source: "file",
+  byteSize: 1,
+  pageCount: 1,
+  intrinsicW: 100,
+  intrinsicH: 100,
+  addedAt,
+});
+
+const imported = (ext: string, title: string): LibraryScore => ({
+  uid: `user:${ext}`,
+  source: "user",
+  ext_id: ext,
+  title,
+  musicxml_url: `/library/${ext}.musicxml`,
+  kind: "musicxml",
+});
+
+const rep = (id: number, source: string, ext: string, title: string, createdAt: string): RepertoireItem => ({
+  id,
+  source,
+  ext_id: ext,
+  title,
+  composer: "Composer",
+  instrument: "Violin",
+  kind: "musicxml",
+  musicxml_url: `/library/${ext}.musicxml`,
+  created_at: createdAt,
+});
+
+const dl = (source: string, ext: string, title: string): DownloadedPiece => ({
+  source,
+  ext_id: ext,
+  uid: `${source}:${ext}`,
+  title,
+  musicxml_url: `/library/${ext}.musicxml`,
+});
+
+describe("mergeLibraryDocs", () => {
+  it("aggregates every store into one list", () => {
+    const docs = mergeLibraryDocs({
+      scans: [scan("h1", "My Scan", 10)],
+      imports: [imported("i1", "My Import")],
+      repertoire: [rep(1, "pdmx", "r1", "Saved Piece", "2026-07-20T00:00:00Z")],
+      downloads: [dl("thesession", "d1", "Offline Reel")],
+    });
+    expect(docs.map((d) => d.title).sort()).toEqual(["My Import", "My Scan", "Offline Reel", "Saved Piece"]);
+    expect(docs.find((d) => d.title === "My Scan")?.kind).toBe("pdf");
+    expect(docs.find((d) => d.title === "My Import")?.kind).toBe("score");
+  });
+
+  it("dedupes a piece that is both starred and downloaded, keeping the repertoire origin + marking offline", () => {
+    const docs = mergeLibraryDocs({
+      scans: [],
+      imports: [],
+      repertoire: [rep(7, "pdmx", "x9", "Sonata", "2026-07-01T00:00:00Z")],
+      downloads: [dl("pdmx", "x9", "Sonata")],
+    });
+    const same = docs.filter((d) => d.key === pieceKey("pdmx", "x9"));
+    expect(same).toHaveLength(1);
+    expect(same[0].origin).toBe("repertoire");
+    expect(same[0].repertoireId).toBe(7);
+    expect(same[0].offline).toBe(true);
+  });
+
+  it("lets repertoire override an import of the same identity (so it stays removable)", () => {
+    const docs = mergeLibraryDocs({
+      scans: [],
+      imports: [imported("u2", "My Upload")],
+      repertoire: [rep(3, "user", "u2", "My Upload", "2026-06-01T00:00:00Z")],
+      downloads: [],
+    });
+    expect(docs).toHaveLength(1);
+    expect(docs[0].origin).toBe("repertoire");
+    expect(docs[0].repertoireId).toBe(3);
+  });
+
+  it("keeps a download-only piece as its own offline document", () => {
+    const docs = mergeLibraryDocs({
+      scans: [],
+      imports: [],
+      repertoire: [],
+      downloads: [dl("thesession", "only", "Just Offline")],
+    });
+    expect(docs).toHaveLength(1);
+    expect(docs[0].origin).toBe("download");
+    expect(docs[0].offline).toBe(true);
+    expect(docs[0].score?.musicxml_url).toBe("/library/only.musicxml");
+  });
+
+  it("sorts newest first by timestamp (scans by addedAt, repertoire by created_at, same epoch-ms scale)", () => {
+    const docs = mergeLibraryDocs({
+      scans: [
+        scan("old", "Old Scan", Date.parse("2026-01-01T00:00:00Z")),
+        scan("new", "New Scan", Date.parse("2026-07-20T00:00:00Z")),
+      ],
+      imports: [],
+      repertoire: [rep(1, "pdmx", "r", "Recent Save", "2026-07-19T00:00:00Z")],
+      downloads: [],
+    });
+    // Newest first: New Scan (Jul 20) > Recent Save (Jul 19) > Old Scan (Jan 1).
+    expect(docs.map((d) => d.title)).toEqual(["New Scan", "Recent Save", "Old Scan"]);
+  });
+});
