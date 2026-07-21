@@ -18,11 +18,11 @@ function polar(cx: number, cy: number, r: number, deg: number): [number, number]
 
 // Square-ish plot with a label margin around it. cx/cy sit a touch high so the
 // bottom axis label still clears the viewBox.
-const W = 320;
-const H = 250;
-const CX = 160;
-const CY = 116;
-const R = 66; // plot radius; labels sit at R + 13
+const W = 340;
+const H = 280;
+const CX = 170;
+const CY = 132;
+const R = 86; // plot radius; labels sit at R + 15
 const RINGS = [25, 50, 75, 100];
 
 /**
@@ -56,7 +56,7 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
       viewBox={`0 0 ${W} ${H}`}
       role="img"
       aria-label="Your skills, as a radar chart"
-      style={{ width: "100%", maxWidth: 340, height: "auto", display: "block", margin: "0 auto", overflow: "visible" }}
+      style={{ width: "100%", maxWidth: 460, height: "auto", display: "block", margin: "0 auto", overflow: "visible" }}
     >
       {RINGS.map((pct) => (
         <polygon
@@ -93,14 +93,14 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
       />
       {skills.map((s, i) => {
         const [vx, vy] = vertices[i];
-        const [lx, ly] = polar(CX, CY, R + 13, angleAt(i));
+        const [lx, ly] = polar(CX, CY, R + 15, angleAt(i));
         const anchor = Math.abs(lx - CX) < 6 ? "middle" : lx > CX ? "start" : "end";
         return (
           <g key={s.id}>
             <circle
               cx={vx}
               cy={vy}
-              r={3.5}
+              r={4}
               fill={`var(--grade-${scoreBand(s.level)})`}
               stroke="var(--md-surface-container-high)"
               strokeWidth={1.5}
@@ -114,7 +114,7 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
               y={ly}
               textAnchor={anchor}
               dominantBaseline="middle"
-              fontSize={9.5}
+              fontSize={10.5}
               fontWeight={600}
               fill="var(--md-on-surface-variant)"
             >
