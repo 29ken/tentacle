@@ -87,6 +87,17 @@
 				<string>com.googleusercontent.apps.1034379744865-sc2jmkbkp5643ag8vd6021pkpsc2lgkc</string>
 			</array>
 		</dict>
+		<dict>
+			<!-- The ShareExtension's best-effort nudge to bring the app forward after a PDF
+			     share opens tentacle-share://import. Harmless if the open is a no-op (the
+			     usual case) — the file is drained from the App Group container regardless. -->
+			<key>CFBundleURLName</key>
+			<string>com.tentacle.app.shareimport</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tentacle-share</string>
+			</array>
+		</dict>
 	</array>
 	<!-- Receive files shared from other apps: the app appears as "Copy to Tentacle" in the
 	     share sheet; the file lands in Documents/Inbox and fires appUrlOpen, which the JS

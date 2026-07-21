@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The extension and the App target must share this group so the copied PDF can
+	     cross the sandbox boundary. group.com.tentacle.app is already registered on the
+	     account (the home-screen widget uses it). Add the App Groups capability to this
+	     target in Xcode and tick the same group — see ShareExtension/SETUP.md. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.tentacle.app</string>
+	</array>
+</dict>
+</plist>

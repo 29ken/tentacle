@@ -26,6 +26,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AudioExtractPlugin())
         bridge?.registerPluginInstance(ImslpCapturePlugin())
         bridge?.registerPluginInstance(PencilInteractionPlugin())
+        bridge?.registerPluginInstance(SharedImportPlugin())
     }
 
     /**
