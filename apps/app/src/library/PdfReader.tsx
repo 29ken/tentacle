@@ -2048,13 +2048,27 @@ export function PdfReader({
 
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
-    // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
-    // not start anything — a pan/pinch/turn would scroll the page under the pen and make iOS fire
-    // pointercancel, snapping the line. Swallow it; the pen keeps its captured pointer.
+    // A second pointer landing while an ink stroke is live needs one of two OPPOSITE responses,
+    // and telling them apart is what fixes the "lift the pen and quickly rewrite, nothing appears"
+    // bug.
+    //
+    //  - DIFFERENT pointerId → a genuine second contact (a resting palm, a stray finger) while the
+    //    pen is still drawing. Swallow it; the pen keeps its stroke.
+    //  - SAME pointerId → impossible for a still-live pointer: one physical contact cannot fire two
+    //    `pointerdown`s without a `pointerup` between them. So this is PROOF that the live stroke's
+    //    `pointerup` never reached us — WebKit drops or reorders it under the synchronous commit a
+    //    fast re-contact lands in. Without this branch that dropped up left `liveStrokeRef` latched
+    //    forever (it has no watchdog, unlike `scrollingRef`/`gestureActiveRef`), so this guard then
+    //    swallowed EVERY later contact — the pen quietly stopped writing. End the stale stroke and
+    //    fall through to start this one, so the second stroke is the one that draws.
     if (penStrokeActive()) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+      const live = liveStrokeRef.current;
+      if (!live || live.pointerId !== e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      commitLiveStroke();
     }
     if (isPenPointer(e.pointerType)) notePenSeen();
     const action = routePointer({
@@ -2128,28 +2142,17 @@ export function PdfReader({
   };
 
   /**
-   * Commit the stroke under the finger.
+   * Finish the live stroke and commit it as a mark. Idempotent — a null live stroke is a no-op —
+   * so it is safe to call both from `onPageUp` and from the lost-`pointerup` recovery in
+   * `onPageDown`.
    *
    * The anchor is the stroke's FIRST point and the stored points are relative to it, per
-   * `types.ts`. Simplification happens once, here, rather than per move: RDP is only
-   * meaningful over a finished stroke, and running it live would make the ink appear to
-   * shift under the finger as points were dropped behind it.
+   * `types.ts`. Simplification happens once, here, rather than per move: RDP is only meaningful
+   * over a finished stroke, and running it live would make the ink appear to shift under the finger
+   * as points were dropped behind it.
    */
-  const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
-    // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
-    // pan/pinch/turn rather than trying to commit a stroke it never drew.
-    if (pointersRef.current.has(e.pointerId)) {
-      overlayNavUp(e);
-      return;
-    }
-    // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
-    // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
-    // imperative render should make cancel rare, but if one still fires the line is kept.
+  const commitLiveStroke = (): void => {
     const s = liveStrokeRef.current;
-    // Only the pointer that started the stroke may END it. A concurrent finger/palm — blocked at
-    // pointerdown, so it is in neither `pointersRef` nor this stroke — still fires a pointerup over
-    // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
-    if (s && s.pointerId !== e.pointerId) return;
     liveStrokeRef.current = null;
     // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
     if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
@@ -2174,6 +2177,25 @@ export function PdfReader({
       layer: AUTHOR_LAYER,
       at: Date.now(),
     });
+  };
+
+  const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
+    // pan/pinch/turn rather than trying to commit a stroke it never drew.
+    if (pointersRef.current.has(e.pointerId)) {
+      overlayNavUp(e);
+      return;
+    }
+    // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
+    // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
+    // imperative render should make cancel rare, but if one still fires the line is kept.
+    //
+    // Only the pointer that started the stroke may END it. A concurrent finger/palm — blocked at
+    // pointerdown, so it is in neither `pointersRef` nor this stroke — still fires a pointerup over
+    // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
+    const s = liveStrokeRef.current;
+    if (s && s.pointerId !== e.pointerId) return;
+    commitLiveStroke();
   };
 
   const commitText = (): void => {
