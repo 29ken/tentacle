@@ -95,26 +95,38 @@ export function AccountView({
         </span>
       </button>
 
-      <button
-        className="panel account-head account-head-btn"
-        onClick={onOpenGrowth}
-        aria-label="Open your growth over time"
-      >
-        <div className="account-id">
-          <strong>Your growth over time</strong>
-          <span className="hint" style={{ margin: 0 }}>
-            Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
-          </span>
-        </div>
-        <span className="account-head-go" aria-hidden="true">
-          <ChevronRightIcon />
-        </span>
-      </button>
+      {/* Motivation loop first (streak, level, today's quests), then the
+          "Analytics & History" group — growth, the skills radar and practice
+          history — slotted in ahead of the achievement cabinet. */}
+      <QuestsView
+        afterQuests={
+          <>
+            <div className="row" style={{ margin: "18px 4px 4px" }}>
+              <strong style={{ fontSize: "1.05rem" }}>Analytics &amp; History</strong>
+            </div>
 
-      <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
+            <button
+              className="panel account-head account-head-btn"
+              onClick={onOpenGrowth}
+              aria-label="Open your growth over time"
+            >
+              <div className="account-id">
+                <strong>Your growth over time</strong>
+                <span className="hint" style={{ margin: 0 }}>
+                  Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
+                </span>
+              </div>
+              <span className="account-head-go" aria-hidden="true">
+                <ChevronRightIcon />
+              </span>
+            </button>
 
-      <QuestsView />
-      <HistoryView />
+            <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
+
+            <HistoryView />
+          </>
+        }
+      />
     </>
   );
 }
