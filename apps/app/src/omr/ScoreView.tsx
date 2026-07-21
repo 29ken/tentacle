@@ -1391,6 +1391,9 @@ export function ScoreView({
                 geometry={geometry}
                 hostSize={natural}
                 viewScale={view}
+                // This surface is the frozen engraving — page-frame freehand ink so a stroke over
+                // several systems is never clipped to one measure's page (see MarkOverlay).
+                framePages
                 tool={annotation.tool}
                 stampSymbol={annotation.stampSymbol}
                 inkColor={annotation.inkColor}
@@ -1449,6 +1452,12 @@ export function ScoreView({
         <BreakEditor
           context={breakContext}
           overrides={effectiveOverrides}
+          // Page-framed ink is pinned to fixed page fractions, so re-paginating would slide the
+          // music out from under a drawn stroke. Lock the page turns once any such ink exists —
+          // the honest counterpart to freezing the layout for annotation. (Note/region marks
+          // follow their measure through a re-flow, so they do not lock anything.)
+          locked={!!annotation && annotation.marks.some((m) => m.anchor.kind === "pixel")}
+          lockedReason="Page turns are locked because you’ve drawn on this score. Erase your drawings to change them."
           onChange={(next) => {
             // Persist first, then re-render: the write is synchronous, so a piece re-opened
             // after a crash between the two still has the edit the user just saw applied.

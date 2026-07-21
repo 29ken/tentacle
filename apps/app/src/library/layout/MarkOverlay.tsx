@@ -34,9 +34,11 @@ import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import { INK_SIMPLIFY_TOLERANCE, simplify, toPath } from "../annot/inkGeom.ts";
 import {
   INK_WIDTH_STAFF_SPACES,
+  PIXEL_INK_SIMPLIFY_TOLERANCE,
   drawMarks,
   hitMarkEngraved,
   pageAtPoint,
+  splitStrokeToPixelInk,
   toMarkUnits,
   type RenderGeometry,
 } from "./markRender.ts";
@@ -50,6 +52,17 @@ interface MarkOverlayProps {
   hostSize: { width: number; height: number };
   /** The viewport transform currently applied to the layer this sits in. */
   viewScale: number;
+  /**
+   * The engraving under this overlay is FROZEN — laid out once, zoomed only by a CSS transform,
+   * never reflowed (`omr/ScoreView`). When set, freehand ink is anchored to the PAGE (a `pixel`
+   * anchor, a fraction of the fixed page) instead of to a single measure, so a stroke spanning
+   * several systems or a page turn is stored on its own page rather than clipped to one barline —
+   * `splitStrokeToPixelInk`. Leave OFF for a surface that still re-lays-out on a size or rotation
+   * change (`library/FullscreenScore`), where a region anchor's approximate reflow-survival is the
+   * better trade. The one thing that would move a frozen page — a page-break edit — is locked by
+   * the caller once ink exists, which is why fixing the pages here is safe.
+   */
+  framePages?: boolean;
   tool: AnnotTool;
   stampSymbol: StampSymbol;
   inkColor: string;
@@ -111,6 +124,7 @@ export function MarkOverlay({
   geometry,
   hostSize,
   viewScale,
+  framePages,
   tool,
   stampSymbol,
   inkColor,
@@ -337,6 +351,39 @@ export function MarkOverlay({
     if (tool !== "pen" && tool !== "highlighter") return;
     const first = stroke.points[0];
     if (!first) return;
+
+    // On a FROZEN engraving, freehand ink is anchored to the PAGE, not a measure: a stroke over
+    // several systems (or across a page turn) is split at the seams and stored on its own page,
+    // so it is never clipped to one barline's page the way a region anchor is, and it survives
+    // zoom exactly because the page does not reflow. `framePages` says this surface qualifies;
+    // page-break edits (the only thing that would move a frozen page) are locked once ink exists.
+    if (framePages) {
+      const segments = splitStrokeToPixelInk(stroke.points, geometry);
+      if (segments.length > 0) {
+        // Same visible weight as the region path — a staff-space width expressed as a fraction of
+        // the page, which `drawMarks` multiplies back by the page width to the same pixels.
+        const widthFraction =
+          (INK_WIDTH_STAFF_SPACES[tool] * geometry.staffSpacePx) / geometry.pageSizePx.width;
+        for (const seg of segments) {
+          const points = simplify(seg.points, PIXEL_INK_SIMPLIFY_TOLERANCE);
+          if (points.length === 0) continue;
+          onAdd({
+            kind: "ink",
+            id: newId(),
+            anchor: { kind: "pixel", page: seg.page, x: seg.anchor.x, y: seg.anchor.y },
+            layer,
+            at: Date.now(),
+            tool,
+            points,
+            color: inkColor,
+            width: widthFraction,
+          });
+        }
+        return;
+      }
+      // The stroke touched no page (drawn entirely in a gap) — fall through to a region anchor.
+    }
+
     const pp = toPagePoint(first);
     if (!pp) return;
     // Ink gets a REGION anchor, not a note anchor: a slur or a circle spans notes and is drawn
