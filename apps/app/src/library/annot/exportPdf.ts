@@ -56,7 +56,7 @@ import { marksOnPage } from "./markDoc.ts";
 import { hitTest as inkHitTest, smooth } from "./inkGeom.ts";
 import { fountainRing } from "./fountain.ts";
 import { jpegPagesToPdf, type JpegPage } from "../scan/pdfEncode.ts";
-import { inRenderOrder, type InkMark, type Mark, type MarkDoc, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./types.ts";
+import { type InkMark, type Mark, type MarkDoc, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./types.ts";
 
 // --- sizing conventions ------------------------------------------------------
 
@@ -533,9 +533,10 @@ export const markFont = (px: number): string => `${px}px ${MARK_FONT_FAMILY}`;
  * honest coordinate on a scan for a mark attached to an engraved note.
  */
 export function drawMarksOnPage(ctx: ExportCtx, marks: readonly Mark[], box: PageBox): void {
-  // Tape under everything, so a pen stroke exports on top of the strip it was written over — the
-  // same order the screen paints in (see `inRenderOrder`).
-  for (const mark of inRenderOrder(marks)) {
+  // Document (chronological) order, so a mark drawn later paints over one drawn earlier — the same
+  // as the screen. Tape therefore covers what was under it when it was laid, and a pen stroke made
+  // afterwards exports on top of the tape.
+  for (const mark of marks) {
     if (mark.anchor.kind !== "pixel") continue;
     ctx.save();
     try {

@@ -75,9 +75,11 @@ export type PaletteTool = AnnotTool | "text";
  */
 export const TOUCH_TARGET_PX = 48;
 
-/** Where the bar may sit. Ordered as the toggle cycles. */
-export const DOCK_SIDES = ["bottom", "top"] as const;
+/** Where the bar may sit. Ordered as the dock button cycles: round the four edges. */
+export const DOCK_SIDES = ["bottom", "top", "left", "right"] as const;
 export type DockSide = (typeof DOCK_SIDES)[number];
+
+const isVertical = (side: DockSide): boolean => side === "left" || side === "right";
 
 /**
  * The palette, grouped the way a player thinks about it.
@@ -194,9 +196,12 @@ export interface StampPaletteProps {
   /**
    * Extra clearance above the bottom edge, in px, for a surface that has something else docked
    * down there — the PDF reader's page filmstrip. Without it the bar floats on top of the strip
-   * and each swallows the other's taps.
+   * and each swallows the other's taps. The reader passes the CURRENT chrome state, so the bar
+   * rides down into the freed space when the banners hide and back up when they return.
    */
   bottomInset?: number;
+  /** Same, for the top edge — clearance under the reader's top bar when docked "top". */
+  topInset?: number;
   /** Turn Pencil mode on/off. When absent the toggle is not rendered (a surface that does not
    *  manage pen mode should not show a control for it). */
   onPenModeChange?: (on: boolean) => void;
@@ -246,6 +251,7 @@ export function StampPalette({
   penMode = false,
   onPenModeChange,
   bottomInset = 0,
+  topInset = 0,
   penStyle = "ball",
   onPenStyleChange,
   tapeColor = TAPE_COLOR,
@@ -368,7 +374,7 @@ export function StampPalette({
   return (
     <>
       {openDropdown === "stamp" && (
-        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Stamps">
+        <div style={dim(panelStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Stamps">
           {STAMP_SECTIONS.map((sec) => (
             <div key={sec.section} style={{ marginBottom: 10 }}>
               <div style={sectionStyle}>{sec.section}</div>
@@ -402,7 +408,7 @@ export function StampPalette({
       )}
 
       {openDropdown === "pen" && (
-        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Pen">
+        <div style={dim(panelStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Pen">
           {onPenStyleChange && (
             <>
               <div style={groupLabelStyle}>Pen</div>
@@ -438,7 +444,7 @@ export function StampPalette({
       )}
 
       {openDropdown === "highlighter" && (
-        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Highlighter">
+        <div style={dim(panelStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Highlighter">
           {/* The highlighter has one fixed colour by design (a translucent band only reads through
               in yellow), so its dropdown is width alone. */}
           {widthRow() ?? <div style={groupLabelStyle}>Highlighter</div>}
@@ -446,7 +452,7 @@ export function StampPalette({
       )}
 
       {openDropdown === "tape" && (
-        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Tape">
+        <div style={dim(panelStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Tape">
           <div style={groupLabelStyle}>Tape</div>
           <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
             <button
@@ -472,7 +478,7 @@ export function StampPalette({
         </div>
       )}
 
-      <div style={dim(barStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
+      <div style={dim(barStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
         {selectToolOffered(penMode) &&
           toolButton("select", "Read", <span style={{ fontSize: 18 }}>✋</span>, tool === "select", false)}
         {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
@@ -495,7 +501,7 @@ export function StampPalette({
           </button>
         )}
 
-        <span style={dividerStyle} />
+        <span style={dividerStyle(side)} />
 
         <button type="button" aria-label="Undo" title="Undo" style={buttonStyle(false)} disabled={!canUndo} onClick={onUndo}>
           <UndoIcon size={22} />
@@ -504,21 +510,22 @@ export function StampPalette({
           <RedoIcon size={22} />
         </button>
 
-        <span style={dividerStyle} />
+        <span style={dividerStyle(side)} />
 
         <button
           type="button"
-          aria-label={side === "bottom" ? "Move tools to the top" : "Move tools to the bottom"}
+          aria-label={`Move tools to the ${DOCK_SIDES[(DOCK_SIDES.indexOf(side) + 1) % DOCK_SIDES.length]}`}
           title="Move the tool bar off the music"
           style={buttonStyle(false)}
-          onClick={() => setSide((s) => (s === "bottom" ? "top" : "bottom"))}
+          onClick={() => setSide((s) => DOCK_SIDES[(DOCK_SIDES.indexOf(s) + 1) % DOCK_SIDES.length] as DockSide)}
         >
-          {side === "bottom" ? "↑" : "↓"}
+          {/* The arrow points where the bar will GO next: bottom→top→left→right→bottom. */}
+          {side === "bottom" ? "↑" : side === "top" ? "←" : side === "left" ? "→" : "↓"}
         </button>
 
         {extra != null && (
           <>
-            <span style={dividerStyle} />
+            <span style={dividerStyle(side)} />
             {extra}
           </>
         )}
@@ -600,41 +607,73 @@ const SYMBOL_NAMES: Record<StampSymbol, string> = {
 
 const EDGE = "calc(env(safe-area-inset-bottom, 0px) + 14px)";
 const EDGE_TOP = "calc(env(safe-area-inset-top, 0px) + 14px)";
+const EDGE_LEFT = "calc(env(safe-area-inset-left, 0px) + 14px)";
+const EDGE_RIGHT = "calc(env(safe-area-inset-right, 0px) + 14px)";
 
-const barStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
+/**
+ * Where the bar sits for each dock side, with the reader's banner insets.
+ *
+ * `bottomInset`/`topInset` track the LIVE chrome (the filmstrip and the top bar), so the bar
+ * slides down into the freed space when the banners hide and back up when they return — the
+ * `transition` on the offsets is what makes that read as riding with them rather than teleporting.
+ * A left/right dock turns the bar into a COLUMN pinned to the screen edge, centred vertically;
+ * banner insets do not apply there (the side edges have no banner to clear).
+ */
+const barPlacement = (side: DockSide, bottomInset: number, topInset: number): CSSProperties => {
+  switch (side) {
+    case "bottom":
+      return { bottom: `calc(${EDGE} + ${bottomInset}px)`, left: "50%", transform: "translateX(-50%)" };
+    case "top":
+      return { top: `calc(${EDGE_TOP} + ${topInset}px)`, left: "50%", transform: "translateX(-50%)" };
+    case "left":
+      return { left: EDGE_LEFT, top: "50%", transform: "translateY(-50%)" };
+    case "right":
+      return { right: EDGE_RIGHT, top: "50%", transform: "translateY(-50%)" };
+  }
+};
+
+const barStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => ({
   position: "absolute",
-  ...(side === "bottom" ? { bottom: `calc(${EDGE} + ${bottomInset}px)` } : { top: EDGE_TOP }),
-  left: "50%",
-  transform: "translateX(-50%)",
+  ...barPlacement(side, bottomInset, topInset),
   zIndex: 1002,
   display: "flex",
+  flexDirection: isVertical(side) ? "column" : "row",
   alignItems: "center",
   gap: 4,
-  padding: "6px 8px",
+  padding: isVertical(side) ? "8px 6px" : "6px 8px",
   borderRadius: 999,
   background: "rgba(0,0,0,.78)",
-  maxWidth: "96vw",
-  transition: "opacity .2s",
+  ...(isVertical(side)
+    ? { maxHeight: "92vh", overflowY: "auto" }
+    : { maxWidth: "96vw", overflowX: "auto" }),
+  transition: "opacity .2s, top .25s, bottom .25s",
 });
 
-/** The panel opens on the far side of the bar from the edge, so the bar is never covered. */
-const panelStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
-  position: "absolute",
-  ...(side === "bottom"
-    ? { bottom: `calc(${EDGE} + ${TOUCH_TARGET_PX + 18 + bottomInset}px)` }
-    : { top: `calc(${EDGE_TOP} + ${TOUCH_TARGET_PX + 18}px)` }),
-  left: "50%",
-  transform: "translateX(-50%)",
-  zIndex: 1002,
-  maxWidth: "96vw",
-  maxHeight: "52vh",
-  overflowY: "auto",
-  padding: "12px 14px",
-  borderRadius: 14,
-  background: "rgba(0,0,0,.86)",
-  color: "#fff",
-  transition: "opacity .2s",
-});
+/** The panel opens on the far side of the bar from its edge, so the bar is never covered. */
+const panelStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => {
+  const clear = TOUCH_TARGET_PX + 18;
+  const place: CSSProperties =
+    side === "bottom"
+      ? { bottom: `calc(${EDGE} + ${clear + bottomInset}px)`, left: "50%", transform: "translateX(-50%)" }
+      : side === "top"
+        ? { top: `calc(${EDGE_TOP} + ${clear + topInset}px)`, left: "50%", transform: "translateX(-50%)" }
+        : side === "left"
+          ? { left: `calc(${EDGE_LEFT} + ${clear}px)`, top: "50%", transform: "translateY(-50%)" }
+          : { right: `calc(${EDGE_RIGHT} + ${clear}px)`, top: "50%", transform: "translateY(-50%)" };
+  return {
+    position: "absolute",
+    ...place,
+    zIndex: 1002,
+    maxWidth: "96vw",
+    maxHeight: "52vh",
+    overflowY: "auto",
+    padding: "12px 14px",
+    borderRadius: 14,
+    background: "rgba(0,0,0,.86)",
+    color: "#fff",
+    transition: "opacity .2s, top .25s, bottom .25s",
+  };
+};
 
 const buttonStyle = (on: boolean): CSSProperties => ({
   minWidth: TOUCH_TARGET_PX,
@@ -667,12 +706,11 @@ const swatchStyle = (on: boolean): CSSProperties => ({
   flex: "0 0 auto",
 });
 
-const dividerStyle: CSSProperties = {
-  width: 1,
-  height: 24,
+const dividerStyle = (side: DockSide): CSSProperties => ({
+  ...(isVertical(side) ? { width: 24, height: 1 } : { width: 1, height: 24 }),
   background: "rgba(255,255,255,.25)",
   flex: "0 0 auto",
-};
+});
 
 /** A round colour dot in the picker row — selected gets a white ring. */
 const dotStyle = (on: boolean): CSSProperties => ({
