@@ -1,0 +1,548 @@
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import type { LibraryScore } from "../api/client.ts";
+import { community } from "../api/community.ts";
+import { deleteImport } from "../api/imports.ts";
+import type { ScoreMode } from "./useActiveScore.ts";
+import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
+import {
+  FOLDER_COLORS,
+  useLibraryFolders,
+  type FolderColor,
+  type LibraryFolder,
+} from "../state/useLibraryFolders.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useImports } from "../state/useImports.ts";
+import { useDownloads } from "../state/useDownloads.ts";
+import { useReaderSession } from "../state/useReaderSession.ts";
+import { track } from "../analytics/track.ts";
+
+// The search / import screen is now reached from "+ New" — lazy so the grid is the
+// light default and the search bundle only loads when someone goes to add music.
+const LibrarySearch = lazy(() =>
+  import("./LibrarySearch.tsx").then((m) => ({ default: m.LibrarySearch })),
+);
+// Opening a MusicXML document reuses the existing detail hub (play / grade / download).
+const LibraryDetail = lazy(() =>
+  import("./LibraryDetail.tsx").then((m) => ({ default: m.LibraryDetail })),
+);
+// A scanned PDF opens in the pdf.js reader — heavy, so lazy like everywhere else.
+const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
+
+interface LibraryHomeProps {
+  onPractice: (score: LibraryScore, mode: ScoreMode) => void;
+}
+
+/**
+ * The Library tab — a GoodNotes-style home for the player's saved sheet music:
+ * folders and documents in a grid. Tapping a folder drills in; tapping a document
+ * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New" is
+ * where music comes from — it opens the search / import / scan screen (the old Library
+ * tab). Folders are a local organisation layer (see useLibraryFolders); a document can
+ * be filed into one without moving the underlying file.
+ */
+export function LibraryHome({ onPractice }: LibraryHomeProps) {
+  const { docs, loading, refresh } = useLibraryDocs();
+  const folders = useLibraryFolders((s) => s.folders);
+  const membership = useLibraryFolders((s) => s.membership);
+  const createFolder = useLibraryFolders((s) => s.create);
+
+  // Which folder is open (null = the library root, showing folders + loose docs).
+  const [folderId, setFolderId] = useState<string | null>(null);
+  // "+ New" search/import overlay.
+  const [adding, setAdding] = useState(false);
+  // A MusicXML document opened into the detail hub.
+  const [detail, setDetail] = useState<{ score: LibraryScore; repertoireId?: number } | null>(null);
+  // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
+  const [menu, setMenu] = useState<string | null>(null);
+  const [moving, setMoving] = useState<LibraryDoc | null>(null);
+  const [query, setQuery] = useState("");
+
+  // Scanned-PDF reader lives in the module store so a tab bounce doesn't drop it.
+  const reading = useReaderSession((s) => s.open);
+  const openReader = useReaderSession((s) => s.openReader);
+  const closeReader = useReaderSession((s) => s.closeReader);
+
+  // A deleted folder shouldn't strand us inside it.
+  useEffect(() => {
+    if (folderId && !folders.some((f) => f.id === folderId)) setFolderId(null);
+  }, [folderId, folders]);
+
+  // Where each document lives — treat a membership pointing at a since-deleted folder
+  // as root, so nothing goes invisible.
+  const folderOf = (doc: LibraryDoc): string | null => {
+    const id = membership[doc.key];
+    return id && folders.some((f) => f.id === id) ? id : null;
+  };
+
+  const counts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of docs) {
+      const id = membership[d.key];
+      if (id) m.set(id, (m.get(id) ?? 0) + 1);
+    }
+    return m;
+  }, [docs, membership]);
+
+  const q = query.trim().toLowerCase();
+  const matches = (text: string | null | undefined) => !q || (text ?? "").toLowerCase().includes(q);
+
+  const visibleFolders = useMemo(() => {
+    if (folderId) return [];
+    return [...folders]
+      .filter((f) => matches(f.name))
+      .sort((a, b) => Number(b.favorite ?? false) - Number(a.favorite ?? false) || a.createdAt - b.createdAt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folders, folderId, q]);
+
+  const visibleDocs = useMemo(
+    () => docs.filter((d) => folderOf(d) === folderId && (matches(d.title) || matches(d.composer))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [docs, membership, folders, folderId, q],
+  );
+
+  const openDoc = (doc: LibraryDoc) => {
+    setMenu(null);
+    if (doc.kind === "pdf" && doc.scan) {
+      openReader(doc.scan);
+    } else if (doc.score) {
+      track("piece_opened", { source: doc.score.source, from: "library" });
+      setDetail({ score: doc.score, repertoireId: doc.repertoireId });
+    }
+  };
+
+  const onNewFolder = () => {
+    const name = window.prompt("Name your folder");
+    if (name && name.trim()) createFolder(name);
+  };
+
+  // --- "+ New": the search / import / scan screen (the former Library tab) ----------
+  if (adding) {
+    return (
+      <div className="library-new">
+        <div className="library-new-bar">
+          <button
+            className="text-btn"
+            onClick={() => {
+              setAdding(false);
+              refresh(); // a fresh import / saved piece should show up in the grid
+            }}
+          >
+            ← Library
+          </button>
+          <span className="hint">Add music</span>
+        </div>
+        <Suspense fallback={<p className="hint">Loading…</p>}>
+          <LibrarySearch onPractice={onPractice} />
+        </Suspense>
+      </div>
+    );
+  }
+
+  // --- A MusicXML document opened into the detail hub -------------------------------
+  if (detail) {
+    return (
+      <Suspense fallback={<p className="hint">Loading…</p>}>
+        <LibraryDetail
+          score={detail.score}
+          savedRepertoireId={detail.repertoireId}
+          onBack={() => {
+            setDetail(null);
+            refresh();
+          }}
+          onPractice={onPractice}
+          onRepertoireChange={() => refresh()}
+        />
+      </Suspense>
+    );
+  }
+
+  const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
+  const empty = visibleFolders.length === 0 && visibleDocs.length === 0;
+
+  return (
+    <div className="panel library-home">
+      <div className="row library-home-head">
+        <div>
+          {current ? (
+            <>
+              <button className="text-btn library-crumb" onClick={() => setFolderId(null)}>
+                ← Library
+              </button>
+              <strong className="library-home-title">{current.name}</strong>
+            </>
+          ) : (
+            <strong className="library-home-title">Library</strong>
+          )}
+          <div className="hint">
+            {docs.length === 0 && !loading
+              ? "No saved music yet"
+              : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
+          </div>
+        </div>
+        <div className="library-home-actions">
+          <button className="tonal" onClick={onNewFolder}>
+            New folder
+          </button>
+          <button className="primary" onClick={() => setAdding(true)}>
+            + New
+          </button>
+        </div>
+      </div>
+
+      {docs.length > 6 && (
+        <input
+          className="library-home-filter"
+          type="search"
+          value={query}
+          placeholder="Filter your library…"
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
+
+      {empty ? (
+        <EmptyState
+          inFolder={!!current}
+          filtered={!!q}
+          onAdd={() => setAdding(true)}
+          onNewFolder={onNewFolder}
+        />
+      ) : (
+        <div className="library-grid">
+          {visibleFolders.map((f) => (
+            <FolderTile
+              key={f.id}
+              folder={f}
+              count={counts.get(f.id) ?? 0}
+              menuOpen={menu === `folder:${f.id}`}
+              onOpen={() => setFolderId(f.id)}
+              onMenu={() => setMenu(menu === `folder:${f.id}` ? null : `folder:${f.id}`)}
+              closeMenu={() => setMenu(null)}
+            />
+          ))}
+          {visibleDocs.map((d) => (
+            <DocTile
+              key={d.key}
+              doc={d}
+              menuOpen={menu === `doc:${d.key}`}
+              onOpen={() => openDoc(d)}
+              onMenu={() => setMenu(menu === `doc:${d.key}` ? null : `doc:${d.key}`)}
+              onMove={() => {
+                setMenu(null);
+                setMoving(d);
+              }}
+              onRemove={() => {
+                setMenu(null);
+                void removeDoc(d, refresh);
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Click-away layer so an open card menu closes on the next tap anywhere. */}
+      {menu && <div className="library-menu-scrim" onClick={() => setMenu(null)} />}
+
+      {moving && (
+        <MoveSheet
+          doc={moving}
+          folders={folders}
+          currentFolderId={membership[moving.key] ?? null}
+          onClose={() => setMoving(null)}
+        />
+      )}
+
+      {reading && (
+        <Suspense fallback={null}>
+          <PdfReader importId={reading.id} title={reading.title} onClose={() => closeReader()} />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+
+/** Delete / un-save a document, origin-aware. Scans and imports are byte-destroying, so
+ *  they confirm first; a starred or downloaded piece just drops the reference. */
+async function removeDoc(doc: LibraryDoc, refresh: () => void): Promise<void> {
+  const folders = useLibraryFolders.getState();
+  if (doc.origin === "scan" && doc.scan) {
+    if (!window.confirm(`Delete “${doc.title}”? This removes the scanned pages from this device.`)) return;
+    await useImports.getState().remove(doc.scan.id);
+  } else if (doc.origin === "import" && doc.score) {
+    if (!window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return;
+    await deleteImport(doc.score.ext_id);
+    refresh();
+  } else if (doc.origin === "repertoire" && doc.repertoireId != null) {
+    const token = useCommunityAuth.getState().token;
+    if (!token) return;
+    await community.removeRepertoire(token, doc.repertoireId);
+    refresh();
+  } else if (doc.origin === "download" && doc.score) {
+    await useDownloads.getState().remove(doc.score.uid);
+  }
+  folders.forget(doc.key);
+}
+
+function FolderTile({
+  folder,
+  count,
+  menuOpen,
+  onOpen,
+  onMenu,
+  closeMenu,
+}: {
+  folder: LibraryFolder;
+  count: number;
+  menuOpen: boolean;
+  onOpen: () => void;
+  onMenu: () => void;
+  closeMenu: () => void;
+}) {
+  const rename = useLibraryFolders((s) => s.rename);
+  const recolor = useLibraryFolders((s) => s.recolor);
+  const toggleFav = useLibraryFolders((s) => s.toggleFavorite);
+  const remove = useLibraryFolders((s) => s.remove);
+
+  return (
+    <div className="lib-tile">
+      <button className="lib-face lib-folder" data-color={folder.color} onClick={onOpen}>
+        <FolderGlyph />
+        {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
+      </button>
+      <div className="lib-cap">
+        <span className="lib-name" title={folder.name}>
+          {folder.name}
+        </span>
+        <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
+          ⋯
+        </button>
+      </div>
+      <span className="lib-sub">{count} item{count === 1 ? "" : "s"}</span>
+
+      {menuOpen && (
+        <div className="lib-menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              closeMenu();
+              const name = window.prompt("Rename folder", folder.name);
+              if (name != null) rename(folder.id, name);
+            }}
+          >
+            Rename
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              closeMenu();
+              toggleFav(folder.id);
+            }}
+          >
+            {folder.favorite ? "Unfavorite" : "Favorite"}
+          </button>
+          <div className="lib-swatches" role="group" aria-label="Folder color">
+            {FOLDER_COLORS.map((c) => (
+              <button
+                key={c}
+                className={["lib-swatch", folder.color === c ? "on" : ""].join(" ")}
+                data-color={c}
+                aria-label={c}
+                onClick={() => {
+                  closeMenu();
+                  recolor(folder.id, c as FolderColor);
+                }}
+              />
+            ))}
+          </div>
+          <button
+            role="menuitem"
+            className="lib-menu-danger"
+            onClick={() => {
+              closeMenu();
+              if (window.confirm(`Delete the folder “${folder.name}”? Its documents move back to the library.`))
+                remove(folder.id);
+            }}
+          >
+            Delete folder
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DocTile({
+  doc,
+  menuOpen,
+  onOpen,
+  onMenu,
+  onMove,
+  onRemove,
+}: {
+  doc: LibraryDoc;
+  menuOpen: boolean;
+  onOpen: () => void;
+  onMenu: () => void;
+  onMove: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="lib-tile">
+      <button className="lib-face lib-doc" data-kind={doc.kind} onClick={onOpen}>
+        <span className="lib-doc-cover" aria-hidden="true">
+          {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
+        </span>
+        <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
+        {doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>}
+      </button>
+      <div className="lib-cap">
+        <span className="lib-name" title={doc.title}>
+          {doc.title}
+        </span>
+        <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
+          ⋯
+        </button>
+      </div>
+      {doc.composer && <span className="lib-sub">{doc.composer}</span>}
+
+      {menuOpen && (
+        <div className="lib-menu" role="menu">
+          <button role="menuitem" onClick={onOpen}>
+            Open
+          </button>
+          <button role="menuitem" onClick={onMove}>
+            Move to folder…
+          </button>
+          <button role="menuitem" className="lib-menu-danger" onClick={onRemove}>
+            {doc.origin === "scan" || doc.origin === "import" ? "Delete" : "Remove"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Bottom sheet to file a document into a folder (or move it back to the root). */
+function MoveSheet({
+  doc,
+  folders,
+  currentFolderId,
+  onClose,
+}: {
+  doc: LibraryDoc;
+  folders: LibraryFolder[];
+  currentFolderId: string | null;
+  onClose: () => void;
+}) {
+  const assign = useLibraryFolders((s) => s.assign);
+  const create = useLibraryFolders((s) => s.create);
+  const pick = (folderId: string | null) => {
+    assign(doc.key, folderId);
+    onClose();
+  };
+  return (
+    <div className="lib-sheet-scrim" onClick={onClose}>
+      <div className="lib-sheet" role="dialog" aria-label="Move to folder" onClick={(e) => e.stopPropagation()}>
+        <div className="lib-sheet-head">
+          <strong>Move “{doc.title}”</strong>
+          <button className="text-btn" onClick={onClose}>
+            Done
+          </button>
+        </div>
+        <button
+          className={["lib-sheet-row", currentFolderId === null ? "on" : ""].join(" ")}
+          onClick={() => pick(null)}
+        >
+          <span className="lib-sheet-dot" data-color="none" />
+          Library (no folder)
+        </button>
+        {folders.map((f) => (
+          <button
+            key={f.id}
+            className={["lib-sheet-row", currentFolderId === f.id ? "on" : ""].join(" ")}
+            onClick={() => pick(f.id)}
+          >
+            <span className="lib-sheet-dot" data-color={f.color} />
+            {f.name}
+          </button>
+        ))}
+        <button
+          className="lib-sheet-row lib-sheet-new"
+          onClick={() => {
+            const name = window.prompt("Name your folder");
+            if (name && name.trim()) pick(create(name).id);
+          }}
+        >
+          ＋ New folder…
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({
+  inFolder,
+  filtered,
+  onAdd,
+  onNewFolder,
+}: {
+  inFolder: boolean;
+  filtered: boolean;
+  onAdd: () => void;
+  onNewFolder: () => void;
+}) {
+  if (filtered) return <p className="hint library-empty">Nothing matches that filter.</p>;
+  if (inFolder)
+    return (
+      <p className="hint library-empty">
+        This folder is empty. Open a document&apos;s ⋯ menu and choose <strong>Move to folder…</strong> to file it
+        here.
+      </p>
+    );
+  return (
+    <div className="library-empty">
+      <p className="hint">
+        Your library is empty. Tap <strong>+ New</strong> to search the public-domain catalogue, import a MusicXML
+        file, or scan sheet music — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+      </p>
+      <div className="library-empty-actions">
+        <button className="primary" onClick={onAdd}>
+          + New
+        </button>
+        <button className="tonal" onClick={onNewFolder}>
+          New folder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- glyphs ------------------------------------------------------------------------
+function FolderGlyph() {
+  return (
+    <svg width="46" height="46" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2a2 2 0 0 1 1.5.7l.9 1a2 2 0 0 0 1.5.7H18a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"
+        fill="currentColor"
+        opacity="0.92"
+      />
+    </svg>
+  );
+}
+function NoteGlyph() {
+  return (
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M9 17.5a2.5 2.5 0 1 1-2.5-2.5c.6 0 1.1.2 1.5.5V5l10-2v9.5A2.5 2.5 0 1 1 15.5 10c.6 0 1.1.2 1.5.5V6L9 7.6z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+function PageGlyph() {
+  return (
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" opacity="0.9" />
+      <path d="M14 3v4h4" fill="none" stroke="var(--md-surface-container-low)" strokeWidth="1.4" />
+    </svg>
+  );
+}
