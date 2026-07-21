@@ -165,6 +165,30 @@ def test_extract_observations_reads_report_fields():
     assert obs["intonation"][2] == "graded_take"
 
 
+def test_bow_report_feeds_bow_control():
+    """The open-string bow warm-up posts one representative 0-100 score per take as
+    a `bow_report` analysis. It feeds bow_control (and nothing else) under the
+    `bow_take` modality, weighted by seconds of sounding audio — the EWMA in the
+    updater turns the stream of takes into a running average."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [AnalysisRecord(id="b", kind="bow_report", created_at=now_iso(),
+                                   summary={}, payload={"bow": 84.0, "sounding_seconds": 20.0})]
+    obs = extract_observations(ses)
+    assert obs["bow_control"][0] == pytest.approx(84.0)
+    assert obs["bow_control"][1] == pytest.approx(20.0)   # weight = sounding seconds
+    assert obs["bow_control"][2] == "bow_take"
+    assert set(obs) == {"bow_control"}                    # a bow take touches nothing else
+
+
+def test_bow_report_ignores_malformed_payload():
+    """A bow_report with no usable score seeds nothing — never a crash, never a
+    zero folded into the EWMA (a garbage take would poison weeks of history)."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    ses.analyses = [AnalysisRecord(id="b", kind="bow_report", created_at=now_iso(),
+                                   summary={}, payload={"bow": None})]
+    assert extract_observations(ses) == {}
+
+
 def test_note_accuracy_counts_missed_and_wrong_notes():
     """Note accuracy = right pitch class per note: missed ("missing") and wrong
     (>=80c off — a one-semitone wrong note folds to exactly 100c) count against;
@@ -613,12 +637,12 @@ def test_model_reports_bands_and_unknowns(client):
 
     needs = {u["skill_id"]: u["needs"] for u in model["unknowns"]}
     assert "intonation" not in needs                 # observed -> not unknown
-    assert "vision" in needs["bow_control"]          # states the missing sense
-    assert "vision" in needs["shifting"]
+    assert "bow_take" in needs["bow_control"]         # now measured by the bow warm-up
+    assert "vision" in needs["shifting"]              # still a genuine blind spot
 
     skills = client.get("/student/skills", headers=auth).json()["skills"]
     by_id = {s["def"]["id"]: s for s in skills}
-    assert by_id["bow_control"]["def"]["observable_via"] == ["vision", "teacher"]
+    assert by_id["bow_control"]["def"]["observable_via"] == ["bow_take", "teacher"]
     assert "confidence_now" in by_id["intonation"]["estimate"]
 
 

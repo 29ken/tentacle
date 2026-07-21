@@ -247,6 +247,22 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             # by-minute fatigue curve (behavior.py `_fatigue_curve`, which reads
             # `intonation.by_minute`). Nothing here folds into a skill EWMA.
             continue
+        if rec.kind == "bow_report":
+            # Open-string bow-control warm-up, graded on-device (practice/bowScore.ts).
+            # The client sends ONE representative score per take — the median of its
+            # rolling 0-100 meter over the actively-bowed span — plus a weight in
+            # seconds of sounding audio. This is the one skill we measure WITHOUT a
+            # score reference that is still honest: the target is a known invariant
+            # (a straight, even, unbroken tone), so distance from it is real signal —
+            # unlike reference-free intonation, which we deliberately drop above.
+            # No piece is involved, so the `bow_take` source skips difficulty scaling.
+            payload = rec.payload or {}
+            bow = payload.get("bow")
+            if isinstance(bow, (int, float)):
+                secs = payload.get("sounding_seconds")
+                weight = float(secs) if isinstance(secs, (int, float)) and secs > 0 else 4.0
+                add("bow_control", float(bow), weight, "bow_take")
+            continue
         if rec.kind != "performance_report":
             continue
         report = rec.payload or {}

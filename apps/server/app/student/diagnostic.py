@@ -15,9 +15,10 @@ pass that escalates difficulty — which depends on the library difficulty grade
 (``library/difficulty.py``) being calibrated first. ``provisional_level`` here is a
 rough quality-based hint, not the authoritative level.
 
-Only skills with a ``graded_take`` extractor are probed (see skills.py). Shifting,
-bow control, tone, vibrato, dynamics, articulation and sight-reading have no audio
-extractor, so the diagnostic honestly does not claim to measure them.
+Only skills with a ``graded_take`` extractor are probed (see skills.py). Bow control
+is measured, but by the open-string warm-up (its own ``bow_take`` modality), not a
+probe here. Shifting, tone, vibrato, dynamics, articulation and sight-reading have no
+audio extractor, so the diagnostic honestly does not claim to measure them.
 
 The probe CONTENT (keys, tempos, which double stops, instructions) is deliberately
 DATA so the violinist can tune the pedagogy without touching any caller. `kind` is
