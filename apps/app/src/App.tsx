@@ -537,7 +537,6 @@ export function App() {
             onPlayScore={playScore}
             onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
-            onOpenProfile={() => push("skills")}
           />
         );
       case "community":
