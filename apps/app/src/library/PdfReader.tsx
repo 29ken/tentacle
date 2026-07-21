@@ -499,7 +499,11 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>(() => (penModeNow() ? WRITER_DEFAULT_TOOL : "select"));
+  // Always opens in READ mode. A Pencil having been seen earlier this session does NOT pre-arm a
+  // writer: a reader that lets the pen draw the instant it is opened — with no annotation UI
+  // showing — is what the user hit ("it writes even when the annotation tool isn't on"). Writing is
+  // now gated on the annotation tools being explicitly opened (see `setTools`).
+  const [tool, setTool] = useState<Tool>("select");
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
@@ -632,37 +636,31 @@ export function PdfReader({
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /**
-   * Latch the Pencil on its first contact. Sets the ref synchronously (the pointer handlers
-   * read it this same tick) and the state (the bar + container re-render), and arms a writer if
-   * we were in read mode — a Pencil means "write", so leaving it in `select` would strand it in
-   * a dead mode. `setTool` is functional so a Pencil seen mid-gesture can't clobber a tool the
-   * user just picked.
+   * Latch that a Pencil is present — and ONLY that.
+   *
+   * It deliberately does NOT arm a writer or open the tools. Auto-arming on first contact is what
+   * let the pen draw on a freshly opened sheet with no annotation UI showing; writing is the user's
+   * explicit choice, made by opening the tools (`setTools`). What the latch still drives is the
+   * finger/pen split: once a Pencil is in the room the finger navigates, the ✋ read tool drops,
+   * and the ✐ toggle appears (see `penPresence.penMode`).
    */
   const notePenSeen = (): void => {
     if (usePenPresence.getState().seen) return;
     usePenPresence.getState().note();
-    setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
-    // A Pencil on the glass IS the request for the tools; making the user also find the button
-    // would strand the pen in a mode where it does nothing.
-    setToolsOpen(true);
   };
 
   /**
-   * Show or hide the annotation tools.
+   * Show or hide the annotation tools — the SINGLE switch that decides whether a pointer writes.
    *
-   * Closing them parks the tool back in read mode — otherwise a writer stays armed behind a hidden
-   * palette, which freezes the scroll container (`pagesStyle`) and eats the tap-to-toggle-chrome
-   * gesture, with nothing on screen to explain why. Opening them arms a writer only when the
-   * Pencil is in hand; a finger-only user is left in ✋ to choose for themselves, because for them
-   * arming a tool is what takes page-turning away.
+   * Opening arms the pen (so pressing ✎ is immediately ready to draw, with the finger or the
+   * Pencil per `penMode`); closing parks the tool back in read mode. That parking is not optional:
+   * a writer left armed behind a hidden palette freezes the scroll container (`pagesStyle`) and
+   * eats the tap-to-toggle gesture with nothing on screen to explain why. Tool and tools-open thus
+   * move together, which is what keeps "is the pen allowed to write" answerable by one visible fact.
    */
   const setTools = (open: boolean): void => {
     setToolsOpen(open);
-    if (open) {
-      if (penModeNow()) setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
-    } else {
-      setTool("select");
-    }
+    setTool(open ? WRITER_DEFAULT_TOOL : "select");
   };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1726,7 +1724,24 @@ export function PdfReader({
     const host = hostRef.current;
     if (!host) return;
     const onTouchMove = (e: TouchEvent) => {
-      if (gestureActiveRef.current && e.cancelable) e.preventDefault();
+      if (!e.cancelable) return;
+      if (gestureActiveRef.current) {
+        e.preventDefault();
+        return;
+      }
+      // The Apple Pencil must NEVER drive a native scroll or page turn — only the finger navigates.
+      // On a page overlay the overlay's `touch-action: none` already blocks it, but a pen landing
+      // on the bare surface (read mode, the grey gap between pages, a page outside the render
+      // window) reaches the scroll-snap container with nothing to stop it, and turned the page. A
+      // pen touch reports `touchType: "stylus"` (a WebKit extension); cancel its scroll wherever it
+      // lands. This does not stop the pointer stream, so drawing is unaffected — only the native
+      // gesture is cancelled, the same way the `gestureActiveRef` branch above cancels a pan.
+      for (let i = 0; i < e.touches.length; i += 1) {
+        if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
+          e.preventDefault();
+          return;
+        }
+      }
     };
     host.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => host.removeEventListener("touchmove", onTouchMove);
