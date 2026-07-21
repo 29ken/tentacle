@@ -134,7 +134,10 @@ const THUMB_TILE_GAP = 4;
  * They share the reader's per-page render queue, so this is a fairness limit, not a throughput
  * one: the page being READ must not wait behind a scrub's worth of tiles.
  */
-const THUMB_CONCURRENCY = 3;
+const THUMB_CONCURRENCY = 2;
+
+/** How long the chrome stays up, with no activity, before it hides itself. */
+const CHROME_AUTOHIDE_MS = 3000;
 
 /** The full horizontal step of one tile, including its gap — the strip's scroll grid. */
 const thumbTilePx = (box: PageBox | undefined): number => {
@@ -470,6 +473,8 @@ export function PdfReader({
   const promotedScreenRef = useRef<HTMLDivElement | null>(null);
   /** Last committed single tap, for double-tap detection (time + client point). */
   const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  /** Pending single-finger-tap chrome toggle, held one double-tap window so a zoom can cancel it. */
+  const tapChromeTimerRef = useRef(0);
   /** Set when a pan/pinch/double-tap consumed the gesture, so the trailing synthetic click
    *  doesn't also toggle the chrome. */
   // A pan/pinch/double-tap may be followed by a synthetic click we must swallow — but on iOS a
@@ -494,7 +499,11 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>(() => (penModeNow() ? WRITER_DEFAULT_TOOL : "select"));
+  // Always opens in READ mode. A Pencil having been seen earlier this session does NOT pre-arm a
+  // writer: a reader that lets the pen draw the instant it is opened — with no annotation UI
+  // showing — is what the user hit ("it writes even when the annotation tool isn't on"). Writing is
+  // now gated on the annotation tools being explicitly opened (see `setTools`).
+  const [tool, setTool] = useState<Tool>("select");
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
@@ -627,37 +636,31 @@ export function PdfReader({
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /**
-   * Latch the Pencil on its first contact. Sets the ref synchronously (the pointer handlers
-   * read it this same tick) and the state (the bar + container re-render), and arms a writer if
-   * we were in read mode — a Pencil means "write", so leaving it in `select` would strand it in
-   * a dead mode. `setTool` is functional so a Pencil seen mid-gesture can't clobber a tool the
-   * user just picked.
+   * Latch that a Pencil is present — and ONLY that.
+   *
+   * It deliberately does NOT arm a writer or open the tools. Auto-arming on first contact is what
+   * let the pen draw on a freshly opened sheet with no annotation UI showing; writing is the user's
+   * explicit choice, made by opening the tools (`setTools`). What the latch still drives is the
+   * finger/pen split: once a Pencil is in the room the finger navigates, the ✋ read tool drops,
+   * and the ✐ toggle appears (see `penPresence.penMode`).
    */
   const notePenSeen = (): void => {
     if (usePenPresence.getState().seen) return;
     usePenPresence.getState().note();
-    setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
-    // A Pencil on the glass IS the request for the tools; making the user also find the button
-    // would strand the pen in a mode where it does nothing.
-    setToolsOpen(true);
   };
 
   /**
-   * Show or hide the annotation tools.
+   * Show or hide the annotation tools — the SINGLE switch that decides whether a pointer writes.
    *
-   * Closing them parks the tool back in read mode — otherwise a writer stays armed behind a hidden
-   * palette, which freezes the scroll container (`pagesStyle`) and eats the tap-to-toggle-chrome
-   * gesture, with nothing on screen to explain why. Opening them arms a writer only when the
-   * Pencil is in hand; a finger-only user is left in ✋ to choose for themselves, because for them
-   * arming a tool is what takes page-turning away.
+   * Opening arms the pen (so pressing ✎ is immediately ready to draw, with the finger or the
+   * Pencil per `penMode`); closing parks the tool back in read mode. That parking is not optional:
+   * a writer left armed behind a hidden palette freezes the scroll container (`pagesStyle`) and
+   * eats the tap-to-toggle gesture with nothing on screen to explain why. Tool and tools-open thus
+   * move together, which is what keeps "is the pen allowed to write" answerable by one visible fact.
    */
   const setTools = (open: boolean): void => {
     setToolsOpen(open);
-    if (open) {
-      if (penModeNow()) setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
-    } else {
-      setTool("select");
-    }
+    setTool(open ? WRITER_DEFAULT_TOOL : "select");
   };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1017,8 +1020,14 @@ export function PdfReader({
     thumbPendingRef.current.add(n);
     try {
       const cached = rasterRef.current.get(n);
+      // DECODE STRAIGHT TO THUMBNAIL SIZE. The raster is a FULL-resolution page JPEG — decoding it
+      // whole was a ~20-40MB bitmap per page, and a handful in flight was enough to jetsam the tab.
+      // `createImageBitmap`'s resize options downscale IN the decoder, so the full bitmap never
+      // exists. The page's own aspect (from its layout box) gives the target up front; where the
+      // engine ignores or rejects the options, `decodeRasterThumb` falls back and the draw below
+      // still downscales — slower, but never larger than one page at a time thanks to the cap.
       const bitmap = cached
-        ? await createImageBitmap(cached)
+        ? await decodeRasterThumb(cached, pageGeom[n - 1])
         : await renderThumbBitmap(n);
       if (!bitmap) return;
       const scale = THUMB_MAX_PX / Math.max(bitmap.width, bitmap.height);
@@ -1043,6 +1052,26 @@ export function PdfReader({
       /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
     } finally {
       thumbPendingRef.current.delete(n);
+    }
+  };
+
+  /**
+   * Decode a full-resolution page JPEG down to thumbnail size, downscaling in the decoder so the
+   * whole-page bitmap is never allocated. Falls back to a plain decode where the resize options are
+   * unsupported — the caller's draw still shrinks it, and the per-job cap keeps even that bounded.
+   */
+  const decodeRasterThumb = async (blob: Blob, box: PageBox | undefined): Promise<ImageBitmap> => {
+    const aspect = box && box.height > 0 ? box.width / box.height : 0.72;
+    const rw = aspect >= 1 ? THUMB_MAX_PX : Math.max(1, Math.round(THUMB_MAX_PX * aspect));
+    const rh = aspect >= 1 ? Math.max(1, Math.round(THUMB_MAX_PX / aspect)) : THUMB_MAX_PX;
+    try {
+      return await createImageBitmap(blob, {
+        resizeWidth: rw,
+        resizeHeight: rh,
+        resizeQuality: "medium",
+      });
+    } catch {
+      return createImageBitmap(blob);
     }
   };
 
@@ -1695,7 +1724,24 @@ export function PdfReader({
     const host = hostRef.current;
     if (!host) return;
     const onTouchMove = (e: TouchEvent) => {
-      if (gestureActiveRef.current && e.cancelable) e.preventDefault();
+      if (!e.cancelable) return;
+      if (gestureActiveRef.current) {
+        e.preventDefault();
+        return;
+      }
+      // The Apple Pencil must NEVER drive a native scroll or page turn — only the finger navigates.
+      // On a page overlay the overlay's `touch-action: none` already blocks it, but a pen landing
+      // on the bare surface (read mode, the grey gap between pages, a page outside the render
+      // window) reaches the scroll-snap container with nothing to stop it, and turned the page. A
+      // pen touch reports `touchType: "stylus"` (a WebKit extension); cancel its scroll wherever it
+      // lands. This does not stop the pointer stream, so drawing is unaffected — only the native
+      // gesture is cancelled, the same way the `gestureActiveRef` branch above cancels a pan.
+      for (let i = 0; i < e.touches.length; i += 1) {
+        if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
+          e.preventDefault();
+          return;
+        }
+      }
     };
     host.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => host.removeEventListener("touchmove", onTouchMove);
@@ -1812,9 +1858,14 @@ export function PdfReader({
       thumbPendingRef.current,
       page,
     );
-    // A few at a time: these share the reader's per-page queue, and the pages on screen matter
-    // more than the tiles do.
-    for (const n of want.slice(0, THUMB_CONCURRENCY)) void makeThumb(n);
+    // Cap TOTAL jobs in flight, not new starts per pass — that distinction is what crashed the
+    // reader. `want` already excludes what is pending, so slicing it alone let each pass start
+    // THUMB_CONCURRENCY *more* on top of whatever was still running. The current-tile auto-scroll
+    // fires a scroll event almost every frame, and each fire re-ran this effect, so a single page
+    // turn stacked dozens of concurrent full-resolution decodes and the tab was jetsam-killed.
+    // Subtracting what is already running is what holds the real ceiling.
+    const slots = THUMB_CONCURRENCY - thumbPendingRef.current.size;
+    for (const n of want.slice(0, Math.max(0, slots))) void makeThumb(n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
 
@@ -1829,6 +1880,29 @@ export function PdfReader({
   }, [page, chrome]);
 
   /**
+   * Auto-hide the chrome a few seconds after it appears, so the top bar and filmstrip get out of
+   * the way of the music on their own — the way a video player's controls do.
+   *
+   * It stands down entirely while the reader is MID-TASK: tools out, a tool armed, the text field
+   * open, or the settings popover open. In those states the chrome is what the user is working
+   * with, and yanking it away on a timer would be hostile. The timer re-arms on real activity —
+   * turning a page, scrubbing the strip, changing a bookmark — so it only fires after the reader
+   * has actually been left alone, not a fixed three seconds after the last tap.
+   */
+  useEffect(() => {
+    if (!chrome) return;
+    // The transient popovers pin the chrome open — the settings sheet hangs off the top bar, the
+    // text field needs it. So does a FINGER-ONLY drawing session: there the finger IS the pen
+    // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
+    // strand the user with no visible close button. With a Pencil the finger is the navigator and
+    // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
+    if (settingsOpen || pendingText || fingerDrawLock(drawing, penMode)) return;
+    const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chrome, toolsOpen, settingsOpen, drawing, pendingText, page, stripTick, bookmarks]);
+
+  /**
    * Drop every thumbnail when the document or its layout changes.
    *
    * The object URLs are the reason this is not optional: a dropped URL that is never revoked keeps
@@ -1840,12 +1914,13 @@ export function PdfReader({
     thumbPendingRef.current.clear();
   }, [importId]);
 
-  /** Release the thumbnails on unmount, and drop a strip frame that would set state after it. */
+  /** Release the thumbnails on unmount, and drop timers/frames that would fire after it. */
   useEffect(() => {
     const cache = thumbCacheRef.current;
     return () => {
       cache.clear();
       if (stripFrameRef.current) cancelAnimationFrame(stripFrameRef.current);
+      if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
     };
   }, []);
 
@@ -1973,13 +2048,27 @@ export function PdfReader({
 
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
-    // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
-    // not start anything — a pan/pinch/turn would scroll the page under the pen and make iOS fire
-    // pointercancel, snapping the line. Swallow it; the pen keeps its captured pointer.
+    // A second pointer landing while an ink stroke is live needs one of two OPPOSITE responses,
+    // and telling them apart is what fixes the "lift the pen and quickly rewrite, nothing appears"
+    // bug.
+    //
+    //  - DIFFERENT pointerId → a genuine second contact (a resting palm, a stray finger) while the
+    //    pen is still drawing. Swallow it; the pen keeps its stroke.
+    //  - SAME pointerId → impossible for a still-live pointer: one physical contact cannot fire two
+    //    `pointerdown`s without a `pointerup` between them. So this is PROOF that the live stroke's
+    //    `pointerup` never reached us — WebKit drops or reorders it under the synchronous commit a
+    //    fast re-contact lands in. Without this branch that dropped up left `liveStrokeRef` latched
+    //    forever (it has no watchdog, unlike `scrollingRef`/`gestureActiveRef`), so this guard then
+    //    swallowed EVERY later contact — the pen quietly stopped writing. End the stale stroke and
+    //    fall through to start this one, so the second stroke is the one that draws.
     if (penStrokeActive()) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+      const live = liveStrokeRef.current;
+      if (!live || live.pointerId !== e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      commitLiveStroke();
     }
     if (isPenPointer(e.pointerType)) notePenSeen();
     const action = routePointer({
@@ -2053,28 +2142,17 @@ export function PdfReader({
   };
 
   /**
-   * Commit the stroke under the finger.
+   * Finish the live stroke and commit it as a mark. Idempotent — a null live stroke is a no-op —
+   * so it is safe to call both from `onPageUp` and from the lost-`pointerup` recovery in
+   * `onPageDown`.
    *
    * The anchor is the stroke's FIRST point and the stored points are relative to it, per
-   * `types.ts`. Simplification happens once, here, rather than per move: RDP is only
-   * meaningful over a finished stroke, and running it live would make the ink appear to
-   * shift under the finger as points were dropped behind it.
+   * `types.ts`. Simplification happens once, here, rather than per move: RDP is only meaningful
+   * over a finished stroke, and running it live would make the ink appear to shift under the finger
+   * as points were dropped behind it.
    */
-  const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
-    // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
-    // pan/pinch/turn rather than trying to commit a stroke it never drew.
-    if (pointersRef.current.has(e.pointerId)) {
-      overlayNavUp(e);
-      return;
-    }
-    // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
-    // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
-    // imperative render should make cancel rare, but if one still fires the line is kept.
+  const commitLiveStroke = (): void => {
     const s = liveStrokeRef.current;
-    // Only the pointer that started the stroke may END it. A concurrent finger/palm — blocked at
-    // pointerdown, so it is in neither `pointersRef` nor this stroke — still fires a pointerup over
-    // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
-    if (s && s.pointerId !== e.pointerId) return;
     liveStrokeRef.current = null;
     // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
     if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
@@ -2099,6 +2177,25 @@ export function PdfReader({
       layer: AUTHOR_LAYER,
       at: Date.now(),
     });
+  };
+
+  const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
+    // pan/pinch/turn rather than trying to commit a stroke it never drew.
+    if (pointersRef.current.has(e.pointerId)) {
+      overlayNavUp(e);
+      return;
+    }
+    // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
+    // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
+    // imperative render should make cancel rare, but if one still fires the line is kept.
+    //
+    // Only the pointer that started the stroke may END it. A concurrent finger/palm — blocked at
+    // pointerdown, so it is in neither `pointersRef` nor this stroke — still fires a pointerup over
+    // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
+    const s = liveStrokeRef.current;
+    if (s && s.pointerId !== e.pointerId) return;
+    commitLiveStroke();
   };
 
   const commitText = (): void => {
@@ -2652,17 +2749,54 @@ export function PdfReader({
       }
     };
 
-    // A one-finger zoomed pan (nav is null for it — it wasn't a fit turn) settles onto or turns to
-    // a page at the current zoom, mirroring endSurfacePointer.
+    // A TAP is resolved FIRST, whatever the gesture was provisionally classified as at pointerdown.
+    //
+    // At fit a one-finger contact is a "turn" — `navDragRef` is set before we can know the finger
+    // will not move — so a genuine tap would otherwise fall into the turn-settle branch below and
+    // return, leaving the chrome toggle unreachable. That is what stranded the top bar (Close and
+    // all) during Pencil annotation at fit: the bars auto-hid and the finger tap meant to bring
+    // them back did nothing. Handling the tap here covers both fit (nav set) and zoomed (nav null).
+    //
+    // Single tap TOGGLES THE CHROME; double tap zooms. With a tool armed a tap on the sheet is the
+    // pen's to draw and the finger is the navigator (palm rejection), so the finger is free to mean
+    // "show/hide the bars" — the way it swipes to turn a page. The toggle is DEFERRED one
+    // double-tap window so a double-tap-to-zoom can cancel it instead of also flipping the bars.
+    if (wasTap) {
+      navSampleRef.current = { prev: null, last: null };
+      restoreSnap();
+      if (screen) {
+        const now = Date.now();
+        const last = lastTapRef.current;
+        if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
+          lastTapRef.current = null;
+          if (tapChromeTimerRef.current) {
+            window.clearTimeout(tapChromeTimerRef.current);
+            tapChromeTimerRef.current = 0;
+          }
+          applyZoom(
+            screen,
+            doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
+          );
+        } else {
+          lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+          if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
+          tapChromeTimerRef.current = window.setTimeout(() => {
+            tapChromeTimerRef.current = 0;
+            setChrome((c) => !c);
+          }, 300);
+        }
+      }
+      return;
+    }
 
     if (nav) {
       const samples = navSampleRef.current;
       navSampleRef.current = { prev: null, last: null };
-      // End of a page-turn swipe: settle onto a page, honouring a FLICK as well as distance. This
-      // used to be a bare `Math.round(pos / step) * step`, which silently required half a screen of
-      // travel to turn — so an ordinary thumb flick always sprang back and the reader felt stuck on
-      // the page you were on. See `fingerTurn.ts`.
-      if (host && !wasTap) {
+      // End of a page-turn SWIPE (a tap was handled above): settle onto a page, honouring a FLICK
+      // as well as distance. This used to be a bare `Math.round(pos / step) * step`, which silently
+      // required half a screen of travel to turn — so an ordinary thumb flick always sprang back
+      // and the reader felt stuck on the page you were on. See `fingerTurn.ts`.
+      if (host) {
         const axisH = axisHorizontalRef.current;
         const target = settleTurnScroll({
           startScroll: nav.startScroll,
@@ -2688,28 +2822,11 @@ export function PdfReader({
           axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
         );
       }
-      // Snapping goes back on after the settle is issued rather than before. Both happen in the
-      // same task so WebKit only sees the end state either way — this is ordering for the reader's
-      // benefit, not a guarantee: it keeps "where is it going" and "who owns snapping" adjacent.
       restoreSnap();
       return;
     }
     restoreSnap();
-    // A finger double-tap zooms once a Pencil is in use (mirrors endSurfacePointer).
-    if (wasTap && screen) {
-      const now = Date.now();
-      const last = lastTapRef.current;
-      if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
-        lastTapRef.current = null;
-        applyZoom(
-          screen,
-          doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
-        );
-      } else {
-        lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
-      }
-      return;
-    }
+    // A one-finger zoomed pan that wasn't a tap: settle the zoom lock.
     setScrollLocked((was) => {
       const now = isZoomed(zoomRef.current);
       return was === now ? was : now;
@@ -2807,6 +2924,65 @@ export function PdfReader({
 
   const hide = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
+
+  /**
+   * The page filmstrip, memoised on ONLY the inputs it draws from.
+   *
+   * The reader re-renders on every mark commit, and that commit is flushed synchronously inside the
+   * pen's `pointerup` (a discrete event). Rebuilding N page tiles there — 200 on a long scan — is
+   * exactly the main-thread stall that makes a quick lift-and-rewrite miss its next contact. The
+   * strip depends on none of the drawing state, so pinning it to its real inputs takes it off that
+   * path entirely: a commit no longer touches it. `thumbTick` stands in for the thumbnail cache
+   * (a ref), which the tiles read but cannot subscribe to.
+   */
+  const filmstrip = useMemo(() => {
+    if (numPages <= 1 || loading || error) return null;
+    return (
+      <div
+        ref={stripRef}
+        style={hide(stripStyle)}
+        onClick={(e) => e.stopPropagation()}
+        onScroll={() => {
+          const strip = stripRef.current;
+          if (!strip) return;
+          stripScrollRef.current = strip.scrollLeft;
+          // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
+          if (stripFrameRef.current) return;
+          stripFrameRef.current = requestAnimationFrame(() => {
+            stripFrameRef.current = 0;
+            setStripTick((t) => t + 1);
+          });
+        }}
+      >
+        {Array.from({ length: numPages }, (_, i) => {
+          const n = i + 1;
+          // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
+          // spread and both of its tiles are what you are looking at (as in the reference).
+          const per = perScreenRef.current || 1;
+          const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+          const url = thumbCacheRef.current.peek(n);
+          return (
+            <button
+              key={n}
+              type="button"
+              aria-label={`Page ${n}`}
+              aria-current={onScreen}
+              style={thumbTileStyle(onScreen, pageGeom[0])}
+              onClick={() => goToPage(n)}
+            >
+              {url ? (
+                <img src={url} alt="" style={thumbImgStyle} draggable={false} />
+              ) : (
+                <span style={thumbNumStyle}>{n}</span>
+              )}
+              {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
+            </button>
+          );
+        })}
+      </div>
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [numPages, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
 
   return createPortal(
     <div
@@ -2996,54 +3172,10 @@ export function PdfReader({
         </div>
       )}
 
-      {/* --- page filmstrip ---------------------------------------------------------
-          Every page, side by side, tap to jump — the reference the user pointed at. It is the
-          reader's table of contents: on a 65-page orchestral score, "the page with the big tutti"
-          is something you recognise far faster than you can name its number. */}
-      {numPages > 1 && !loading && !error && (
-        <div
-          ref={stripRef}
-          style={hide(stripStyle)}
-          onClick={(e) => e.stopPropagation()}
-          onScroll={() => {
-            const strip = stripRef.current;
-            if (!strip) return;
-            stripScrollRef.current = strip.scrollLeft;
-            // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
-            if (stripFrameRef.current) return;
-            stripFrameRef.current = requestAnimationFrame(() => {
-              stripFrameRef.current = 0;
-              setStripTick((t) => t + 1);
-            });
-          }}
-        >
-          {Array.from({ length: numPages }, (_, i) => {
-            const n = i + 1;
-            // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
-            // spread and both of its tiles are what you are looking at (as in the reference).
-            const per = perScreenRef.current || 1;
-            const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
-            const url = thumbCacheRef.current.peek(n);
-            return (
-              <button
-                key={n}
-                type="button"
-                aria-label={`Page ${n}`}
-                aria-current={onScreen}
-                style={thumbTileStyle(onScreen, pageGeom[0])}
-                onClick={() => goToPage(n)}
-              >
-                {url ? (
-                  <img src={url} alt="" style={thumbImgStyle} draggable={false} />
-                ) : (
-                  <span style={thumbNumStyle}>{n}</span>
-                )}
-                {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Every page, side by side, tap to jump — the reference the user pointed at. Memoised in
+          `filmstrip` so a stroke commit, which re-renders the reader synchronously on the pen's
+          pointerup, cannot re-render all N page tiles underneath it and stall the next contact. */}
+      {filmstrip}
 
       {/* --- annotation chrome ----------------------------------------------------
           The bar, the violin palette, the colour/width panel and undo all come from the
@@ -3067,8 +3199,13 @@ export function PdfReader({
           penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
-          hidden={!chrome || !toolsOpen}
-          bottomInset={numPages > 1 && chrome ? STRIP_H : 0}
+          // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
+          // to clear the music, but the drawing controls must stay while a tool is armed.
+          hidden={!toolsOpen}
+          // Constant, not tied to `chrome`: the strip's slot is reserved whenever the document has
+          // one, so the palette holds its place instead of lurching down when the bars auto-hide
+          // mid-annotation.
+          bottomInset={numPages > 1 ? STRIP_H : 0}
           extra={
             <button
               aria-label="Export marked PDF"
