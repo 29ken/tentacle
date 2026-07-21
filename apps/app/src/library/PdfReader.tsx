@@ -1876,10 +1876,12 @@ export function PdfReader({
    */
   useEffect(() => {
     if (!chrome) return;
-    // Only the transient popovers pin the chrome open — the settings sheet hangs off the top bar,
-    // and the text field needs it. Annotation no longer does: the bars hide on their own and a
-    // finger tap brings them back (see `overlayNavUp`).
-    if (settingsOpen || pendingText) return;
+    // The transient popovers pin the chrome open — the settings sheet hangs off the top bar, the
+    // text field needs it. So does a FINGER-ONLY drawing session: there the finger IS the pen
+    // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
+    // strand the user with no visible close button. With a Pencil the finger is the navigator and
+    // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
+    if (settingsOpen || pendingText || fingerDrawLock(drawing, penMode)) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
