@@ -134,7 +134,7 @@ const THUMB_TILE_GAP = 4;
  * They share the reader's per-page render queue, so this is a fairness limit, not a throughput
  * one: the page being READ must not wait behind a scrub's worth of tiles.
  */
-const THUMB_CONCURRENCY = 3;
+const THUMB_CONCURRENCY = 2;
 
 /** The full horizontal step of one tile, including its gap — the strip's scroll grid. */
 const thumbTilePx = (box: PageBox | undefined): number => {
@@ -1017,8 +1017,14 @@ export function PdfReader({
     thumbPendingRef.current.add(n);
     try {
       const cached = rasterRef.current.get(n);
+      // DECODE STRAIGHT TO THUMBNAIL SIZE. The raster is a FULL-resolution page JPEG — decoding it
+      // whole was a ~20-40MB bitmap per page, and a handful in flight was enough to jetsam the tab.
+      // `createImageBitmap`'s resize options downscale IN the decoder, so the full bitmap never
+      // exists. The page's own aspect (from its layout box) gives the target up front; where the
+      // engine ignores or rejects the options, `decodeRasterThumb` falls back and the draw below
+      // still downscales — slower, but never larger than one page at a time thanks to the cap.
       const bitmap = cached
-        ? await createImageBitmap(cached)
+        ? await decodeRasterThumb(cached, pageGeom[n - 1])
         : await renderThumbBitmap(n);
       if (!bitmap) return;
       const scale = THUMB_MAX_PX / Math.max(bitmap.width, bitmap.height);
@@ -1043,6 +1049,26 @@ export function PdfReader({
       /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
     } finally {
       thumbPendingRef.current.delete(n);
+    }
+  };
+
+  /**
+   * Decode a full-resolution page JPEG down to thumbnail size, downscaling in the decoder so the
+   * whole-page bitmap is never allocated. Falls back to a plain decode where the resize options are
+   * unsupported — the caller's draw still shrinks it, and the per-job cap keeps even that bounded.
+   */
+  const decodeRasterThumb = async (blob: Blob, box: PageBox | undefined): Promise<ImageBitmap> => {
+    const aspect = box && box.height > 0 ? box.width / box.height : 0.72;
+    const rw = aspect >= 1 ? THUMB_MAX_PX : Math.max(1, Math.round(THUMB_MAX_PX * aspect));
+    const rh = aspect >= 1 ? Math.max(1, Math.round(THUMB_MAX_PX / aspect)) : THUMB_MAX_PX;
+    try {
+      return await createImageBitmap(blob, {
+        resizeWidth: rw,
+        resizeHeight: rh,
+        resizeQuality: "medium",
+      });
+    } catch {
+      return createImageBitmap(blob);
     }
   };
 
@@ -1812,9 +1838,14 @@ export function PdfReader({
       thumbPendingRef.current,
       page,
     );
-    // A few at a time: these share the reader's per-page queue, and the pages on screen matter
-    // more than the tiles do.
-    for (const n of want.slice(0, THUMB_CONCURRENCY)) void makeThumb(n);
+    // Cap TOTAL jobs in flight, not new starts per pass — that distinction is what crashed the
+    // reader. `want` already excludes what is pending, so slicing it alone let each pass start
+    // THUMB_CONCURRENCY *more* on top of whatever was still running. The current-tile auto-scroll
+    // fires a scroll event almost every frame, and each fire re-ran this effect, so a single page
+    // turn stacked dozens of concurrent full-resolution decodes and the tab was jetsam-killed.
+    // Subtracting what is already running is what holds the real ceiling.
+    const slots = THUMB_CONCURRENCY - thumbPendingRef.current.size;
+    for (const n of want.slice(0, Math.max(0, slots))) void makeThumb(n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
 
