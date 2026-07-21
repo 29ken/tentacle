@@ -16,10 +16,7 @@ import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCa
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
-import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { deleteImport, listImports } from "../api/imports.ts";
 import { captureFile } from "./importCapture.ts";
-import { useImports } from "../state/useImports.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
 import { track } from "../analytics/track.ts";
 
@@ -348,7 +345,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         </button>
       </form>
 
-      <MyImports onPractice={onPractice} />
+      <MyImports />
 
       <div className="library-controls">
         {sources.length > 1 && (
@@ -557,30 +554,24 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
 }
 
 /**
- * Your imported scores — the Library's supply path.
+ * Add your own music — the Library's supply path on the "+ New" screen.
  *
- * The corpus is public-domain and read-only; this is the shelf for music that
- * isn't in it (a teacher's arrangement, an exam piece, something engraved at home).
- * Before this, opening a MusicXML file played it once and the file lived only on
- * that device — it couldn't be saved to repertoire or assigned to a class. An
- * import is a real LibraryScore (`source: "user"`), so everything that already
- * works on one works on it.
+ * The corpus is public-domain and read-only; this is how music that isn't in it (a
+ * teacher's arrangement, an exam piece, a scan of a paper part) gets in. Import routes
+ * by content: a MusicXML/.mxl becomes a real gradeable LibraryScore (`source: "user"`)
+ * on the server; a PDF is pinned locally and opened in the reader.
  *
- * The server-backed MusicXML list is hidden when signed out — an import belongs to
- * someone, and an empty section prompting a stranger to sign in is noise. Scanning
- * is the exception: a photographed page is warped, encoded and pinned entirely on
- * the device, so it needs no account and stays offered either way.
+ * This used to also LIST the saved imports and scans, but the library home now shows
+ * every saved piece as a document — so here we only offer the two add actions and
+ * confirm that a MusicXML import landed (a scan opens straight into the reader).
  */
-function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode) => void }) {
-  const [mine, setMine] = useState<LibraryScore[] | null>(null);
+function MyImports() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A just-imported MusicXML has nowhere to appear on this screen anymore (the library
+  // grid holds saved music now), so a brief note confirms it worked.
+  const [added, setAdded] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const signedIn = Boolean(useCommunityAuth((s) => s.user));
-  // Local PDF scans (view-only) live client-side, separate from the server MusicXML
-  // imports above — they never need an account or a round-trip.
-  const pdfs = useImports((s) => s.list);
-  const removePdf = useImports((s) => s.remove);
   // The open scan lives in a module-level store, not component state, so leaving Library and
   // coming back (the tab shell remounts `<main key={tab}>`) does NOT drop the reader — it
   // re-shows the same scan, already decoded (see useReaderSession).
@@ -589,23 +580,11 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
   const closeReader = useReaderSession((s) => s.closeReader);
   const [scanning, setScanning] = useState(false);
 
-  useEffect(() => {
-    if (!signedIn) return setMine([]);
-    let live = true;
-    void listImports().then((xs) => live && setMine(xs));
-    return () => {
-      live = false;
-    };
-  }, [signedIn]);
-
-  // Always shown: Scan needs no account, so there is now an import path to offer
-  // every visitor. (Before scanning existed this returned null when signed out,
-  // because the only paths on offer were server-backed.)
-
   const onPick = async (file: File | undefined) => {
     if (!file) return;
     setBusy(true);
     setError(null);
+    setAdded(null);
     try {
       // One capture, routed by content: a PDF scan is stored locally and opened in the
       // reader; a MusicXML/.mxl goes to the server and becomes a gradeable piece.
@@ -613,7 +592,7 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       const title = file.name.replace(/\.[^.]+$/, "");
       const res = await captureFile(file, { title, source: "file" }, pdfMeta);
       if (res.error) setError(res.error);
-      else if (res.score) setMine((xs) => [res.score!, ...(xs ?? [])]);
+      else if (res.score) setAdded(res.score.title); // MusicXML → now in your library
       else if (res.savedImport) openReader(res.savedImport); // open the scan right away
     } catch (e) {
       setError((e as Error).message);
@@ -621,11 +600,6 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       setBusy(false);
       if (fileRef.current) fileRef.current.value = ""; // re-picking the same file must re-fire
     }
-  };
-
-  const remove = async (score: LibraryScore) => {
-    if (!(await deleteImport(score.ext_id))) return;
-    setMine((xs) => (xs ?? []).filter((s) => s.ext_id !== score.ext_id));
   };
 
   return (
@@ -650,6 +624,12 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
         </div>
       </div>
 
+      <p className="hint" style={{ marginTop: 2 }}>
+        Import a MusicXML/.mxl file — a teacher&apos;s assignment, a competition piece — to play
+        along and get it graded, or Scan a paper page to read in-app. Whatever you add shows up in
+        your library.
+      </p>
+
       <input
         ref={fileRef}
         type="file"
@@ -660,73 +640,10 @@ function MyImports({ onPractice }: { onPractice: (s: LibraryScore, m: ScoreMode)
       />
 
       {error && <p className="form-error">{error}</p>}
-
-      {mine === null ? null : mine.length === 0 ? (
-        // A prominent invitation, not a footnote — bringing your own repertoire (a
-        // teacher's assignment, a competition piece) is a primary reason to be here.
-        <button
-          className="tonal"
-          disabled={busy}
-          onClick={() => fileRef.current?.click()}
-          style={{ width: "100%", padding: "14px 16px", textAlign: "left", display: "block" }}
-        >
-          <strong>Import your own sheet music</strong>
-          <div className="hint" style={{ margin: "3px 0 0" }}>
-            Add a MusicXML or .mxl file — your teacher&apos;s assignment, a competition piece,
-            anything you&apos;re working on — then play along and get it graded like any library
-            piece. Only have it on paper? Tap Scan to photograph the page and keep it here to
-            read (view-only — a photo isn&apos;t notation, so it can&apos;t be graded).
-          </div>
-        </button>
-      ) : (
-        <div style={{ display: "grid", gap: 6 }}>
-          {mine.map((s) => (
-            <div key={s.ext_id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                className="chip"
-                style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                onClick={() => onPractice(s, "live")}
-                title={s.composer ?? undefined}
-              >
-                {s.title}
-              </button>
-              <button
-                className="chip"
-                style={{ opacity: 0.7 }}
-                aria-label={`Delete ${s.title}`}
-                onClick={() => void remove(s)}
-              >
-                Delete
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {pdfs.length > 0 && (
-        <div style={{ display: "grid", gap: 6, marginTop: mine && mine.length ? 10 : 0 }}>
-          <div className="hint" style={{ fontSize: "0.78rem" }}>Saved scans — read in-app (view-only)</div>
-          {pdfs.map((p) => (
-            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                className="chip"
-                style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                onClick={() => openReader(p)}
-                title={p.composer ?? undefined}
-              >
-                📄 {p.title}
-              </button>
-              <button
-                className="chip"
-                style={{ opacity: 0.7 }}
-                aria-label={`Delete ${p.title}`}
-                onClick={() => void removePdf(p.id)}
-              >
-                Delete
-              </button>
-            </div>
-          ))}
-        </div>
+      {added && (
+        <p className="hint" role="status" style={{ marginTop: 4 }}>
+          “{added}” was added to your library ✓
+        </p>
       )}
 
       {scanning && (
