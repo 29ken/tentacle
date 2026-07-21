@@ -542,54 +542,69 @@ function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string)
         <h2>Today&apos;s plan</h2>
         <span className="hint">{plan.total_minutes} min</span>
       </div>
-      <div style={{ display: "grid", gap: 6 }}>
+      {/* One proportional time-budget bar rather than a row per segment: each
+          block's width is its share of the day's minutes, so the plan reads as
+          a shape at a glance. Startable segments stay tappable; the rationale
+          is the tooltip, as before. */}
+      <div style={{ display: "flex", gap: 3, height: 50 }}>
         {plan.segments.map((seg, i) => {
-          // A plan row that tells you what to practise should let you practise it.
-          // Every segment already carries a `ref`; the client just never read it.
           const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
-          const row = (
+          // A brass ramp — earlier segments a touch warmer — keeps the bar on
+          // theme without inventing hues.
+          const tint = `color-mix(in srgb, var(--accent) ${Math.max(16, 46 - i * 7)}%, var(--md-surface-container-high))`;
+          const block: CSSProperties = {
+            flex: `${seg.minutes} 1 0`,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+            gap: 1,
+            padding: "0 9px",
+            background: tint,
+            color: "var(--md-on-surface)",
+            border: seg.experiment ? "1.5px dashed var(--accent)" : "none",
+            borderRadius:
+              i === 0
+                ? "13px 5px 5px 13px"
+                : i === plan.segments.length - 1
+                  ? "5px 13px 13px 5px"
+                  : 5,
+            overflow: "hidden",
+          };
+          const label = (
             <>
-              <span className="chip" style={{ flexShrink: 0, width: 52, textAlign: "center" }}>
-                {seg.minutes} min
-              </span>
-              <span style={{ fontSize: "0.9rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span
+                style={{
+                  fontSize: "0.64rem",
+                  fontWeight: 700,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
                 {seg.title}
               </span>
-              {seg.experiment ? (
-                <span className="chip" style={{ flexShrink: 0, opacity: 0.75 }}>
-                  experiment
-                </span>
-              ) : null}
+              <span className="mono" style={{ fontSize: "0.7rem", fontWeight: 800 }}>
+                {seg.minutes}m{seg.experiment ? " · exp" : ""}
+              </span>
             </>
           );
-          const style = { display: "flex", alignItems: "center", gap: 10 } as const;
-
-          // A real <button> when it does something — keyboard, focus ring, and
-          // screen-reader semantics for free. A plain div when it doesn't, rather
-          // than a button that looks tappable and isn't.
+          // A real <button> when it launches something; a plain div otherwise,
+          // so nothing looks tappable that isn't.
           return startable ? (
             <button
               key={i}
               type="button"
               title={seg.why}
+              aria-label={`${seg.title}, ${seg.minutes} minutes`}
               onClick={() => onLaunchRef?.(seg.ref ?? "", seg.title)}
-              style={{
-                ...style,
-                width: "100%",
-                background: "none",
-                border: "none",
-                padding: 0,
-                font: "inherit",
-                color: "inherit",
-                textAlign: "left",
-                cursor: "pointer",
-              }}
+              style={{ ...block, cursor: "pointer", font: "inherit", textAlign: "left" }}
             >
-              {row}
+              {label}
             </button>
           ) : (
-            <div key={i} style={style} title={seg.why}>
-              {row}
+            <div key={i} title={seg.why} style={block}>
+              {label}
             </div>
           );
         })}
@@ -665,28 +680,77 @@ function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
           Play a graded take (karaoke, a piece, or a scale) to start your skill map.
         </p>
       ) : (
-        <div style={{ display: "grid", gap: 8 }}>
-          {skills.map((s) => (
-            <div
-              key={s.skill_id}
-              style={{ display: "flex", alignItems: "center", gap: 10 }}
-              title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
-                s.confidence * 100,
-              )}%`}
-            >
-              <span style={{ width: 110, flexShrink: 0, fontSize: "0.85rem" }}>
-                {skillLabel(s.skill_id)}
-              </span>
-              {/* Confidence shows as bar opacity: a faint bar is an early guess,
-                  a solid one is well-evidenced. */}
-              <span className="meter" style={{ opacity: 0.4 + 0.6 * s.confidence }}>
-                <span style={{ width: `${Math.max(2, s.level!)}%` }} />
-              </span>
-              <span className={`chip grade-${scoreBand(s.level!)}`}>{Math.round(s.level!)}</span>
-            </div>
-          ))}
+        <>
+          {/* A cluster of score dials instead of a bar per row: each skill is a
+              radial gauge (fill = level, colour = grade band, opacity =
+              confidence — a faint dial is an early guess). Weakest first. */}
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 14,
+              justifyContent: "center",
+              padding: "2px 0 4px",
+            }}
+          >
+            {skills.map((s) => (
+              <div
+                key={s.skill_id}
+                title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
+                  s.confidence * 100,
+                )}%`}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 5,
+                  width: 74,
+                  opacity: 0.45 + 0.55 * s.confidence,
+                }}
+              >
+                <span
+                  style={{
+                    position: "relative",
+                    width: 54,
+                    height: 54,
+                    borderRadius: "50%",
+                    display: "grid",
+                    placeItems: "center",
+                    background: `conic-gradient(var(--grade-${scoreBand(
+                      s.level!,
+                    )}) ${Math.max(3, s.level!)}%, var(--md-outline-variant) 0)`,
+                  }}
+                >
+                  <span
+                    style={{
+                      position: "absolute",
+                      inset: 4,
+                      borderRadius: "50%",
+                      background: "var(--md-surface-container-high)",
+                    }}
+                  />
+                  <span
+                    className="mono"
+                    style={{ position: "relative", fontWeight: 800, fontSize: "0.92rem" }}
+                  >
+                    {Math.round(s.level!)}
+                  </span>
+                </span>
+                <span
+                  style={{
+                    fontSize: "0.66rem",
+                    fontWeight: 600,
+                    textAlign: "center",
+                    lineHeight: 1.15,
+                  }}
+                >
+                  {skillLabel(s.skill_id)}
+                </span>
+              </div>
+            ))}
+          </div>
           {insight && (
-            <p className="hint" style={{ margin: "4px 0 0" }}>
+            <p className="hint" style={{ margin: "8px 0 0" }}>
               Noticed: {insight.statement} ({Math.round(insight.confidence * 100)}% sure)
             </p>
           )}
@@ -695,7 +759,7 @@ function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
               Try: <strong>{rec.title}</strong> — {rec.reason}
             </p>
           )}
-        </div>
+        </>
       )}
     </section>
   );
