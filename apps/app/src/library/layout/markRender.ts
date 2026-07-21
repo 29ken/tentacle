@@ -91,6 +91,18 @@ export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3 } as const;
 export const HIGHLIGHTER_OPACITY = 0.35;
 
 /**
+ * RDP tolerance for a stroke stored in NORMALISED page fractions (a `pixel` anchor), as opposed
+ * to `inkGeom.INK_SIMPLIFY_TOLERANCE`, which is in staff spaces. A page fraction is ~1e3 smaller
+ * than a staff space, so the staff-space tolerance would erase a whole stroke here.
+ *
+ * Deliberately duplicated from `exportPdf.PIXEL_INK_SIMPLIFY_TOLERANCE` (same value) rather than
+ * imported, for the same reason `TEXT_WIDTH_PER_CHAR` is: this module is on the pointer path and
+ * must stay importable by the overlay without dragging `exportPdf`'s Capacitor/pdf dependencies
+ * onto it. `exportPdf.test.ts` pins its copy; this one is pinned by `markRender.test.ts`.
+ */
+export const PIXEL_INK_SIMPLIFY_TOLERANCE = 0.0004;
+
+/**
  * How close the eraser reaches — a FINGERTIP, in client pixels, not a fixed distance in the
  * music.
  *
@@ -375,4 +387,63 @@ export function pageAtPoint(
     }
   }
   return null;
+}
+
+/**
+ * One run of a freehand stroke that lies on a single frozen page, expressed EXACTLY as an
+ * `InkMark` with a `pixel` anchor stores it: `anchor` is the run's first sample as a fraction of
+ * that page, and `points` are the run's samples as fractions RELATIVE to that anchor (so the
+ * first is always {0,0}). Feed straight to `simplify` and `onAdd`.
+ */
+export interface PixelInkSegment {
+  page: number;
+  anchor: MarkPt;
+  points: MarkPt[];
+}
+
+/**
+ * Turn a freehand stroke drawn over a FROZEN engraving into page-framed pixel ink.
+ *
+ * WHY INK ON THE ENGRAVED SURFACE IS ANCHORED TO THE PAGE, NOT A MEASURE. A `region` anchor pins
+ * a whole stroke to one measure's barline, and `drawMarks` then draws every sample on THAT
+ * measure's page (see `place`) — so a stroke drawn across several systems that straddle a page
+ * turn is clipped to the anchor's page, the "my bracket got cut off" failure. It also drops
+ * entirely when the first sample lands in a margin where `nearestMeasure` finds nothing. On a
+ * FROZEN engraving the page never reflows (zoom is a CSS transform), so a `pixel` anchor — a
+ * fraction of a fixed page, the same primitive `PdfReader` uses — is exact and cannot be clipped.
+ *
+ * This splits the stroke at page seams so each run lands on its OWN page: the common single-page
+ * stroke yields exactly one segment, unchanged. Samples in an inter-page gap (off every page box)
+ * carry the last page forward — a stroke that grazes a seam is kept, not dropped. A stroke that
+ * never touches any page returns [], so the caller can fall back to a region anchor. Only valid
+ * for a surface whose pages do not reflow; a reflow moves the music out from under fixed ink.
+ */
+export function splitStrokeToPixelInk(
+  hostPoints: readonly MarkPt[],
+  g: RenderGeometry,
+): PixelInkSegment[] {
+  const { width, height } = g.pageSizePx;
+  if (!(width > 0) || !(height > 0)) return [];
+  // Assign every sample to a page, filling gap samples from the last known page (a leading gap
+  // takes the first known page, since `last` starts there).
+  const raw = hostPoints.map((p) => pageAtPoint(p, g));
+  const firstKnown = raw.find((v): v is number => v !== null);
+  if (firstKnown === undefined) return [];
+  const segments: PixelInkSegment[] = [];
+  let last = firstKnown;
+  for (let i = 0; i < hostPoints.length; i++) {
+    const v = raw[i];
+    if (v !== null) last = v;
+    const origin = g.pageOrigins[last];
+    if (!origin) continue; // page not rendered this pass — skip rather than misplace
+    const nx = (hostPoints[i].x - origin.x) / width;
+    const ny = (hostPoints[i].y - origin.y) / height;
+    const seg = segments[segments.length - 1];
+    if (seg && seg.page === last) {
+      seg.points.push({ x: nx - seg.anchor.x, y: ny - seg.anchor.y });
+    } else {
+      segments.push({ page: last, anchor: { x: nx, y: ny }, points: [{ x: 0, y: 0 }] });
+    }
+  }
+  return segments;
 }
