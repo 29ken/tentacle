@@ -67,6 +67,7 @@ import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/us
 import { usePenPresence, penModeNow, notePenPointer } from "./layout/penPresence.ts";
 import {
   budgetedPages,
+  imgAttachTargets,
   isNear,
   KEEP_WINDOW,
   layoutSignature,
@@ -76,9 +77,11 @@ import {
   PLACEHOLDER_WINDOW,
   placeholderPx,
   RASTER_CACHE_CAP,
-  residentAction,
+  renderPlan,
   stalePages,
+  sweepAction,
   touchRaster,
+  type HostState,
 } from "./layout/readerWindow.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
@@ -109,11 +112,15 @@ const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
  * scroll-snap pages, tap-to-toggle chrome, page counter, Escape + body-scroll-lock)
  * but rendering pdf.js canvases instead of notation.
  *
- * Pages near the one on screen are rendered and the rest reduced to placeholders by
- * an idempotent reconcile pass (see reconcile), and far-away canvases are released — a 40-page scan at 2× DPR would otherwise pin
- * hundreds of MB and crash the tab on a phone. Wrappers are created up front at each
- * page's true aspect so the scrollbar length and page counter are correct before any
- * page has drawn.
+ * Pages near the one on screen are rendered by an idempotent reconcile pass (see
+ * reconcile), and far-away canvases are released — a 40-page scan at 2× DPR would
+ * otherwise pin hundreds of MB and crash the tab on a phone. A released page is NOT
+ * reduced to a blur, though: its finished pixels live on as a persistent full-res `<img>`
+ * over its cached JPEG (see attachRasterImg), so once a page has rendered it never goes
+ * blank, never drops resolution, and never renders again — the low-res placeholder
+ * machinery survives only as the encode-failure fallback. Wrappers are created up front
+ * at each page's true aspect so the scrollbar length and page counter are correct before
+ * any page has drawn.
  */
 /**
  * Pages are laid out to READ, not to zoom: one page filling the screen upright, and a
@@ -207,6 +214,25 @@ const hostHasLiveCanvas = (host: HTMLDivElement | undefined | null): boolean => 
   // re-rendered at full resolution the moment it re-enters the live window.
   if (c instanceof HTMLCanvasElement && c.dataset.ph === "1") return false;
   return !!c && c.width > 0 && c.height > 0;
+};
+/**
+ * Does this host show the page's PERSISTENT full-resolution raster `<img>`?
+ *
+ * A deliberate SIBLING of `hostHasLiveCanvas`, never folded into it: claims (`renderedRef`)
+ * mean "holds a live render CANVAS", and the never-blank self-heal (`stalePages`) is pinned to
+ * that meaning. An img-backed page holds no canvas and no claim — it is done, permanently, and
+ * both predicates saying "no" to each other is what keeps the two systems from fighting.
+ */
+const hostShowsRasterImg = (host: HTMLDivElement | undefined | null): boolean => {
+  const img = host?.querySelector("img");
+  return img instanceof HTMLImageElement && img.dataset.raster === "1";
+};
+/** The one DOM fact the sweep and the render planner decide from — see `HostState`. */
+const hostStateOf = (host: HTMLDivElement): HostState => {
+  if (hostShowsRasterImg(host)) return "img";
+  const c = host.querySelector("canvas");
+  if (!(c instanceof HTMLCanvasElement)) return "empty";
+  return c.dataset.ph === "1" ? "placeholder" : "full-canvas";
 };
 /**
  * Run work once the main thread is free, so it can never stall a swipe.
@@ -308,13 +334,14 @@ export function PdfReader({
    */
   const inFlightRef = useRef<Set<number>>(new Set());
   /**
-   * Pages whose canvas host currently holds SOME canvas — full, placeholder, however it got there.
+   * Pages whose canvas host currently holds SOME pixels — a full canvas, the fallback
+   * placeholder, or the persistent raster img, however they got there.
    *
    * `renderedRef` is a record of INTENT (who is allowed to be sharp); this is a record of FACT
    * (who is costing memory). They diverge, and the divergence is the leak the budget missed: a
    * render whose claim was dropped mid-flight, and every placeholder, hold real backing store
    * while appearing in no claim set. The reconcile sweep iterates THIS to decide each resident
-   * page's fate (see `residentAction`), so a canvas cannot become invisible to the budget merely
+   * page's fate (see `sweepAction`), so a canvas cannot become invisible to the budget merely
    * by losing its claim.
    *
    * Maintained at the three sites that attach a canvas (the raster fast path, the pdf.js render,
@@ -349,7 +376,8 @@ export function PdfReader({
    * PDF costs a full JPEG2000 decode (pdf.js does it in WASM, and pg.cleanup() forces it
    * to start over), which is the ~second-long gap that showed as a blank or soft page.
    * A JPEG of the same pixels is ~300KB, so EVERY page a reader has opened can be kept
-   * for the whole session and restored in a frame or two, without ever touching the PDF
+   * for the whole session and DISPLAYED, permanently, as a full-res `<img>` over its blob
+   * (see attachRasterImg) — no restore step at all on a revisit, never touching the PDF
    * again. This is what a normal PDF viewer does: decode once, then page from cache.
    *
    * Invalidated whenever the layout changes, since the pixels are resolution-specific.
@@ -360,6 +388,22 @@ export function PdfReader({
    * frame instead of re-decoding the PDF. Bounded by an LRU cap (see `touchRaster`).
    */
   const rasterRef = useRef<Map<number, Blob>>(new Map());
+  /**
+   * Object URL per cached raster, so the page can be DISPLAYED as a persistent full-res
+   * `<img>` (see `attachRasterImg`) instead of restored into a canvas on every revisit.
+   *
+   * COMPONENT-owned, deliberately — the blobs outlive this mount in the session store, but a
+   * URL held after unmount would leak (nothing left to revoke it), so URLs are created lazily
+   * per mount and revoked on unmount / import switch / layout change; a remount recreates them
+   * from the surviving blobs for pennies. One rule keeps every path safe: NEVER revoke a URL
+   * whose img is still attached — WebKit purges decoded img buffers under memory pressure and
+   * re-decodes from the URL at the next paint, so revoking under a live img is a page that
+   * goes blank at some arbitrary later moment. Teardown always detaches first (see the sweep).
+   */
+  const rasterUrlRef = useRef<Map<number, string>>(new Map());
+  /** Pages whose raster img is between `decode()` and its attach — so two reconcile passes
+   *  can't build the same img twice. Always cleared when the decode settles, either way. */
+  const imgPendingRef = useRef<Set<number>>(new Set());
   // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
@@ -758,11 +802,14 @@ export function PdfReader({
         cancelled = true;
         // Cancel in-flight renders, but DO NOT destroy the doc or clear the rasters: the store
         // owns them so they outlive this unmount. Only closeReader()/switching scans destroys.
+        // The display URLs are OURS though (see rasterUrlRef): the imgs go down with this
+        // mount's DOM, so revoke now — a remount recreates them from the surviving blobs.
         tasksRef.current.forEach((t) => t.cancel());
         tasksRef.current.clear();
         docRef.current = null;
         entryRef.current = null;
         renderedRef.current.clear();
+        dropAllRasterUrls();
       };
     }
     setLoading(true);
@@ -801,11 +848,13 @@ export function PdfReader({
       // Stop every in-flight render, but leave the DECODE ALONE: the session store owns the doc
       // + rasters now (destroyed only on a real close or a scan switch — see useReaderSession), so
       // a tab-bounce remount finds them intact instead of re-fetching and re-decoding from blank.
+      // The display URLs are this mount's own and are revoked with it (see rasterUrlRef).
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
       docRef.current = null;
       entryRef.current = null;
       renderedRef.current.clear();
+      dropAllRasterUrls();
     };
   }, [importId]);
 
@@ -888,6 +937,10 @@ export function PdfReader({
         entry.rasters.clear();
         entry.rasterOrder.length = 0;
         entry.layoutKey = key;
+        // The display URLs point at those stale-resolution pixels, and every img that showed
+        // them went down with the old wrappers above — revoke the lot. A same-signature
+        // rebuild keeps them: the attach pass re-uses them for the same blobs.
+        dropAllRasterUrls();
       }
     }
 
@@ -1202,7 +1255,47 @@ export function PdfReader({
     if (!entry) return;
     const { order, evict } = touchRaster(entry.rasterOrder, n, RASTER_CACHE_CAP);
     entry.rasterOrder = order;
-    for (const p of evict) entry.rasters.delete(p);
+    for (const p of evict) {
+      entry.rasters.delete(p);
+      // If the evicted page's img is on the page, leave it AND its URL alone: bumpRaster runs
+      // from async encode callbacks, so tearing DOM out of the scroller here could land
+      // mid-scroll, and revoking a URL under a live img blanks it after a WebKit purge. The
+      // next guarded sweep sees "img with no raster" and takes both down together (sweepAction).
+      if (!hostShowsRasterImg(canvasHostsRef.current[p - 1])) dropRasterUrl(p);
+    }
+  };
+
+  /** The page's display URL, created lazily from its cached JPEG. See `rasterUrlRef`. */
+  const rasterUrl = (n: number, blob: Blob): string => {
+    const have = rasterUrlRef.current.get(n);
+    if (have) return have;
+    const url = URL.createObjectURL(blob);
+    rasterUrlRef.current.set(n, url);
+    return url;
+  };
+  /** Revoke one page's display URL. Callers guarantee its img is not (or no longer) attached. */
+  const dropRasterUrl = (n: number): void => {
+    const url = rasterUrlRef.current.get(n);
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    rasterUrlRef.current.delete(n);
+  };
+  /** Revoke every display URL — layout change (the pixels are stale) or unmount (the imgs are
+   *  gone with the DOM). The blobs themselves are the session store's to keep or clear. */
+  const dropAllRasterUrls = (): void => {
+    rasterUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
+    rasterUrlRef.current.clear();
+  };
+
+  /**
+   * THE one way pixels enter the raster cache. Bumps the LRU, and drops any display URL made
+   * for a PREVIOUS blob under the same page — an img attached later must show these pixels,
+   * not whatever the page held the last time it was encoded.
+   */
+  const putRaster = (n: number, blob: Blob): void => {
+    if (!hostShowsRasterImg(canvasHostsRef.current[n - 1])) dropRasterUrl(n);
+    rasterRef.current.set(n, blob);
+    bumpRaster(n);
   };
 
   const renderPage = (n: number): void => {
@@ -1214,7 +1307,31 @@ export function PdfReader({
     // Everything below writes into the CANVAS host, never the wrapper: the wrapper also
     // holds the mark overlay, and replaceChildren on it would delete the annotations.
     const canvasHost = canvasHostsRef.current[n - 1];
-    if (!wrapper || !canvasHost || !docRef.current || renderedRef.current.has(n)) return;
+    if (!wrapper || !canvasHost || !docRef.current) return;
+    /**
+     * ONCE RENDERED, NEVER RENDERED AGAIN. A page with a cached raster is displayed by its
+     * persistent full-res img and must never enter the claim/queue machinery below — a claim
+     * on an img-backed page is one the self-heal would strip every pass (an img is not a live
+     * canvas), and renderPage would then re-request the page for ever. Decided by the pure
+     * `renderPlan` BEFORE any claim is taken, so the invariant is a unit test, not a hope.
+     */
+    const plan = renderPlan(
+      n,
+      renderedRef.current,
+      inFlightRef.current,
+      rasterRef.current.has(n),
+      hostStateOf(canvasHost),
+    );
+    if (plan === "skip") return;
+    if (plan === "bump-lru") {
+      bumpRaster(n); // a visit is a use — keep the pages under the eye resident in the LRU
+      return;
+    }
+    if (plan === "attach-img") {
+      attachRasterImg(n);
+      bumpRaster(n);
+      return;
+    }
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
     const dpr = dprRef.current;
     renderedRef.current.add(n);
@@ -1245,7 +1362,7 @@ export function PdfReader({
        *    sees it as unrendered and re-requests it.
        *
        * 2. `release(n)` dropped this page's claim while the job was awaiting something that CANNOT
-       *    be cancelled — `doc.getPage(n)` or `createImageBitmap`, neither of which is in
+       *    be cancelled — `doc.getPage(n)`, which is not in
        *    `tasksRef`, which only exists once `pg.render()` has been called. That is the ordinary
        *    non-gesture case: settle on page 1, which queues cold ~1s renders for 1-3, then swipe
        *    to page 5 before they land. `release` cancelled nothing, and the job went on to attach
@@ -1274,49 +1391,14 @@ export function PdfReader({
       };
       if (abandoned()) return;
       try {
-        // FAST PATH: this page has been drawn before, so restore its pixels instead of
-        // decoding the PDF again. Identical resolution, a fraction of the time.
-        const cachedRaster = rasterRef.current.get(n);
-        if (cachedRaster) {
-          const bmp = await createImageBitmap(cachedRaster);
-          // try/finally, not a close() on each path: an ImageBitmap is a full decoded frame
-          // (~20MB here) held OUTSIDE the JS heap, and a throw from getContext/drawImage used to
-          // escape past every close() to the outer catch, stranding it until GC. The finally is
-          // the only form that cannot be routed around.
-          try {
-            // The fast path is cheap but not free — a full-page decode plus a drawImage plus a
-            // replaceChildren inside a scroll-snap container, which is exactly the DOM mutation
-            // that makes Safari re-evaluate snapping mid-gesture. And unlike a pdf.js render it
-            // has no cancel(), so this check is the ONLY thing that can stop it.
-            // Un-claim before returning: an abandoned fast path leaves the host EMPTY, so a page
-            // left claimed here is a page that never renders again. (`abandoned` already
-            // un-claims for the cases that own the claim; this is the belt-and-braces.)
-            if (abandoned()) return;
-            const cv = document.createElement("canvas");
-            cv.width = bmp.width;
-            cv.height = bmp.height;
-            Object.assign(cv.style, { width: "100%", height: "100%", display: "block" });
-            const cctx = cv.getContext("2d");
-            if (cctx) {
-              cctx.drawImage(bmp, 0, 0);
-              const outgoing = canvasHost.querySelector("canvas");
-              canvasHost.replaceChildren(cv);
-              // The placeholder (or stale canvas) we just displaced is detached and unreachable
-              // — free it now rather than at some GC after the jetsam killer has run.
-              discardCanvas(outgoing as HTMLCanvasElement | null);
-              paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
-              bumpRaster(n); // a hit is a use — keep it near the top of the LRU
-              return;
-            }
-            // No 2D context — `cv` was allocated at full bitmap size (~20MB) and will never be
-            // attached, so it must be released explicitly before we fall through to the slow
-            // path, which is about to allocate another one exactly like it.
-            discardCanvas(cv);
-          } finally {
-            // Safe on every exit: once drawImage has copied the pixels into the canvas, the
-            // bitmap itself is dead weight, and close() on an already-consumed bitmap is a no-op.
-            bmp.close();
-          }
+        // A raster appeared while this job waited its turn on the chain — the persistent img
+        // is this page's display, and rendering it again is exactly what `renderPlan` exists
+        // to forbid. Un-claim and stop; the next reconcile pass attaches the img. (The old
+        // restore-into-a-canvas fast path lived here; the img made it obsolete — a revisited
+        // page no longer has a render job at all.)
+        if (rasterRef.current.has(n)) {
+          renderedRef.current.delete(n);
+          return;
         }
         const pg = await doc.getPage(n);
         // Last chance before the expensive part: getPage can itself await a network/worker fetch,
@@ -1388,8 +1470,7 @@ export function PdfReader({
           canvas.toBlob(
             (blob) => {
               if (!blob) return;
-              rasterRef.current.set(n, blob);
-              bumpRaster(n); // record it in the LRU and evict the least-recently-used page
+              putRaster(n, blob); // into the LRU'd cache; the img shows these pixels from now on
             },
             "image/jpeg",
             0.92,
@@ -1418,13 +1499,14 @@ export function PdfReader({
   };
 
   /**
-   * Swap a page's full-resolution canvas for a small copy of what it was showing.
+   * FALLBACK ONLY — swap a page's full-resolution canvas for a small copy of what it was
+   * showing. The normal demotion path is the persistent full-res img (see demoteToRaster);
+   * this runs only while the page's JPEG does not exist yet (encode pending, or failed), and
+   * the next settled reconcile upgrades the placeholder to the img the moment it does.
    *
    * A fitted page is ~20MB of backing store, so they cannot all stay resident — but a
    * page must NEVER go blank. At a third scale it costs a tenth of the memory and
-   * holds the page's place until the cached pixels are restored — which now takes a
- * frame or two rather than a full JPEG2000 decode (see rasterRef), so this is a guard
- * against a blank flash rather than something a reader should ever get a look at. If the copy fails
+   * holds the page's place until the cached pixels take over. If the copy fails
    * for any reason we keep the full canvas: spending memory beats showing nothing.
    *
    * IDEMPOTENT: a canvas this produced is TAGGED (`dataset.ph`), and shrinking one again is a
@@ -1455,10 +1537,10 @@ export function PdfReader({
     try {
       full.toBlob(
         (blob) => {
-          if (blob) {
-            rasterRef.current.set(n, blob);
-            bumpRaster(n); // record it in the LRU and evict the least-recently-used page
-          }
+          // Store only — never attach the img from here. This callback can land mid-scroll or
+          // mid-pinch, and 100% of DOM mutations stay on the guarded reconcile path; the next
+          // settled pass upgrades the placeholder to the img (`sweepAction`'s "demote-to-img").
+          if (blob) putRaster(n, blob);
           discardCanvas(full);
         },
         "image/jpeg",
@@ -1494,8 +1576,110 @@ export function PdfReader({
     }
   };
 
+  /**
+   * Put a page's cached pixels on the page as a PERSISTENT full-resolution `<img>`.
+   *
+   * THIS is what makes a revisited page never blank and never low-res: the img stays in the
+   * DOM for as long as its raster stays in the LRU, so swiping back over rendered pages needs
+   * zero work at any speed — no restore step, no settle wait, no decode gap. Its decoded
+   * buffer is WebKit-managed and PURGEABLE (re-decoded from the blob URL on demand), which is
+   * why it may sit outside the canvas pixel budgets without re-opening the jetsam crash the
+   * budgets fixed: a canvas backing store is charged against the tab until we free it, an
+   * img's decoded pixels are the engine's to drop and bring back.
+   *
+   * The swap follows the file's two iron rules for DOM work in the scroller:
+   *  - Only reconcile-driven calls reach here (settled, gesture-free), and the async
+   *    `decode()` completion RE-CHECKS scroll/gesture/wrapper-identity before touching the
+   *    DOM — `decode`, like `createImageBitmap`, has no cancel, so the pre-attach check is
+   *    the only stop (the `abandoned()` pattern).
+   *  - `replaceChildren` into the CANVAS host only, styled byte-identically to the canvas
+   *    (100%/100%, block), so an attach can never reflow layout or disturb the mark overlay
+   *    in the sibling host.
+   *
+   * NEAR pages decode BEFORE the swap so an undecoded img can never paint (a white flash
+   * where the page was); FAR pages attach immediately — nothing is watching, and holding the
+   * outgoing ~20MB canvas through a decode await would defeat the release. `decoding="sync"`
+   * covers the far img's first paint: if a flick reaches it before WebKit decoded it, the
+   * paint waits a few ms for the decode instead of showing a white gap.
+   *
+   * An `<img>` also has iOS behaviours a canvas never had — long-press save/share callout,
+   * drag, Live Text selection on the scan — all switched off here (and pointer events with
+   * them: every gesture handler lives on the container and the overlay, so the pixels stay
+   * the inert bystander they have always been).
+   */
+  const attachRasterImg = (n: number): void => {
+    const host = canvasHostsRef.current[n - 1];
+    const wrapper = wrappersRef.current[n - 1];
+    const blob = rasterRef.current.get(n);
+    if (!host || !wrapper || !blob) return;
+    if (hostShowsRasterImg(host) || imgPendingRef.current.has(n) || inFlightRef.current.has(n))
+      return;
+    const img = document.createElement("img");
+    img.dataset.raster = "1";
+    img.decoding = "sync";
+    img.draggable = false;
+    img.alt = "";
+    Object.assign(img.style, {
+      width: "100%",
+      height: "100%",
+      display: "block",
+      pointerEvents: "none",
+      userSelect: "none",
+    } as CSSProperties);
+    // Vendor properties Object.assign can't reach: no save-image callout on long-press, no
+    // image drag — behaviours the canvas never offered, so the reader must not grow them.
+    img.style.setProperty("-webkit-touch-callout", "none");
+    img.style.setProperty("-webkit-user-drag", "none");
+    img.src = rasterUrl(n, blob);
+    const swap = (): void => {
+      imgPendingRef.current.delete(n);
+      // Mirror `abandoned()`: the decode resolved into whatever the reader is doing NOW, and
+      // every one of these facts may have changed while it ran. Skipping is always safe — the
+      // attach is declarative (re-issued by every reconcile) so a skipped swap converges.
+      if (wrappersRef.current[n - 1] !== wrapper) return; // superseded layout
+      if (scrollingRef.current || gestureActiveRef.current) return; // never mutate mid-gesture
+      if (inFlightRef.current.has(n)) return; // a fresh render owns this host now
+      if (hostShowsRasterImg(host)) return; // another pass beat us to it
+      if (!rasterRef.current.has(n)) return; // raster LRU-evicted while decoding
+      const outgoing = host.querySelector("canvas");
+      host.replaceChildren(img);
+      // The canvas the img replaces — a demoted full render or the low-res placeholder — is
+      // detached and unreachable; free its backing store now (see `discardCanvas`).
+      discardCanvas(outgoing as HTMLCanvasElement | null);
+      paintedRef.current.add(n); // this host holds pixels — see the reconcile sweep
+    };
+    if (isNear(n, currentPage(), KEEP_WINDOW)) {
+      imgPendingRef.current.add(n);
+      // Rejection is NOT failure: iOS can reject decode() spuriously under memory pressure,
+      // and the img still loads and paints fine — so attach either way (`decoding="sync"`
+      // keeps even that paint gapless).
+      img.decode().then(swap, swap);
+    } else {
+      swap();
+    }
+  };
+
+  /**
+   * What happens to a page's full canvas when it leaves the live window.
+   *
+   * With a cached raster: the persistent full-res img takes over — the page looks IDENTICAL
+   * (the very pixels the canvas held, as the JPEG both paths already showed on every revisit)
+   * and costs no unpurgeable memory. Without one (the encode is still pending, or failed):
+   * the old low-res placeholder path, whose encode-then-discard caches the pixels so the next
+   * settled reconcile upgrades the placeholder to the img (`sweepAction`'s "demote-to-img").
+   */
+  const demoteToRaster = (n: number): void => {
+    const host = canvasHostsRef.current[n - 1];
+    if (!host || hostShowsRasterImg(host)) return;
+    if (rasterRef.current.has(n)) {
+      attachRasterImg(n);
+      return;
+    }
+    shrinkToPlaceholder(n);
+  };
+
   /** Drop canvases for pages far from the current one, so memory stays bounded. */
-  /** Give up a page's full canvas, leaving its placeholder in place. */
+  /** Give up a page's full canvas, leaving its raster img (or placeholder) in place. */
   const release = (n: number): void => {
     // Stop an in-flight render BEFORE removing its canvas, so it can't come back and
     // re-render this page alongside a later one (see tasksRef). cleanup() is NOT called
@@ -1503,11 +1687,11 @@ export function PdfReader({
     // renderPage does it, in order, immediately before drawing.
     tasksRef.current.get(n)?.cancel();
     tasksRef.current.delete(n);
-    // Dropping the claim is ALSO how a render that is past cancelling — awaiting `getPage` or
-    // `createImageBitmap`, neither of which is in `tasksRef` — is told to throw its canvas away
+    // Dropping the claim is ALSO how a render that is past cancelling — awaiting `getPage`,
+    // which is not in `tasksRef` — is told to throw its canvas away
     // instead of attaching it. See `abandoned()` in renderPage.
     renderedRef.current.delete(n);
-    shrinkToPlaceholder(n);
+    demoteToRaster(n);
     /**
      * Hand pdf.js's decoded page image back too — the LARGEST single term in the budget.
      *
@@ -1643,22 +1827,40 @@ export function PdfReader({
     );
     for (const n of [...paintedRef.current]) {
       const host = canvasHostsRef.current[n - 1];
-      if (!host || !host.querySelector("canvas")) {
+      // "canvas, img": a host showing the persistent raster img HOLDS PIXELS and must stay
+      // tracked — pruning it here would hide it from the sweep for good, and the one img state
+      // that needs tearing down (raster LRU-evicted underneath it) would never be reached.
+      if (!host || !host.querySelector("canvas, img")) {
         paintedRef.current.delete(n); // the DOM disagrees — it holds nothing, so neither do we
         continue;
       }
-      const action = residentAction(n, wantSet, keepPlaceholders);
-      if (action === "keep-full") continue;
-      if (action === "placeholder") {
-        // A no-op if it is already a placeholder; the demotion of a stray full canvas otherwise.
-        shrinkToPlaceholder(n);
+      const action = sweepAction(n, hostStateOf(host), wantSet, keepPlaceholders, rasterRef.current.has(n));
+      if (action === "keep-full" || action === "keep-img") continue;
+      if (action === "demote-to-img" || action === "placeholder") {
+        // With a raster: the full-res img takes over from whatever canvas is on the page (a
+        // demoted or stray full render, the low-res placeholder). Without: the placeholder
+        // fallback, whose demotion-time encode feeds the upgrade on the next pass.
+        demoteToRaster(n);
         continue;
       }
-      // Too far to be worth even a placeholder. The ~300KB JPEG in the raster cache already
-      // covers this page's restore, and it is nowhere near the screen to look blank meanwhile.
+      // Evict: no raster (too far to be worth even a fallback placeholder), or an img whose
+      // raster was LRU-evicted underneath it — once WebKit purged its decoded buffer it could
+      // never re-decode, so it comes down NOW, on the guarded pass, with its URL.
       discardCanvasesIn(host);
       host.replaceChildren();
       paintedRef.current.delete(n);
+      dropRasterUrl(n);
+    }
+    /**
+     * THE NEVER-BLANK PASS: every page with cached pixels shows them, permanently. The sweep
+     * above owns hosts that hold something; this covers the ones showing NOTHING — a fresh
+     * mount over surviving rasters (tab bounce, reopen), a page far-evicted before its raster
+     * existed. Idempotent and cheap (a set lookup per cached page, ≤ the LRU cap), and it is
+     * why a fast flick across old pages finds full-res pixels already in the DOM instead of a
+     * white gap: by the time the flick starts, there is nothing left to do.
+     */
+    for (const n of imgAttachTargets(rasterRef.current.keys(), paintedRef.current, inFlightRef.current)) {
+      attachRasterImg(n);
     }
     for (const n of want) renderPage(n);
   };
@@ -3085,7 +3287,12 @@ export function PdfReader({
     } finally {
       setExporting(null);
       // The export left a clean page state behind it, so let the reader redraw what is on
-      // screen rather than trusting canvases that were rendered around it.
+      // screen rather than trusting canvases that were rendered around it. DELIBERATE under
+      // the persistent-img design: for raster-backed pages this reconcile swaps the on-screen
+      // canvas for its JPEG img (renderPlan's "attach-img") rather than re-rendering — the
+      // JPEG holds known-good pixels of the same render, whereas an unclaimed canvas the
+      // export's pg.cleanup() churned around is exactly the thing this clear says not to
+      // trust. Img-backed pages themselves are immune to that churn and reconcile no-ops.
       renderedRef.current.clear();
       reconcile();
     }
