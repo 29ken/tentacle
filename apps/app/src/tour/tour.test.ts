@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  anchorsResolved,
   isTourSeen,
   markTourSeen,
   placeCard,
@@ -84,6 +85,32 @@ describe("visibleSteps", () => {
 
   it("shows the whole tour when every anchor is present", () => {
     expect(visibleSteps(TOUR_STEPS, () => true)).toHaveLength(TOUR_STEPS.length);
+  });
+});
+
+describe("anchorsResolved", () => {
+  // The shipped bug: replaying from Settings ran the filter before React had
+  // committed the home screen, so nothing matched and the tour collapsed to a
+  // lone welcome card. A bare screen means "not ready yet", not "one step".
+  it("rejects a bare screen so the caller waits instead of showing one step", () => {
+    const bare = visibleSteps(TOUR_STEPS, () => false);
+    expect(bare).toHaveLength(1);
+    expect(anchorsResolved(bare)).toBe(false);
+  });
+
+  it("accepts as soon as a single anchored step survives", () => {
+    const partial = visibleSteps(TOUR_STEPS, (t) => t === "widgets");
+    expect(anchorsResolved(partial)).toBe(true);
+  });
+
+  it("accepts the fully rendered home screen", () => {
+    expect(anchorsResolved(visibleSteps(TOUR_STEPS, (t) => ANCHORS.has(t)))).toBe(true);
+  });
+
+  // Every anchor the tour names is rendered unconditionally by the home screen
+  // or the bottom nav, so a mounted home screen yields the whole tour.
+  it("yields every step once the home screen is up", () => {
+    expect(visibleSteps(TOUR_STEPS, (t) => ANCHORS.has(t))).toHaveLength(TOUR_STEPS.length);
   });
 });
 

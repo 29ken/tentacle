@@ -9380,3 +9380,272 @@ html.dark {
     animation: none;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   23 · GAMIFIED NAVIGATION + RECENTLY-EARNED BADGES
+   The bar wears the player's level, and the medal cabinet leads with what was
+   just won. Palette unchanged — accent brass on the existing surfaces.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Anchor for the fresh-badge dot. */
+.bottom-nav-item {
+  position: relative;
+}
+
+/* Account tab: the pill becomes a disc wearing a conic XP ring, so level
+   progress is visible from anywhere instead of two taps deep. Out-specifies
+   the .active / .scrub-hover pill fills below by tinting the inner disc. */
+.bottom-nav-item .bottom-nav-icon.bottom-nav-level {
+  --p: 0;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--md-outline-variant) 0);
+  transition: background 420ms var(--emph), color 140ms;
+}
+
+.bottom-nav-icon.bottom-nav-level::before {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: var(--md-surface);
+  transition: background 180ms var(--emph);
+}
+
+/* The active/scrubbed tint moves to the inner disc — the ring stays legible. */
+.bottom-nav-item.active .bottom-nav-icon.bottom-nav-level::before,
+.bottom-nav-item.scrub-hover .bottom-nav-icon.bottom-nav-level::before {
+  background: var(--md-primary-container);
+}
+
+.bottom-nav-icon.bottom-nav-level svg {
+  position: relative; /* above the ::before disc */
+  width: 18px;
+  height: 18px;
+}
+
+/* A badge landed in the last two days. Ages out on its own — no seen-state. */
+.bottom-nav-dot {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  margin-left: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--md-surface);
+  animation: nav-dot-in 360ms var(--spring) both;
+}
+
+@keyframes nav-dot-in {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* — "Just earned": the last week's badges, newest first, above the cabinet — */
+.badge-recent {
+  margin: 2px 0 12px;
+}
+
+.badge-recent-head {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.badge-recent-list {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+  scrollbar-width: none;
+}
+
+.badge-recent-list::-webkit-scrollbar {
+  display: none;
+}
+
+.badge-recent-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px 7px 8px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-1);
+}
+
+/* The glyph disc picks up the same metal as the badge's tier medal. */
+.badge-recent-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #3a2a10;
+  background: var(--tier-bronze-grad);
+}
+
+.badge-recent-item.badge-silver .badge-recent-glyph {
+  background: var(--tier-silver-grad);
+  color: #23282f;
+}
+
+.badge-recent-item.badge-gold .badge-recent-glyph {
+  background: var(--tier-gold-grad);
+}
+
+.badge-recent-glyph svg {
+  width: 15px;
+  height: 15px;
+}
+
+.badge-recent-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.badge-recent-when {
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-dot {
+    animation: none;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   24 · BOLDER TAB BAR — the active destination glows and lifts
+   Visible to everyone on every screen (no auth/XP gate). Brass accent on the
+   existing glass; all values derived from the palette tokens.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Give the bar more presence: a hairline brass top edge + a soft lift. */
+.bottom-nav {
+  border-top: 1px solid color-mix(in srgb, var(--accent) 26%, var(--md-outline-variant));
+  box-shadow: 0 -8px 24px -16px var(--glow-hero);
+}
+
+/* Idle icons sit a touch quieter so the active one clearly wins. */
+.bottom-nav-item:not(.active):not(.bottom-nav-primary) {
+  color: color-mix(in srgb, var(--md-on-surface-variant) 82%, transparent);
+}
+
+/* A soft brass halo blooms behind the active destination. Sits on the item
+   (not the icon) so it never fights the Account tab's XP ring. */
+.bottom-nav-item.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 60px;
+  height: 44px;
+  border-radius: var(--shape-full);
+  background: radial-gradient(62% 62% at 50% 42%, var(--glow-hero), transparent 72%);
+  pointer-events: none;
+  animation: nav-glow-in 320ms var(--emph);
+}
+
+@keyframes nav-glow-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* The active item lifts; its label turns brass and bold. */
+.bottom-nav-item.active {
+  transform: translateY(-3px);
+  color: var(--accent);
+}
+
+.bottom-nav-item.active .bottom-nav-label {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+/* Active icon pill: a brass-tinted gradient with a warm glow and a top
+   highlight, so it reads as a raised chip rather than a flat swatch. The XP
+   ring (Account tab) keeps its own conic fill — :not() leaves it alone. */
+.bottom-nav-item.active .bottom-nav-icon:not(.bottom-nav-level) {
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--accent) 38%, var(--md-primary-container)),
+    var(--md-primary-container)
+  );
+  color: var(--on-mint-container);
+  box-shadow:
+    0 4px 14px -4px var(--glow-hero),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* The active icon itself springs up a hair as it becomes active. */
+.bottom-nav-item.active .bottom-nav-icon svg {
+  animation: nav-icon-pop 360ms var(--spring);
+}
+
+@keyframes nav-icon-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Karaoke centre button: wrap the raised disc in a brass glow so the primary
+   action reads as the hero of the bar. */
+.bottom-nav-primary .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 24px -6px var(--glow-hero);
+}
+
+.bottom-nav-primary.active .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 30px -4px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ── Earned medals glow with their metal ──────────────────────────────────── */
+.badge.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 9px var(--glow-hero));
+}
+
+.badge.badge-gold.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 11px color-mix(in srgb, var(--tier-gold) 55%, transparent));
+}
+
+.badge.badge-silver.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 10px color-mix(in srgb, var(--tier-silver) 50%, transparent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-item.active::before,
+  .bottom-nav-item.active .bottom-nav-icon svg {
+    animation: none;
+  }
+}
