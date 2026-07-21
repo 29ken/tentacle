@@ -207,36 +207,46 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           onNewFolder={onNewFolder}
         />
       ) : (
-        <div className="library-grid">
-          {visibleFolders.map((f) => (
-            <FolderTile
-              key={f.id}
-              folder={f}
-              count={counts.get(f.id) ?? 0}
-              menuOpen={menu === `folder:${f.id}`}
-              onOpen={() => setFolderId(f.id)}
-              onMenu={() => setMenu(menu === `folder:${f.id}` ? null : `folder:${f.id}`)}
-              closeMenu={() => setMenu(null)}
-            />
-          ))}
-          {visibleDocs.map((d) => (
-            <DocTile
-              key={d.key}
-              doc={d}
-              menuOpen={menu === `doc:${d.key}`}
-              onOpen={() => openDoc(d)}
-              onMenu={() => setMenu(menu === `doc:${d.key}` ? null : `doc:${d.key}`)}
-              onMove={() => {
-                setMenu(null);
-                setMoving(d);
-              }}
-              onRemove={() => {
-                setMenu(null);
-                void removeDoc(d, refresh);
-              }}
-            />
-          ))}
-        </div>
+        <>
+          {/* Folders and documents get their own grids so the shorter folder tiles
+              never share a row with the taller paper document covers. */}
+          {visibleFolders.length > 0 && (
+            <div className="library-grid">
+              {visibleFolders.map((f) => (
+                <FolderTile
+                  key={f.id}
+                  folder={f}
+                  count={counts.get(f.id) ?? 0}
+                  menuOpen={menu === `folder:${f.id}`}
+                  onOpen={() => setFolderId(f.id)}
+                  onMenu={() => setMenu(menu === `folder:${f.id}` ? null : `folder:${f.id}`)}
+                  closeMenu={() => setMenu(null)}
+                />
+              ))}
+            </div>
+          )}
+          {visibleDocs.length > 0 && (
+            <div className="library-grid">
+              {visibleDocs.map((d) => (
+                <DocTile
+                  key={d.key}
+                  doc={d}
+                  menuOpen={menu === `doc:${d.key}`}
+                  onOpen={() => openDoc(d)}
+                  onMenu={() => setMenu(menu === `doc:${d.key}` ? null : `doc:${d.key}`)}
+                  onMove={() => {
+                    setMenu(null);
+                    setMoving(d);
+                  }}
+                  onRemove={() => {
+                    setMenu(null);
+                    void removeDoc(d, refresh);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {/* Click-away layer so an open card menu closes on the next tap anywhere. */}
@@ -304,8 +314,12 @@ function FolderTile({
 
   return (
     <div className="lib-tile">
-      <button className="lib-face lib-folder" data-color={folder.color} onClick={onOpen}>
-        <FolderGlyph />
+      <button
+        className="lib-face lib-folder"
+        data-color={folder.color}
+        onClick={onOpen}
+        aria-label={`Open folder ${folder.name}`}
+      >
         {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
       </button>
       <div className="lib-cap">
@@ -517,17 +531,7 @@ function EmptyState({
 }
 
 // --- glyphs ------------------------------------------------------------------------
-function FolderGlyph() {
-  return (
-    <svg width="46" height="46" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2a2 2 0 0 1 1.5.7l.9 1a2 2 0 0 0 1.5.7H18a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"
-        fill="currentColor"
-        opacity="0.92"
-      />
-    </svg>
-  );
-}
+// (Folders draw their own folder silhouette in CSS — see `.lib-folder`.)
 function NoteGlyph() {
   return (
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
