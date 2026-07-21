@@ -13,14 +13,20 @@ afterEach(() => {
 const PDF_B64 = btoa("%PDF-1.4 fake");
 
 /** Mock every module the router reaches, returning the spies a case wants to assert on. */
-function mockAll(opts: { captureResult?: Record<string, unknown> } = {}) {
+function mockAll(
+  opts: { captureResult?: Record<string, unknown>; consumeFiles?: string[] } = {},
+) {
   const setPending = vi.fn();
   const openReader = vi.fn();
   const captureBytes = vi
     .fn()
     .mockResolvedValue(opts.captureResult ?? { format: "pdf", savedImport: { id: "abc" } });
+  const consume = vi.fn().mockResolvedValue({ files: opts.consumeFiles ?? [] });
 
-  vi.doMock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true } }));
+  vi.doMock("@capacitor/core", () => ({
+    Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
+    registerPlugin: () => ({ consume }),
+  }));
   vi.doMock("@capacitor/app", () => ({ App: { getLaunchUrl: vi.fn(), addListener: vi.fn() } }));
   vi.doMock("@capacitor/filesystem", () => ({
     Filesystem: {
@@ -39,7 +45,7 @@ function mockAll(opts: { captureResult?: Record<string, unknown> } = {}) {
   vi.doMock("../lessons/videoImport.ts", () => ({ extractSharedVideo: vi.fn() }));
   vi.doMock("../api/lessons.ts", () => ({ MAX_UPLOAD_MB: 100 }));
 
-  return { setPending, openReader, captureBytes };
+  return { setPending, openReader, captureBytes, consume };
 }
 
 describe("handleSharedUrl — a shared PDF", () => {
@@ -125,5 +131,32 @@ describe("handleSharedUrl — everything else", () => {
     await handleSharedUrl("file:///Inbox/score.pdf?token=1", vi.fn());
 
     expect(captureBytes).toHaveBeenCalled();
+  });
+});
+
+describe("drainSharedImports — the top-row Share Extension path", () => {
+  it("imports every PDF the plugin hands back, and surfaces the Library", async () => {
+    const { consume, captureBytes, openReader } = mockAll({
+      consumeFiles: ["file:///Inbox/a.pdf", "file:///Inbox/b.pdf"],
+    });
+    const onScore = vi.fn();
+    const { drainSharedImports } = await import("./useSharedImport.ts");
+
+    await drainSharedImports(onScore);
+
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(captureBytes).toHaveBeenCalledTimes(2); // both drained files imported
+    expect(openReader).toHaveBeenCalledTimes(2);
+    expect(onScore).toHaveBeenCalled();
+  });
+
+  it("is a no-op when the drop-box is empty", async () => {
+    const { consume, captureBytes } = mockAll({ consumeFiles: [] });
+    const { drainSharedImports } = await import("./useSharedImport.ts");
+
+    await drainSharedImports(vi.fn());
+
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(captureBytes).not.toHaveBeenCalled();
   });
 });

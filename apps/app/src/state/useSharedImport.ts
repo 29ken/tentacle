@@ -6,10 +6,14 @@
  *                    button uses: a PDF is pinned locally and opened in the pdf.js
  *                    reader, a MusicXML/.mxl goes to the server as a gradeable piece.
  *
- * iOS: registered as a handler for public.audio/public.movie/com.adobe.pdf (Info.plist
- *   CFBundleDocumentTypes), so Safari / Chrome / Files / Drive show "Copy to Tentacle"
- *   on a PDF. iOS copies the file into Documents/Inbox and fires `appUrlOpen` with a
- *   file:// URL. (We register copy-in, NOT open-in-place — see the Info.plist comment.)
+ * iOS reaches this hook two ways, both ending in a Documents/Inbox file:// URL routed
+ * through `handleSharedUrl`:
+ *   1. Share EXTENSION (top row, next to AirDrop/GoodNotes) — a PDF only. The extension
+ *      drops the file in the App Group container; SharedImportPlugin.consume() moves it
+ *      into Inbox and hands back its URL. We drain it on launch and on resume (the
+ *      extension usually cannot pop the app to the front itself — see ShareViewController).
+ *   2. Document types (Info.plist CFBundleDocumentTypes) — the lower "Copy to Tentacle"
+ *      action, for audio/video/PDF. iOS copies the file into Inbox and fires `appUrlOpen`.
  * Android: an ACTION_SEND intent-filter (AndroidManifest) routes the share here.
  *
  * ⚠️ NOT YET VERIFIED ON-DEVICE. Known rough edges to expect when we test:
@@ -21,12 +25,22 @@
  *     offering a share target that silently drops the file is worse than offering none.
  */
 import { useEffect, useRef } from "react";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { App as CapApp } from "@capacitor/app";
 import { Filesystem } from "@capacitor/filesystem";
 import { usePendingShare } from "./usePendingShare.ts";
 import { extractSharedVideo } from "../lessons/videoImport.ts";
 import { MAX_UPLOAD_MB } from "../api/lessons.ts";
+
+/** Native bridge to the Share Extension drop-box (SharedImportPlugin.swift). Returns the
+ *  Inbox file:// URLs of PDFs shared via the top-row share target, once each. */
+interface SharedImportPlugin {
+  consume(): Promise<{ files: string[] }>;
+}
+const SharedImport = registerPlugin<SharedImportPlugin>("SharedImport");
+
+/** The custom scheme the extension opens to nudge the app forward (App Info.plist). */
+const SHARE_SCHEME = "tentacle-share";
 
 // Formats worth trying to import (the server strips video to audio; see lessons/api.py).
 const AUDIO_VIDEO = /\.(m4a|mp3|wav|aac|ogg|oga|flac|caf|aiff?|mp4|mov|m4v|webm|3gp|mkv)$/i;
@@ -122,6 +136,26 @@ export async function handleSharedUrl(
   }
 }
 
+/**
+ * Drain any PDFs the Share Extension left in the App Group container and import each.
+ * The plugin has already moved them into Inbox and stripped the collision prefix, so we
+ * just route each Inbox URL through the same fork as every other share. Silent + safe on
+ * web / older shells where the plugin isn't present. Exported for tests.
+ */
+export async function drainSharedImports(onScore?: () => void): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable("SharedImport")) return;
+  let files: string[] = [];
+  try {
+    files = (await SharedImport.consume()).files ?? [];
+  } catch (e) {
+    console.warn("[tentacle] draining shared imports failed", e);
+    return;
+  }
+  // Sequential, not parallel: two shared PDFs both opening the reader would race over the
+  // single open-scan slot; one after another lands them both, last one showing.
+  for (const url of files) await handleSharedUrl(url, onScore);
+}
+
 export interface SharedImportHandlers {
   /** A shared score landed in the Library — bring the Library forward so it is visible. */
   onScore?: () => void;
@@ -139,12 +173,22 @@ export function useSharedImport(handlers: SharedImportHandlers = {}): void {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const fire = () => onScore.current?.();
-    // Cold start: the app may have been launched by the share.
+    // Cold start: the app may have been launched by a "Copy to Tentacle" (appUrlOpen)
+    // or by a top-row share (a PDF waiting in the extension's drop-box).
     void CapApp.getLaunchUrl().then((r) => handleSharedUrl(r?.url, fire));
-    // Warm: shared while the app was already open.
-    const handle = CapApp.addListener("appUrlOpen", (e) => void handleSharedUrl(e.url, fire));
+    void drainSharedImports(fire);
+    // Warm: shared while the app was already open. The extension can't reliably foreground
+    // us, so a PDF shared into the background app is picked up on resume; drain then too.
+    const onOpen = CapApp.addListener("appUrlOpen", (e) => {
+      // The extension's nudge (tentacle-share://) carries no file — it just means "come
+      // drain the box". Any other URL is a real Inbox file from the doc-types path.
+      if (e.url?.startsWith(`${SHARE_SCHEME}:`)) void drainSharedImports(fire);
+      else void handleSharedUrl(e.url, fire);
+    });
+    const onResume = CapApp.addListener("resume", () => void drainSharedImports(fire));
     return () => {
-      void handle.then((h) => h.remove());
+      void onOpen.then((h) => h.remove());
+      void onResume.then((h) => h.remove());
     };
   }, []);
 }

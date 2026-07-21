@@ -8,7 +8,7 @@ import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
-import { LibrarySearch } from "./library/LibrarySearch.tsx";
+import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
 import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
@@ -562,7 +562,7 @@ export function App() {
           />
         );
       case "library":
-        return <LibrarySearch onPractice={playScore} />;
+        return <LibraryHome onPractice={playScore} />;
       case "account":
         return (
           <AccountView
