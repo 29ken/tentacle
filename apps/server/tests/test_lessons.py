@@ -337,6 +337,55 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-2.5-pro"
 
 
+# --- Output budget: the summary has to fit the lesson ------------------------
+
+
+def test_token_budget_grows_with_the_lesson_and_stays_within_provider_limits():
+    """The schema makes the model re-emit the whole transcript, so a flat cap made
+    lesson LENGTH the failure mode. Budget tracks the transcript, with a floor and a
+    ceiling both providers accept."""
+    short = summ._token_budget(Transcript(text="hello"))
+    assert short == summ._MIN_OUTPUT_TOKENS          # tiny lesson still gets the old floor
+
+    # ~4 words/s of speech; a 30-minute lesson is ~7200 words ~= 40k characters.
+    half_hour = summ._token_budget(Transcript(text="x" * 40_000))
+    assert half_hour > summ._MIN_OUTPUT_TOKENS       # the old 4096 could not hold the echo
+    assert half_hour >= 40_000 / summ._CHARS_PER_TOKEN   # room for the transcript at minimum
+    assert half_hour <= summ._MAX_OUTPUT_TOKENS      # never asks for more than the model allows
+
+    assert summ._token_budget(Transcript(text="x" * 10_000_000)) == summ._MAX_OUTPUT_TOKENS
+
+
+def test_hitting_the_output_cap_is_reported_as_length_not_bad_json(monkeypatch):
+    """Truncation used to arrive as 'no parseable JSON' — the parser blamed for the
+    cap. Both providers now name it."""
+    class _Resp:
+        candidates = [type("C", (), {"finish_reason": "MAX_TOKENS"})()]
+        text = '{"headline": "cut off mid'          # partial JSON, as a real cutoff gives
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(summ, "_gemini_call", lambda *a, **k: _Resp())
+    with pytest.raises(summ.SummaryError, match="too long"):
+        summ.correct_and_summarize(Transcript(text="a lesson"))
+
+
+def test_a_provider_failure_tells_the_user_what_actually_broke(monkeypatch):
+    """'all 1 providers failed' alone sent the reason to CloudWatch and nowhere the
+    user could see it. The last provider's error rides along."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def boom(*a, **k):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+
+    monkeypatch.setattr(summ, "_gemini_call", boom)
+    with pytest.raises(summ.SummaryError) as ei:
+        summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert "RESOURCE_EXHAUSTED" in str(ei.value)
+    assert "quota exceeded" in str(ei.value)
+
+
 # --- Durability, cost, and the per-user spend ceiling -------------------------
 #
 # /lessons/process calls two PAID providers and, before this, had no per-user
