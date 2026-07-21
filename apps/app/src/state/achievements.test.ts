@@ -6,6 +6,7 @@ import {
   closestAchievement,
   emptyTotals,
   newlyUnlocked,
+  recentlyUnlocked,
   progressFraction,
   TIER_ORDER,
   type AchievementCtx,
@@ -28,7 +29,7 @@ function run(over: Partial<PracticeRun> = {}): PracticeRun {
 }
 
 function ctx(over: Partial<AchievementCtx> = {}): AchievementCtx {
-  return { totals: emptyTotals(), bestStreak: 0, xp: 0, level: 1, ...over };
+  return { totals: emptyTotals(), bestStreak: 0, xp: 0, level: 1, practiceMs: 0, ...over };
 }
 
 describe("applyRunToTotals", () => {
@@ -148,5 +149,71 @@ describe("badge progress hints", () => {
     const c = ctx({ totals: { ...emptyTotals(), greens: 1200, runs: 4 } });
     const closest = closestAchievement(c, { "thousand-greens": "2026-06-01", "first-note": "x" });
     expect(closest?.def.id).toBe("ten-runs");
+  });
+});
+
+describe("time badges (Studio practice clock)", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  it("unlocks against lifetime practice time, in whole minutes", () => {
+    expect(newlyUnlocked(ctx({ practiceMs: 29 * 60_000 }), {})).not.toContain("time-30m");
+    expect(newlyUnlocked(ctx({ practiceMs: 30 * 60_000 }), {})).toContain("time-30m");
+    const long = newlyUnlocked(ctx({ practiceMs: 100 * HOUR }), {});
+    expect(long).toEqual(expect.arrayContaining(["time-30m", "time-5h", "time-25h", "time-100h"]));
+  });
+
+  it("reports progress in minutes with a unit, floored", () => {
+    const def = ACHIEVEMENTS.find((a) => a.id === "time-5h")!;
+    // 90.9 minutes → 90, not 90.9 or 91.
+    expect(def.progress!(ctx({ practiceMs: 90.9 * 60_000 }))).toEqual({
+      current: 90,
+      target: 300,
+      unit: "min",
+    });
+  });
+
+  it("does not unlock time badges for a player who has never opened the Studio", () => {
+    const ids = newlyUnlocked(ctx({ practiceMs: 0 }), {});
+    expect(ids.filter((id) => id.startsWith("time-"))).toEqual([]);
+  });
+});
+
+describe("recentlyUnlocked", () => {
+  const now = new Date(2026, 6, 20, 12);
+  const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("returns badges earned inside the window, newest first", () => {
+    const got = recentlyUnlocked(
+      { "first-note": ago(3 * DAY), "ten-runs": ago(1 * DAY), century: ago(30 * DAY) },
+      now,
+    );
+    expect(got.map((r) => r.def.id)).toEqual(["ten-runs", "first-note"]); // century is stale
+  });
+
+  it("ignores unknown ids, unparseable dates and future stamps", () => {
+    const got = recentlyUnlocked(
+      {
+        "badge-retired-in-a-later-build": ago(1 * DAY),
+        "first-note": "not-a-date",
+        "ten-runs": new Date(now.getTime() + DAY).toISOString(),
+      },
+      now,
+    );
+    expect(got).toEqual([]);
+  });
+});
+
+describe("closestAchievement units", () => {
+  it("carries the progress unit so the nudge can render '95 / 300 min'", () => {
+    // Only time badges have unmet countable progress here, so one of them wins.
+    const c = ctx({ practiceMs: 95 * 60_000 });
+    const closest = closestAchievement(c, {});
+    expect(closest?.unit).toBe("min");
+  });
+
+  it("leaves unit undefined for plain counters", () => {
+    const closest = closestAchievement(ctx({ totals: { ...emptyTotals(), greens: 740 } }), {});
+    expect(closest?.unit).toBeUndefined();
   });
 });

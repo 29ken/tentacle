@@ -48,6 +48,11 @@ export function emptyTotals(): LifetimeTotals {
   };
 }
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** Whole minutes, floored — the unit the time badges count in. */
+const minutes = (ms: number) => Math.floor(Math.max(0, ms) / MINUTE);
+
 const MAX_KEYS = 300; // distinct-piece lists stay small even for power users
 const PERFECT_MIN_NOTES = 8; // an all-green 2-note run is not a "perfect take"
 const GREAT_SCORE = 90; // a run at/above this counts toward the consistency badges
@@ -109,12 +114,21 @@ export interface AchievementCtx {
   bestStreak: number;
   xp: number;
   level: number;
+  /**
+   * Lifetime Studio practice time, in milliseconds. Unlike the fold-only
+   * counters in LifetimeTotals, this is a running total the Studio has been
+   * banking all along (studioTime.StudioTotals.lifetimeMs), so time badges
+   * unlock retroactively for existing players rather than starting at zero.
+   */
+  practiceMs: number;
 }
 
 /** How close a countable badge is — `current`/`target`, both ≥ 0. */
 export interface AchievementProgress {
   current: number;
   target: number;
+  /** Unit suffix for the "45 / 60 min" hint. Omitted → a bare count. */
+  unit?: string;
 }
 
 /**
@@ -482,6 +496,46 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     progress: (c) => ({ current: c.level, target: 25 }),
   },
 
+  // ── Time on the instrument (Studio practice clock) ──────────────────────
+  // Judged in whole minutes so the progress hint reads "45 / 60 min" rather
+  // than a wall of milliseconds.
+  {
+    id: "time-30m",
+    title: "Warm-up",
+    blurb: "Practice for 30 minutes",
+    glyph: "clock",
+    tier: "bronze",
+    condition: (c) => c.practiceMs >= 30 * MINUTE,
+    progress: (c) => ({ current: minutes(c.practiceMs), target: 30, unit: "min" }),
+  },
+  {
+    id: "time-5h",
+    title: "Five hours in",
+    blurb: "Practice for 5 hours",
+    glyph: "clock",
+    tier: "bronze",
+    condition: (c) => c.practiceMs >= 5 * HOUR,
+    progress: (c) => ({ current: minutes(c.practiceMs), target: 300, unit: "min" }),
+  },
+  {
+    id: "time-25h",
+    title: "Serious hours",
+    blurb: "Practice for 25 hours",
+    glyph: "hourglass",
+    tier: "silver",
+    condition: (c) => c.practiceMs >= 25 * HOUR,
+    progress: (c) => ({ current: minutes(c.practiceMs), target: 1500, unit: "min" }),
+  },
+  {
+    id: "time-100h",
+    title: "Hundred-hour club",
+    blurb: "Practice for 100 hours",
+    glyph: "hourglass",
+    tier: "gold",
+    condition: (c) => c.practiceMs >= 100 * HOUR,
+    progress: (c) => ({ current: minutes(c.practiceMs), target: 6000, unit: "min" }),
+  },
+
   // ── Habit & character (one-shot fun) ────────────────────────────────────
   {
     id: "night-owl",
@@ -509,6 +563,30 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   },
 ];
 
+/** How long a freshly-earned badge keeps its "new" treatment. */
+export const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Badges earned within `withinMs` of `now`, newest first — the "Recently
+ * earned" strip. Unknown ids in `unlocked` (a badge retired in a later build)
+ * are skipped rather than crashing the cabinet.
+ */
+export function recentlyUnlocked(
+  unlocked: Record<string, string>,
+  now: Date = new Date(),
+  withinMs: number = RECENT_MS,
+): { def: AchievementDef; at: string }[] {
+  const cutoff = now.getTime() - withinMs;
+  const out: { def: AchievementDef; at: string }[] = [];
+  for (const [id, at] of Object.entries(unlocked)) {
+    const def = ACHIEVEMENTS.find((a) => a.id === id);
+    const t = Date.parse(at);
+    if (!def || Number.isNaN(t) || t < cutoff || t > now.getTime()) continue;
+    out.push({ def, at });
+  }
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 /** Ids of badges newly satisfied (not yet in `unlocked`). */
 export function newlyUnlocked(ctx: AchievementCtx, unlocked: Record<string, string>): string[] {
   return ACHIEVEMENTS.filter((a) => !(a.id in unlocked) && a.condition(ctx)).map((a) => a.id);
@@ -530,14 +608,19 @@ export function progressFraction(def: AchievementDef, ctx: AchievementCtx): numb
 export function closestAchievement(
   ctx: AchievementCtx,
   unlocked: Record<string, string>,
-): { def: AchievementDef; current: number; target: number } | null {
-  let best: { def: AchievementDef; current: number; target: number; frac: number } | null = null;
+): { def: AchievementDef; current: number; target: number; unit?: string } | null {
+  let best:
+    | { def: AchievementDef; current: number; target: number; unit?: string; frac: number }
+    | null = null;
   for (const def of ACHIEVEMENTS) {
     if (def.id in unlocked || !def.progress) continue;
-    const { current, target } = def.progress(ctx);
+    const { current, target, unit } = def.progress(ctx);
     if (current >= target) continue; // already satisfied, just not yet recorded
     const frac = progressFraction(def, ctx);
-    if (!best || frac > best.frac) best = { def, current, target, frac };
+    if (!best || frac > best.frac) best = { def, current, target, unit, frac };
   }
-  return best && { def: best.def, current: best.current, target: best.target };
+  // The nudge renders these numbers as visible text (unlike the badge bar, whose
+  // label is display:none), so the unit has to travel with them or a time badge
+  // reads "95 / 300 — practice for 5 hours".
+  return best && { def: best.def, current: best.current, target: best.target, unit: best.unit };
 }
