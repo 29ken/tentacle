@@ -25,13 +25,19 @@ import {
   STAMP_ART,
   STAMP_STROKE_FRACTION,
   stampSizePx,
+  TAPE_COLOR,
+  TAPE_WIDTH_FRACTION,
+  FOUNTAIN_WIDTH_FRACTION,
   TEXT_SIZE_FRACTION,
   textSizePx,
   type ExportCanvas,
   type ExportPageSource,
   type PageBox,
 } from "./annot/exportPdf.ts";
-import type { InkMark, Mark, MarkPt, StampSymbol, TextMark } from "./annot/types.ts";
+import { inRenderOrder, type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
+import { fountainOutline, simplifyStroke } from "./annot/fountain.ts";
+import type { PenStyle } from "./annot/StampPalette.tsx";
+import { onPencilDoubleTap } from "./pencil.ts";
 import {
   doubleTapZoom,
   IDENTITY as ZOOM_IDENTITY,
@@ -529,6 +535,21 @@ export function PdfReader({
    */
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
   const [inkWidthScale, setInkWidthScale] = useState(1);
+  /** The pen's nib (ball vs pressure-sensitive fountain), and the tape tool's options. */
+  const [penStyle, setPenStyle] = useState<PenStyle>("ball");
+  const [tapeColor, setTapeColor] = useState<string>(TAPE_COLOR);
+  const [tapeStraight, setTapeStraight] = useState(false);
+  /**
+   * What to restore when a double-tap-summoned eraser is lifted.
+   *
+   * A Pencil double-tap (native, see `pencil.ts`) flips to the eraser for one erase and springs
+   * back to exactly the tool and open/closed state that was there before — the standard iPad
+   * gesture. `null` when the eraser was chosen deliberately from the bar, so lifting it just stays.
+   */
+  const eraserReturnToRef = useRef<{ tool: Tool; toolsOpen: boolean } | null>(null);
+  /** The Pencil-hover cursor element — a ring showing where the tip will land, positioned
+   *  imperatively so a 120 Hz hover stream costs no re-renders. */
+  const hoverCursorRef = useRef<HTMLDivElement | null>(null);
   /** Where a text mark is being placed, while the user types it. */
   const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
   const [textDraft, setTextDraft] = useState("");
@@ -566,7 +587,17 @@ export function PdfReader({
    * nothing re-renders, the overlay is never remounted, and `setPointerCapture` on the pen is held
    * for the whole line. Still committed to the undo stack exactly once, on pointerup.
    */
-  const liveStrokeRef = useRef<{ pointerId: number; page: number; points: MarkPt[] } | null>(null);
+  const liveStrokeRef = useRef<{
+    pointerId: number;
+    page: number;
+    points: MarkPt[];
+    /** Per-point pressure, aligned with `points` — populated for every stroke, used only when the
+     *  captured tool is the fountain pen. */
+    pressures: number[];
+    /** The tool the stroke STARTED with, captured so a mid-stroke palette change can't reclassify
+     *  what is already being drawn (ink vs tape vs fountain). */
+    tool: Tool;
+  } | null>(null);
   /**
    * The live-stroke `<path>` element for each near page, registered by its `MarkOverlay`. The
    * pointer handlers look up the active page's path and mutate its `d` imperatively.
@@ -596,7 +627,16 @@ export function PdfReader({
   const paintLive = (pageIndex: number, box: PageBox): void => {
     const path = livePathsRef.current.get(pageIndex);
     const s = liveStrokeRef.current;
-    if (path && s) path.setAttribute("d", livePathD(s.points, box.width, box.height));
+    if (!path || !s) return;
+    if (s.tool === "fountain") {
+      // Variable-width filled outline, in the page's pixels (the live `<path>` is `fill`ed, not
+      // stroked, for this tool — see MarkOverlay).
+      const pts = s.points.map((p) => ({ x: p.x * box.width, y: p.y * box.height }));
+      const base = FOUNTAIN_WIDTH_FRACTION * inkWidthScale * box.height;
+      path.setAttribute("d", fountainOutline(pts, s.pressures, base));
+    } else {
+      path.setAttribute("d", livePathD(s.points, box.width, box.height));
+    }
   };
   const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -621,6 +661,9 @@ export function PdfReader({
       if (list) list.push(m);
       else byPage.set(m.anchor.page, [m]);
     }
+    // Tape sits UNDER the ink on each page, so a pen stroke written afterwards shows over it —
+    // see `inRenderOrder`. Sort per page rather than globally: the map is what the overlays read.
+    for (const [page, list] of byPage) byPage.set(page, inRenderOrder(list));
     return byPage;
   }, [markDoc]);
   /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
@@ -635,6 +678,10 @@ export function PdfReader({
   const toggleBookmark = useBookmarks((s) => s.toggle);
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
+  /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
+   *  stale. Assigned in render — a plain "current value" mirror, like `pageRef`. */
+  const latestToolRef = useRef<{ tool: Tool; toolsOpen: boolean }>({ tool, toolsOpen });
+  latestToolRef.current = { tool, toolsOpen };
   /**
    * Latch that a Pencil is present — and ONLY that.
    *
@@ -1940,6 +1987,24 @@ export function PdfReader({
     openBookmarks(importId);
   }, [importId, openScore, openBookmarks]);
 
+  /**
+   * Apple Pencil double-tap → eraser, springing back on lift.
+   *
+   * The gesture arrives from native (see `pencil.ts`); off iOS the subscription is inert. It flips
+   * to the eraser and opens the tools, remembering what was there so the eraser's `pointerup`
+   * (`onPageUp`) can restore it — the standard iPad "double-tap to erase, lift to resume" flow.
+   * Subscribed once; the handler reads the live tool from `latestToolRef` so it never goes stale.
+   */
+  useEffect(() => {
+    return onPencilDoubleTap(() => {
+      const { tool: cur, toolsOpen: wasOpen } = latestToolRef.current;
+      if (cur === "eraser") return; // already erasing — nothing to toggle into
+      eraserReturnToRef.current = { tool: cur, toolsOpen: wasOpen };
+      setTool("eraser");
+      setToolsOpen(true);
+    });
+  }, []);
+
   /** Write pending marks on the way out. The store already flushes on backgrounding; this
    *  covers closing the reader, which unmounts without any lifecycle event firing. */
   useEffect(() => () => void flushMarks(), [flushMarks]);
@@ -2048,6 +2113,7 @@ export function PdfReader({
 
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
+    hideHoverCursor(); // the tip has landed; the preview ring gives way to the real mark
     // A second pointer landing while an ink stroke is live needs one of two OPPOSITE responses,
     // and telling them apart is what fixes the "lift the pen and quickly rewrite, nothing appears"
     // bug.
@@ -2108,12 +2174,70 @@ export function PdfReader({
       return;
     }
     // Begin the stroke in the ref (not state), freeze concurrent pointers, and paint the initial
-    // dot imperatively — a tap must show ink without waiting for a render.
-    liveStrokeRef.current = { pointerId: e.pointerId, page: pageIndex, points: [p] };
+    // dot imperatively — a tap must show ink without waiting for a render. The tool is captured
+    // NOW so a mid-stroke palette change cannot reclassify a line already being drawn.
+    liveStrokeRef.current = {
+      pointerId: e.pointerId,
+      page: pageIndex,
+      points: [p],
+      pressures: [pressureOf(e)],
+      tool,
+    };
     paintLive(pageIndex, box);
   };
 
+  /** Pointer force 0..1 for a fountain stroke. A finger/mouse reports 0, which would draw a
+   *  hairline forever, so anything non-positive falls back to a mid press. */
+  const pressureOf = (e: ReactPointerEvent<SVGSVGElement>): number =>
+    e.pressure > 0 && e.pressure <= 1 ? e.pressure : 0.5;
+
+  /**
+   * The Pencil-hover preview: a ring at the tip's projected landing spot, sized and coloured to the
+   * armed tool. On an M-series iPad the Pencil reports `pen` pointermoves with `buttons: 0` while
+   * hovering above the glass, before it touches — so this shows where a stroke would begin, which
+   * is the "where the tip would land" the user asked for. Positioned imperatively so a 120 Hz hover
+   * costs no re-renders. Hidden on any contact and when the pen leaves.
+   */
+  const showHoverCursor = (e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
+    const el = hoverCursorRef.current;
+    if (!el) return;
+    const zoom = zoomRef.current.scale || 1;
+    const px = box.height * zoom;
+    // Diameter ≈ the on-screen stroke width, floored so it is always visible.
+    const frac =
+      tool === "highlighter"
+        ? HIGHLIGHTER_WIDTH_FRACTION
+        : tool === "tape"
+          ? TAPE_WIDTH_FRACTION
+          : tool === "eraser"
+            ? ERASE_RADIUS_FRACTION * 2
+            : tool === "fountain"
+              ? FOUNTAIN_WIDTH_FRACTION
+              : PEN_WIDTH_FRACTION;
+    const scale = tool === "eraser" ? 1 : inkWidthScale;
+    const d = Math.max(8, frac * px * scale);
+    const colour =
+      tool === "highlighter" ? HIGHLIGHTER_COLOR : tool === "tape" ? tapeColor : tool === "eraser" ? "#fff" : inkColor;
+    el.style.width = `${d}px`;
+    el.style.height = `${d}px`;
+    el.style.borderColor = colour;
+    el.style.background = tool === "highlighter" ? `${HIGHLIGHTER_COLOR}55` : "transparent";
+    el.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
+    el.style.display = "block";
+  };
+
+  const hideHoverCursor = (): void => {
+    const el = hoverCursorRef.current;
+    if (el) el.style.display = "none";
+  };
+
   const onPageMove = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
+    // A HOVERING Pencil (pen pointer, no button pressed, no stroke live): show the landing preview
+    // and do nothing else. Never during an active stroke — `buttons` is non-zero then.
+    if (isPenPointer(e.pointerType) && e.buttons === 0 && !penStrokeActive()) {
+      showHoverCursor(e, box);
+      return;
+    }
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
@@ -2137,7 +2261,14 @@ export function PdfReader({
     if (!s || s.pointerId !== e.pointerId || s.page !== pageIndex) return;
     // Append to the ref and repaint the live path straight in the DOM — no setState, so no
     // re-render, so no dropped frames and no pointercancel. This is the core of the mid-stroke fix.
-    s.points.push(pointOn(e));
+    if (s.tool === "tape" && tapeStraight) {
+      // Straight tape is a single segment from where the finger landed to where it is now, so the
+      // preview redraws as a line rather than following the drag.
+      s.points = [s.points[0] as MarkPt, pointOn(e)];
+    } else {
+      s.points.push(pointOn(e));
+      s.pressures.push(pressureOf(e));
+    }
     paintLive(pageIndex, box);
   };
 
@@ -2159,23 +2290,48 @@ export function PdfReader({
     if (!s) return;
     const origin = s.points[0];
     if (!origin) return;
-    const rel = simplify(
-      s.points.map((p) => ({ x: p.x - origin.x, y: p.y - origin.y })),
-      PIXEL_INK_SIMPLIFY_TOLERANCE,
-    );
-    if (rel.length === 0) return;
+    const rel = (p: MarkPt): MarkPt => ({ x: p.x - origin.x, y: p.y - origin.y });
+    const anchor = { kind: "pixel" as const, page: s.page, x: origin.x, y: origin.y };
+    const base = { id: newId(), anchor, layer: AUTHOR_LAYER, at: Date.now() };
+    // The palette width is a MULTIPLIER over this surface's own default, so "fine" stays fine.
+    const w = inkWidthScale;
+
+    if (s.tool === "tape") {
+      // Straight tape is exactly its two endpoints; freeform is simplified like ink.
+      const pts = tapeStraight
+        ? s.points.slice(0, 2).map(rel)
+        : simplify(s.points.map(rel), PIXEL_INK_SIMPLIFY_TOLERANCE);
+      if (pts.length === 0) return;
+      addAt({ ...base, kind: "tape", points: pts, color: tapeColor, width: TAPE_WIDTH_FRACTION * w, straight: tapeStraight });
+      return;
+    }
+
+    if (s.tool === "fountain") {
+      // Points AND pressures simplified in lockstep, then relativised (the paired sanitise inside
+      // `simplifyStroke` keeps them aligned; relativising after is a pure translate).
+      const simplified = simplifyStroke(s.points, s.pressures, PIXEL_INK_SIMPLIFY_TOLERANCE);
+      if (simplified.points.length === 0) return;
+      addAt({
+        ...base,
+        kind: "ink",
+        tool: "fountain",
+        points: simplified.points.map(rel),
+        pressures: simplified.pressures,
+        color: inkColor,
+        width: FOUNTAIN_WIDTH_FRACTION * w,
+      });
+      return;
+    }
+
+    const pts = simplify(s.points.map(rel), PIXEL_INK_SIMPLIFY_TOLERANCE);
+    if (pts.length === 0) return;
     addAt({
-      id: newId(),
+      ...base,
       kind: "ink",
-      tool: tool === "highlighter" ? "highlighter" : "pen",
-      points: rel,
-      color: tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor,
-      // The palette's width is a MULTIPLIER over this surface's own default (see
-      // `StampPalette.INK_WIDTH_SCALES`), so "fine" stays fine on a scan and on notation.
-      width: (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) * inkWidthScale,
-      anchor: { kind: "pixel", page: s.page, x: origin.x, y: origin.y },
-      layer: AUTHOR_LAYER,
-      at: Date.now(),
+      tool: s.tool === "highlighter" ? "highlighter" : "pen",
+      points: pts,
+      color: s.tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor,
+      width: (s.tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) * w,
     });
   };
 
@@ -2196,6 +2352,13 @@ export function PdfReader({
     const s = liveStrokeRef.current;
     if (s && s.pointerId !== e.pointerId) return;
     commitLiveStroke();
+    // A double-tap-summoned eraser springs back to the prior tool once its erase is lifted.
+    const back = eraserReturnToRef.current;
+    if (back && tool === "eraser") {
+      eraserReturnToRef.current = null;
+      setTool(back.tool);
+      setToolsOpen(back.toolsOpen);
+    }
   };
 
   const commitText = (): void => {
@@ -3027,6 +3190,7 @@ export function PdfReader({
             tool={tool}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
+            tapeColor={tapeColor}
             registerLivePath={(el) => {
               if (el) livePathsRef.current.set(i, el);
               else livePathsRef.current.delete(i);
@@ -3034,6 +3198,7 @@ export function PdfReader({
             onDown={(e) => onPageDown(i, e, box)}
             onMove={(e) => onPageMove(i, e, box)}
             onUp={onPageUp}
+            onLeave={hideHoverCursor}
           />,
           host,
         );
@@ -3065,6 +3230,10 @@ export function PdfReader({
           Couldn’t draw a page: {renderError}
         </p>
       )}
+
+      {/* The Pencil-hover landing ring. Always mounted, positioned and shown imperatively (see
+          `showHoverCursor`) so a hover stream never re-renders the reader. */}
+      <div ref={hoverCursorRef} style={hoverCursorStyle} aria-hidden />
 
       {/* --- top bar ---------------------------------------------------------------
           Everything that is ABOUT the document rather than the ink: leaving, where you are,
@@ -3199,6 +3368,12 @@ export function PdfReader({
           penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
+          penStyle={penStyle}
+          onPenStyleChange={setPenStyle}
+          tapeColor={tapeColor}
+          onTapeColorChange={setTapeColor}
+          tapeStraight={tapeStraight}
+          onTapeStraightChange={setTapeStraight}
           // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
           // to clear the music, but the drawing controls must stay while a tool is armed.
           hidden={!toolsOpen}
@@ -3278,10 +3453,12 @@ function MarkOverlay({
   tool,
   inkColor,
   inkWidthScale,
+  tapeColor,
   registerLivePath,
   onDown,
   onMove,
   onUp,
+  onLeave,
 }: {
   pageIndex: number;
   box: PageBox;
@@ -3289,11 +3466,13 @@ function MarkOverlay({
   tool: Tool;
   inkColor: string;
   inkWidthScale: number;
+  tapeColor: string;
   /** Hand the parent this page's live-stroke `<path>` so it can mutate `d` imperatively. */
   registerLivePath: (el: SVGPathElement | null) => void;
   onDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onMove: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onUp: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onLeave: () => void;
 }) {
   const active = tool !== "select";
   return (
@@ -3321,6 +3500,7 @@ function MarkOverlay({
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
+      onPointerLeave={onLeave}
       onClick={(e) => {
         if (active) e.stopPropagation();
       }}
@@ -3334,13 +3514,28 @@ function MarkOverlay({
           parent's `paintLive`), so a stroke costs zero React renders, the element is never
           remounted mid-line, and the pen's pointer capture is never dropped. Colour/width come
           from props and change only between strokes, so leaving them React-controlled is free. */}
+      {/* The live path is FILLED for the fountain (a variable-width outline) and STROKED for
+          everything else. `d` is written imperatively (see `paintLive`); these attributes are the
+          per-tool style, React-controlled because they change only between strokes. */}
       <path
         ref={registerLivePath}
-        fill="none"
-        stroke={tool === "highlighter" ? HIGHLIGHTER_COLOR : inkColor}
+        fill={tool === "fountain" ? inkColor : "none"}
+        stroke={
+          tool === "fountain"
+            ? "none"
+            : tool === "tape"
+              ? tapeColor
+              : tool === "highlighter"
+                ? HIGHLIGHTER_COLOR
+                : inkColor
+        }
         strokeOpacity={tool === "highlighter" ? HIGHLIGHTER_ALPHA : 1}
         strokeWidth={
-          (tool === "highlighter" ? HIGHLIGHTER_WIDTH_FRACTION : PEN_WIDTH_FRACTION) *
+          (tool === "tape"
+            ? TAPE_WIDTH_FRACTION
+            : tool === "highlighter"
+              ? HIGHLIGHTER_WIDTH_FRACTION
+              : PEN_WIDTH_FRACTION) *
           inkWidthScale *
           box.height
         }
@@ -3375,8 +3570,31 @@ const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: Page
   const at = markPointPx(mark, box);
   if (!at) return null;
 
+  if (mark.kind === "tape") {
+    // An opaque cover-up strip: a fat, fully-opaque stroked path (round caps so the ends read as
+    // torn tape, not a hard rectangle). It renders BELOW the ink (see `inRenderOrder`).
+    const m = mark as TapeMark;
+    return (
+      <path
+        d={toPath(inkPointsPx(m, box))}
+        fill="none"
+        stroke={m.color}
+        strokeWidth={inkWidthPx(m, box)}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    );
+  }
+
   if (mark.kind === "ink") {
     const m = mark as InkMark;
+    // A fountain stroke is a FILLED variable-width outline (SVG can't vary a stroke's width along
+    // its length); everything else is a constant-width stroked centreline.
+    if (m.tool === "fountain" && m.pressures) {
+      return (
+        <path d={fountainOutline(inkPointsPx(m, box), m.pressures, inkWidthPx(m, box))} fill={m.color} />
+      );
+    }
     return (
       <path
         d={toPath(inkPointsPx(m, box))}
@@ -3438,6 +3656,21 @@ const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: Page
     />
   );
 });
+
+/** The Pencil-hover landing ring. Fixed to the viewport (the pen position is in client coords),
+ *  never intercepts pointers, sits under the chrome. Size/colour/position are set imperatively. */
+const hoverCursorStyle: CSSProperties = {
+  position: "fixed",
+  left: 0,
+  top: 0,
+  display: "none",
+  borderRadius: "50%",
+  border: "2px solid #fff",
+  boxShadow: "0 0 0 1px rgba(0,0,0,.4)",
+  pointerEvents: "none",
+  zIndex: 1001,
+  willChange: "transform",
+};
 
 const overlayStyle: CSSProperties = {
   position: "fixed",
