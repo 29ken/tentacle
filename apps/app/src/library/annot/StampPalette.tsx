@@ -38,12 +38,13 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
-import { selectToolOffered, type AnnotTool } from "../layout/penRouting.ts";
+import { type AnnotTool } from "../layout/penRouting.ts";
 import {
   AddColorIcon,
   ChevronIcon,
   EraserIcon,
   FountainIcon,
+  HandIcon,
   HighlighterIcon,
   PenIcon,
   RedoIcon,
@@ -176,21 +177,10 @@ export interface StampPaletteProps {
   /** Chrome hidden by a tap on the page. Kept MOUNTED so the open panel and tool survive. */
   hidden?: boolean;
   /**
-   * Has a Pencil touched this surface this session? Drives ONE thing: whether the ✋ read tool
-   * is offered. Once a Pencil is in the room the finger navigates on its own (palm rejection,
-   * see `penRouting.routePointer`), so a manual read mode is a dead button and is dropped —
-   * matching GoodNotes/Newzik. Before that (a phone, or an iPad the Pencil has not touched) the
-   * finger is the only pointer and the button is the only way to switch between drawing and
-   * scrolling, so it stays. The container guarantees the armed tool is never the now-hidden
-   * `select` (it switches to a writer the instant the Pencil is first seen), so this can hide
-   * the button without ever leaving the bar with no live tool.
-   */
-  penSeen?: boolean;
-  /**
-   * Is the Pencil the writing tool right now? Drives whether the ✋ read tool is offered, and is
-   * the state of the Pencil toggle itself. See `penPresence.penMode` for why this is separate from
-   * `penSeen` — in one line: the app can detect a Pencil ARRIVING and can never detect it leaving,
-   * so the user gets a switch.
+   * Is the FINGER demoted to navigation right now — the Pencil writes, the finger pans/scrolls?
+   * The INVERSE of the "Draw with finger" toggle this bar renders (`penMode` on ⇔ Draw-with-finger
+   * off). See `penPresence.penMode`: the app can detect a Pencil arriving and never leaving, so the
+   * default is set when the tools open, and from then on this is the user's own switch.
    */
   penMode?: boolean;
   /**
@@ -220,13 +210,6 @@ export interface StampPaletteProps {
   onTapeStraightChange?: (straight: boolean) => void;
 }
 
-/**
- * Tool buttons, in the order they appear. `select` leads because reading is the resting state
- * for a finger-only user — but it is REMOVED from the bar the moment a Pencil is seen (see
- * `penMode` / `selectToolOffered`), because then navigation is automatic and a read button is
- * dead weight that only strands the Pencil out of writing. Turning the Pencil toggle OFF brings it
- * straight back — that is the whole point of the toggle.
- */
 /** Does this armed tool tint its bar icon with the ink colour (so the bar answers "what will this
  *  draw?" without opening the panel)? The pen and highlighter do; a stamp/eraser/text do not. */
 const inkTinted = (t: PaletteTool): boolean => t === "pen" || t === "fountain" || t === "highlighter";
@@ -247,7 +230,6 @@ export function StampPalette({
   allowText = false,
   extra,
   hidden = false,
-  penSeen = false,
   penMode = false,
   onPenModeChange,
   bottomInset = 0,
@@ -479,8 +461,6 @@ export function StampPalette({
       )}
 
       <div style={dim(barStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
-        {selectToolOffered(penMode) &&
-          toolButton("select", "Read", <span style={{ fontSize: 18 }}>✋</span>, tool === "select", false)}
         {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
         {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
         {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
@@ -488,16 +468,26 @@ export function StampPalette({
         {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
         {toolButton("eraser", "Erase", <EraserIcon />, tool === "eraser", false)}
 
-        {penSeen && onPenModeChange && (
+        {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
+            old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only
+            what the FINGER does. Highlighted: the finger draws too. Off: the finger navigates and
+            only the Pencil writes. Its default is set when the tools open, from whether a Pencil is
+            in hand (see `penPresence.syncPenModeForOpen`); after that it is the user's alone. Shown
+            whenever the surface manages pen mode — it is the read/navigate switch even on a phone. */}
+        {onPenModeChange && (
           <button
             type="button"
-            aria-label={penMode ? "Apple Pencil mode on" : "Apple Pencil mode off"}
-            title={penMode ? "Pencil writes, finger navigates" : "Finger writes"}
-            aria-pressed={penMode}
-            style={buttonStyle(penMode)}
+            aria-label={penMode ? "Draw with finger off" : "Draw with finger on"}
+            title={
+              penMode
+                ? "Finger navigates — the Pencil writes. Tap to draw with the finger."
+                : "Finger draws. Tap so the finger navigates instead."
+            }
+            aria-pressed={!penMode}
+            style={buttonStyle(!penMode)}
             onClick={() => onPenModeChange(!penMode)}
           >
-            ✐
+            <HandIcon />
           </button>
         )}
 

@@ -64,7 +64,7 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
-import { usePenPresence, penModeNow, notePenPointer } from "./layout/penPresence.ts";
+import { usePenPresence, penModeNow, notePenPointer, syncPenModeForOpen } from "./layout/penPresence.ts";
 import {
   budgetedPages,
   imgAttachTargets,
@@ -562,21 +562,12 @@ export function PdfReader({
   // showing — is what the user hit ("it writes even when the annotation tool isn't on"). Writing is
   // now gated on the annotation tools being explicitly opened (see `setTools`).
   const [tool, setTool] = useState<Tool>("select");
-  /**
-   * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
-   * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
-   * routing, which runs inside a pointerdown before React commits). One-way, per-session — see
-   * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
-   */
   // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
-  // scan must not forget that a Pencil is in use and re-show the ✋ button.
-  //
-  // TWO facts, and they are not the same question. `penSeen` is "is there a Pencil in the room at
-  // all", and decides only whether the Pencil-mode toggle is worth showing. `penMode` is "is the
-  // Pencil the writing tool right now", and is what every ROUTING decision keys off — it starts
-  // true the first time a Pencil is seen and is the user's to turn off when they put it down,
-  // because no web API reports a Pencil leaving. Synchronous handlers read `penModeNow()`.
-  const penSeen = usePenPresence((s) => s.seen);
+  // scan must not forget that a Pencil is in use. `penMode` — "is the FINGER demoted to navigation
+  // right now (the Pencil writes)" — is what every ROUTING decision keys off; it is the INVERSE of
+  // the "Draw with finger" toggle, set when the tools open (`syncPenModeForOpen`) and by the user,
+  // never by a stray sighting, because no web API reports a Pencil connecting or leaving.
+  // Synchronous handlers read `penModeNow()`.
   const penMode = usePenPresence((s) => s.penMode);
   const setPenMode = usePenPresence((s) => s.setPenMode);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
@@ -758,6 +749,9 @@ export function PdfReader({
    * move together, which is what keeps "is the pen allowed to write" answerable by one visible fact.
    */
   const setTools = (open: boolean): void => {
+    // Opening (re)sets the "Draw with finger" default from whether a Pencil is in hand right now;
+    // from then until the tools close it is the user's toggle alone (see `syncPenModeForOpen`).
+    if (open) syncPenModeForOpen();
     setToolsOpen(open);
     setTool(open ? WRITER_DEFAULT_TOOL : "select");
   };
@@ -2233,6 +2227,10 @@ export function PdfReader({
       const { tool: cur, toolsOpen: wasOpen } = latestToolRef.current;
       if (cur === "eraser") return; // already erasing — nothing to toggle into
       eraserReturnToRef.current = { tool: cur, toolsOpen: wasOpen };
+      // A double-tap is unambiguous Pencil contact — refresh presence so an open it triggers
+      // defaults the finger to navigation (the Pencil is plainly in hand).
+      notePenPointer("pen");
+      if (!wasOpen) syncPenModeForOpen();
       setTool("eraser");
       setToolsOpen(true);
     });
@@ -3603,7 +3601,6 @@ export function PdfReader({
           onUndo={undoMarks}
           onRedo={redoMarks}
           allowText
-          penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
           penStyle={penStyle}

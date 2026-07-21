@@ -6,7 +6,6 @@ import {
   isPenPointer,
   penSeenForRouting,
   routePointer,
-  selectToolOffered,
   WRITER_DEFAULT_TOOL,
   type AnnotTool,
 } from "./penRouting.ts";
@@ -162,15 +161,10 @@ describe("the finger gesture split — pen holds touch-action:none, so fingers a
   });
 });
 
-describe("the bar's read-mode policy", () => {
-  it("offers the ✋ read tool ONLY before a Pencil has been seen", () => {
-    expect(selectToolOffered(false)).toBe(true);
-    expect(selectToolOffered(true)).toBe(false);
-  });
-
+describe("the bar's writer default", () => {
   it("defaults a Pencil to a writer, not a stamp or a dead mode", () => {
-    // Whatever the surface switches to when the Pencil first lands must actually draw — so the
-    // route of the default tool, on a pen, is a mark and not a pan.
+    // Whatever the surface arms when the tools open must actually draw — so the route of the
+    // default tool, on a pen, is a mark and not a pan.
     expect(route(WRITER_DEFAULT_TOOL, "pen", true)).toBe("draw");
   });
 });

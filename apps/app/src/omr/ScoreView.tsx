@@ -1440,7 +1440,6 @@ export function ScoreView({
           canRedo={annotation.canRedo ?? false}
           onUndo={annotation.onUndo ?? (() => {})}
           onRedo={annotation.onRedo ?? (() => {})}
-          penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
         />

@@ -41,7 +41,7 @@ import { StampPalette } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, useAnnot } from "./annot/markDoc.ts";
 import { PEN_COLOR } from "./annot/exportPdf.ts";
 import type { Mark, StampSymbol } from "./annot/types.ts";
-import { notePenPointer, penModeNow, usePenPresence } from "./layout/penPresence.ts";
+import { notePenPointer, syncPenModeForOpen, usePenPresence } from "./layout/penPresence.ts";
 
 /**
  * Full-screen, page-flipping sheet-music reader for a library piece.
@@ -326,6 +326,9 @@ export function FullscreenScore({
   const [tool, setTool] = useState<AnnotTool>("select");
 
   const enterAnnotating = () => {
+    // The finger-draw default is set from whether a Pencil is in hand right now; from here the user
+    // owns the "Draw with finger" toggle (see `syncPenModeForOpen`).
+    syncPenModeForOpen();
     setAnnotating(true);
     setChrome(true); // the palette IS chrome; entering with it hidden would look like nothing happened
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
@@ -340,16 +343,10 @@ export function FullscreenScore({
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
   /** Marks the current layout could not place. Surfaced, never silently dropped. */
   const [skipped, setSkipped] = useState(0);
-  /**
-   * `seen` and `penMode` are NOT interchangeable, and the split is load-bearing.
-   *
-   * `seen` is one-way — a WKWebView can detect a Pencil arriving and can never detect it being
-   * put down — so it only decides whether the Pencil toggle is worth offering. Routing asks the
-   * revocable question, `penMode`: feeding it `seen` would demote the finger to navigation for
-   * the rest of the session with no way back, which is the exact bug the split was introduced
-   * to end.
-   */
-  const penSeen = usePenPresence((s) => s.seen);
+  // `penMode` — "is the FINGER demoted to navigation right now (the Pencil writes)" — is what
+  // routing keys off. It is the INVERSE of the "Draw with finger" toggle, set when annotating is
+  // entered (`syncPenModeForOpen`, from recent Pencil presence) and by the user, never by a stray
+  // sighting (no API reports a Pencil connecting or being put down).
   const penMode = usePenPresence((s) => s.penMode);
   const setPenMode = usePenPresence((s) => s.setPenMode);
   /**
@@ -1357,11 +1354,10 @@ export function FullscreenScore({
     // Without it the pen falls through to the press-and-hold below and grabs the playback line
     // instead of drawing, and the writer is never armed. `ScoreView` latches in the same place.
     notePenPointer(e.pointerType);
-    // `penModeNow()`, read synchronously, for two reasons: on the very first Pencil contact the
-    // `note()` above has just turned the mode on but React has not re-rendered, and a user who
-    // has since said "the Pencil is down" must not have marking mode forced back on by a stray
-    // contact — the same rule that stops `note()` re-latching after the first sighting.
-    if (isPenPointer(e.pointerType) && penModeNow() && tool === "select") {
+    // A Pencil on the sheet while reading (tool still `select`) enters annotating — which sets the
+    // finger-draw default from the Pencil now being in hand (`enterAnnotating` → `syncPenModeForOpen`)
+    // and arms the writer, so the next contact draws instead of grabbing the playback line.
+    if (isPenPointer(e.pointerType) && tool === "select") {
       enterAnnotating();
       // Swallow the click this contact will synthesize, or the same touch that opened marking
       // mode would toggle the chrome — taking the tool bar it just raised straight back off.
@@ -1874,7 +1870,6 @@ export function FullscreenScore({
           onUndo={() => annotReady && useAnnot.getState().undo()}
           onRedo={() => annotReady && useAnnot.getState().redo()}
           hidden={!chrome}
-          penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
         />
