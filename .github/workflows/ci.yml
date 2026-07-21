@@ -117,6 +117,23 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm run test
+      # The eval benches ride the test jobs. This one runs the production pitch
+      # detector in a real browser (system Chrome, installed by
+      # infra/runner/setup.sh; a playwright chromium cache also works) and fails
+      # on its accuracy floors. Guarded so a PR opened from a branch that
+      # doesn't carry the bench yet still reports — skipped loudly, not
+      # silently. The server-side eval benches need no step here: they are
+      # pytest tests (test_grading_golden.py, test_pitch_accuracy.py, …) and run
+      # in the server job below, which already exports TENTACLE_TEST_PG for the
+      # DB-backed suites (those skip silently when it is unset).
+      - name: Pitch bench (in-browser)
+        run: |
+          set -euo pipefail
+          if [ -f apps/app/eval/pitch/run.mjs ]; then
+            node apps/app/eval/pitch/run.mjs
+          else
+            echo "apps/app/eval/pitch/run.mjs is not on this branch yet — skipping the pitch bench."
+          fi
       - name: Build
         run: npm run build
       - name: Dependency audit (informational — does not fail the build)

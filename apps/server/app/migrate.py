@@ -54,12 +54,22 @@ def _pending(cur) -> list[Path]:
     return [p for p in _files() if p.stem not in done]
 
 
-def _run(stamp_only: bool = False) -> None:
+def _run(stamp_only: bool = False, only: list[str] | None = None) -> None:
     with psycopg.connect(_dsn(), autocommit=True) as conn:
         cur = conn.cursor()
         cur.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         try:
             pending = _pending(cur)
+            if only:
+                # Stamping the WHOLE backlog is wrong when only the baseline is already
+                # live: a database created before this runner existed has 0001's schema
+                # but not 0002's columns, so a blanket stamp marks real pending DDL as
+                # done and the column never appears. Name the files to stamp instead.
+                wanted = {n.removesuffix(".sql") for n in only}
+                unknown = wanted - {p.stem for p in pending}
+                if unknown:
+                    sys.exit(f"not pending: {', '.join(sorted(unknown))}")
+                pending = [p for p in pending if p.stem in wanted]
             if not pending:
                 print("up to date")
                 return
@@ -89,11 +99,11 @@ def main(argv: list[str]) -> None:
     if cmd == "up":
         _run()
     elif cmd == "stamp":
-        _run(stamp_only=True)
+        _run(stamp_only=True, only=argv[1:] or None)
     elif cmd == "status":
         _status()
     else:
-        sys.exit(f"usage: python -m app.migrate [up|status|stamp]; got {cmd!r}")
+        sys.exit(f"usage: python -m app.migrate [up|status|stamp [file...]]; got {cmd!r}")
 
 
 if __name__ == "__main__":
