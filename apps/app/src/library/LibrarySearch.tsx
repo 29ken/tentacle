@@ -99,7 +99,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   const [instrument, setInstrument] = useState(snap?.instrument ?? "");
   const [genre, setGenre] = useState(snap?.genre ?? "");
   const [solo, setSolo] = useState(snap?.solo ?? false);
-  const [format, setFormat] = useState<LibraryFormat>(snap?.format ?? "musicxml");
+  const [format, setFormat] = useState<LibraryFormat>(snap?.format ?? "all");
   const [sources, setSources] = useState<string[]>(snap?.sources ?? []);
   const [results, setResults] = useState<LibraryScore[]>(snap?.results ?? []);
   const [total, setTotal] = useState(snap?.total ?? 0);
@@ -186,13 +186,15 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
     [],
   );
 
-  // First open: browse the catalog (playable MusicXML, the default). Reopen with a
-  // fresh snapshot: keep the restored results, no network. Reopen with a stale one
-  // (untouched past the TTL): quietly re-run that same query so the list is current.
+  // First open: browse the catalog with the All-formats default. An empty query still
+  // returns MusicXML only (live PDF providers run only for a real query), so this shows
+  // the playable catalog — the format just widens to include PDF links once you search.
+  // Reopen with a fresh snapshot: keep the restored results, no network. Reopen with a
+  // stale one (untouched past the TTL): quietly re-run that same query so it's current.
   useEffect(() => {
     const entry = readCache<LibrarySnapshot>(SNAPSHOT_KEY);
     if (!entry) {
-      void runSearch("", 1, "", "relevance", { format: "musicxml" });
+      void runSearch("", 1, "", "relevance", { format: "all" });
     } else if (!isFresh(entry, DEFAULT_TTL)) {
       const s = entry.data;
       void runSearch(s.q, 1, s.source, s.sort, {
@@ -310,6 +312,13 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
     );
   }
 
+  // Playable MusicXML leads the list; external PDF links (IMSLP) follow. A stable sort,
+  // so the server's relevance/composer/title order still decides ties within each format
+  // — and it keeps every MusicXML above every PDF even after "Load more" appends another
+  // page (the server returns each page MusicXML-then-PDF, so pages would otherwise interleave).
+  const orderedResults = [...results].sort(
+    (a, b) => (a.kind === "musicxml" ? 0 : 1) - (b.kind === "musicxml" ? 0 : 1),
+  );
   const hasMore = results.length < total;
 
   return (
@@ -404,9 +413,9 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
               void runSearch(q, 1, source, sort, filtersOf(instrument, genre, solo, next));
             }}
             options={[
+              { value: "all", label: "All formats" },
               { value: "musicxml", label: "MusicXML (playable)" },
               { value: "pdf", label: "PDF (links out)" },
-              { value: "all", label: "All formats" },
             ]}
           />
         </label>
@@ -456,7 +465,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       )}
 
       <ul className="library-list">
-        {groupMovements(results).map((item) => {
+        {groupMovements(orderedResults).map((item) => {
           if (item.kind === "single") {
             const s = item.score;
             return (
