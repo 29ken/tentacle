@@ -34,7 +34,7 @@ import {
   type ExportPageSource,
   type PageBox,
 } from "./annot/exportPdf.ts";
-import { inRenderOrder, type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
+import { type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
 import { fountainOutline, simplifyStroke } from "./annot/fountain.ts";
 import type { PenStyle } from "./annot/StampPalette.tsx";
 import { onPencilDoubleTap } from "./pencil.ts";
@@ -661,9 +661,9 @@ export function PdfReader({
       if (list) list.push(m);
       else byPage.set(m.anchor.page, [m]);
     }
-    // Tape sits UNDER the ink on each page, so a pen stroke written afterwards shows over it —
-    // see `inRenderOrder`. Sort per page rather than globally: the map is what the overlays read.
-    for (const [page, list] of byPage) byPage.set(page, inRenderOrder(list));
+    // CHRONOLOGICAL order (the array order), so a later mark paints over an earlier one. That is
+    // exactly the tape rule: laying tape covers whatever was already there (pen, highlighter),
+    // while a pen stroke drawn AFTER the tape lands on top of it. No per-kind sorting.
     return byPage;
   }, [markDoc]);
   /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
@@ -3572,7 +3572,8 @@ const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: Page
 
   if (mark.kind === "tape") {
     // An opaque cover-up strip: a fat, fully-opaque stroked path (round caps so the ends read as
-    // torn tape, not a hard rectangle). It renders BELOW the ink (see `inRenderOrder`).
+    // torn tape, not a hard rectangle). Painted in document order, so it covers whatever was drawn
+    // before it and is itself covered by anything drawn after — i.e. a pen writing ON the tape.
     const m = mark as TapeMark;
     return (
       <path

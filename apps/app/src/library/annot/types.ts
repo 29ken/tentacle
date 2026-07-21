@@ -155,18 +155,6 @@ export interface TextMark extends MarkBase {
 
 export type Mark = StampMark | InkMark | TextMark | TapeMark;
 
-/**
- * Painting order: tape first, then everything else, each group kept in its original (chronological)
- * order. This is the ONLY place marks are re-ordered for rendering; every surface and the export
- * run their draw loop over this so a pen stroke always sits ON TOP of a tape strip, whichever was
- * drawn first. Stable within each group, so among non-tape marks "later paints over earlier" still
- * holds.
- */
-export const inRenderOrder = <T extends { kind: Mark["kind"] }>(marks: readonly T[]): T[] => [
-  ...marks.filter((m) => m.kind === "tape"),
-  ...marks.filter((m) => m.kind !== "tape"),
-];
-
 /** Every mark on one piece. `rev` increments on each committed change — the hook a later
  *  sync layer needs, recorded now so it is not retrofitted onto stored documents. */
 export interface MarkDoc {
