@@ -473,6 +473,8 @@ export function PdfReader({
   const promotedScreenRef = useRef<HTMLDivElement | null>(null);
   /** Last committed single tap, for double-tap detection (time + client point). */
   const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  /** Pending single-finger-tap chrome toggle, held one double-tap window so a zoom can cancel it. */
+  const tapChromeTimerRef = useRef(0);
   /** Set when a pan/pinch/double-tap consumed the gesture, so the trailing synthetic click
    *  doesn't also toggle the chrome. */
   // A pan/pinch/double-tap may be followed by a synthetic click we must swallow — but on iOS a
@@ -1874,7 +1876,10 @@ export function PdfReader({
    */
   useEffect(() => {
     if (!chrome) return;
-    if (toolsOpen || settingsOpen || drawing || pendingText) return;
+    // Only the transient popovers pin the chrome open — the settings sheet hangs off the top bar,
+    // and the text field needs it. Annotation no longer does: the bars hide on their own and a
+    // finger tap brings them back (see `overlayNavUp`).
+    if (settingsOpen || pendingText) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1892,12 +1897,13 @@ export function PdfReader({
     thumbPendingRef.current.clear();
   }, [importId]);
 
-  /** Release the thumbnails on unmount, and drop a strip frame that would set state after it. */
+  /** Release the thumbnails on unmount, and drop timers/frames that would fire after it. */
   useEffect(() => {
     const cache = thumbCacheRef.current;
     return () => {
       cache.clear();
       if (stripFrameRef.current) cancelAnimationFrame(stripFrameRef.current);
+      if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
     };
   }, []);
 
@@ -2747,18 +2753,34 @@ export function PdfReader({
       return;
     }
     restoreSnap();
-    // A finger double-tap zooms once a Pencil is in use (mirrors endSurfacePointer).
+    // A finger tap, once a Pencil is in use: single tap TOGGLES THE CHROME, double tap zooms.
+    //
+    // This is how the banners hide and come back while annotating. With a tool armed a tap on the
+    // sheet is the pen's to draw, and the finger is the navigator (palm rejection) — so the finger
+    // is free to mean "show/hide the bars", the way it swipes to turn a page. Without it, arming a
+    // tool left the chrome with no way to move: a tap drew instead of hiding it, which is exactly
+    // what the user hit. The chrome toggle is DEFERRED behind the double-tap window so a
+    // double-tap-to-zoom does not also flip the bars on its way through.
     if (wasTap && screen) {
       const now = Date.now();
       const last = lastTapRef.current;
       if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
         lastTapRef.current = null;
+        if (tapChromeTimerRef.current) {
+          window.clearTimeout(tapChromeTimerRef.current);
+          tapChromeTimerRef.current = 0;
+        }
         applyZoom(
           screen,
           doubleTapZoom(zoomRef.current, toFrame(screen, e.clientX, e.clientY), screenSize(screen)),
         );
       } else {
         lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+        if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
+        tapChromeTimerRef.current = window.setTimeout(() => {
+          tapChromeTimerRef.current = 0;
+          setChrome((c) => !c);
+        }, 300);
       }
       return;
     }
@@ -2859,6 +2881,65 @@ export function PdfReader({
 
   const hide = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
+
+  /**
+   * The page filmstrip, memoised on ONLY the inputs it draws from.
+   *
+   * The reader re-renders on every mark commit, and that commit is flushed synchronously inside the
+   * pen's `pointerup` (a discrete event). Rebuilding N page tiles there — 200 on a long scan — is
+   * exactly the main-thread stall that makes a quick lift-and-rewrite miss its next contact. The
+   * strip depends on none of the drawing state, so pinning it to its real inputs takes it off that
+   * path entirely: a commit no longer touches it. `thumbTick` stands in for the thumbnail cache
+   * (a ref), which the tiles read but cannot subscribe to.
+   */
+  const filmstrip = useMemo(() => {
+    if (numPages <= 1 || loading || error) return null;
+    return (
+      <div
+        ref={stripRef}
+        style={hide(stripStyle)}
+        onClick={(e) => e.stopPropagation()}
+        onScroll={() => {
+          const strip = stripRef.current;
+          if (!strip) return;
+          stripScrollRef.current = strip.scrollLeft;
+          // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
+          if (stripFrameRef.current) return;
+          stripFrameRef.current = requestAnimationFrame(() => {
+            stripFrameRef.current = 0;
+            setStripTick((t) => t + 1);
+          });
+        }}
+      >
+        {Array.from({ length: numPages }, (_, i) => {
+          const n = i + 1;
+          // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
+          // spread and both of its tiles are what you are looking at (as in the reference).
+          const per = perScreenRef.current || 1;
+          const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+          const url = thumbCacheRef.current.peek(n);
+          return (
+            <button
+              key={n}
+              type="button"
+              aria-label={`Page ${n}`}
+              aria-current={onScreen}
+              style={thumbTileStyle(onScreen, pageGeom[0])}
+              onClick={() => goToPage(n)}
+            >
+              {url ? (
+                <img src={url} alt="" style={thumbImgStyle} draggable={false} />
+              ) : (
+                <span style={thumbNumStyle}>{n}</span>
+              )}
+              {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
+            </button>
+          );
+        })}
+      </div>
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [numPages, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
 
   return createPortal(
     <div
@@ -3048,54 +3129,10 @@ export function PdfReader({
         </div>
       )}
 
-      {/* --- page filmstrip ---------------------------------------------------------
-          Every page, side by side, tap to jump — the reference the user pointed at. It is the
-          reader's table of contents: on a 65-page orchestral score, "the page with the big tutti"
-          is something you recognise far faster than you can name its number. */}
-      {numPages > 1 && !loading && !error && (
-        <div
-          ref={stripRef}
-          style={hide(stripStyle)}
-          onClick={(e) => e.stopPropagation()}
-          onScroll={() => {
-            const strip = stripRef.current;
-            if (!strip) return;
-            stripScrollRef.current = strip.scrollLeft;
-            // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
-            if (stripFrameRef.current) return;
-            stripFrameRef.current = requestAnimationFrame(() => {
-              stripFrameRef.current = 0;
-              setStripTick((t) => t + 1);
-            });
-          }}
-        >
-          {Array.from({ length: numPages }, (_, i) => {
-            const n = i + 1;
-            // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
-            // spread and both of its tiles are what you are looking at (as in the reference).
-            const per = perScreenRef.current || 1;
-            const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
-            const url = thumbCacheRef.current.peek(n);
-            return (
-              <button
-                key={n}
-                type="button"
-                aria-label={`Page ${n}`}
-                aria-current={onScreen}
-                style={thumbTileStyle(onScreen, pageGeom[0])}
-                onClick={() => goToPage(n)}
-              >
-                {url ? (
-                  <img src={url} alt="" style={thumbImgStyle} draggable={false} />
-                ) : (
-                  <span style={thumbNumStyle}>{n}</span>
-                )}
-                {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* Every page, side by side, tap to jump — the reference the user pointed at. Memoised in
+          `filmstrip` so a stroke commit, which re-renders the reader synchronously on the pen's
+          pointerup, cannot re-render all N page tiles underneath it and stall the next contact. */}
+      {filmstrip}
 
       {/* --- annotation chrome ----------------------------------------------------
           The bar, the violin palette, the colour/width panel and undo all come from the
@@ -3119,7 +3156,9 @@ export function PdfReader({
           penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
-          hidden={!chrome || !toolsOpen}
+          // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
+          // to clear the music, but the drawing controls must stay while a tool is armed.
+          hidden={!toolsOpen}
           bottomInset={numPages > 1 && chrome ? STRIP_H : 0}
           extra={
             <button
