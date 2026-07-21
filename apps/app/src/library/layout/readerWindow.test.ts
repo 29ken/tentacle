@@ -10,10 +10,13 @@ import {
   PLACEHOLDER_BUDGET_PX,
   PLACEHOLDER_SCALE,
   PLACEHOLDER_WINDOW,
+  imgAttachTargets,
   placeholderPx,
   RASTER_CACHE_CAP,
+  renderPlan,
   residentAction,
   stalePages,
+  sweepAction,
   touchRaster,
 } from "./readerWindow.ts";
 
@@ -263,5 +266,80 @@ describe("residentAction", () => {
     // awaiting getPage, so the canvas that landed belongs to no claim set. Iterating the
     // claims alone could never reach it, and nothing would ever free it.
     expect(residentAction(3, live, placeholders)).not.toBe("keep-full");
+  });
+});
+
+describe("sweepAction (the never-blank, never-blurry revisit)", () => {
+  const live = new Set([5, 4, 6]);
+  const placeholders = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+
+  it("keeps a raster img at ANY distance — imgs sit outside both pixel budgets", () => {
+    expect(sweepAction(3, "img", live, placeholders, true)).toBe("keep-img");
+    expect(sweepAction(40, "img", live, placeholders, true)).toBe("keep-img");
+    expect(sweepAction(200, "img", live, placeholders, true)).toBe("keep-img");
+  });
+
+  it("keeps the page being read on its pristine render canvas, not the JPEG", () => {
+    expect(sweepAction(5, "full-canvas", live, placeholders, true)).toBe("keep-full");
+  });
+
+  it("upgrades a low-res placeholder to the full-res img the moment the raster exists", () => {
+    expect(sweepAction(3, "placeholder", live, placeholders, true)).toBe("demote-to-img");
+  });
+
+  it("demotes a full canvas leaving the live window to the img, never to the 0.3x copy", () => {
+    expect(sweepAction(3, "full-canvas", live, placeholders, true)).toBe("demote-to-img");
+    expect(sweepAction(40, "full-canvas", live, placeholders, true)).toBe("demote-to-img");
+  });
+
+  it("tears down an img whose raster was LRU-evicted — it could go blank after a purge", () => {
+    expect(sweepAction(40, "img", live, placeholders, false)).toBe("evict");
+  });
+
+  it("reduces exactly to residentAction when no raster exists (the encode-failure fallback)", () => {
+    for (const state of ["full-canvas", "placeholder"] as const) {
+      for (const n of [5, 3, 40]) {
+        expect(sweepAction(n, state, live, placeholders, false)).toBe(
+          residentAction(n, live, placeholders),
+        );
+      }
+    }
+  });
+});
+
+describe("renderPlan (once rendered, never rendered again)", () => {
+  const none = new Set<number>();
+
+  it("never fresh-renders a raster-backed page — the img IS the display", () => {
+    expect(renderPlan(3, none, none, true, "empty")).toBe("attach-img");
+    expect(renderPlan(3, none, none, true, "placeholder")).toBe("attach-img");
+    expect(renderPlan(3, none, none, true, "full-canvas")).toBe("attach-img");
+  });
+
+  it("only bumps the LRU when the img is already on the page — the idempotent revisit", () => {
+    expect(renderPlan(3, none, none, true, "img")).toBe("bump-lru");
+  });
+
+  it("fresh-renders only a page with no raster at all", () => {
+    expect(renderPlan(3, none, none, false, "empty")).toBe("fresh-render");
+  });
+
+  it("skips a claimed or in-flight page so a second concurrent render can't start", () => {
+    expect(renderPlan(3, new Set([3]), none, true, "empty")).toBe("skip");
+    expect(renderPlan(3, none, new Set([3]), false, "empty")).toBe("skip");
+  });
+});
+
+describe("imgAttachTargets (every cached page shows its pixels)", () => {
+  it("attaches every raster whose host shows nothing", () => {
+    expect(imgAttachTargets([1, 2, 3], new Set(), new Set())).toEqual([1, 2, 3]);
+  });
+
+  it("leaves painted hosts to the sweep and in-flight hosts to their render", () => {
+    expect(imgAttachTargets([1, 2, 3, 4], new Set([2]), new Set([3]))).toEqual([1, 4]);
+  });
+
+  it("is empty when everything already shows", () => {
+    expect(imgAttachTargets([1, 2], new Set([1, 2]), new Set())).toEqual([]);
   });
 });

@@ -18,8 +18,9 @@
  *
  * Wide enough that flicking between neighbours never drops one to the low-res placeholder
  * ("the page went blurry"), narrow enough that the resident backing stores stay bounded: at
- * most `2·KEEP_WINDOW + 1` live canvases. The raster cache — not this window — is what makes a
- * revisited page come back INSTANTLY, so this can stay small without a page ever going blank.
+ * most `2·KEEP_WINDOW + 1` live canvases. The persistent raster `<img>` — not this window — is
+ * what makes a revisited page come back INSTANTLY (see `sweepAction`), so this can stay small
+ * without a page ever going blank.
  */
 export const KEEP_WINDOW = 2;
 
@@ -31,6 +32,10 @@ export const KEEP_WINDOW = 2;
  * coming back to. An LRU cap of 64 (~19MB) keeps every page in the neighbourhood a reader
  * actually pages around in — far more than the live-canvas window — while staying bounded on a
  * phone. Evicted pages simply re-decode from the PDF the next time they are visited.
+ *
+ * This cap now also bounds the persistent full-res `<img>` count and their object URLs: an
+ * img exists only while its raster does (`sweepAction` evicts an img whose JPEG is gone), so
+ * "how many pages stay instantly revisitable" is this one number.
  */
 export const RASTER_CACHE_CAP = 64;
 
@@ -177,6 +182,94 @@ export const PLACEHOLDER_BUDGET_PX = 6_000_000;
 
 /** What the reader should do with a page that currently holds pixels. */
 export type ResidentAction = "keep-full" | "placeholder" | "evict";
+
+/**
+ * What a page's canvas host is showing RIGHT NOW — the DOM fact the sweep and the render
+ * planner decide from. Derived by the component (one querySelector per resident page):
+ * a full-resolution render canvas, the 0.3× fallback placeholder canvas (`dataset.ph`),
+ * the persistent full-resolution raster `<img>` (`dataset.raster`), or nothing.
+ */
+export type HostState = "empty" | "full-canvas" | "placeholder" | "img";
+
+/**
+ * `residentAction`, extended with the raster-img state — the decision that makes a
+ * revisited page NEVER blank and NEVER low-resolution.
+ *
+ * A page whose finished pixels are cached as a JPEG shows them as a persistent full-res
+ * `<img>` whenever it does not hold a live render canvas. Unlike a canvas, an img's decoded
+ * buffer is WebKit-managed and purgeable, so it sits OUTSIDE both pixel budgets: it is kept
+ * at any distance ("keep-img"), and anything cheaper that is on the page while a raster
+ * exists — the low-res placeholder, a stray full canvas that lost its claim — is upgraded
+ * to the img ("demote-to-img"). Only the page being read keeps its pristine render canvas
+ * ("keep-full").
+ *
+ * An img whose raster has been LRU-evicted is the one img state torn down ("evict"): its
+ * JPEG is gone, so after a WebKit memory purge it could no longer re-decode — better to
+ * drop it on the guarded pass than to let it go blank at an arbitrary later paint.
+ *
+ * Pages with NO raster delegate to `residentAction` unchanged — the placeholder machinery
+ * survives intact as the encode-failure fallback, and its tests keep their meaning.
+ */
+export type SweepAction = ResidentAction | "keep-img" | "demote-to-img";
+
+export const sweepAction = (
+  n: number,
+  state: HostState,
+  live: ReadonlySet<number>,
+  placeholders: ReadonlySet<number>,
+  hasRaster: boolean,
+): SweepAction => {
+  if (state === "img") return hasRaster ? "keep-img" : "evict";
+  if (hasRaster) {
+    if (state === "full-canvas" && live.has(n)) return "keep-full";
+    return "demote-to-img";
+  }
+  return residentAction(n, live, placeholders);
+};
+
+/**
+ * What `renderPage` should do for a page the live window wants, decided BEFORE the claim
+ * machinery so a raster-backed page never enters it (see `stalePages` — claims mean "holds
+ * a live render canvas", and an img-backed page deliberately holds none).
+ *
+ * The one-line truth the whole change hangs on: a page with a cached raster is NEVER
+ * rendered again — its img either already shows ("bump-lru": just record the visit so the
+ * LRU keeps pages under the eye resident) or is attached ("attach-img"). Only a page with
+ * no raster at all pays for a fresh pdf.js render.
+ */
+export type RenderPlan = "skip" | "bump-lru" | "attach-img" | "fresh-render";
+
+export const renderPlan = (
+  n: number,
+  claimed: ReadonlySet<number>,
+  inFlight: ReadonlySet<number>,
+  hasRaster: boolean,
+  state: HostState,
+): RenderPlan => {
+  if (claimed.has(n) || inFlight.has(n)) return "skip";
+  if (!hasRaster) return "fresh-render";
+  return state === "img" ? "bump-lru" : "attach-img";
+};
+
+/**
+ * The pages whose cached pixels should be put on the page RIGHT NOW — every raster whose
+ * host shows nothing at all. This is the reconcile pass that makes a remounted reader (tab
+ * bounce, reopen) show every previously-read page instantly, and it is what guarantees a
+ * fast flick across old pages finds the full-res img already in the DOM.
+ *
+ * `painted` hosts are excluded because the sweep already owns them (a placeholder or stray
+ * canvas upgrades via "demote-to-img"); in-flight pages are excluded because a fresh render
+ * owns that host and will attach its own canvas.
+ */
+export const imgAttachTargets = (
+  rasterPages: Iterable<number>,
+  painted: ReadonlySet<number>,
+  inFlight: ReadonlySet<number>,
+): number[] => {
+  const out: number[] = [];
+  for (const n of rasterPages) if (!painted.has(n) && !inFlight.has(n)) out.push(n);
+  return out;
+};
 
 /**
  * The fate of one page that currently holds a canvas, given the two budgeted sets.
