@@ -82,7 +82,16 @@ export type StampSymbol =
   // String indications.
   | "sulG" | "sulD" | "sulA" | "sulE";
 
-export type InkTool = "pen" | "highlighter";
+/**
+ * The freehand tools that lay down a stroke.
+ *
+ *   pen         — a ballpoint: one constant width, the working default.
+ *   fountain    — a nib: width follows Pencil PRESSURE, so it swells and tapers. Carries a
+ *                 `pressures` channel alongside its points; renders as a FILLED outline rather
+ *                 than a stroked centreline (SVG cannot vary a stroke's width along its length).
+ *   highlighter — a translucent band, one fixed colour.
+ */
+export type InkTool = "pen" | "fountain" | "highlighter";
 
 interface MarkBase {
   /** Stable id — also the unit of ERASE. Object-level erase (remove the whole mark under
@@ -111,8 +120,30 @@ export interface InkMark extends MarkBase {
   points: MarkPt[];
   /** CSS colour. */
   color: string;
-  /** Stroke width in the anchor's units. */
+  /** Stroke width in the anchor's units. For a fountain stroke this is the BASE width that
+   *  pressure scales up and down; for pen/highlighter it is the whole width. */
   width: number;
+  /** Per-point pressure 0..1, aligned with `points`. Present only for `tool: "fountain"`;
+   *  its presence is what makes a stroke render as a variable-width filled outline. Optional so
+   *  every ink mark written before the fountain pen existed still parses. */
+  pressures?: number[];
+}
+
+/**
+ * A strip of opaque "tape" laid over the page to cover something up — a wrong bowing, an editor's
+ * fingering — that ink can then be written on top of. Rendered BELOW every ink/stamp/text mark
+ * (see the render-order sort) so a pen stroke placed afterwards sits on the tape, not under it.
+ */
+export interface TapeMark extends MarkBase {
+  kind: "tape";
+  /** The tape's centre-line. Two points for a STRAIGHT piece, many for a freehand one. */
+  points: MarkPt[];
+  /** Opaque fill colour. */
+  color: string;
+  /** Width of the strip in the anchor's units. */
+  width: number;
+  /** Laid as a straight line from press to release, rather than following the drag. */
+  straight: boolean;
 }
 
 export interface TextMark extends MarkBase {
@@ -122,7 +153,19 @@ export interface TextMark extends MarkBase {
   size: number;
 }
 
-export type Mark = StampMark | InkMark | TextMark;
+export type Mark = StampMark | InkMark | TextMark | TapeMark;
+
+/**
+ * Painting order: tape first, then everything else, each group kept in its original (chronological)
+ * order. This is the ONLY place marks are re-ordered for rendering; every surface and the export
+ * run their draw loop over this so a pen stroke always sits ON TOP of a tape strip, whichever was
+ * drawn first. Stable within each group, so among non-tape marks "later paints over earlier" still
+ * holds.
+ */
+export const inRenderOrder = <T extends { kind: Mark["kind"] }>(marks: readonly T[]): T[] => [
+  ...marks.filter((m) => m.kind === "tape"),
+  ...marks.filter((m) => m.kind !== "tape"),
+];
 
 /** Every mark on one piece. `rev` increments on each committed change — the hook a later
  *  sync layer needs, recorded now so it is not retrofitted onto stored documents. */

@@ -32,8 +32,9 @@
  */
 import type { InkTool } from "../annot/types.ts";
 
-/** What the annotation surface is currently set to do. `select` is the read-only default. */
-export type AnnotTool = "select" | "stamp" | InkTool | "eraser";
+/** What the annotation surface is currently set to do. `select` is the read-only default.
+ *  `tape` lays an opaque cover-up strip; it draws a stroke like the ink tools. */
+export type AnnotTool = "select" | "stamp" | InkTool | "tape" | "eraser";
 
 /** What a pointer stream should actually be treated as. */
 export type PointerAction = "stamp" | "draw" | "erase" | "pan";
@@ -130,7 +131,9 @@ function actionFor(tool: AnnotTool): PointerAction {
     case "stamp":
       return "stamp";
     case "pen":
+    case "fountain":
     case "highlighter":
+    case "tape":
       return "draw";
     case "eraser":
       return "erase";

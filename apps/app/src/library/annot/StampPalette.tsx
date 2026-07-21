@@ -36,9 +36,24 @@
  * what is needed for the marks to read against a white page and a grey reader background.
  */
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION } from "./exportPdf.ts";
+import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
 import { selectToolOffered, type AnnotTool } from "../layout/penRouting.ts";
+import {
+  AddColorIcon,
+  ChevronIcon,
+  EraserIcon,
+  FountainIcon,
+  HighlighterIcon,
+  PenIcon,
+  RedoIcon,
+  TapeIcon,
+  TextIcon,
+  UndoIcon,
+} from "./ToolIcons.tsx";
+
+/** Which nib the pen button draws with — chosen in the pen's dropdown. */
+export type PenStyle = "ball" | "fountain";
 
 /**
  * The tools the bar can offer.
@@ -185,6 +200,19 @@ export interface StampPaletteProps {
   /** Turn Pencil mode on/off. When absent the toggle is not rendered (a surface that does not
    *  manage pen mode should not show a control for it). */
   onPenModeChange?: (on: boolean) => void;
+  /**
+   * The pen's nib — ball or fountain — chosen in the pen dropdown. When `onPenStyleChange` is
+   * absent the pen has no dropdown and is a plain ballpoint; a surface that cannot render a
+   * pressure-varying stroke (only the raster reader can today) simply omits it.
+   */
+  penStyle?: PenStyle;
+  onPenStyleChange?: (style: PenStyle) => void;
+  /** The TAPE tool (opaque cover-up). Offered only where `onTapeColorChange` is supplied, i.e. the
+   *  raster reader; its options — colour and the straight-line toggle — live in its dropdown. */
+  tapeColor?: string;
+  onTapeColorChange?: (color: string) => void;
+  tapeStraight?: boolean;
+  onTapeStraightChange?: (straight: boolean) => void;
 }
 
 /**
@@ -194,14 +222,9 @@ export interface StampPaletteProps {
  * dead weight that only strands the Pencil out of writing. Turning the Pencil toggle OFF brings it
  * straight back — that is the whole point of the toggle.
  */
-const TOOLS: { tool: PaletteTool; label: string; glyph: string }[] = [
-  { tool: "select", label: "Read", glyph: "✋" },
-  { tool: "stamp", label: "Stamp", glyph: "✎" },
-  { tool: "pen", label: "Pen", glyph: "🖊" },
-  { tool: "highlighter", label: "Highlight", glyph: "▬" },
-  { tool: "text", label: "Text", glyph: "T" },
-  { tool: "eraser", label: "Erase", glyph: "⌫" },
-];
+/** Does this armed tool tint its bar icon with the ink colour (so the bar answers "what will this
+ *  draw?" without opening the panel)? The pen and highlighter do; a stamp/eraser/text do not. */
+const inkTinted = (t: PaletteTool): boolean => t === "pen" || t === "fountain" || t === "highlighter";
 
 export function StampPalette({
   tool,
@@ -223,161 +246,242 @@ export function StampPalette({
   penMode = false,
   onPenModeChange,
   bottomInset = 0,
+  penStyle = "ball",
+  onPenStyleChange,
+  tapeColor = TAPE_COLOR,
+  onTapeColorChange,
+  tapeStraight = false,
+  onTapeStraightChange,
 }: StampPaletteProps) {
-  const [panel, setPanel] = useState<"none" | "stamps" | "ink">("none");
   const [side, setSide] = useState<DockSide>("bottom");
+  /** Which tool's dropdown is open, if any. Held rather than derived so the pen dropdown can stay
+   *  open while you switch between ball and fountain inside it. Reset whenever the armed tool moves
+   *  away from it, below, so it can never float over the wrong tool. */
+  const [openFor, setOpenFor] = useState<PaletteTool | null>(null);
 
-  const inking = tool === "pen" || tool === "highlighter";
-  /**
-   * Which panel is on screen — DERIVED, not stored.
-   *
-   * The ink panel only makes sense while an ink tool is armed, and the stamp grid only while
-   * the stamp tool is. Deriving that from `tool` means switching tools closes the wrong panel
-   * for free; storing it would need an effect to chase every tool change, and an effect that
-   * closes a panel is a frame of a colour picker floating over notation.
-   */
-  const openPanel: "none" | "stamps" | "ink" =
-    panel === "stamps" && tool === "stamp" ? "stamps" : panel === "ink" && inking ? "ink" : "none";
+  const isPen = tool === "pen" || tool === "fountain";
+  const tapeOffered = onTapeColorChange != null;
 
-  /** Tapping the armed tool again toggles its panel; tapping a different tool arms it. */
+  /** The tool the pen BUTTON arms, following the chosen nib. */
+  const penTool: PaletteTool = penStyle === "fountain" ? "fountain" : "pen";
+
+  /** Which dropdown a tool owns; `null` means the tool has none (a tap just arms it). */
+  const panelFor = (t: PaletteTool): PaletteTool | null => {
+    if (t === "stamp") return "stamp";
+    if (t === "pen" || t === "fountain") return "pen";
+    if (t === "highlighter") return "highlighter";
+    if (t === "tape") return "tape";
+    return null;
+  };
+
+  const openDropdown =
+    openFor && (openFor === panelFor(tool) || (openFor === "pen" && isPen)) ? openFor : null;
+
+  /** Tapping an unarmed tool arms it and opens its dropdown; tapping the armed one toggles it. */
   const pick = (next: PaletteTool): void => {
-    const wasArmed = tool === next;
+    const wasArmed = tool === next || (next === penTool && isPen);
     onToolChange(next);
-    if (next === "stamp") setPanel(wasArmed && panel === "stamps" ? "none" : "stamps");
-    else if (next === "pen" || next === "highlighter") {
-      setPanel(wasArmed && panel === "ink" ? "none" : "ink");
-    } else setPanel("none");
+    const panel = panelFor(next);
+    setOpenFor(panel && !(wasArmed && openFor === panel) ? panel : null);
   };
 
   const dim = (base: CSSProperties): CSSProperties =>
     hidden ? { ...base, opacity: 0, pointerEvents: "none" } : base;
 
+  /** Preset dots + a custom-colour picker, the GoodNotes colour row. */
+  const colourRow = (value: string, onChange: (c: string) => void): ReactNode => (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+      {INK_COLORS.map((c) => (
+        <button
+          key={c.value}
+          type="button"
+          aria-label={c.label}
+          title={c.label}
+          aria-pressed={value.toLowerCase() === c.value.toLowerCase()}
+          style={{ ...dotStyle(value.toLowerCase() === c.value.toLowerCase()), background: c.value }}
+          onClick={() => onChange(c.value)}
+        />
+      ))}
+      {/* The custom colour: a dashed ⊕ that opens the OS colour picker. The input is laid over the
+          swatch, transparent, so the tap target and the visible affordance are the same element. */}
+      <label style={{ ...dotStyle(false), position: "relative", overflow: "hidden" }} title="Custom colour">
+        <span style={{ color: "#fff", display: "flex" }}>
+          <AddColorIcon size={24} />
+        </span>
+        <input
+          type="color"
+          value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#000000"}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label="Custom colour"
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, cursor: "pointer" }}
+        />
+      </label>
+    </div>
+  );
+
+  const widthRow = (): ReactNode =>
+    onInkWidthScaleChange ? (
+      <>
+        <div style={groupLabelStyle}>Width</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {INK_WIDTH_SCALES.map((w) => (
+            <button
+              key={w.label}
+              type="button"
+              aria-label={w.label}
+              aria-pressed={(inkWidthScale ?? 1) === w.scale}
+              style={widthSwatchStyle((inkWidthScale ?? 1) === w.scale)}
+              onClick={() => onInkWidthScaleChange(w.scale)}
+            >
+              {/* A line whose thickness previews the width, like GoodNotes. */}
+              <span style={{ width: 26, height: Math.round(2 + w.scale * 2.2), borderRadius: 999, background: "currentColor" }} />
+            </button>
+          ))}
+        </div>
+      </>
+    ) : null;
+
+  /** One tool button, optionally with a dropdown chevron. */
+  const toolButton = (
+    t: PaletteTool,
+    label: string,
+    icon: ReactNode,
+    active: boolean,
+    hasDropdown: boolean,
+  ): ReactNode => (
+    <button
+      key={t}
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={active}
+      style={buttonStyle(active)}
+      onClick={() => pick(t)}
+    >
+      <span style={{ color: active && inkTinted(t) ? inkColor : undefined, display: "flex", alignItems: "center", gap: 1 }}>
+        {icon}
+        {hasDropdown && <ChevronIcon />}
+      </span>
+    </button>
+  );
+
   return (
     <>
-      {openPanel !== "none" && (
-        <div
-          style={dim(panelStyle(side, bottomInset))}
-          onClick={(e) => e.stopPropagation()}
-          role="group"
-          aria-label={openPanel === "stamps" ? "Stamps" : "Ink"}
-        >
-          {openPanel === "stamps"
-            ? STAMP_SECTIONS.map((sec) => (
-                <div key={sec.section} style={{ marginBottom: 10 }}>
-                  <div style={sectionStyle}>{sec.section}</div>
-                  {sec.groups.map((group) => (
-                    <div key={group.label} style={{ marginBottom: 6 }}>
-                      <div style={groupLabelStyle}>{group.label}</div>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                        {group.symbols.map((sym) => (
-                          <button
-                            key={sym}
-                            type="button"
-                            aria-label={SYMBOL_NAMES[sym]}
-                            title={SYMBOL_NAMES[sym]}
-                            aria-pressed={stampSymbol === sym}
-                            style={swatchStyle(stampSymbol === sym)}
-                            onClick={() => {
-                              onStampChange(sym);
-                              onToolChange("stamp");
-                              setPanel("none");
-                            }}
-                          >
-                            <StampGlyph symbol={sym} size={26} />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+      {openDropdown === "stamp" && (
+        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Stamps">
+          {STAMP_SECTIONS.map((sec) => (
+            <div key={sec.section} style={{ marginBottom: 10 }}>
+              <div style={sectionStyle}>{sec.section}</div>
+              {sec.groups.map((group) => (
+                <div key={group.label} style={{ marginBottom: 6 }}>
+                  <div style={groupLabelStyle}>{group.label}</div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {group.symbols.map((sym) => (
+                      <button
+                        key={sym}
+                        type="button"
+                        aria-label={SYMBOL_NAMES[sym]}
+                        title={SYMBOL_NAMES[sym]}
+                        aria-pressed={stampSymbol === sym}
+                        style={swatchStyle(stampSymbol === sym)}
+                        onClick={() => {
+                          onStampChange(sym);
+                          onToolChange("stamp");
+                          setOpenFor(null);
+                        }}
+                      >
+                        <StampGlyph symbol={sym} size={26} />
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              ))
-            : (
-              <>
-                <div style={groupLabelStyle}>Colour</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
-                  {INK_COLORS.map((c) => (
-                    <button
-                      key={c.value}
-                      type="button"
-                      aria-label={c.label}
-                      title={c.label}
-                      aria-pressed={inkColor === c.value}
-                      style={{ ...swatchStyle(inkColor === c.value), background: c.value }}
-                      onClick={() => onInkColorChange(c.value)}
-                    />
-                  ))}
-                </div>
-                {onInkWidthScaleChange && (
-                  <>
-                    <div style={groupLabelStyle}>Width</div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                      {INK_WIDTH_SCALES.map((w) => (
-                        <button
-                          key={w.label}
-                          type="button"
-                          aria-label={w.label}
-                          aria-pressed={(inkWidthScale ?? 1) === w.scale}
-                          style={{
-                            ...swatchStyle((inkWidthScale ?? 1) === w.scale),
-                            width: "auto",
-                            padding: "0 14px",
-                            fontSize: 14,
-                          }}
-                          onClick={() => onInkWidthScaleChange(w.scale)}
-                        >
-                          {w.label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </>
-            )}
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {openDropdown === "pen" && (
+        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Pen">
+          {onPenStyleChange && (
+            <>
+              <div style={groupLabelStyle}>Pen</div>
+              <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                {(
+                  [
+                    { style: "ball", label: "Ball pen", icon: <PenIcon size={22} /> },
+                    { style: "fountain", label: "Fountain pen", icon: <FountainIcon size={22} /> },
+                  ] as const
+                ).map((o) => (
+                  <button
+                    key={o.style}
+                    type="button"
+                    aria-label={o.label}
+                    aria-pressed={penStyle === o.style}
+                    style={{ ...optionStyle(penStyle === o.style), gap: 6 }}
+                    onClick={() => {
+                      onPenStyleChange(o.style);
+                      onToolChange(o.style === "fountain" ? "fountain" : "pen");
+                    }}
+                  >
+                    {o.icon}
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <div style={groupLabelStyle}>Colour</div>
+          <div style={{ marginBottom: 10 }}>{colourRow(inkColor, onInkColorChange)}</div>
+          {widthRow()}
+        </div>
+      )}
+
+      {openDropdown === "highlighter" && (
+        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Highlighter">
+          {/* The highlighter has one fixed colour by design (a translucent band only reads through
+              in yellow), so its dropdown is width alone. */}
+          {widthRow() ?? <div style={groupLabelStyle}>Highlighter</div>}
+        </div>
+      )}
+
+      {openDropdown === "tape" && (
+        <div style={dim(panelStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Tape">
+          <div style={groupLabelStyle}>Tape</div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+            <button
+              type="button"
+              aria-pressed={!tapeStraight}
+              style={optionStyle(!tapeStraight)}
+              onClick={() => onTapeStraightChange?.(false)}
+            >
+              Freeform
+            </button>
+            <button
+              type="button"
+              aria-pressed={tapeStraight}
+              style={optionStyle(tapeStraight)}
+              onClick={() => onTapeStraightChange?.(true)}
+            >
+              Straight
+            </button>
+          </div>
+          <div style={groupLabelStyle}>Colour</div>
+          <div style={{ marginBottom: 10 }}>{colourRow(tapeColor, (c) => onTapeColorChange?.(c))}</div>
+          {widthRow()}
         </div>
       )}
 
       <div style={dim(barStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
-        {TOOLS.filter(
-          (t) =>
-            // `text` only on a raster page; `select` only while there is no Pencil to make
-            // navigation automatic.
-            (t.tool !== "text" || allowText) && (t.tool !== "select" || selectToolOffered(penMode)),
-        ).map((t) => (
-          <button
-            key={t.tool}
-            type="button"
-            aria-label={t.label}
-            title={t.label}
-            aria-pressed={tool === t.tool}
-            style={buttonStyle(tool === t.tool)}
-            onClick={() => pick(t.tool)}
-          >
-            {t.tool === "stamp" ? (
-              <StampGlyph symbol={stampSymbol} size={22} />
-            ) : t.tool === "pen" || t.tool === "highlighter" ? (
-              // The ink tools carry the chosen colour, so the bar answers "what will this
-              // draw?" without opening the panel.
-              <span style={{ color: tool === t.tool ? inkColor : "#fff" }}>{t.glyph}</span>
-            ) : (
-              t.glyph
-            )}
-          </button>
-        ))}
+        {selectToolOffered(penMode) &&
+          toolButton("select", "Read", <span style={{ fontSize: 18 }}>✋</span>, tool === "select", false)}
+        {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
+        {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
+        {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
+        {toolButton("stamp", "Stamp", <StampGlyph symbol={stampSymbol} size={22} />, tool === "stamp", true)}
+        {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
+        {toolButton("eraser", "Erase", <EraserIcon />, tool === "eraser", false)}
 
-        {/*
-          THE PENCIL TOGGLE. Only rendered once a Pencil has actually been seen — before that
-          there is no Pencil to be in a mode about, and an inert switch would just be one more
-          thing to wonder at.
-
-          It exists because the detection is one-sided. A WKWebView learns a Pencil is present the
-          only way it can — a `pen` pointer arrives — and there is no event, anywhere, for the
-          Pencil being put down, going flat or disconnecting. So the app auto-arms Pencil mode (the
-          half it CAN know) and hands the other half to the person holding the thing: switch it off
-          and the finger draws again, ✋ reappears, and the reader stops treating every touch as a
-          palm. Before this, one Pencil contact demoted the finger for the whole session across
-          every document, with the read tool removed — so putting the Pencil down left no way to
-          annotate at all short of relaunching the app.
-        */}
         {penSeen && onPenModeChange && (
           <button
             type="button"
@@ -393,25 +497,11 @@ export function StampPalette({
 
         <span style={dividerStyle} />
 
-        <button
-          type="button"
-          aria-label="Undo"
-          title="Undo"
-          style={buttonStyle(false)}
-          disabled={!canUndo}
-          onClick={onUndo}
-        >
-          ↶
+        <button type="button" aria-label="Undo" title="Undo" style={buttonStyle(false)} disabled={!canUndo} onClick={onUndo}>
+          <UndoIcon size={22} />
         </button>
-        <button
-          type="button"
-          aria-label="Redo"
-          title="Redo"
-          style={buttonStyle(false)}
-          disabled={!canRedo}
-          onClick={onRedo}
-        >
-          ↷
+        <button type="button" aria-label="Redo" title="Redo" style={buttonStyle(false)} disabled={!canRedo} onClick={onRedo}>
+          <RedoIcon size={22} />
         </button>
 
         <span style={dividerStyle} />
@@ -583,6 +673,51 @@ const dividerStyle: CSSProperties = {
   background: "rgba(255,255,255,.25)",
   flex: "0 0 auto",
 };
+
+/** A round colour dot in the picker row — selected gets a white ring. */
+const dotStyle = (on: boolean): CSSProperties => ({
+  width: 34,
+  height: 34,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: on ? "2px solid #fff" : "1px solid rgba(255,255,255,.28)",
+  boxShadow: on ? "0 0 0 2px rgba(0,0,0,.6)" : "none",
+  cursor: "pointer",
+  flex: "0 0 auto",
+  padding: 0,
+});
+
+/** A width preview swatch — a pill whose height shows the stroke thickness. */
+const widthSwatchStyle = (on: boolean): CSSProperties => ({
+  minWidth: 44,
+  height: 40,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 10,
+  border: on ? "2px solid #fff" : "1px solid rgba(255,255,255,.28)",
+  background: on ? "rgba(255,255,255,.18)" : "transparent",
+  color: "#fff",
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
+
+/** A labelled option button inside a dropdown (pen type, tape shape). */
+const optionStyle = (on: boolean): CSSProperties => ({
+  display: "flex",
+  alignItems: "center",
+  height: 40,
+  padding: "0 12px",
+  borderRadius: 10,
+  border: on ? "2px solid #fff" : "1px solid rgba(255,255,255,.28)",
+  background: on ? "rgba(255,255,255,.18)" : "transparent",
+  color: "#fff",
+  fontSize: 14,
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
 
 const sectionStyle: CSSProperties = {
   fontSize: 12,

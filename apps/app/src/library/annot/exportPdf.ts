@@ -54,8 +54,9 @@
  */
 import { marksOnPage } from "./markDoc.ts";
 import { hitTest as inkHitTest, smooth } from "./inkGeom.ts";
+import { fountainRing } from "./fountain.ts";
 import { jpegPagesToPdf, type JpegPage } from "../scan/pdfEncode.ts";
-import type { InkMark, Mark, MarkDoc, MarkPt, StampSymbol, TextMark } from "./types.ts";
+import { inRenderOrder, type InkMark, type Mark, type MarkDoc, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./types.ts";
 
 // --- sizing conventions ------------------------------------------------------
 
@@ -141,6 +142,19 @@ export const PEN_WIDTH_FRACTION = 0.0025;
  * three careful strokes to cover the music.
  */
 export const HIGHLIGHTER_WIDTH_FRACTION = 0.018;
+
+/** Base width of a FOUNTAIN stroke, as a fraction of page height. Broader than the ballpoint
+ *  (`PEN_WIDTH_FRACTION`) because a nib lays a wider line, and pressure scales it up and down from
+ *  here (see `fountain.pressureToWidth`). */
+export const FOUNTAIN_WIDTH_FRACTION = 0.006;
+
+/** Default TAPE width, as a fraction of page height — a broad strip that covers a line of text or a
+ *  bowing. Wider than the highlighter because tape's job is to hide, not to tint. */
+export const TAPE_WIDTH_FRACTION = 0.028;
+
+/** Default tape colour: an opaque cream, like correction tape — light enough to write dark ink on,
+ *  opaque enough to hide what is under it. Customisable in the tape dropdown. */
+export const TAPE_COLOR = "#f4ecd8";
 
 /** Font size of a NEW text mark, as a fraction of the page height. Matched to
  *  `STAMP_HEIGHT_FRACTION` so a typed "poco rit." sits at the same visual weight as a
@@ -267,7 +281,7 @@ export function markPointPx(mark: Mark, box: PageBox): MarkPt | null {
  * exact inverse of how `pointToAnchor` normalised them — so the stroke reproduces the
  * drawn shape exactly at any page size, including a non-square one.
  */
-export function inkPointsPx(mark: InkMark, box: PageBox): MarkPt[] {
+export function inkPointsPx(mark: InkMark | TapeMark, box: PageBox): MarkPt[] {
   const origin = markPointPx(mark, box);
   if (!origin) return [];
   const out: MarkPt[] = [];
@@ -287,7 +301,7 @@ export function scalarPx(fraction: number, box: PageBox): number {
 /** Drawn width of an ink stroke, in device pixels. Floored at one pixel: a stroke thinner
  *  than a pixel is still ink the user drew, and rounding it to nothing makes marks
  *  disappear from an export at small page sizes. */
-export function inkWidthPx(mark: InkMark, box: PageBox): number {
+export function inkWidthPx(mark: InkMark | TapeMark, box: PageBox): number {
   return Math.max(1, scalarPx(mark.width, box));
 }
 
@@ -427,12 +441,13 @@ export function hitMarkPixel(mark: Mark, p: MarkPt, radius: number, aspect: numb
   const r = Number.isFinite(radius) && radius > 0 ? radius : 0;
   const q = { x: p.x * k, y: p.y };
 
-  if (mark.kind === "ink") {
+  if (mark.kind === "ink" || mark.kind === "tape") {
     // Scale the stroke into the same isotropic space. `width` is already a page-height
     // fraction, so it needs no conversion — which is precisely why widths were defined
-    // against height in the first place.
+    // against height in the first place. Tape hit-tests exactly like ink (a stroke with a
+    // width) — erasing it removes the whole strip, the same object-level erase as everything.
     const scaled: InkMark = {
-      ...mark,
+      ...(mark as InkMark),
       points: mark.points.map((pt) => ({ x: (a.x + pt.x) * k, y: a.y + pt.y })),
     };
     return inkHitTest(scaled, q, r);
@@ -483,7 +498,9 @@ export interface ExportCtx {
   beginPath(): void;
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
+  closePath(): void;
   stroke(): void;
+  fill(): void;
   fillText(text: string, x: number, y: number): void;
   globalAlpha: number;
   lineWidth: number;
@@ -516,11 +533,14 @@ export const markFont = (px: number): string => `${px}px ${MARK_FONT_FAMILY}`;
  * honest coordinate on a scan for a mark attached to an engraved note.
  */
 export function drawMarksOnPage(ctx: ExportCtx, marks: readonly Mark[], box: PageBox): void {
-  for (const mark of marks) {
+  // Tape under everything, so a pen stroke exports on top of the strip it was written over — the
+  // same order the screen paints in (see `inRenderOrder`).
+  for (const mark of inRenderOrder(marks)) {
     if (mark.anchor.kind !== "pixel") continue;
     ctx.save();
     try {
-      if (mark.kind === "ink") drawInk(ctx, mark, box);
+      if (mark.kind === "tape") drawTape(ctx, mark, box);
+      else if (mark.kind === "ink") drawInk(ctx, mark, box);
       else if (mark.kind === "stamp") drawStamp(ctx, mark.symbol, box, markPointPx(mark, box));
       else if (mark.kind === "text") drawText(ctx, mark, box);
     } finally {
@@ -530,6 +550,24 @@ export function drawMarksOnPage(ctx: ExportCtx, marks: readonly Mark[], box: Pag
 }
 
 function drawInk(ctx: ExportCtx, mark: InkMark, box: PageBox): void {
+  // A fountain stroke is a FILLED variable-width polygon, not a constant-width stroke.
+  if (mark.tool === "fountain" && mark.pressures) {
+    const ring = fountainRing(inkPointsPx(mark, box), mark.pressures, inkWidthPx(mark, box));
+    const head = ring[0];
+    if (!head) return;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = mark.color;
+    ctx.beginPath();
+    ctx.moveTo(head.x, head.y);
+    for (let i = 1; i < ring.length; i++) {
+      const p = ring[i];
+      if (p) ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    return;
+  }
+
   // `smooth` resamples the stored polyline along the SAME Catmull-Rom spline that
   // `toPath` emits as Béziers for the SVG overlay. Using it here is what makes the
   // exported stroke the one the user saw rather than a faceted approximation of it —
@@ -547,6 +585,26 @@ function drawInk(ctx: ExportCtx, mark: InkMark, box: PageBox): void {
   ctx.moveTo(first.x, first.y);
   // A single-point stroke still emits a lineTo onto itself, so `lineCap: round` renders it
   // as the DOT the user tapped. Skipping it would make taps silently fail to export.
+  if (pts.length === 1) ctx.lineTo(first.x, first.y);
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i];
+    if (p) ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+}
+
+/** An opaque cover-up strip: a fat, fully-opaque stroked polyline with round ends. */
+function drawTape(ctx: ExportCtx, mark: TapeMark, box: PageBox): void {
+  const pts = mark.straight ? inkPointsPx(mark, box) : smooth(inkPointsPx(mark, box));
+  const first = pts[0];
+  if (!first) return;
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = mark.color;
+  ctx.lineWidth = inkWidthPx(mark, box);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(first.x, first.y);
   if (pts.length === 1) ctx.lineTo(first.x, first.y);
   for (let i = 1; i < pts.length; i++) {
     const p = pts[i];
