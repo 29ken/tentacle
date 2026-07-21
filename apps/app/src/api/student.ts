@@ -679,3 +679,59 @@ export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
     return false; // ingest must never disturb practice
   }
 }
+
+/**
+ * A finished open-string bow-control warm-up (practice/BowCheck), reduced to one
+ * representative 0-100 score. Feeds the student model's `bow_control` skill via a
+ * `bow_report` analysis — the server folds the stream of takes into an EWMA, so
+ * this is the running average of the player's bowing over time. Unlike graded
+ * takes there is no score reference, but the target is a known invariant (a
+ * straight, even, unbroken tone), so it is an honest skill signal. Best-effort by
+ * contract, like `recordAnalyzedTake`: resolves true when ingested, false
+ * otherwise — never throws, never blocks practice (callers `void` it).
+ */
+export interface BowTake {
+  /** Representative 0-100 bow-control score for the take (median of the meter). */
+  bow: number;
+  /** Seconds of actively-bowed audio behind that score — the observation weight. */
+  soundingSeconds: number;
+  /** Strand sub-scores (0-1) at take end, carried for future per-strand analysis. */
+  cleanliness?: number;
+  evenness?: number;
+  pitch?: number;
+  continuity?: number;
+  /** Which open string, if identifiable ("G" | "D" | "A" | "E"). */
+  string?: string;
+  /** Metronome tempo the take was bowed to. */
+  bpm?: number;
+}
+
+export async function recordBowTake(t: BowTake): Promise<boolean> {
+  if (!(t.bow >= 0) || !(t.soundingSeconds > 0)) return false; // nothing worth seeding
+  try {
+    const token = await getToken();
+    if (!token) return false; // signed-out practice stays local-only
+    await postStudentSession(token, {
+      started_at: new Date().toISOString(),
+      source: "practice",
+      metadata: { exercise: "bowcheck", string: t.string, bpm: t.bpm },
+      analyses: [
+        {
+          kind: "bow_report",
+          payload: {
+            bow: t.bow,
+            sounding_seconds: t.soundingSeconds,
+            cleanliness: t.cleanliness,
+            evenness: t.evenness,
+            pitch: t.pitch,
+            continuity: t.continuity,
+            string: t.string,
+          },
+        },
+      ],
+    });
+    return true;
+  } catch {
+    return false; // ingest must never disturb practice
+  }
+}
