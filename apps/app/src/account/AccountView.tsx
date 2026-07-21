@@ -5,6 +5,7 @@ import { useStudioSession } from "../state/useStudioSession.ts";
 import { formatPractisedTime } from "../state/studioTime.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
+import { YourSkillsCard } from "./YourSkillsCard.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
 
 /**
@@ -29,10 +30,13 @@ export function AccountView({
   onSignIn,
   onOpenProfile,
   onOpenGrowth,
+  onOpenSkills,
 }: {
   onSignIn: () => void;
   onOpenProfile: () => void;
   onOpenGrowth: () => void;
+  /** Opens the full "Your playing" breakdown from the skills card. */
+  onOpenSkills?: () => void;
 }) {
   const xp = useGamification((s) => s.xp);
   const { level } = levelFromXp(xp);
@@ -106,6 +110,8 @@ export function AccountView({
           <ChevronRightIcon />
         </span>
       </button>
+
+      <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
 
       <QuestsView />
       <HistoryView />
