@@ -8,6 +8,7 @@ import {
   fetchSkillHistory,
   fetchStudentModel,
   recordAnalyzedTake,
+  recordBowTake,
   recordStudioSession,
   setRecommendationStatus,
   setSkillFocusGoal,
@@ -73,6 +74,53 @@ describe("recordAnalyzedTake", () => {
     mockedGetToken.mockResolvedValue("tok-123");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await recordAnalyzedTake({ report: REPORT, source: "practice" })).toBe(false);
+  });
+});
+
+describe("recordBowTake", () => {
+  it("no-ops without a token and on a scoreless take (never touches the network)", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    mockedGetToken.mockResolvedValue(null);
+    expect(await recordBowTake({ bow: 84, soundingSeconds: 20 })).toBe(false);
+    mockedGetToken.mockResolvedValue("tok-123");
+    expect(await recordBowTake({ bow: 84, soundingSeconds: 0 })).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("posts a bow_report with the representative score, weight and string", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ok = await recordBowTake({
+      bow: 84,
+      soundingSeconds: 20,
+      cleanliness: 0.9,
+      string: "D",
+      bpm: 60,
+    });
+
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/student/sessions");
+    expect(init.headers.Authorization).toBe("Bearer tok-123");
+    const body = JSON.parse(init.body);
+    expect(body.source).toBe("practice");
+    expect(body.metadata.exercise).toBe("bowcheck");
+    expect(body.metadata.string).toBe("D");
+    expect(body.analyses[0].kind).toBe("bow_report");
+    expect(body.analyses[0].payload.bow).toBe(84);
+    expect(body.analyses[0].payload.sounding_seconds).toBe(20);
+    expect(body.analyses[0].payload.string).toBe("D");
+  });
+
+  it("swallows server errors and network failures", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+    expect(await recordBowTake({ bow: 84, soundingSeconds: 20 })).toBe(false);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    expect(await recordBowTake({ bow: 84, soundingSeconds: 20 })).toBe(false);
   });
 });
 
