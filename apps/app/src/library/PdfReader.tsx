@@ -225,7 +225,15 @@ const hostHasLiveCanvas = (host: HTMLDivElement | undefined | null): boolean => 
  */
 const hostShowsRasterImg = (host: HTMLDivElement | undefined | null): boolean => {
   const img = host?.querySelector("img");
-  return img instanceof HTMLImageElement && img.dataset.raster === "1";
+  if (!(img instanceof HTMLImageElement) || img.dataset.raster !== "1") return false;
+  // An img whose load FINISHED with no pixels (a genuinely failed blob fetch/decode — e.g. its
+  // URL was revoked in the narrow pending-eviction window) is NOT a display, and saying "shown"
+  // here would enshrine a blank page for the session: the sweep would keep-img and renderPlan
+  // would bump-lru for ever, with nothing left to heal it. Reporting it absent makes the next
+  // reconcile re-attach from the live blob (minting a fresh URL) — the img analogue of the
+  // width>0 check above. A load still in flight (`complete === false`) counts as shown; it
+  // resolves either way by the next pass.
+  return !(img.complete && img.naturalWidth === 0);
 };
 /** The one DOM fact the sweep and the render planner decide from — see `HostState`. */
 const hostStateOf = (host: HTMLDivElement): HostState => {
@@ -1280,10 +1288,21 @@ export function PdfReader({
     URL.revokeObjectURL(url);
     rasterUrlRef.current.delete(n);
   };
-  /** Revoke every display URL — layout change (the pixels are stale) or unmount (the imgs are
-   *  gone with the DOM). The blobs themselves are the session store's to keep or clear. */
+  /** Revoke every display URL — layout change (the pixels are stale), scan switch, or unmount.
+   *  The blobs themselves are the session store's to keep or clear. DETACH BEFORE REVOKE, always:
+   *  on an in-place scan switch (PdfReader is mounted without a key, so `importId` can change
+   *  without an unmount) the old scan's imgs are still attached when this runs, and revoking
+   *  under them lets a WebKit decoded-buffer purge blank a visible page mid-switch. On the
+   *  unmount/rebuild paths the hosts are already gone or emptied and the detach is a no-op. */
   const dropAllRasterUrls = (): void => {
-    rasterUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
+    rasterUrlRef.current.forEach((url, n) => {
+      const host = canvasHostsRef.current[n - 1];
+      if (host && host.querySelector("img")) {
+        host.replaceChildren();
+        paintedRef.current.delete(n);
+      }
+      URL.revokeObjectURL(url);
+    });
     rasterUrlRef.current.clear();
   };
 
@@ -1293,6 +1312,12 @@ export function PdfReader({
    * not whatever the page held the last time it was encoded.
    */
   const putRaster = (n: number, blob: Blob): void => {
+    // A demotion encode can land AFTER unmount (its canvas is already detached, so no
+    // isConnected guard bails it). `rasterRef` still points at the session store's surviving
+    // map, but with `entryRef` gone the LRU could not account for the write — the blob would
+    // sit outside `rasterOrder`, invisible to the cap, for ever. A cache miss is the honest
+    // outcome: the next visit re-renders once.
+    if (!entryRef.current) return;
     if (!hostShowsRasterImg(canvasHostsRef.current[n - 1])) dropRasterUrl(n);
     rasterRef.current.set(n, blob);
     bumpRaster(n);
