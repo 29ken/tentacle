@@ -189,9 +189,7 @@ export function HomeView({
         <HomeWidgets onOpen={onOpenAccount} onSignIn={onSignIn} />
       </div>
 
-      <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
-
-      <PlanPeek onLaunchRef={onLaunchRef} />
+      <TodayPanel onOpen={onOpenPracticeSet} onLaunchRef={onLaunchRef} />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -224,20 +222,46 @@ const STEP_HUE: Record<StepKind, string> = {
 };
 
 /**
- * Home preview of the daily routine. Mirrors the other feed sections (Community,
- * Resume a piece): an <h2> + text action sit above in a .feed-section-head, and
- * the activities live in one bordered box below that is a single tap target —
- * pressing the box (or "Open") opens the full practice-set screen. A reminder
- * line nudges the player to finish the set, and each step shows a check once
- * it's done for the day.
+ * Today — the home screen's single "what should I do now" panel. It fuses two
+ * things that used to sit as separate feed sections:
+ *
+ *   • the student model's PLAN for today (a proportional time-budget bar of
+ *     suggested focus, each block launchable and carrying its rationale), shown
+ *     as advisory context up top when signed in / online; and
+ *   • your editable daily PRACTICE SET — the routine you actually work through,
+ *     each step checking itself off once done, with a progress ring.
+ *
+ * The plan frames the session ("here's roughly how to spend it"); the checklist
+ * is what you tap to do it and track. Signed out / offline the plan bar simply
+ * drops and the panel is your routine alone. Pressing the box (or "Open") opens
+ * the full practice-set screen.
+ *
+ * Fetching the plan has one deliberate side effect: the server journals today's
+ * n-of-1 experiment arm, so surfacing it here is what enrolls the day in the
+ * experiment — experiment segments are marked, and their `why` says what's tested.
  */
-function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
+function TodayPanel({
+  onOpen,
+  onLaunchRef,
+}: {
+  onOpen: () => void;
+  onLaunchRef?: (ref: string, title?: string) => void;
+}) {
   const steps = usePracticeSet((s) => s.steps);
   const done = useDailyProgress((s) => s.done);
   const refresh = useDailyProgress((s) => s.refresh);
   // Re-sync today's checks whenever the home feed mounts (catches an overnight
   // roll-over so yesterday's completions don't linger).
   useEffect(() => refresh(), [refresh]);
+
+  const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    fetchPracticePlan(20).then((p) => live && setPlan(p));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const completed = steps.filter((s) => done.includes(s.id)).length;
   const allDone = steps.length > 0 && completed >= steps.length;
@@ -250,10 +274,12 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
       ? "Take a few minutes to finish today's practice set"
       : `${completed} of ${steps.length} done — finish today's set`;
 
+  const hasPlan = Boolean(plan && plan.segments.length > 0);
+
   return (
     <section className="feed-section">
       <div className="feed-section-head">
-        <h2>Daily practice set</h2>
+        <h2>Today</h2>
         <div className="hb-head-right">
           {steps.length > 0 && (
             <span className="hb-ring" style={{ "--p": pct } as CSSProperties} aria-hidden="true">
@@ -267,6 +293,36 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
           </button>
         </div>
       </div>
+
+      {/* Suggested focus from the student model — advisory, framing the routine
+          below. Only present when signed in / online (else it renders nothing). */}
+      {hasPlan && plan && (
+        <div style={{ marginBottom: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginBottom: 6,
+            }}
+          >
+            <span
+              style={{
+                fontSize: "0.68rem",
+                fontWeight: 700,
+                letterSpacing: "0.03em",
+                textTransform: "uppercase",
+                color: "var(--md-on-surface-variant)",
+              }}
+            >
+              Suggested focus
+            </span>
+            <span className="hint">{plan.total_minutes} min</span>
+          </div>
+          <PlanBar plan={plan} onLaunchRef={onLaunchRef} />
+        </div>
+      )}
+
       <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
         <ol className="practice-list">
@@ -501,36 +557,21 @@ function HomeSpotlight({
 }
 
 /**
- * Today's plan — the student model's practice plan for today, segment by
- * segment with each engine's rationale as the tooltip. Renders nothing when
- * signed out / offline. Fetching it has one deliberate side effect: the server
- * journals today's n-of-1 experiment arm, so opening Home is what enrolls the
- * day in the experiment — experiment segments are marked, and their `why`
- * says exactly what is being tested.
+ * The plan as one proportional time-budget bar (used inside TodayPanel): each
+ * block's width is its share of the day's minutes, so the plan reads as a shape
+ * at a glance rather than a row per segment. Startable segments stay tappable and
+ * launch what they recommend; every block carries its engine's rationale as the
+ * tooltip, and experiment arms are drawn dashed.
  */
-function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string) => void }) {
-  const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
-
-  useEffect(() => {
-    let live = true;
-    fetchPracticePlan(20).then((p) => live && setPlan(p));
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  if (!plan || plan.segments.length === 0) return null;
+function PlanBar({
+  plan,
+  onLaunchRef,
+}: {
+  plan: StudentPlanOut;
+  onLaunchRef?: (ref: string, title?: string) => void;
+}) {
   return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Today&apos;s plan</h2>
-        <span className="hint">{plan.total_minutes} min</span>
-      </div>
-      {/* One proportional time-budget bar rather than a row per segment: each
-          block's width is its share of the day's minutes, so the plan reads as
-          a shape at a glance. Startable segments stay tappable; the rationale
-          is the tooltip, as before. */}
-      <div style={{ display: "flex", gap: 3, height: 50 }}>
+    <div style={{ display: "flex", gap: 3, height: 50 }}>
         {plan.segments.map((seg, i) => {
           const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
           // A brass ramp — earlier segments a touch warmer — keeps the bar on
@@ -593,7 +634,6 @@ function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string)
           );
         })}
       </div>
-    </section>
   );
 }
 
