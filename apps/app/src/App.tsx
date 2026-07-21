@@ -569,6 +569,7 @@ export function App() {
             onSignIn={openWelcome}
             onOpenProfile={openOwnProfile}
             onOpenGrowth={() => push("growth")}
+            onOpenSkills={() => push("skills")}
           />
         );
     }

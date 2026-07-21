@@ -586,6 +586,21 @@ export async function postStudentSession(
   return (await res.json()) as StudentSessionOut;
 }
 
+/** DELETE /student/data — erase the caller's entire server-side student model:
+ *  every session, skill estimate, history point, goal and recommendation. This
+ *  is the server's privacy path; we surface it in Settings as a dev/testing
+ *  "wipe my skill stats" control so a clean cold-start can be re-tested. Skill
+ *  estimates live only on the server, so this DELETE is the whole reset — the
+ *  Home skills card and Your-playing screen refetch empty on next view. Throws
+ *  on any non-2xx so the caller can show an error. */
+export async function deleteStudentData(token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl()}/student/data`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`student data wipe failed (${res.status})`);
+}
+
 export interface AnalyzedTake {
   report: PerformanceReport;
   source: "karaoke" | "practice" | "scales" | "tuner";
