@@ -169,13 +169,30 @@ export interface StampPaletteProps {
    * the button without ever leaving the bar with no live tool.
    */
   penSeen?: boolean;
+  /**
+   * Is the Pencil the writing tool right now? Drives whether the ✋ read tool is offered, and is
+   * the state of the Pencil toggle itself. See `penPresence.penMode` for why this is separate from
+   * `penSeen` — in one line: the app can detect a Pencil ARRIVING and can never detect it leaving,
+   * so the user gets a switch.
+   */
+  penMode?: boolean;
+  /**
+   * Extra clearance above the bottom edge, in px, for a surface that has something else docked
+   * down there — the PDF reader's page filmstrip. Without it the bar floats on top of the strip
+   * and each swallows the other's taps.
+   */
+  bottomInset?: number;
+  /** Turn Pencil mode on/off. When absent the toggle is not rendered (a surface that does not
+   *  manage pen mode should not show a control for it). */
+  onPenModeChange?: (on: boolean) => void;
 }
 
 /**
  * Tool buttons, in the order they appear. `select` leads because reading is the resting state
  * for a finger-only user — but it is REMOVED from the bar the moment a Pencil is seen (see
- * `penSeen` / `selectToolOffered`), because then navigation is automatic and a read button is
- * dead weight that only strands the Pencil out of writing.
+ * `penMode` / `selectToolOffered`), because then navigation is automatic and a read button is
+ * dead weight that only strands the Pencil out of writing. Turning the Pencil toggle OFF brings it
+ * straight back — that is the whole point of the toggle.
  */
 const TOOLS: { tool: PaletteTool; label: string; glyph: string }[] = [
   { tool: "select", label: "Read", glyph: "✋" },
@@ -203,6 +220,9 @@ export function StampPalette({
   extra,
   hidden = false,
   penSeen = false,
+  penMode = false,
+  onPenModeChange,
+  bottomInset = 0,
 }: StampPaletteProps) {
   const [panel, setPanel] = useState<"none" | "stamps" | "ink">("none");
   const [side, setSide] = useState<DockSide>("bottom");
@@ -236,7 +256,7 @@ export function StampPalette({
     <>
       {openPanel !== "none" && (
         <div
-          style={dim(panelStyle(side))}
+          style={dim(panelStyle(side, bottomInset))}
           onClick={(e) => e.stopPropagation()}
           role="group"
           aria-label={openPanel === "stamps" ? "Stamps" : "Ink"}
@@ -316,12 +336,12 @@ export function StampPalette({
         </div>
       )}
 
-      <div style={dim(barStyle(side))} onClick={(e) => e.stopPropagation()} role="toolbar">
+      <div style={dim(barStyle(side, bottomInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
         {TOOLS.filter(
           (t) =>
             // `text` only on a raster page; `select` only while there is no Pencil to make
             // navigation automatic.
-            (t.tool !== "text" || allowText) && (t.tool !== "select" || selectToolOffered(penSeen)),
+            (t.tool !== "text" || allowText) && (t.tool !== "select" || selectToolOffered(penMode)),
         ).map((t) => (
           <button
             key={t.tool}
@@ -343,6 +363,33 @@ export function StampPalette({
             )}
           </button>
         ))}
+
+        {/*
+          THE PENCIL TOGGLE. Only rendered once a Pencil has actually been seen — before that
+          there is no Pencil to be in a mode about, and an inert switch would just be one more
+          thing to wonder at.
+
+          It exists because the detection is one-sided. A WKWebView learns a Pencil is present the
+          only way it can — a `pen` pointer arrives — and there is no event, anywhere, for the
+          Pencil being put down, going flat or disconnecting. So the app auto-arms Pencil mode (the
+          half it CAN know) and hands the other half to the person holding the thing: switch it off
+          and the finger draws again, ✋ reappears, and the reader stops treating every touch as a
+          palm. Before this, one Pencil contact demoted the finger for the whole session across
+          every document, with the read tool removed — so putting the Pencil down left no way to
+          annotate at all short of relaunching the app.
+        */}
+        {penSeen && onPenModeChange && (
+          <button
+            type="button"
+            aria-label={penMode ? "Apple Pencil mode on" : "Apple Pencil mode off"}
+            title={penMode ? "Pencil writes, finger navigates" : "Finger writes"}
+            aria-pressed={penMode}
+            style={buttonStyle(penMode)}
+            onClick={() => onPenModeChange(!penMode)}
+          >
+            ✐
+          </button>
+        )}
 
         <span style={dividerStyle} />
 
@@ -464,9 +511,9 @@ const SYMBOL_NAMES: Record<StampSymbol, string> = {
 const EDGE = "calc(env(safe-area-inset-bottom, 0px) + 14px)";
 const EDGE_TOP = "calc(env(safe-area-inset-top, 0px) + 14px)";
 
-const barStyle = (side: DockSide): CSSProperties => ({
+const barStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
   position: "absolute",
-  ...(side === "bottom" ? { bottom: EDGE } : { top: EDGE_TOP }),
+  ...(side === "bottom" ? { bottom: `calc(${EDGE} + ${bottomInset}px)` } : { top: EDGE_TOP }),
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1002,
@@ -481,10 +528,10 @@ const barStyle = (side: DockSide): CSSProperties => ({
 });
 
 /** The panel opens on the far side of the bar from the edge, so the bar is never covered. */
-const panelStyle = (side: DockSide): CSSProperties => ({
+const panelStyle = (side: DockSide, bottomInset = 0): CSSProperties => ({
   position: "absolute",
   ...(side === "bottom"
-    ? { bottom: `calc(${EDGE} + ${TOUCH_TARGET_PX + 18}px)` }
+    ? { bottom: `calc(${EDGE} + ${TOUCH_TARGET_PX + 18 + bottomInset}px)` }
     : { top: `calc(${EDGE_TOP} + ${TOUCH_TARGET_PX + 18}px)` }),
   left: "50%",
   transform: "translateX(-50%)",

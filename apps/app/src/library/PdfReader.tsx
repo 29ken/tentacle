@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { bytesFromBase64, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
@@ -58,7 +58,7 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
-import { usePenPresence, penSeenNow, notePenPointer } from "./layout/penPresence.ts";
+import { usePenPresence, penModeNow, notePenPointer } from "./layout/penPresence.ts";
 import {
   budgetedPages,
   isNear,
@@ -76,6 +76,14 @@ import {
 } from "./layout/readerWindow.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
+import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import {
+  THUMB_CACHE_CAP,
+  THUMB_MAX_PX,
+  ThumbCache,
+  thumbsToRender,
+  visibleThumbRange,
+} from "./thumbs.ts";
 
 /**
  * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
@@ -111,6 +119,28 @@ const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
 const pagesPerScreen = (landscape: boolean): number => (landscape ? 2 : 1);
 /** Breathing room between the two pages of a spread, and around a single page. */
 const PAGE_GAP = 8;
+
+/**
+ * Filmstrip geometry. The tile is sized from the PAGE's own aspect so a strip of orchestral
+ * portrait pages reads as pages rather than as uniform grey chips — matching the reference the
+ * user pointed at, where the thumbnails are recognisably the music.
+ */
+const THUMB_TILE_H = 92;
+/** Gap between tiles, and the strip's own padding. Tight, so many pages are reachable at once. */
+const THUMB_TILE_GAP = 4;
+/**
+ * How many thumbnails to start per pass.
+ *
+ * They share the reader's per-page render queue, so this is a fairness limit, not a throughput
+ * one: the page being READ must not wait behind a scrub's worth of tiles.
+ */
+const THUMB_CONCURRENCY = 3;
+
+/** The full horizontal step of one tile, including its gap — the strip's scroll grid. */
+const thumbTilePx = (box: PageBox | undefined): number => {
+  const aspect = box && box.height > 0 ? box.width / box.height : 0.72;
+  return Math.round(THUMB_TILE_H * aspect) + THUMB_TILE_GAP;
+};
 /** Cap the backing-store resolution: past 2× the extra pixels cost memory for no
  *  visible gain on a scan. */
 const DPR_CAP = 2;
@@ -352,6 +382,35 @@ export function PdfReader({
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [chrome, setChrome] = useState(true);
+  /**
+   * Are the annotation tools out?
+   *
+   * The palette used to appear with the chrome, so every tap that summoned the page counter also
+   * put a row of drawing tools on the music. Reading is the common case and writing is the
+   * deliberate one, so the tools now wait behind their own button. Arming a Pencil opens them
+   * automatically — picking up the Pencil IS the request.
+   */
+  const [toolsOpen, setToolsOpen] = useState(false);
+  /** The settings popover in the top bar (page-turn direction). */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * Thumbnails for the page strip, as object URLs, capped and LRU-evicted (see `thumbs.ts`).
+   * A ref, not state: it is written from async render jobs, and a Map in state would re-render
+   * the whole reader on every tile that lands.
+   */
+  const thumbCacheRef = useRef<ThumbCache<string>>(
+    new ThumbCache<string>(THUMB_CACHE_CAP, (url) => URL.revokeObjectURL(url)),
+  );
+  /** Pages whose thumbnail is being generated, so the driver does not ask twice. */
+  const thumbPendingRef = useRef<Set<number>>(new Set());
+  /** Bumped when a thumbnail lands, purely to re-render the strip. */
+  const [thumbTick, setThumbTick] = useState(0);
+  /** The strip's scroll container, and its scroll offset (a ref — reading it must not re-render). */
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const stripScrollRef = useRef(0);
+  /** Bumped (rAF-coalesced) when the strip is scrolled, to re-run the thumbnail driver. */
+  const [stripTick, setStripTick] = useState(0);
+  const stripFrameRef = useRef(0);
 
   // --- pinch-zoom state ---------------------------------------------------------
   /**
@@ -435,7 +494,7 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  const [tool, setTool] = useState<Tool>(() => (penSeenNow() ? WRITER_DEFAULT_TOOL : "select"));
+  const [tool, setTool] = useState<Tool>(() => (penModeNow() ? WRITER_DEFAULT_TOOL : "select"));
   /**
    * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
    * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
@@ -443,9 +502,16 @@ export function PdfReader({
    * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
    */
   // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
-  // scan must not forget that a Pencil is in use and re-show the ✋ button. `penSeen` reads the
-  // global store reactively (drives the bar + touch-action); synchronous handlers read penSeenNow().
+  // scan must not forget that a Pencil is in use and re-show the ✋ button.
+  //
+  // TWO facts, and they are not the same question. `penSeen` is "is there a Pencil in the room at
+  // all", and decides only whether the Pencil-mode toggle is worth showing. `penMode` is "is the
+  // Pencil the writing tool right now", and is what every ROUTING decision keys off — it starts
+  // true the first time a Pencil is seen and is the user's to turn off when they put it down,
+  // because no web API reports a Pencil leaving. Synchronous handlers read `penModeNow()`.
   const penSeen = usePenPresence((s) => s.seen);
+  const penMode = usePenPresence((s) => s.penMode);
+  const setPenMode = usePenPresence((s) => s.setPenMode);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   /**
    * Ink settings, owned here because the MARK carries them: `color` and `width` are stored on
@@ -498,11 +564,25 @@ export function PdfReader({
    */
   const livePathsRef = useRef<Map<number, SVGPathElement>>(new Map());
   /**
-   * True while an ink stroke is being drawn. A concurrent finger/palm `pointerdown` is ignored
-   * while it is set (see `onPageDown`): a resting palm starting a pan/pinch would scroll the page
-   * out from under the pen and trip a second `pointercancel`. Cleared on pointerup/cancel.
+   * Is an ink stroke live right now? DERIVED from the stroke itself, never a separate flag.
+   *
+   * This used to be its own boolean, and the two could desync — `onPageUp` has two legitimate
+   * early returns (a nav pointer's up, and a stray second pointer's up while the pen draws), and
+   * either could leave the flag latched with no stroke behind it. Latched, the guard in
+   * `onPageDown` swallows EVERY subsequent pointerdown: no drawing, no placing, no navigation, for
+   * the life of the mount. It was also the only guard in this file with no watchdog, while its two
+   * siblings (`scrollingRef`, `gestureActiveRef`) both have one — and a lost pointerup is a known
+   * WebKit failure class here (see `gestureWatchdog.ts`).
+   *
+   * Deriving it removes the failure mode rather than patching it: there is now one fact, so the
+   * early returns are automatically correct — they leave `liveStrokeRef` holding the stroke that
+   * genuinely is still live, and clear nothing that is not theirs.
+   *
+   * What it gates is unchanged: a concurrent finger/palm `pointerdown` is ignored while a stroke
+   * is live (see `onPageDown`), because a pan/pinch/turn would scroll the page out from under the
+   * pen and trip a `pointercancel` that cuts the line.
    */
-  const penStrokeActiveRef = useRef(false);
+  const penStrokeActive = (): boolean => liveStrokeRef.current !== null;
   /** Update the active page's live `<path>` straight in the DOM — no setState, no re-render. */
   const paintLive = (pageIndex: number, box: PageBox): void => {
     const path = livePathsRef.current.get(pageIndex);
@@ -516,11 +596,35 @@ export function PdfReader({
   const annotLoading = useAnnot((s) => s.loading);
   const saveFailed = useAnnot((s) => s.saveFailed);
   const markDoc = history.present;
+  /**
+   * Every mark grouped by page, computed once per document change.
+   *
+   * `marksOnPage` filters the WHOLE document, and it was called once per near page inside the
+   * render — so a commit re-scanned every mark five times over, on the pointerup path (see
+   * `MarkShape` for why anything on that path matters). Grouping in one pass also hands each
+   * overlay a STABLE array, which is what lets the memoised shapes below actually bail out.
+   */
+  const marksByPage = useMemo(() => {
+    const byPage = new Map<number, Mark[]>();
+    for (const m of markDoc.marks) {
+      if (m.anchor.kind !== "pixel") continue;
+      const list = byPage.get(m.anchor.page);
+      if (list) list.push(m);
+      else byPage.set(m.anchor.page, [m]);
+    }
+    return byPage;
+  }, [markDoc]);
+  /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
+  const noMarks = useRef<Mark[]>([]).current;
   const openScore = useAnnot((s) => s.open);
   const applyMarks = useAnnot((s) => s.apply);
   const undoMarks = useAnnot((s) => s.undo);
   const redoMarks = useAnnot((s) => s.redo);
   const flushMarks = useAnnot((s) => s.flush);
+  const bookmarks = useBookmarks((s) => s.pages);
+  const openBookmarks = useBookmarks((s) => s.open);
+  const toggleBookmark = useBookmarks((s) => s.toggle);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /**
    * Latch the Pencil on its first contact. Sets the ref synchronously (the pointer handlers
@@ -530,9 +634,30 @@ export function PdfReader({
    * user just picked.
    */
   const notePenSeen = (): void => {
-    if (penSeenNow()) return;
+    if (usePenPresence.getState().seen) return;
     usePenPresence.getState().note();
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+    // A Pencil on the glass IS the request for the tools; making the user also find the button
+    // would strand the pen in a mode where it does nothing.
+    setToolsOpen(true);
+  };
+
+  /**
+   * Show or hide the annotation tools.
+   *
+   * Closing them parks the tool back in read mode — otherwise a writer stays armed behind a hidden
+   * palette, which freezes the scroll container (`pagesStyle`) and eats the tap-to-toggle-chrome
+   * gesture, with nothing on screen to explain why. Opening them arms a writer only when the
+   * Pencil is in hand; a finger-only user is left in ✋ to choose for themselves, because for them
+   * arming a tool is what takes page-turning away.
+   */
+  const setTools = (open: boolean): void => {
+    setToolsOpen(open);
+    if (open) {
+      if (penModeNow()) setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
+    } else {
+      setTool("select");
+    }
   };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -678,7 +803,6 @@ export function PdfReader({
     // guards so the fresh reconcile below is not blocked and a half-drawn stroke can't commit
     // against a page that no longer exists.
     gestureActiveRef.current = false;
-    penStrokeActiveRef.current = false;
     liveStrokeRef.current = null;
     // The old screens are about to be thrown away; the promotion effect re-runs on the fresh
     // pageGeom and hints the new on-view screen, so just forget the detached one here.
@@ -866,6 +990,120 @@ export function PdfReader({
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /**
+   * Draw a page's pixels into a small thumbnail and cache it as an object URL.
+   *
+   * TWO SOURCES, and choosing between them is the whole design:
+   *
+   *  - The RASTER CACHE first. Every page the reader has actually displayed is already held as a
+   *    full-resolution JPEG (see `rasterRef`), so a thumbnail is a decode and a downscale — no
+   *    pdf.js, no queue, nothing that can disturb the reader.
+   *  - Otherwise render from the PDF, but ONLY for a page the reader is not currently showing.
+   *    `renderPage` calls `pg.cleanup()` before it draws, so cleaning up here is safe for pages the
+   *    reader will draw LATER — but doing it to a page whose canvas is live right now destroys the
+   *    decoded image objects underneath it and the page goes white (this is why `runExport` has to
+   *    clear every claim and re-reconcile afterwards). Skipping claimed pages costs nothing: the
+   *    reader keeps only ~3 live, and it caches a JPEG for each of them on idle, so they arrive by
+   *    the first route moments later.
+   *
+   * Goes through `queue(n, ...)` either way, because pdf.js hands out one PDFPageProxy per page and
+   * rendering it concurrently makes one of the two come out blank.
+   */
+  const makeThumb = async (n: number): Promise<void> => {
+    const cache = thumbCacheRef.current;
+    if (cache.has(n) || thumbPendingRef.current.has(n)) return;
+    thumbPendingRef.current.add(n);
+    try {
+      const cached = rasterRef.current.get(n);
+      const bitmap = cached
+        ? await createImageBitmap(cached)
+        : await renderThumbBitmap(n);
+      if (!bitmap) return;
+      const scale = THUMB_MAX_PX / Math.max(bitmap.width, bitmap.height);
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (ctx) ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/jpeg", 0.6),
+      );
+      // The thumbnail is in the blob now; zero the canvas rather than waiting for GC, which on iOS
+      // arrives later than the jetsam killer (see `discardCanvas`).
+      discardCanvas(canvas);
+      if (!blob) return;
+      cache.set(n, URL.createObjectURL(blob));
+      setThumbTick((t) => t + 1);
+    } catch {
+      /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
+    } finally {
+      thumbPendingRef.current.delete(n);
+    }
+  };
+
+  /** Rasterise a page small, for a thumbnail. Null when the reader is using that page right now. */
+  const renderThumbBitmap = async (n: number): Promise<ImageBitmap | null> => {
+    const doc = docRef.current;
+    if (!doc) return null;
+    if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return null;
+    return new Promise<ImageBitmap | null>((resolve) => {
+      queue(n, async () => {
+        // Re-check inside the queue: the reader may have claimed this page while we waited.
+        if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return resolve(null);
+        let canvas: HTMLCanvasElement | null = null;
+        try {
+          const pg = await doc.getPage(n);
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          const scale = THUMB_MAX_PX / Math.max(base.width, base.height);
+          const vp = pg.getViewport({ scale });
+          canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(vp.width));
+          canvas.height = Math.max(1, Math.round(vp.height));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(null);
+          await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+          resolve(await createImageBitmap(canvas));
+        } catch {
+          resolve(null);
+        } finally {
+          discardCanvas(canvas);
+        }
+      });
+    });
+  };
+
+  /**
+   * Scroll to a page — the inverse of `currentPage()`.
+   *
+   * Pages are laid out in SCREENS, not pages (a sideways iPad shows a two-page spread), so the
+   * snap target is `screenIndex * screenSize` and the page-to-screen step is `perScreenRef`. Doing
+   * the arithmetic here rather than at each call site keeps the filmstrip and the bookmark jumps
+   * from re-deriving it and drifting.
+   *
+   * Smooth, so a jump from the far end of a scan reads as travel rather than teleporting — and so
+   * it lands on a snap point rather than fighting the snapping container. Any in-flight flick
+   * settle is dropped first: it targets the page we are LEAVING, and letting it finish afterwards
+   * would drag the reader straight back off the page just asked for.
+   */
+  const goToPage = (n: number): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    settleTargetRef.current = null;
+    const step = screenSizeRef.current || 0;
+    if (!(step > 0)) return;
+    const screen = Math.round((Math.max(1, n) - 1) / (perScreenRef.current || 1));
+    const target = screen * step;
+    host.scrollTo(
+      axisHorizontalRef.current
+        ? { left: target, behavior: "smooth" }
+        : { top: target, behavior: "smooth" },
+    );
   };
 
   /** Run a page's work after whatever was already queued for that page. */
@@ -1549,6 +1787,68 @@ export function PdfReader({
     };
   }, [pendingText]);
 
+  /**
+   * Keep the visible slice of the strip supplied with thumbnails.
+   *
+   * Only what is on screen (plus a little overscan) is ever requested — a 200-page IMSLP scan
+   * rendered eagerly is the jetsam kill this reader already has a memory budget to prevent. The
+   * pages are asked for nearest-first so the tiles under the user's eye fill in before the ones
+   * at the edges, and generation is capped per pass so a fast scrub cannot queue hundreds of jobs
+   * ahead of the reader's own renders.
+   */
+  useEffect(() => {
+    if (!chrome || numPages === 0 || pageGeom.length === 0) return;
+    const strip = stripRef.current;
+    if (!strip) return;
+    const range = visibleThumbRange(
+      stripScrollRef.current,
+      strip.clientWidth,
+      thumbTilePx(pageGeom[0]),
+      numPages,
+    );
+    const want = thumbsToRender(
+      range,
+      thumbCacheRef.current.keys(),
+      thumbPendingRef.current,
+      page,
+    );
+    // A few at a time: these share the reader's per-page queue, and the pages on screen matter
+    // more than the tiles do.
+    for (const n of want.slice(0, THUMB_CONCURRENCY)) void makeThumb(n);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
+
+  /** Keep the current page's tile in view as the reader turns pages. */
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || !chrome || pageGeom.length === 0) return;
+    const tile = thumbTilePx(pageGeom[0]);
+    const left = (page - 1) * tile - strip.clientWidth / 2 + tile / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, chrome]);
+
+  /**
+   * Drop every thumbnail when the document or its layout changes.
+   *
+   * The object URLs are the reason this is not optional: a dropped URL that is never revoked keeps
+   * its Blob alive for the life of the tab.
+   */
+  useEffect(() => {
+    const cache = thumbCacheRef.current;
+    cache.clear();
+    thumbPendingRef.current.clear();
+  }, [importId]);
+
+  /** Release the thumbnails on unmount, and drop a strip frame that would set state after it. */
+  useEffect(() => {
+    const cache = thumbCacheRef.current;
+    return () => {
+      cache.clear();
+      if (stripFrameRef.current) cancelAnimationFrame(stripFrameRef.current);
+    };
+  }, []);
+
   // --- marks --------------------------------------------------------------------
 
   /**
@@ -1561,7 +1861,9 @@ export function PdfReader({
    */
   useEffect(() => {
     void openScore(importId);
-  }, [importId, openScore]);
+    // Bookmarks are keyed by the same content hash, for the same reason — see `bookmarks.ts`.
+    openBookmarks(importId);
+  }, [importId, openScore, openBookmarks]);
 
   /** Write pending marks on the way out. The store already flushes on backgrounding; this
    *  covers closing the reader, which unmounts without any lifecycle event firing. */
@@ -1674,7 +1976,7 @@ export function PdfReader({
     // A SECOND pointer landing while an ink stroke is live (a resting palm, a stray finger) must
     // not start anything — a pan/pinch/turn would scroll the page under the pen and make iOS fire
     // pointercancel, snapping the line. Swallow it; the pen keeps its captured pointer.
-    if (penStrokeActiveRef.current) {
+    if (penStrokeActive()) {
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1683,7 +1985,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenNow(),
+      penSeen: penModeNow(),
     });
     // A finger once a Pencil is in use (palm rejection), or any pointer in read mode: this is a
     // NAVIGATION pointer. The overlay is `touch-action: none` so nothing native will pan/zoom it,
@@ -1719,7 +2021,6 @@ export function PdfReader({
     // Begin the stroke in the ref (not state), freeze concurrent pointers, and paint the initial
     // dot imperatively — a tap must show ink without waiting for a render.
     liveStrokeRef.current = { pointerId: e.pointerId, page: pageIndex, points: [p] };
-    penStrokeActiveRef.current = true;
     paintLive(pageIndex, box);
   };
 
@@ -1727,7 +2028,7 @@ export function PdfReader({
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
-      penSeen: penSeenNow(),
+      penSeen: penModeNow(),
     });
     if (action === "pan") {
       overlayNavMove(e);
@@ -1775,7 +2076,6 @@ export function PdfReader({
     // this SVG, and without the id check it would commit and cut off the pen's line mid-stroke.
     if (s && s.pointerId !== e.pointerId) return;
     liveStrokeRef.current = null;
-    penStrokeActiveRef.current = false;
     // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
     if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
     if (!s) return;
@@ -2079,7 +2379,7 @@ export function PdfReader({
     // A finger reaches here to ZOOM. Block it only in a finger-only drawing session — once a
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
-    if (fingerDrawLock(drawing, penSeen)) return; // the finger IS the tool — zoom only in Read mode
+    if (fingerDrawLock(drawing, penMode)) return; // the finger IS the tool — zoom only in Read mode
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -2183,7 +2483,7 @@ export function PdfReader({
 
     // Same split as onSurfacePointerDown: a finger double-tap zooms once a Pencil is in use, and
     // is blocked only in a finger-only drawing session (tool armed, no Pencil seen).
-    if (wasTap && !fingerDrawLock(drawing, penSeen) && screen) {
+    if (wasTap && !fingerDrawLock(drawing, penMode) && screen) {
       const now = Date.now();
       const last = lastTapRef.current;
       if (last && now - last.t < 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 40) {
@@ -2526,7 +2826,7 @@ export function PdfReader({
     >
       <div
         ref={hostRef}
-        style={pagesStyle(horizontal, drawing, scrollLocked, penSeen)}
+        style={pagesStyle(horizontal, drawing, scrollLocked, penMode)}
         onPointerDown={onSurfacePointerDown}
         onPointerMove={onSurfacePointerMove}
         onPointerUp={endSurfacePointer}
@@ -2547,7 +2847,7 @@ export function PdfReader({
             key={i}
             pageIndex={i}
             box={box}
-            marks={marksOnPage(markDoc, i)}
+            marks={marksByPage.get(i) ?? noMarks}
             tool={tool}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
@@ -2590,22 +2890,160 @@ export function PdfReader({
         </p>
       )}
 
-      {numPages > 1 && (
-        <span style={hide(pageCountStyle)}>
-          {page} / {numPages}
-        </span>
+      {/* --- top bar ---------------------------------------------------------------
+          Everything that is ABOUT the document rather than the ink: leaving, where you are,
+          marking your place, and the two settings worth reaching mid-practice. It replaces the
+          floating ✕ and the bare page counter, which between them used the top-right and
+          top-centre without ever looking like a place you could act. */}
+      <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
+        <button aria-label="Close" title="Close" style={barBtnStyle(false)} onClick={onClose}>
+          ✕
+        </button>
+
+        <div style={topBarTitleStyle}>
+          <span style={topBarNameStyle}>{title}</span>
+          {numPages > 1 && (
+            <span style={topBarPageStyle}>
+              {page} / {numPages}
+            </span>
+          )}
+        </div>
+
+        {/* Jump to the previous/next bookmarked page. Rendered only once something is bookmarked,
+            so the bar stays quiet for the common case of a piece with no marks in it yet. */}
+        {bookmarks.length > 0 && (
+          <>
+            <button
+              aria-label="Previous bookmark"
+              title="Previous bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, page, -1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, page, -1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ‹
+            </button>
+            <button
+              aria-label="Next bookmark"
+              title="Next bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, page, 1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, page, 1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ›
+            </button>
+          </>
+        )}
+
+        <button
+          aria-label={bookmarks.includes(page) ? "Remove bookmark" : "Bookmark this page"}
+          title={bookmarks.includes(page) ? "Remove bookmark" : "Bookmark this page"}
+          aria-pressed={bookmarks.includes(page)}
+          style={barBtnStyle(bookmarks.includes(page))}
+          onClick={() => toggleBookmark(page)}
+        >
+          {bookmarks.includes(page) ? "★" : "☆"}
+        </button>
+
+        <button
+          aria-label={toolsOpen ? "Hide annotation tools" : "Show annotation tools"}
+          title={toolsOpen ? "Hide annotation tools" : "Show annotation tools"}
+          aria-pressed={toolsOpen}
+          style={barBtnStyle(toolsOpen)}
+          onClick={() => setTools(!toolsOpen)}
+        >
+          ✎
+        </button>
+
+        <button
+          aria-label="Reader settings"
+          title="Reader settings"
+          aria-pressed={settingsOpen}
+          style={barBtnStyle(settingsOpen)}
+          onClick={() => setSettingsOpen((v) => !v)}
+        >
+          ⚙
+        </button>
+      </div>
+
+      {/* Settings. A popover under the bar rather than a route: these are things you change
+          BECAUSE of the page in front of you, so leaving the page to change them is the wrong
+          shape. Page-turn direction is device-global and shared with Settings (`useSheetPrefs`). */}
+      {settingsOpen && chrome && (
+        <div style={settingsPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <span style={settingsLabelStyle}>Page turn</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              style={barBtnStyle(!horizontal)}
+              aria-pressed={!horizontal}
+              onClick={() => setDirection("vertical")}
+            >
+              ↕
+            </button>
+            <button
+              style={barBtnStyle(horizontal)}
+              aria-pressed={horizontal}
+              onClick={() => setDirection("horizontal")}
+            >
+              ↔
+            </button>
+          </div>
+        </div>
       )}
 
-      <button
-        aria-label="Close"
-        style={hide(closeStyle)}
-        onClick={(e) => {
-          e.stopPropagation();
-          onClose();
-        }}
-      >
-        ✕
-      </button>
+      {/* --- page filmstrip ---------------------------------------------------------
+          Every page, side by side, tap to jump — the reference the user pointed at. It is the
+          reader's table of contents: on a 65-page orchestral score, "the page with the big tutti"
+          is something you recognise far faster than you can name its number. */}
+      {numPages > 1 && !loading && !error && (
+        <div
+          ref={stripRef}
+          style={hide(stripStyle)}
+          onClick={(e) => e.stopPropagation()}
+          onScroll={() => {
+            const strip = stripRef.current;
+            if (!strip) return;
+            stripScrollRef.current = strip.scrollLeft;
+            // Coalesce a scroll burst into one re-run of the thumbnail driver per frame.
+            if (stripFrameRef.current) return;
+            stripFrameRef.current = requestAnimationFrame(() => {
+              stripFrameRef.current = 0;
+              setStripTick((t) => t + 1);
+            });
+          }}
+        >
+          {Array.from({ length: numPages }, (_, i) => {
+            const n = i + 1;
+            // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
+            // spread and both of its tiles are what you are looking at (as in the reference).
+            const per = perScreenRef.current || 1;
+            const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+            const url = thumbCacheRef.current.peek(n);
+            return (
+              <button
+                key={n}
+                type="button"
+                aria-label={`Page ${n}`}
+                aria-current={onScreen}
+                style={thumbTileStyle(onScreen, pageGeom[0])}
+                onClick={() => goToPage(n)}
+              >
+                {url ? (
+                  <img src={url} alt="" style={thumbImgStyle} draggable={false} />
+                ) : (
+                  <span style={thumbNumStyle}>{n}</span>
+                )}
+                {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* --- annotation chrome ----------------------------------------------------
           The bar, the violin palette, the colour/width panel and undo all come from the
@@ -2627,7 +3065,10 @@ export function PdfReader({
           onRedo={redoMarks}
           allowText
           penSeen={penSeen}
-          hidden={!chrome}
+          penMode={penMode}
+          onPenModeChange={setPenMode}
+          hidden={!chrome || !toolsOpen}
+          bottomInset={numPages > 1 && chrome ? STRIP_H : 0}
           extra={
             <button
               aria-label="Export marked PDF"
@@ -2775,7 +3216,25 @@ function MarkOverlay({
 }
 
 /** One mark, in the page's pixel space. Placement comes entirely from `exportPdf`. */
-function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
+/**
+ * One mark, in the page's pixel space. Placement comes entirely from `exportPdf`.
+ *
+ * MEMOISED, and it is a correctness fix rather than a tidy-up. Committing a stroke updates the
+ * mark store, and because `pointerup` is a discrete event React flushes that update SYNCHRONOUSLY,
+ * inside the handler, before the browser gets the main thread back. Un-memoised, that commit
+ * re-ran `toPath(inkPointsPx(...))` — a sanitise plus a Catmull-Rom→Bézier fit over EVERY stored
+ * point of EVERY stroke on the page — for all five near pages. The cost therefore grew with how
+ * much was already written, and it landed exactly as the pen came off the glass: lift and re-touch
+ * quickly and the new contact began while the main thread was still blocked, which on WebKit is
+ * the documented condition for a touch being handed to the scrolling thread and the page's
+ * handlers being skipped. That is the reported "lift the pen and quickly write again and it
+ * sometimes doesn't react".
+ *
+ * `mark` objects are preserved by `addMark` (a new array, the same members), and `box` only
+ * changes on a relayout — so in the common case every existing shape now bails out and the commit
+ * costs one new path instead of all of them.
+ */
+const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
   const at = markPointPx(mark, box);
   if (!at) return null;
 
@@ -2841,7 +3300,7 @@ function MarkShape({ mark, box }: { mark: Mark; box: PageBox }) {
       strokeLinejoin="round"
     />
   );
-}
+});
 
 const overlayStyle: CSSProperties = {
   position: "fixed",
@@ -2918,46 +3377,6 @@ const centerStyle: CSSProperties = {
   transform: "translate(-50%, -50%)",
   color: "#fff",
   zIndex: 1001,
-};
-
-const roundBtn: CSSProperties = {
-  position: "absolute",
-  zIndex: 1002,
-  minWidth: 44,
-  height: 44,
-  padding: "0 12px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  borderRadius: 999,
-  border: "none",
-  background: "rgba(0,0,0,.6)",
-  color: "#fff",
-  fontSize: 16,
-  lineHeight: 1,
-  cursor: "pointer",
-  transition: "opacity .2s",
-};
-const closeStyle: CSSProperties = {
-  ...roundBtn,
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
-  fontSize: 20,
-};
-const renderErrorStyle: CSSProperties = {
-  position: "absolute",
-  bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
-  left: "50%",
-  transform: "translateX(-50%)",
-  zIndex: 1001,
-  maxWidth: "88%",
-  fontSize: 12,
-  color: "#fff",
-  background: "rgba(140,0,0,.75)",
-  padding: "6px 12px",
-  borderRadius: 8,
-  textAlign: "center",
-  transition: "opacity .2s",
 };
 
 /** A button in the shared tool bar's `extra` slot — sized to match its own controls. */
@@ -3045,16 +3464,178 @@ const exportNoteStyle: CSSProperties = {
   transition: "opacity .2s",
 };
 
-const pageCountStyle: CSSProperties = {
+/**
+ * The top bar. Full-width and edge-anchored like `FullscreenScore`'s bottom bar, rather than the
+ * floating pills this replaced — a strip of controls reads as a place you can act, where two
+ * unrelated circles in opposite corners did not.
+ */
+const renderErrorStyle: CSSProperties = {
   position: "absolute",
-  top: "calc(env(safe-area-inset-top, 0px) + 18px)",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1001,
-  fontSize: 13,
+  maxWidth: "88%",
+  fontSize: 12,
   color: "#fff",
-  background: "rgba(0,0,0,.5)",
-  padding: "4px 12px",
-  borderRadius: 999,
+  background: "rgba(140,0,0,.75)",
+  padding: "6px 12px",
+  borderRadius: 8,
+  textAlign: "center",
+  transition: "opacity .2s",
+};
+
+/** Total height the filmstrip occupies, so the tool bar above it can clear it. */
+const STRIP_H = THUMB_TILE_H + 18;
+
+/**
+ * The filmstrip. Edge to edge along the bottom, scrolled sideways, over its own scrim so the
+ * tiles read against the music behind them.
+ *
+ * `touchAction: pan-x` is deliberate: the reader underneath is a snap scroller on one axis or the
+ * other, and without pinning the strip to its own axis a slightly diagonal drag along the tiles
+ * gets claimed by the page container and turns the page instead of scrubbing.
+ */
+const stripStyle: CSSProperties = {
+  position: "absolute",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  height: STRIP_H,
+  zIndex: 1002,
+  display: "flex",
+  alignItems: "center",
+  gap: THUMB_TILE_GAP,
+  padding: `6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px)`,
+  overflowX: "auto",
+  overflowY: "hidden",
+  touchAction: "pan-x",
+  WebkitOverflowScrolling: "touch",
+  overscrollBehavior: "contain",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
+};
+
+/** One page tile. The current SCREEN's tiles carry the outline, matching the reference. */
+const thumbTileStyle = (current: boolean, box: PageBox | undefined): CSSProperties => ({
+  position: "relative",
+  flex: "0 0 auto",
+  width: thumbTilePx(box) - THUMB_TILE_GAP,
+  height: THUMB_TILE_H,
+  padding: 0,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 2,
+  // A ring rather than a fill: the tile's job is to show the music, so the selection must sit
+  // around it and never over it.
+  border: current ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.25)",
+  background: "#fff",
+  color: "#555",
+  fontSize: 11,
+  cursor: "pointer",
+  overflow: "hidden",
+});
+
+const thumbImgStyle: CSSProperties = {
+  width: "100%",
+  height: "100%",
+  objectFit: "contain",
+  display: "block",
+  // The tile is a jump target; a long-press should not offer to save the page image.
   pointerEvents: "none",
+};
+
+/** Shown until the page's thumbnail has been generated, so a tile is never blank. */
+const thumbNumStyle: CSSProperties = {
+  color: "#888",
+  fontSize: 12,
+};
+
+const thumbBookmarkStyle: CSSProperties = {
+  position: "absolute",
+  top: 1,
+  right: 2,
+  fontSize: 10,
+  color: "#f5a623",
+  textShadow: "0 0 2px rgba(0,0,0,.6)",
+  pointerEvents: "none",
+};
+
+const topBarStyle: CSSProperties = {
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  zIndex: 1002,
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "8px 10px",
+  paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
+};
+
+/** The title block takes the slack, so the buttons sit at the two ends whatever the title's
+ *  length — and a long IMSLP title truncates instead of pushing the controls off screen. */
+const topBarTitleStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  lineHeight: 1.2,
+};
+
+const topBarNameStyle: CSSProperties = {
+  maxWidth: "100%",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#fff",
+  fontSize: 14,
+};
+
+const topBarPageStyle: CSSProperties = {
+  color: "rgba(255,255,255,.7)",
+  fontSize: 12,
+};
+
+/** Bar buttons. Same white-fill/dark-glyph "on" idiom as `StampPalette`, so a pressed control
+ *  means the same thing in both bars. `TOUCH_TARGET_PX` is the shared minimum. */
+const barBtnStyle = (on: boolean): CSSProperties => ({
+  minWidth: TOUCH_TARGET_PX,
+  height: TOUCH_TARGET_PX,
+  padding: "0 8px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: on ? "#fff" : "transparent",
+  color: on ? "#111" : "#fff",
+  fontSize: 18,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
+
+const settingsPanelStyle: CSSProperties = {
+  position: "absolute",
+  top: `calc(env(safe-area-inset-top, 0px) + ${TOUCH_TARGET_PX + 24}px)`,
+  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
+  zIndex: 1003,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "10px 14px",
+  borderRadius: 14,
+  background: "rgba(0,0,0,.88)",
+  color: "#fff",
+};
+
+const settingsLabelStyle: CSSProperties = {
+  fontSize: 13,
+  color: "rgba(255,255,255,.8)",
 };

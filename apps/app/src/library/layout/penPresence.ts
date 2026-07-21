@@ -25,20 +25,59 @@ import { create } from "zustand";
  * across-opens memory still holds — so this is a strict improvement either way.
  */
 interface PenPresence {
-  /** True once any `pen` pointer has been seen this session. One-way. */
+  /**
+   * True once any `pen` pointer has been seen this session. One-way.
+   *
+   * This is now ONLY "is there a Pencil in the room at all", which is what decides whether the
+   * Pencil-mode toggle is worth showing. It no longer decides routing on its own — see `penMode`.
+   */
   seen: boolean;
-  /** Latch it. Idempotent, and returns the same state object when already set so subscribers
-   *  don't re-render on repeat pen events (every hover move would otherwise notify). */
+  /**
+   * Is the Pencil the writing tool RIGHT NOW — pen draws, finger navigates?
+   *
+   * WHY THIS IS SEPARATE FROM `seen`, and it is the whole point: `seen` is one-way, because the
+   * only Pencil signal a WKWebView gets is "a `pen` pointer arrived". There is no API that reports
+   * a Pencil connecting, and — the part that bit the user — none that reports it DISCONNECTING or
+   * being put down. So the app can detect the Pencil arriving and can never detect it leaving.
+   *
+   * Keying routing off `seen` alone therefore meant: touch the glass once with the Pencil and the
+   * finger is demoted to navigation FOR THE REST OF THE SESSION, across every document (this store
+   * is global). Put the Pencil down, or let it die, and there was no way back — the ✋ read tool is
+   * dropped from the bar precisely because a Pencil is "in use", so the user could neither draw
+   * with a finger nor get the button back that would have let them. Relaunching the app was the
+   * only escape.
+   *
+   * The honest fix for an undetectable event is to let the user state it: `penMode` turns itself ON
+   * the first time a Pencil is seen (that half IS detectable) and from then on is MANUAL. Putting
+   * the Pencil down is a fact only the user knows, so it is the user who says so.
+   */
+  penMode: boolean;
+  /** Latch `seen`, and turn Pencil mode on the FIRST time only — see `penMode`. Idempotent, and
+   *  returns the same state object when already latched so subscribers don't re-render on repeat
+   *  pen events (every hover move would otherwise notify). */
   note: () => void;
+  /** The user's own call on whether the Pencil is in hand. */
+  setPenMode: (on: boolean) => void;
 }
 
 export const usePenPresence = create<PenPresence>((set) => ({
   seen: false,
-  note: () => set((s) => (s.seen ? s : { seen: true })),
+  penMode: false,
+  // Turning `penMode` on happens ONLY here, on the first sighting. A later sighting must not
+  // re-enable it: once the user has said "the Pencil is down", a stray hover from a Pencil resting
+  // beside the iPad would otherwise silently take finger-drawing away again — which is the bug
+  // this whole split exists to end, re-entered through the back door.
+  note: () => set((s) => (s.seen ? s : { seen: true, penMode: true })),
+  setPenMode: (on) => set((s) => (s.penMode === on ? s : { penMode: on })),
 }));
 
-/** Synchronous read for pointer handlers that run before React commits. */
-export const penSeenNow = (): boolean => usePenPresence.getState().seen;
+/**
+ * Synchronous read for pointer handlers that run before React commits.
+ *
+ * Named for what it now means — "is the Pencil the writing tool" — because that, not "has a pen
+ * ever been seen", is the question every routing decision is actually asking.
+ */
+export const penModeNow = (): boolean => usePenPresence.getState().penMode;
 
 /** Latch from a pointer event if it is a Pencil. Safe to call on every event (hover included). */
 export const notePenPointer = (pointerType: string | undefined): void => {

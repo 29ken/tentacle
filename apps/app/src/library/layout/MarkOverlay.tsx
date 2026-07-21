@@ -79,6 +79,23 @@ interface MarkOverlayProps {
    * that whole class of interruption. Optional so a caller with no pan of its own can ignore it.
    */
   onStrokeActiveChange?: (active: boolean) => void;
+  /**
+   * Pointers this layer decided are NAVIGATION, handed back to the surface.
+   *
+   * Needed by any surface that mounts this overlay through a PORTAL. React propagates events
+   * along the React tree, not the DOM tree, so a portalled overlay's events never reach the
+   * scroller's own React handlers however deeply nested it is in the real DOM — and because an
+   * armed tool also sets `touch-action: none` here, the browser will not scroll from these
+   * pointers either. Between the two, a portalling surface loses BOTH ways to navigate unless
+   * the pan is driven by hand, which is what these hand back. `PdfReader` learned this the same
+   * way and drives its own overlay's `overlayNav*` from exactly this branch.
+   *
+   * `ScoreView` renders this component inline instead, so its events bubble normally and it
+   * passes none of these — which is why they are optional rather than required.
+   */
+  onNavDown?: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onNavMove?: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onNavUp?: (e: ReactPointerEvent<SVGSVGElement>) => void;
 }
 
 /** Ids only have to be unique within one document; `randomUUID` is absent in older WebViews. */
@@ -104,6 +121,9 @@ export function MarkOverlay({
   penSeen,
   onPenSeen,
   onStrokeActiveChange,
+  onNavDown,
+  onNavMove,
+  onNavUp,
 }: MarkOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const penSeenRef = useRef(false);
@@ -228,7 +248,12 @@ export function MarkOverlay({
     // Pencil-only mode. A remount that resets the ref while the prop persists is the same trap.
     const penSeenNow = penSeenForRouting(penSeen, penSeenRef.current);
     const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenNow });
-    if (action === "pan") return; // let the scroll container have it
+    if (action === "pan") {
+      // Hand it back rather than merely declining it: a portalling surface has no other way to
+      // see this pointer, and `touch-action: none` means the browser will not act on it either.
+      onNavDown?.(e);
+      return;
+    }
 
     const host = toHost(e);
     if (!host) return;
@@ -247,12 +272,19 @@ export function MarkOverlay({
     if (action === "erase") {
       erasedRef.current = new Set();
       strokeRef.current = { pointerId: e.pointerId, points: [] };
+      // An erase drag owns the surface exactly as a drawing stroke does, so it raises the same
+      // freeze. It did not before, which left the parent's "is a stroke live?" guards blind for
+      // its whole duration — and the parent uses those to decide whether it may scroll. A page
+      // sliding under an erasing pen deletes marks the user never went near, because every
+      // sample is mapped through the layer's own moving bounding box.
+      freezeRaisedRef.current = true;
+      onStrokeActiveChange?.(true);
       eraseAt(host);
       return;
     }
     strokeRef.current = { pointerId: e.pointerId, points: [host] };
     // A pen/finger drawing stroke is now live — freeze the parent's finger navigation for its
-    // duration (see `onStrokeActiveChange`). Erase and stamp above never reach here.
+    // duration (see `onStrokeActiveChange`). A stamp is a tap, not a drag, and never reaches here.
     freezeRaisedRef.current = true;
     onStrokeActiveChange?.(true);
     paintPreview(toPath([host])); // imperative: the dot shows without a re-render
@@ -260,7 +292,13 @@ export function MarkOverlay({
 
   const handleMove = (e: ReactPointerEvent<SVGSVGElement>) => {
     const stroke = strokeRef.current;
-    if (!stroke || stroke.pointerId !== e.pointerId) return;
+    // Not our stroke: either a navigating finger (hand it back — the surface tracks which
+    // pointers it took at `onNavDown`, so a pen HOVER moving over the sheet is ignored there
+    // rather than being mistaken for a drag) or a stray pointer we already swallowed.
+    if (!stroke || stroke.pointerId !== e.pointerId) {
+      if (!stroke) onNavMove?.(e);
+      return;
+    }
     const host = toHost(e);
     if (!host) return;
     const action = routePointer({
@@ -281,7 +319,17 @@ export function MarkOverlay({
 
   const handleUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const stroke = strokeRef.current;
-    if (!stroke || stroke.pointerId !== e.pointerId) return;
+    // Any pointer that is not the stroke's own is handed back — INCLUDING while a stroke is
+    // live. An earlier version forwarded only when no stroke existed, which lost exactly the
+    // release that matters most: the ordinary way to write on a tablet is palm down first,
+    // then pen, and when that palm lifts (or iOS palm-rejection cancels it) mid-line its `up`
+    // arrives here with a stroke in flight. The surface tracks navigation by pointer id and
+    // ignores ids it never took, so forwarding unconditionally is safe; NOT forwarding
+    // stranded the surface's drag state with page snapping suspended.
+    if (!stroke || stroke.pointerId !== e.pointerId) {
+      onNavUp?.(e);
+      return;
+    }
     strokeRef.current = null;
     freezeRaisedRef.current = false;
     onStrokeActiveChange?.(false); // stroke over — hand navigation back to the finger
@@ -339,6 +387,26 @@ export function MarkOverlay({
   // With a tool armed we take pointer events AND freeze native gestures on this layer — see the
   // `touch-action` note below.
   const interactive = tool !== "select";
+  /**
+   * Disarming the tool mid-stroke has to lift the surface's navigation freeze too.
+   *
+   * Going non-interactive sets `pointerEvents: none` and drops every handler, so the pointer's
+   * eventual `up`/`cancel` is never delivered here and `handleUp` — the only other place that
+   * lowers the freeze — never runs. The component does NOT unmount, so the unmount cleanup
+   * above does not cover it either. Without this the surface stays frozen for the rest of the
+   * mount: on the reader that means press-and-hold to grab the playback line silently stops
+   * working, with no visible cause and no way back short of leaving the score.
+   *
+   * Reachable with one hand: start a stroke with a finger (a device with no Pencil, where the
+   * finger draws) and tap ✋ Read on the tool bar with another — the bar is outside this
+   * overlay, so it takes the tap while the stroke is still down.
+   */
+  useEffect(() => {
+    if (interactive || !freezeRaisedRef.current) return;
+    strokeRef.current = null;
+    freezeRaisedRef.current = false;
+    strokeActiveCbRef.current?.(false);
+  }, [interactive]);
   const previewWidth =
     (tool === "highlighter" ? INK_WIDTH_STAFF_SPACES.highlighter : INK_WIDTH_STAFF_SPACES.pen) *
     geometry.staffSpacePx;
