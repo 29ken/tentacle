@@ -86,6 +86,8 @@ import {
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import { RecordingsPanel } from "./RecordingsPanel.tsx";
+import { useRecordings } from "./recordings.ts";
 import {
   THUMB_CACHE_CAP,
   THUMB_MAX_PX,
@@ -454,6 +456,7 @@ export function PdfReader({
   const [toolsOpen, setToolsOpen] = useState(false);
   /** The settings popover in the top bar (page-turn direction). */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
   /**
    * Inline rename of the open scan, tapped from the top-bar title.
    *
@@ -754,6 +757,11 @@ export function PdfReader({
   const bookmarks = useBookmarks((s) => s.pages);
   const openBookmarks = useBookmarks((s) => s.open);
   const toggleBookmark = useBookmarks((s) => s.toggle);
+
+  // Performance recordings hang off the same content hash (see recordings.ts); opening the
+  // store here (idempotent) lets the top-bar 🎙 show a take count without mounting the panel.
+  const openRecordings = useRecordings((s) => s.open);
+  const recordingCount = useRecordings((s) => (s.scoreId === importId ? s.list.length : 0));
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
@@ -2279,11 +2287,12 @@ export function PdfReader({
     // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
     // strand the user with no visible close button. With a Pencil the finger is the navigator and
     // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
-    if (settingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode)) return;
+    if (settingsOpen || recordingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode))
+      return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, recordingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -2321,7 +2330,9 @@ export function PdfReader({
     void openScore(importId);
     // Bookmarks are keyed by the same content hash, for the same reason — see `bookmarks.ts`.
     openBookmarks(importId);
-  }, [importId, openScore, openBookmarks]);
+    // Recordings too — same key, so a re-imported PDF inherits its takes.
+    openRecordings(importId);
+  }, [importId, openScore, openBookmarks, openRecordings]);
 
   /**
    * Apple Pencil double-tap → eraser, springing back on lift.
@@ -3677,12 +3688,31 @@ export function PdfReader({
           ✎
         </button>
 
+        {/* Record or play a performance against this sheet — ForScore/Newzik's audio-on-a-score.
+            Shares the top-right with settings, so opening one closes the other. */}
+        <button
+          aria-label="Recordings"
+          title="Recordings"
+          aria-pressed={recordingsOpen}
+          style={barBtnStyle(recordingsOpen)}
+          onClick={() => {
+            setSettingsOpen(false);
+            setRecordingsOpen((v) => !v);
+          }}
+        >
+          🎙
+          {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
+        </button>
+
         <button
           aria-label="Reader settings"
           title="Reader settings"
           aria-pressed={settingsOpen}
           style={barBtnStyle(settingsOpen)}
-          onClick={() => setSettingsOpen((v) => !v)}
+          onClick={() => {
+            setRecordingsOpen(false);
+            setSettingsOpen((v) => !v);
+          }}
         >
           ⚙
         </button>
@@ -3711,6 +3741,19 @@ export function PdfReader({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Recordings. Deliberately NOT gated on `chrome`: it stays mounted while open even after the
+          top bar auto-hides, because unmounting it would tear down the recorder and drop a take in
+          progress. It carries its own dark backdrop and ✕ (disabled mid-record), so it doesn't need
+          the bar to be visible. */}
+      {recordingsOpen && (
+        <RecordingsPanel
+          scoreId={importId}
+          page={page}
+          onJumpToPage={(n) => goToPage(n)}
+          onClose={() => setRecordingsOpen(false)}
+        />
       )}
 
       {/* Every page, side by side, tap to jump — the reference the user pointed at. Memoised in
