@@ -9919,7 +9919,8 @@ html.dark {
   flex-direction: column;
   gap: 2px;
 }
-.lib-menu button {
+/* Menu rows only — never the color swatches (which own their own bg/border). */
+.lib-menu button:not(.lib-swatch) {
   text-align: left;
   border: none;
   background: transparent;
@@ -9929,7 +9930,7 @@ html.dark {
   font-size: 0.9rem;
   cursor: pointer;
 }
-.lib-menu button:hover {
+.lib-menu button:not(.lib-swatch):hover {
   background: var(--md-surface-container-highest);
 }
 .lib-menu-danger {
