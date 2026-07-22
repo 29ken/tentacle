@@ -1,9 +1,12 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { LibraryScore } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
+import { ROOT_TARGET } from "./dragToFolder.ts";
+import { useFolderDrag } from "./useFolderDrag.ts";
 import {
   FOLDER_COLORS,
   useLibraryFolders,
@@ -45,6 +48,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const folders = useLibraryFolders((s) => s.folders);
   const membership = useLibraryFolders((s) => s.membership);
   const createFolder = useLibraryFolders((s) => s.create);
+  const assign = useLibraryFolders((s) => s.assign);
 
   // Which folder is open (null = the library root, showing folders + loose docs).
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -61,6 +65,16 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const reading = useReaderSession((s) => s.open);
   const openReader = useReaderSession((s) => s.openReader);
   const closeReader = useReaderSession((s) => s.closeReader);
+
+  // Drag a document tile onto a folder to file it there — or onto the "← Library"
+  // breadcrumb (registered as the root target) to move it back out of a folder.
+  const drag = useFolderDrag((docKey, targetId) =>
+    assign(docKey, targetId === ROOT_TARGET ? null : targetId),
+  );
+  const setRootTarget = useCallback(
+    (n: HTMLElement | null) => drag.setTarget(ROOT_TARGET, n),
+    [drag.setTarget],
+  );
 
   // A deleted folder shouldn't strand us inside it.
   useEffect(() => {
@@ -165,7 +179,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
         <div>
           {current ? (
             <>
-              <button className="text-btn library-crumb" onClick={() => setFolderId(null)}>
+              <button
+                ref={setRootTarget}
+                className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
+                onClick={() => setFolderId(null)}
+              >
                 ← Library
               </button>
               <strong className="library-home-title">{current.name}</strong>
@@ -218,6 +236,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                   folder={f}
                   count={counts.get(f.id) ?? 0}
                   menuOpen={menu === `folder:${f.id}`}
+                  dropOver={drag.overId === f.id}
+                  setTarget={drag.setTarget}
                   onOpen={() => setFolderId(f.id)}
                   onMenu={() => setMenu(menu === `folder:${f.id}` ? null : `folder:${f.id}`)}
                   closeMenu={() => setMenu(null)}
@@ -232,6 +252,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                   key={d.key}
                   doc={d}
                   menuOpen={menu === `doc:${d.key}`}
+                  dragging={drag.dragDoc?.key === d.key}
+                  onLift={drag.startPress}
                   onOpen={() => openDoc(d)}
                   onMenu={() => setMenu(menu === `doc:${d.key}` ? null : `doc:${d.key}`)}
                   onMove={() => {
@@ -266,6 +288,19 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           <PdfReader importId={reading.id} title={reading.title} onClose={() => closeReader()} />
         </Suspense>
       )}
+
+      {/* The lifted document, floating under the finger while it's dragged onto a folder.
+          Positioned imperatively by the hook, so this doesn't re-render as it moves. */}
+      {drag.dragDoc && (
+        <div className="lib-drag-ghost" ref={drag.setGhostRef} aria-hidden="true">
+          <span className="lib-face lib-doc lib-drag-cover" data-kind={drag.dragDoc.kind}>
+            <span className="lib-doc-cover">
+              {drag.dragDoc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
+            </span>
+          </span>
+          <span className="lib-drag-name">{drag.dragDoc.title}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -296,6 +331,8 @@ function FolderTile({
   folder,
   count,
   menuOpen,
+  dropOver,
+  setTarget,
   onOpen,
   onMenu,
   closeMenu,
@@ -303,6 +340,8 @@ function FolderTile({
   folder: LibraryFolder;
   count: number;
   menuOpen: boolean;
+  dropOver: boolean;
+  setTarget: (id: string, node: HTMLElement | null) => void;
   onOpen: () => void;
   onMenu: () => void;
   closeMenu: () => void;
@@ -312,14 +351,28 @@ function FolderTile({
   const toggleFav = useLibraryFolders((s) => s.toggleFavorite);
   const remove = useLibraryFolders((s) => s.remove);
 
+  // Register the folder face as a drop target so a dragged document can be filed here.
+  const faceRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setTarget(folder.id, faceRef.current);
+    return () => setTarget(folder.id, null);
+  }, [folder.id, setTarget]);
+
   return (
-    <div className="lib-tile">
+    <div className={["lib-tile", dropOver ? "drop-over" : ""].join(" ")}>
       <button
+        ref={faceRef}
         className="lib-face lib-folder"
         data-color={folder.color}
         onClick={onOpen}
         aria-label={`Open folder ${folder.name}`}
       >
+        {/* A folder drawn in layers so it reads with real depth: a shaded back
+            panel with a raised tab, sheets of music paper peeking out, and a
+            lit front pocket over the top. All decorative — see `.lib-folder`. */}
+        <span className="lib-folder-back" aria-hidden="true" />
+        <span className="lib-folder-papers" aria-hidden="true" />
+        <span className="lib-folder-front" aria-hidden="true" />
         {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
       </button>
       <div className="lib-cap">
@@ -387,6 +440,8 @@ function FolderTile({
 function DocTile({
   doc,
   menuOpen,
+  dragging,
+  onLift,
   onOpen,
   onMenu,
   onMove,
@@ -394,14 +449,21 @@ function DocTile({
 }: {
   doc: LibraryDoc;
   menuOpen: boolean;
+  dragging: boolean;
+  onLift: (e: ReactPointerEvent, doc: LibraryDoc) => void;
   onOpen: () => void;
   onMenu: () => void;
   onMove: () => void;
   onRemove: () => void;
 }) {
   return (
-    <div className="lib-tile">
-      <button className="lib-face lib-doc" data-kind={doc.kind} onClick={onOpen}>
+    <div className={["lib-tile", dragging ? "dragging" : ""].join(" ")}>
+      <button
+        className="lib-face lib-doc"
+        data-kind={doc.kind}
+        onClick={onOpen}
+        onPointerDown={(e) => onLift(e, doc)}
+      >
         <span className="lib-doc-cover" aria-hidden="true">
           {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
         </span>
@@ -508,8 +570,8 @@ function EmptyState({
   if (inFolder)
     return (
       <p className="hint library-empty">
-        This folder is empty. Open a document&apos;s ⋯ menu and choose <strong>Move to folder…</strong> to file it
-        here.
+        This folder is empty. Back in the library, press and hold a document and drag it onto this folder — or open
+        its ⋯ menu and choose <strong>Move to folder…</strong>.
       </p>
     );
   return (
