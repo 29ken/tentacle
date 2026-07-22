@@ -32,6 +32,7 @@ import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
+import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
@@ -278,10 +279,19 @@ export function App() {
   // so all that is left is to show the Library, or the import would land invisibly.
   useSharedImport({ onScore: () => selectTab("library") });
   const sharedFile = usePendingShare((s) => s.file);
+  // Lessons is deferred pre-revenue: the server decides per account whether this
+  // app may see it. Re-ask on every auth change; default hidden until it answers.
+  const authToken = useCommunityAuth((s) => s.token);
+  const lessonsOn = useLessonsEnabled((s) => s.enabled);
   useEffect(() => {
-    if (sharedFile) push("lessons");
+    void useLessonsEnabled.getState().refresh();
+  }, [authToken]);
+  useEffect(() => {
+    // Only auto-open Lessons for a shared media file when the feature is on for
+    // this account — otherwise a share has nowhere to go, so we leave it be.
+    if (sharedFile && lessonsOn) push("lessons");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- push is stable per render
-  }, [sharedFile]);
+  }, [sharedFile, lessonsOn]);
 
   const pop = () => {
     if (busy.current || pushed === null) return;
