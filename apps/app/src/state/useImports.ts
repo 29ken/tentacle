@@ -176,6 +176,10 @@ interface ImportsState {
    *  bytes couldn't be stored (so the caller can report a real failure). Re-adding
    *  an existing id just moves it to the front (content-addressed dedup). */
   add: (meta: Omit<SavedImport, "addedAt">, base64: string) => Promise<SavedImport | null>;
+  /** Rename a saved scan. The title is trimmed; an empty result is a no-op so a doc can
+   *  never lose its name. No-op too if the id isn't present. Persists + notifies subscribers,
+   *  so the library grid and any open reader re-derive the new name. */
+  rename: (id: string, title: string) => void;
   remove: (id: string) => Promise<void>;
   /** The imported file's bytes as base64 for a reader (pdf.js), or null if missing. */
   readBase64: (id: string) => Promise<string | null>;
@@ -193,6 +197,18 @@ export const useImports = create<ImportsState>((set, get) => ({
     set({ list });
     if (!native) void navigator.storage?.persist?.();
     return row;
+  },
+
+  rename: (id, title) => {
+    const next = title.trim();
+    if (!next) return;
+    const cur = get().list;
+    const idx = cur.findIndex((d) => d.id === id);
+    // Missing id, or the name is already what was asked for — no new array, no re-render.
+    if (idx < 0 || cur[idx].title === next) return;
+    const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
+    saveList(list);
+    set({ list });
   },
 
   remove: async (id) => {

@@ -455,6 +455,41 @@ export function PdfReader({
   /** The settings popover in the top bar (page-turn direction). */
   const [settingsOpen, setSettingsOpen] = useState(false);
   /**
+   * Inline rename of the open scan, tapped from the top-bar title.
+   *
+   * `docName` is the title actually shown. It mirrors the `title` prop but is held in state so a
+   * rename shows AT ONCE: the prop can't change under us — the reader is opened from a
+   * `SavedImport` snapshot in `useReaderSession`, and the rename updates `useImports`, not that
+   * snapshot — so the displayed name has to be ours to move. It re-seeds whenever the reader is
+   * pointed at a different scan (a new `importId`/`title`), since the same mount is reused across
+   * scans. `editingName` swaps the label for a text field; `nameDraft` is the in-progress text.
+   */
+  const [docName, setDocName] = useState(title);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(title);
+  useEffect(() => {
+    setDocName(title);
+    setEditingName(false);
+  }, [importId, title]);
+  /** Enter rename mode from the current name, ready to type over it. */
+  const beginRename = (): void => {
+    setNameDraft(docName);
+    setEditingName(true);
+  };
+  /**
+   * Commit the typed name: trim, ignore an empty or unchanged value, then persist to
+   * `useImports` (which re-titles the library tile too, since the grid reads that store) and
+   * reflect it in the bar at once. A blank entry is dropped rather than saved, so a scan can
+   * never end up nameless.
+   */
+  const commitRename = (): void => {
+    const next = nameDraft.trim();
+    setEditingName(false);
+    if (!next || next === docName) return;
+    setDocName(next);
+    useImports.getState().rename(importId, next);
+  };
+  /**
    * Thumbnails for the page strip, as object URLs, capped and LRU-evicted (see `thumbs.ts`).
    * A ref, not state: it is written from async render jobs, and a Map in state would re-render
    * the whole reader on every tile that lands.
@@ -1095,6 +1130,75 @@ export function PdfReader({
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+  };
+
+  /**
+   * Snap the scroller back onto a page when it has come to rest BETWEEN two of them.
+   *
+   * At rest the scroll offset should always be a whole number of screens: native
+   * `scroll-snap: mandatory` guarantees it for a plain reading swipe, and the hand-driven turn
+   * settles onto one explicitly (`overlayNavUp`). Two things defeat that and park the reader half
+   * on one page and half on the next — the "stuck in the middle, one more swipe finishes the turn"
+   * bug:
+   *
+   *   - A hand-driven turn (Pencil / finger-draw mode) whose `pointerup` WebKit dropped. The drag
+   *     stopped wherever the finger left it and no settle ran — and `overlayNavDown` had already set
+   *     `scroll-snap-type: none` for the drag, which only that missing `pointerup` would have
+   *     restored. So snapping stays OFF and every later swipe free-scrolls to an arbitrary stop too.
+   *     React cannot self-correct it: `pagesStyle` rewrites the property only when `scrollLocked`
+   *     flips, and at fit it never does — the imperative `none` survives every re-render. Turn
+   *     gestures also have no watchdog (unlike `scrollingRef` and the pinch/pan gesture), so nothing
+   *     else recovers it. This is the leak.
+   *   - A `reconcile` DOM mutation landing during a native flick's momentum, which WebKit is known
+   *     to answer by abandoning the in-progress snap.
+   *
+   * Called from the scroll watchdog `done()` — i.e. ONLY once motion has fully stopped — so
+   * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). It heals
+   * the leak at both ends: restore mandatory snapping (so the next turn snaps), and nudge the
+   * current off-grid rest onto its nearest page.
+   *
+   * It must never fire while a finger is still on the glass (a reader deliberately holding a page
+   * mid-turn), so liveness is asked of the DOM, not of `pointersRef`: a dropped `pointerup` leaves a
+   * stale entry the element has already disowned (`hasPointerCapture` is false) — which is exactly
+   * the wedged turn we DO want to heal — while a real held finger still reports its capture.
+   */
+  const resnapIfParkedOffGrid = (): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    // Zoomed / parked-above-fit owns an off-fit offset on purpose; a live pinch/pan is mid-gesture.
+    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return;
+    const step = screenSizeRef.current || 0;
+    if (!(step > 0)) return;
+    // Any pointer the DOM still holds is a finger genuinely down — leave it be. A pointer we never
+    // captured (a native one-finger turn) is unjudgeable, so treat it as down too: its rest is
+    // native snapping's to resolve, not ours.
+    const pts = pointersRef.current;
+    for (const pid of pts.keys()) {
+      const el = captureElRef.current.get(pid);
+      if (!el) return; // uncaptured → cannot confirm gone → do not touch the scroller
+      if (el.isConnected && el.hasPointerCapture(pid)) return; // still down
+    }
+    // Every tracked pointer is gone; drop the stale bookkeeping a lost `pointerup` left behind so a
+    // fresh gesture starts clean.
+    pts.clear();
+    captureElRef.current.clear();
+    navDragRef.current = null;
+    const axisH = axisHorizontalRef.current;
+    // Restore snapping so the NEXT swipe lands on a page — this undoes the leaked `none`. It matches
+    // what React's `pagesStyle` wants at fit, so the imperative write can never desync from React.
+    host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
+    const pos = axisH ? host.scrollLeft : host.scrollTop;
+    const maxScroll = axisH
+      ? host.scrollWidth - host.clientWidth
+      : host.scrollHeight - host.clientHeight;
+    const target = Math.min(Math.max(Math.round(pos / step) * step, 0), Math.max(0, maxScroll));
+    // Only when genuinely parked off a boundary. A normal rest is already on the grid, so this is a
+    // no-op on every ordinary turn and moves the reader only when it is actually stuck between pages.
+    if (Math.abs(target - pos) > 1) {
+      host.scrollTo(
+        axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+      );
+    }
   };
 
   /**
@@ -1924,6 +2028,11 @@ export function PdfReader({
       // The flick settle (if any) has landed, so there is nothing left for a new swipe to finish
       // early. See `settleTargetRef`.
       settleTargetRef.current = null;
+      // Motion has fully stopped: this is the one safe moment to re-snap. If a dropped `pointerup`
+      // on a hand-driven turn (or a mid-momentum DOM mutation) left the reader parked between two
+      // pages with snapping quietly off, put it right — see `resnapIfParkedOffGrid`. A no-op on an
+      // ordinary rest, which is already on the grid.
+      resnapIfParkedOffGrid();
       reconcile();
     };
     /**
@@ -2170,11 +2279,11 @@ export function PdfReader({
     // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
     // strand the user with no visible close button. With a Pencil the finger is the navigator and
     // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
-    if (settingsOpen || pendingText || fingerDrawLock(drawing, penMode)) return;
+    if (settingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode)) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, drawing, pendingText, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -3300,7 +3409,7 @@ export function PdfReader({
         quality: EXPORT_JPEG_QUALITY,
         onProgress: (done, total) => setExporting({ done, total }),
       });
-      const file = new File([new Uint8Array(bytes)], `${fileStem(title, "score")}-marked.pdf`, {
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-marked.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
@@ -3482,7 +3591,34 @@ export function PdfReader({
         </button>
 
         <div style={topBarTitleStyle}>
-          <span style={topBarNameStyle}>{title}</span>
+          {/* Tap the name to rename the sheet. A button (not the old static span) so it's a real
+              tap target and reachable by keyboard; editing swaps it for a field that commits on
+              Enter or blur and abandons on Escape. */}
+          {editingName ? (
+            <input
+              autoFocus
+              value={nameDraft}
+              aria-label="Sheet music name"
+              style={topBarNameInputStyle}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename();
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditingName(false);
+                }
+              }}
+            />
+          ) : (
+            <button type="button" style={topBarNameBtnStyle} title="Rename" onClick={beginRename}>
+              {docName}
+            </button>
+          )}
           {numPages > 1 && (
             <span style={topBarPageStyle}>
               {page} / {numPages}
@@ -4199,13 +4335,36 @@ const topBarTitleStyle: CSSProperties = {
   lineHeight: 1.2,
 };
 
-const topBarNameStyle: CSSProperties = {
+/** The name, as a tap-to-rename button styled to read as plain title text (no button chrome),
+ *  still truncating with an ellipsis when the title is long. */
+const topBarNameBtnStyle: CSSProperties = {
   maxWidth: "100%",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
   fontSize: 14,
+  fontFamily: "inherit",
+  background: "transparent",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  cursor: "pointer",
+};
+
+/** The rename field, shown in place of the name button while editing. */
+const topBarNameInputStyle: CSSProperties = {
+  maxWidth: "100%",
+  width: "min(60vw, 360px)",
+  color: "#fff",
+  fontSize: 14,
+  fontFamily: "inherit",
+  textAlign: "center",
+  padding: "1px 8px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.55)",
+  background: "rgba(255,255,255,.14)",
+  outline: "none",
 };
 
 const topBarPageStyle: CSSProperties = {
