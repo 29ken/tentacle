@@ -1098,6 +1098,75 @@ export function PdfReader({
   };
 
   /**
+   * Snap the scroller back onto a page when it has come to rest BETWEEN two of them.
+   *
+   * At rest the scroll offset should always be a whole number of screens: native
+   * `scroll-snap: mandatory` guarantees it for a plain reading swipe, and the hand-driven turn
+   * settles onto one explicitly (`overlayNavUp`). Two things defeat that and park the reader half
+   * on one page and half on the next — the "stuck in the middle, one more swipe finishes the turn"
+   * bug:
+   *
+   *   - A hand-driven turn (Pencil / finger-draw mode) whose `pointerup` WebKit dropped. The drag
+   *     stopped wherever the finger left it and no settle ran — and `overlayNavDown` had already set
+   *     `scroll-snap-type: none` for the drag, which only that missing `pointerup` would have
+   *     restored. So snapping stays OFF and every later swipe free-scrolls to an arbitrary stop too.
+   *     React cannot self-correct it: `pagesStyle` rewrites the property only when `scrollLocked`
+   *     flips, and at fit it never does — the imperative `none` survives every re-render. Turn
+   *     gestures also have no watchdog (unlike `scrollingRef` and the pinch/pan gesture), so nothing
+   *     else recovers it. This is the leak.
+   *   - A `reconcile` DOM mutation landing during a native flick's momentum, which WebKit is known
+   *     to answer by abandoning the in-progress snap.
+   *
+   * Called from the scroll watchdog `done()` — i.e. ONLY once motion has fully stopped — so
+   * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). It heals
+   * the leak at both ends: restore mandatory snapping (so the next turn snaps), and nudge the
+   * current off-grid rest onto its nearest page.
+   *
+   * It must never fire while a finger is still on the glass (a reader deliberately holding a page
+   * mid-turn), so liveness is asked of the DOM, not of `pointersRef`: a dropped `pointerup` leaves a
+   * stale entry the element has already disowned (`hasPointerCapture` is false) — which is exactly
+   * the wedged turn we DO want to heal — while a real held finger still reports its capture.
+   */
+  const resnapIfParkedOffGrid = (): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    // Zoomed / parked-above-fit owns an off-fit offset on purpose; a live pinch/pan is mid-gesture.
+    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return;
+    const step = screenSizeRef.current || 0;
+    if (!(step > 0)) return;
+    // Any pointer the DOM still holds is a finger genuinely down — leave it be. A pointer we never
+    // captured (a native one-finger turn) is unjudgeable, so treat it as down too: its rest is
+    // native snapping's to resolve, not ours.
+    const pts = pointersRef.current;
+    for (const pid of pts.keys()) {
+      const el = captureElRef.current.get(pid);
+      if (!el) return; // uncaptured → cannot confirm gone → do not touch the scroller
+      if (el.isConnected && el.hasPointerCapture(pid)) return; // still down
+    }
+    // Every tracked pointer is gone; drop the stale bookkeeping a lost `pointerup` left behind so a
+    // fresh gesture starts clean.
+    pts.clear();
+    captureElRef.current.clear();
+    navDragRef.current = null;
+    const axisH = axisHorizontalRef.current;
+    // Restore snapping so the NEXT swipe lands on a page — this undoes the leaked `none`. It matches
+    // what React's `pagesStyle` wants at fit, so the imperative write can never desync from React.
+    host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
+    const pos = axisH ? host.scrollLeft : host.scrollTop;
+    const maxScroll = axisH
+      ? host.scrollWidth - host.clientWidth
+      : host.scrollHeight - host.clientHeight;
+    const target = Math.min(Math.max(Math.round(pos / step) * step, 0), Math.max(0, maxScroll));
+    // Only when genuinely parked off a boundary. A normal rest is already on the grid, so this is a
+    // no-op on every ordinary turn and moves the reader only when it is actually stuck between pages.
+    if (Math.abs(target - pos) > 1) {
+      host.scrollTo(
+        axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+      );
+    }
+  };
+
+  /**
    * Draw a page's pixels into a small thumbnail and cache it as an object URL.
    *
    * TWO SOURCES, and choosing between them is the whole design:
@@ -1924,6 +1993,11 @@ export function PdfReader({
       // The flick settle (if any) has landed, so there is nothing left for a new swipe to finish
       // early. See `settleTargetRef`.
       settleTargetRef.current = null;
+      // Motion has fully stopped: this is the one safe moment to re-snap. If a dropped `pointerup`
+      // on a hand-driven turn (or a mid-momentum DOM mutation) left the reader parked between two
+      // pages with snapping quietly off, put it right — see `resnapIfParkedOffGrid`. A no-op on an
+      // ordinary rest, which is already on the grid.
+      resnapIfParkedOffGrid();
       reconcile();
     };
     /**
