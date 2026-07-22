@@ -9736,53 +9736,125 @@ html.dark {
   transform: scale(0.97);
 }
 
-/* --- Folder face: an actual folder silhouette (a tab + a body), drawn in CSS so it
-       reads as a folder and stays visually distinct from the paper document tiles. --- */
+/* --- Folder face: a real manila-style folder built from stacked layers so it
+       reads with depth — a shaded back panel + raised tab, sheets of music paper
+       peeking out, and a lit front pocket over them. Distinct from paper docs. --- */
 .lib-folder {
   aspect-ratio: 1.12 / 1; /* landscape, like a folder (docs stay portrait 4/5) */
   background: transparent;
   border-radius: 0;
   box-shadow: none;
-  overflow: visible; /* let the body's drop shadow show */
+  overflow: visible; /* let the tab, papers and drop shadow spill out */
+  /* soft ground shadow under the whole folder, for lift */
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18));
 }
-.lib-folder::before {
-  /* the raised tab, tucked behind the body's top-left */
-  content: "";
+
+/* Back panel — the rear half of the folder, sitting in shade (darker), with the
+   raised tab as its own top-left extension. */
+.lib-folder-back {
   position: absolute;
-  top: 3%;
-  left: 8%;
-  width: 40%;
-  height: 22%;
-  border-radius: 9px 11px 0 0;
+  inset: 15% 5% 7% 5%;
+  border-radius: 4px 12px 11px 11px;
+  background: linear-gradient(158deg, var(--fc-hi), var(--fc-lo));
+  filter: brightness(0.82) saturate(1.05); /* rear of the folder is in shadow */
+}
+.lib-folder-back::before {
+  content: ""; /* the raised tab */
+  position: absolute;
+  top: -17%;
+  left: 0;
+  width: 46%;
+  height: 20%;
+  border-radius: 8px 12px 0 0;
   background: linear-gradient(160deg, var(--fc-hi), var(--fc-lo));
-  filter: brightness(0.9);
+  filter: brightness(0.82) saturate(1.05);
 }
-.lib-folder::after {
-  /* the folder body / front pocket */
+
+/* Sheets of music paper tucked inside, peeking above the front pocket. The
+   element is the top sheet (with faint staff lines); its ::before/::after are
+   two more sheets fanned slightly behind it. */
+.lib-folder-papers {
+  position: absolute;
+  inset: 24% 15% 26% 15%;
+  isolation: isolate; /* scope the fanned sheets (::before/::after, z-index:-1)
+                         so they sit behind the top sheet but above the back panel */
+  transition: transform 220ms var(--spring); /* eases up on hover (below) */
+  border-radius: 2px 2px 3px 3px;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(90, 90, 110, 0.42) 0 1px,
+      transparent 1px 5px
+    ),
+    linear-gradient(#fffdf7, #f2ebdd);
+  background-size: 62% 14px, auto;
+  background-position: 50% 22%, 0 0;
+  background-repeat: no-repeat, no-repeat;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+.lib-folder-papers::before,
+.lib-folder-papers::after {
   content: "";
   position: absolute;
-  inset: 18% 0 0 0;
-  border-radius: 13px;
+  inset: 0;
+  border-radius: 2px 2px 3px 3px;
+  background: linear-gradient(#fffdf7, #efe7d6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  z-index: -1; /* fan out behind the top sheet */
+}
+.lib-folder-papers::before {
+  transform: translate(-7%, -7%) rotate(-3deg);
+}
+.lib-folder-papers::after {
+  transform: translate(7%, -4%) rotate(2.5deg);
+}
+
+/* Front pocket — the near half, lifted and lit, covering the lower two-thirds so
+   the papers appear to sit inside it. */
+.lib-folder-front {
+  position: absolute;
+  inset: 33% 2% 4% 2%;
+  border-radius: 5px 5px 12px 12px;
   background: linear-gradient(158deg, var(--fc-hi), var(--fc-lo));
   box-shadow:
     var(--elev-1),
-    inset 0 2px 0 rgba(255, 255, 255, 0.2);
+    inset 0 2px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -14px 22px rgba(0, 0, 0, 0.08);
+}
+.lib-folder-front::before {
+  content: ""; /* glossy lip highlight across the pocket's top edge */
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 42%;
+  border-radius: 5px 5px 46% 46% / 5px 5px 100% 100%;
+  background: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
 }
 @media (hover: hover) {
-  .lib-folder:hover::after {
+  /* the folder casts a shape-following drop-shadow, not the flat box-shadow the
+     base .lib-face:hover would paint around its transparent bounds */
+  .lib-folder:hover {
+    box-shadow: none;
+    filter: drop-shadow(0 11px 15px rgba(0, 0, 0, 0.24));
+  }
+  .lib-folder:hover .lib-folder-front {
     box-shadow:
       var(--elev-2),
-      inset 0 2px 0 rgba(255, 255, 255, 0.2);
+      inset 0 2px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -14px 22px rgba(0, 0, 0, 0.08);
+  }
+  /* on hover the pocket eases open a touch, revealing more of the pages */
+  .lib-folder:hover .lib-folder-papers {
+    transform: translateY(-4%);
   }
 }
 .lib-star {
   position: absolute;
-  top: 26%;
-  right: 12%;
-  z-index: 1; /* above the folder body (::after) */
+  top: 40%;
+  right: 11%;
+  z-index: 2; /* above the front pocket */
   color: #ffdc7a;
   font-size: 0.95rem;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
 /* Folder colour palette. Each rule sets the gradient stops used by the folder

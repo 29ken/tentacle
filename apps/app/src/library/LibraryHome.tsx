@@ -320,6 +320,12 @@ function FolderTile({
         onClick={onOpen}
         aria-label={`Open folder ${folder.name}`}
       >
+        {/* A folder drawn in layers so it reads with real depth: a shaded back
+            panel with a raised tab, sheets of music paper peeking out, and a
+            lit front pocket over the top. All decorative — see `.lib-folder`. */}
+        <span className="lib-folder-back" aria-hidden="true" />
+        <span className="lib-folder-papers" aria-hidden="true" />
+        <span className="lib-folder-front" aria-hidden="true" />
         {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
       </button>
       <div className="lib-cap">
