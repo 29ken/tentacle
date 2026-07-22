@@ -455,6 +455,41 @@ export function PdfReader({
   /** The settings popover in the top bar (page-turn direction). */
   const [settingsOpen, setSettingsOpen] = useState(false);
   /**
+   * Inline rename of the open scan, tapped from the top-bar title.
+   *
+   * `docName` is the title actually shown. It mirrors the `title` prop but is held in state so a
+   * rename shows AT ONCE: the prop can't change under us — the reader is opened from a
+   * `SavedImport` snapshot in `useReaderSession`, and the rename updates `useImports`, not that
+   * snapshot — so the displayed name has to be ours to move. It re-seeds whenever the reader is
+   * pointed at a different scan (a new `importId`/`title`), since the same mount is reused across
+   * scans. `editingName` swaps the label for a text field; `nameDraft` is the in-progress text.
+   */
+  const [docName, setDocName] = useState(title);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(title);
+  useEffect(() => {
+    setDocName(title);
+    setEditingName(false);
+  }, [importId, title]);
+  /** Enter rename mode from the current name, ready to type over it. */
+  const beginRename = (): void => {
+    setNameDraft(docName);
+    setEditingName(true);
+  };
+  /**
+   * Commit the typed name: trim, ignore an empty or unchanged value, then persist to
+   * `useImports` (which re-titles the library tile too, since the grid reads that store) and
+   * reflect it in the bar at once. A blank entry is dropped rather than saved, so a scan can
+   * never end up nameless.
+   */
+  const commitRename = (): void => {
+    const next = nameDraft.trim();
+    setEditingName(false);
+    if (!next || next === docName) return;
+    setDocName(next);
+    useImports.getState().rename(importId, next);
+  };
+  /**
    * Thumbnails for the page strip, as object URLs, capped and LRU-evicted (see `thumbs.ts`).
    * A ref, not state: it is written from async render jobs, and a Map in state would re-render
    * the whole reader on every tile that lands.
@@ -2244,11 +2279,11 @@ export function PdfReader({
     // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
     // strand the user with no visible close button. With a Pencil the finger is the navigator and
     // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
-    if (settingsOpen || pendingText || fingerDrawLock(drawing, penMode)) return;
+    if (settingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode)) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, drawing, pendingText, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -3374,7 +3409,7 @@ export function PdfReader({
         quality: EXPORT_JPEG_QUALITY,
         onProgress: (done, total) => setExporting({ done, total }),
       });
-      const file = new File([new Uint8Array(bytes)], `${fileStem(title, "score")}-marked.pdf`, {
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-marked.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
@@ -3556,7 +3591,34 @@ export function PdfReader({
         </button>
 
         <div style={topBarTitleStyle}>
-          <span style={topBarNameStyle}>{title}</span>
+          {/* Tap the name to rename the sheet. A button (not the old static span) so it's a real
+              tap target and reachable by keyboard; editing swaps it for a field that commits on
+              Enter or blur and abandons on Escape. */}
+          {editingName ? (
+            <input
+              autoFocus
+              value={nameDraft}
+              aria-label="Sheet music name"
+              style={topBarNameInputStyle}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename();
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditingName(false);
+                }
+              }}
+            />
+          ) : (
+            <button type="button" style={topBarNameBtnStyle} title="Rename" onClick={beginRename}>
+              {docName}
+            </button>
+          )}
           {numPages > 1 && (
             <span style={topBarPageStyle}>
               {page} / {numPages}
@@ -4273,13 +4335,36 @@ const topBarTitleStyle: CSSProperties = {
   lineHeight: 1.2,
 };
 
-const topBarNameStyle: CSSProperties = {
+/** The name, as a tap-to-rename button styled to read as plain title text (no button chrome),
+ *  still truncating with an ellipsis when the title is long. */
+const topBarNameBtnStyle: CSSProperties = {
   maxWidth: "100%",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
   fontSize: 14,
+  fontFamily: "inherit",
+  background: "transparent",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  cursor: "pointer",
+};
+
+/** The rename field, shown in place of the name button while editing. */
+const topBarNameInputStyle: CSSProperties = {
+  maxWidth: "100%",
+  width: "min(60vw, 360px)",
+  color: "#fff",
+  fontSize: 14,
+  fontFamily: "inherit",
+  textAlign: "center",
+  padding: "1px 8px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.55)",
+  background: "rgba(255,255,255,.14)",
+  outline: "none",
 };
 
 const topBarPageStyle: CSSProperties = {
