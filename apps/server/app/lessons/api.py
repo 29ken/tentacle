@@ -25,7 +25,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
-from ..community.api import consented_user, current_user
+from ..community.api import consented_user, current_user, viewer
 from . import jobs
 from .model import LessonResult
 from .summarize import SummaryError, SummaryUnavailable, correct_and_summarize
@@ -55,6 +55,33 @@ MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
 # 0 disables either limit.
 LESSON_DAILY_MAX = int(os.environ.get("TENTACLE_LESSON_DAILY_MAX", "12"))
 LESSON_MONTHLY_MINUTES = float(os.environ.get("TENTACLE_LESSON_MONTHLY_MINUTES", "600"))
+
+# --- Feature gate: deferred pre-revenue --------------------------------------
+#
+# Lessons runs two PAID providers per submission (Gladia, then Gemini/Claude) and
+# there is no revenue yet, so the whole feature ships OFF by default and its UI
+# stays hidden client-side. It is NOT deleted — flip TENTACLE_LESSONS_ENABLED=1 to
+# turn it on for everyone the day a budget lands. TENTACLE_LESSONS_ALLOWLIST is a
+# comma/space-separated list of account ids that keep access while it is disabled
+# — the internal/demo accounts — so we can keep dogfooding and demoing without
+# exposing paid spend to the general user base. This is the REAL cost gate: hiding
+# the client UI only stops advertising the feature; only this stops money being
+# spent. GET /enabled below hands the same verdict to the client so it knows
+# whether to show the entry point at all.
+LESSONS_ENABLED = os.environ.get("TENTACLE_LESSONS_ENABLED", "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+_LESSONS_ALLOWLIST = frozenset(
+    tok for tok in re.split(r"[,\s]+", os.environ.get("TENTACLE_LESSONS_ALLOWLIST", "")) if tok
+)
+
+
+def _lessons_allowed(user_id: int) -> bool:
+    """Whether this account may use Lessons while the feature is deferred: only when
+    enabled globally, or for an allowlisted (internal/demo) account. Everyone else is
+    turned away before any paid work runs."""
+    return LESSONS_ENABLED or str(user_id) in _LESSONS_ALLOWLIST
+
 
 # Video containers the user might import from Photos; we strip these to audio.
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
@@ -223,6 +250,12 @@ def submit_lesson(
     # community writes. Polling the result (GET below) stays on current_user.
     user=Depends(consented_user),
 ):
+    if not _lessons_allowed(int(user["id"])):
+        # Deferred pre-revenue: off for everyone but the internal allowlist. 503
+        # (not 403) reads as "temporarily unavailable" and reuses the client's
+        # existing unavailable handling; the client also hides the UI (GET /enabled).
+        raise HTTPException(503, "lesson processing is currently unavailable")
+
     if jobs.running_count() >= MAX_CONCURRENT:
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
 
@@ -254,3 +287,13 @@ def lesson_status(job_id: str, user=Depends(current_user)):
     if job is None or (job.user_id is not None and job.user_id != user["id"]):
         raise HTTPException(404, "unknown or expired lesson job")
     return job.public()
+
+
+@router.get("/enabled")
+def lessons_enabled(user=Depends(viewer)):
+    """Whether the current account may see the Lessons UI. Deferred pre-revenue: the
+    client shows the entry points only when this returns true, so the same shipped app
+    reveals Lessons to internal/allowlisted accounts and hides it from everyone else.
+    Anonymous → false. The paid POST enforces the same check, so this governs
+    visibility only, never spend."""
+    return {"enabled": bool(user) and _lessons_allowed(int(user["id"]))}
