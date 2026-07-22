@@ -369,9 +369,11 @@ function FolderTile({
       >
         {/* A folder drawn in layers so it reads with real depth: a shaded back
             panel with a raised tab, sheets of music paper peeking out, and a
-            lit front pocket over the top. All decorative — see `.lib-folder`. */}
+            lit front pocket over the top. All decorative — see `.lib-folder`.
+            The paper only shows when the folder actually holds something, so an
+            empty folder reads as an empty pocket rather than a stuffed one. */}
         <span className="lib-folder-back" aria-hidden="true" />
-        <span className="lib-folder-papers" aria-hidden="true" />
+        {count > 0 && <span className="lib-folder-papers" aria-hidden="true" />}
         <span className="lib-folder-front" aria-hidden="true" />
         {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
       </button>
