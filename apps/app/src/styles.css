@@ -9795,6 +9795,59 @@ html.dark {
   margin: 2px 4px 10px;
 }
 
+/* --- "+ New Music" picker: search vs. import ------------------------------- */
+.library-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 4px;
+}
+.library-choice-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  text-align: left;
+  padding: 20px;
+  border-radius: var(--shape-l);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.05s ease;
+}
+.library-choice-card:hover {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline);
+}
+.library-choice-card:active {
+  transform: scale(0.99);
+}
+.library-choice-card:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.library-choice-icon {
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.library-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.library-choice-text strong {
+  font-size: 1.05rem;
+}
+
 /* --- The grid ------------------------------------------------------------- */
 .library-grid {
   display: grid;

@@ -5,6 +5,7 @@ import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
+import { captureFile } from "./importCapture.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
 import { useFolderDrag } from "./useFolderDrag.ts";
 import {
@@ -38,10 +39,10 @@ interface LibraryHomeProps {
 /**
  * The Library tab — a GoodNotes-style home for the player's saved sheet music:
  * folders and documents in a grid. Tapping a folder drills in; tapping a document
- * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New" is
- * where music comes from — it opens the search / import / scan screen (the old Library
- * tab). Folders are a local organisation layer (see useLibraryFolders); a document can
- * be filed into one without moving the underlying file.
+ * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New Music"
+ * is where music comes from — it first asks how you want to add (search the catalogue, or
+ * import a file), then opens the matching screen. Folders are a local organisation layer
+ * (see useLibraryFolders); a document can be filed into one without moving the underlying file.
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const { docs, loading, refresh } = useLibraryDocs();
@@ -52,8 +53,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
 
   // Which folder is open (null = the library root, showing folders + loose docs).
   const [folderId, setFolderId] = useState<string | null>(null);
-  // "+ New" search/import overlay.
-  const [adding, setAdding] = useState(false);
+  // "+ New Music" overlay: null = the grid, "choose" = the how-to-add picker, "search" =
+  // the catalogue search / import screen. The picker lets you fork to import a file first.
+  const [newMode, setNewMode] = useState<null | "choose" | "search">(null);
+  // Direct file import from the "+ New Music" picker (MusicXML → gradeable piece, PDF → reader).
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importAdded, setImportAdded] = useState<string | null>(null);
   // A MusicXML document opened into the detail hub.
   const [detail, setDetail] = useState<{ score: LibraryScore; repertoireId?: number } | null>(null);
   // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
@@ -129,25 +136,79 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     if (name && name.trim()) createFolder(name);
   };
 
-  // --- "+ New": the search / import / scan screen (the former Library tab) ----------
-  if (adding) {
+  // "Import a file" on the "+ New Music" picker. One capture, routed by content (same as
+  // LibrarySearch's importer): a PDF is pinned locally and opened straight in the reader; a
+  // MusicXML/.mxl goes to the server and becomes a gradeable piece in the grid.
+  const onImportPick = async (file: File | undefined) => {
+    if (!file) return;
+    setImporting(true);
+    setImportError(null);
+    setImportAdded(null);
+    try {
+      const { pdfMeta } = await import("./pdfjs.ts");
+      const title = file.name.replace(/\.[^.]+$/, "");
+      const res = await captureFile(file, { title, source: "file" }, pdfMeta);
+      if (res.error) {
+        setImportError(res.error);
+      } else if (res.savedImport) {
+        setNewMode(null); // leave the add flow so the grid's reader overlay can show
+        refresh();
+        openReader(res.savedImport);
+      } else if (res.score) {
+        setImportAdded(res.score.title);
+        refresh(); // now a saved piece — surface it in the grid behind the confirmation
+      }
+    } catch (e) {
+      setImportError((e as Error).message);
+    } finally {
+      setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = ""; // re-picking must re-fire
+    }
+  };
+
+  // --- "+ New Music": choose how to add, then the search / import screen ------------
+  if (newMode) {
+    const backToLibrary = () => {
+      setNewMode(null);
+      setImportError(null);
+      setImportAdded(null);
+      refresh(); // a fresh import / saved piece should show up in the grid
+    };
     return (
       <div className="library-new">
         <div className="library-new-bar">
+          {/* From search, step back to the picker; from the picker, out to the library. */}
           <button
             className="text-btn"
-            onClick={() => {
-              setAdding(false);
-              refresh(); // a fresh import / saved piece should show up in the grid
-            }}
+            onClick={() => (newMode === "search" ? setNewMode("choose") : backToLibrary())}
           >
-            ← Library
+            ← {newMode === "search" ? "Back" : "Library"}
           </button>
-          <span className="hint">Add music</span>
+          <span className="hint">{newMode === "search" ? "Search music" : "New music"}</span>
         </div>
-        <Suspense fallback={<p className="hint">Loading…</p>}>
-          <LibrarySearch onPractice={onPractice} />
-        </Suspense>
+
+        {newMode === "search" ? (
+          <Suspense fallback={<p className="hint">Loading…</p>}>
+            <LibrarySearch onPractice={onPractice} />
+          </Suspense>
+        ) : (
+          <NewMusicChoice
+            busy={importing}
+            error={importError}
+            added={importAdded}
+            onSearch={() => setNewMode("search")}
+            onImport={() => importInputRef.current?.click()}
+          />
+        )}
+
+        <input
+          ref={importInputRef}
+          type="file"
+          // No `accept` filter: iOS hands MusicXML an inconsistent UTI and a filter greys
+          // the file out in the Files picker (same reason as LibrarySearch's importer).
+          style={{ display: "none" }}
+          onChange={(e) => void onImportPick(e.target.files?.[0])}
+        />
       </div>
     );
   }
@@ -201,8 +262,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           <button className="tonal" onClick={onNewFolder}>
             New folder
           </button>
-          <button className="primary" onClick={() => setAdding(true)}>
-            + New
+          <button className="primary" onClick={() => setNewMode("choose")}>
+            + New Music
           </button>
         </div>
       </div>
@@ -221,7 +282,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
         <EmptyState
           inFolder={!!current}
           filtered={!!q}
-          onAdd={() => setAdding(true)}
+          onAdd={() => setNewMode("choose")}
           onNewFolder={onNewFolder}
         />
       ) : (
@@ -558,6 +619,57 @@ function MoveSheet({
   );
 }
 
+/**
+ * The "+ New Music" picker: how do you want to add music? Two paths, matching the two
+ * real supply routes — search the public-domain catalogue, or import a file you already
+ * have (a teacher's MusicXML, a PDF part). Import routes by content (see onImportPick):
+ * a PDF opens in the reader, a MusicXML becomes a gradeable piece in the grid.
+ */
+function NewMusicChoice({
+  busy,
+  error,
+  added,
+  onSearch,
+  onImport,
+}: {
+  busy: boolean;
+  error: string | null;
+  added: string | null;
+  onSearch: () => void;
+  onImport: () => void;
+}) {
+  return (
+    <div className="library-choice">
+      <button className="library-choice-card" onClick={onSearch} disabled={busy}>
+        <span className="library-choice-icon">
+          <SearchGlyph />
+        </span>
+        <span className="library-choice-text">
+          <strong>Search for music</strong>
+          <span className="hint">Browse the public-domain catalogue and add a score.</span>
+        </span>
+      </button>
+
+      <button className="library-choice-card" onClick={onImport} disabled={busy}>
+        <span className="library-choice-icon">
+          <ImportGlyph />
+        </span>
+        <span className="library-choice-text">
+          <strong>{busy ? "Importing…" : "Import a file"}</strong>
+          <span className="hint">Bring in a MusicXML or PDF from your device.</span>
+        </span>
+      </button>
+
+      {error && <p className="form-error">{error}</p>}
+      {added && (
+        <p className="hint" role="status" style={{ marginTop: 4 }}>
+          “{added}” was added to your library ✓
+        </p>
+      )}
+    </div>
+  );
+}
+
 function EmptyState({
   inFolder,
   filtered,
@@ -580,12 +692,12 @@ function EmptyState({
   return (
     <div className="library-empty">
       <p className="hint">
-        Your library is empty. Tap <strong>+ New</strong> to search the public-domain catalogue, import a MusicXML
-        file, or scan sheet music — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+        Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
+        MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
       </p>
       <div className="library-empty-actions">
         <button className="primary" onClick={onAdd}>
-          + New
+          + New Music
         </button>
         <button className="tonal" onClick={onNewFolder}>
           New folder
@@ -612,6 +724,23 @@ function PageGlyph() {
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" opacity="0.9" />
       <path d="M14 3v4h4" fill="none" stroke="var(--md-surface-container-low)" strokeWidth="1.4" />
+    </svg>
+  );
+}
+function SearchGlyph() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="11" cy="11" r="6.5" stroke="currentColor" strokeWidth="2" />
+      <path d="M16 16l4.5 4.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+function ImportGlyph() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 3v11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M8 10l4 4 4-4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M5 20h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
