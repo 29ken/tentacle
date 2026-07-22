@@ -53,7 +53,6 @@ import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
-import { DiagnosticNudge } from "./onboarding/Diagnostic.tsx";
 import { IntentPrompt } from "./onboarding/IntentPrompt.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
@@ -507,9 +506,10 @@ export function App() {
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
-            {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
-            {/* Asked here, not in onboarding: it needs a graded run behind it to
-                mean anything, and it yields the slot to the skill check. */}
+            {/* The skill-check nudge is now a top notification mounted at the app root
+                (main.tsx: DiagnosticBanner) so it shows on every launch, not just here.
+                Asked here, not in onboarding: it needs a graded run behind it to mean
+                anything, and it yields the slot to the skill check. */}
             {NUDGE_PUSHES.includes(pushed) && <IntentPrompt />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
