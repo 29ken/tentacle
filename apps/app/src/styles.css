@@ -3139,6 +3139,111 @@ html.dark .score-wrap {
   opacity: 0.85;
 }
 
+/* Cold-start "skill check" notification (onboarding/Diagnostic.tsx). Drops down from
+   the top on every launch until the diagnostic is done; swipe up to dismiss, tap to
+   open. Mounted at the app root so it floats above all app chrome. JS owns the drag
+   transform, so it always re-includes translateX(-50%) to stay centred. */
+.diag-toast {
+  position: fixed;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  transform: translateX(-50%);
+  z-index: 1000;
+  width: min(94vw, 460px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 12px;
+  border-radius: 20px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: var(--elev-2);
+  animation: diag-drop 420ms var(--spring, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+
+@keyframes diag-drop {
+  from {
+    transform: translateX(-50%) translateY(-140%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+  }
+}
+
+.diag-toast-grab {
+  align-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.28;
+}
+
+.diag-toast-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.diag-toast-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diag-toast-icon {
+  flex: none;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.diag-toast-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diag-toast-text strong {
+  font-size: 0.95rem;
+}
+
+.diag-toast-text span {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.diag-toast-x {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  opacity: 0.7;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.diag-toast-x:hover {
+  opacity: 1;
+}
+
 /* ----------------------------------------------------------------------------
    15. SETTINGS
    -------------------------------------------------------------------------- */

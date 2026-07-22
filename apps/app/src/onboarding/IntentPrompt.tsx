@@ -15,8 +15,8 @@
  * model, and the app is deliberately fully usable signed out with local-first
  * grading. Nothing here blocks practice.
  *
- * Functional UI only (policy): the layout mirrors DiagnosticNudge's banner +
- * panel; styling is deferred.
+ * Functional UI only (policy): the layout reuses the shared `sc-banner` + intro
+ * panel pattern (see DiagnosticBanner); styling is deferred.
  */
 import { useState, type CSSProperties } from "react";
 import { createStudentEvent } from "../api/student.ts";
