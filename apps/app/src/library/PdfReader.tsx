@@ -474,8 +474,9 @@ export function PdfReader({
   const [performanceMode, setPerformanceMode] = useState(false);
   const performanceModeRef = useRef(false);
   performanceModeRef.current = performanceMode;
-  /** The page number whose crop editor is open (null = closed). Crop is non-destructive: it
-   *  stores a rect per page (see `useCrops`) that the reader clips to and the exporter bakes in. */
+  /** The page number whose crop editor is open (null = closed). Crop is non-destructive: the
+   *  editor hands back a rect and `composeCopy` bakes it into a NEW PDF (shared or saved as a
+   *  copy) — the open document is never modified in place. */
   const [cropPage, setCropPage] = useState<number | null>(null);
   /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
   const [organizeOpen, setOrganizeOpen] = useState(false);
