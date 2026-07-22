@@ -174,6 +174,17 @@ interface ScoreViewProps {
   breakOverrides?: BreakOverrides;
   /** Turn the sheet into an annotation surface. */
   annotation?: AnnotationProps;
+  /**
+   * Fill the parent instead of sitting inline, and drop the top tool bar.
+   *
+   * For `FullscreenScore`, which mounts this reader inside a full-screen shell and supplies its
+   * own chrome (transport, exit, mark-up). The engraving, freeze, pinch-zoom, cursor, page-frame
+   * ink and page-break lock are all this component's — the shell only wraps them. The zoom bar is
+   * dropped because pinch is the zoom gesture on that surface; the page-turn editor goes with it
+   * (its entry lives on that bar), which is fine there — fullscreen reads and marks, the inline
+   * reader is where pagination is edited. Inline callers omit this and are completely unaffected.
+   */
+  immersive?: boolean;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -326,6 +337,7 @@ export function ScoreView({
   onRequestFullscreen,
   breakOverrides = NO_OVERRIDES,
   annotation,
+  immersive = false,
 }: ScoreViewProps) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
@@ -1283,7 +1295,18 @@ export function ScoreView({
   return (
     // `position: relative` so the tool bar and the page-turn panel anchor to the VIEWER rather
     // than to the scroll container — a child of `.score-wrap` would scroll away with the sheet.
-    <div className="score-viewer" style={{ position: "relative" }}>
+    // Immersive fills its parent (the fullscreen shell) as a flex column, so the sheet takes the
+    // height the shell gives it rather than the inline `max-height: 60vh`.
+    <div
+      className="score-viewer"
+      style={{
+        position: "relative",
+        ...(immersive
+          ? { margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }
+          : {}),
+      }}
+    >
+      {!immersive && (
       <div className="score-toolbar">
         <button
           className="zoom-btn"
@@ -1317,6 +1340,7 @@ export function ScoreView({
           </button>
         )}
       </div>
+      )}
 
       <div
         className="score-wrap"
@@ -1331,6 +1355,10 @@ export function ScoreView({
           // Preview: clip to the first screen and don't scroll — reading the whole
           // (possibly huge) piece happens in full screen, which won't freeze browsing.
           ...(previewOnly ? { overflow: "hidden", maxHeight: "42vh" } : {}),
+          // Immersive: fill the shell (drop the inline 60vh cap) and go edge-to-edge.
+          ...(immersive
+            ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
+            : {}),
         }}
         title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
       >
