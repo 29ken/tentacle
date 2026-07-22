@@ -9970,6 +9970,87 @@ html.dark {
   background: var(--md-surface-container-high);
 }
 
+/* --- Drag a document onto a folder to file it (see useFolderDrag) --------------- */
+/* The source tile fades and shrinks while its ghost is being carried. */
+.lib-tile.dragging {
+  opacity: 0.38;
+}
+.lib-tile.dragging .lib-face {
+  transform: scale(0.94);
+  box-shadow: none;
+}
+
+/* A folder lifts and lights up when a dragged document is hovering over it. The glow is
+   a coloured drop-shadow so it hugs the folder silhouette however the tile is drawn; the
+   first drop-shadow keeps the folder's own ground shadow so it isn't lost while lifted.
+   (Transform is animated by the `.lib-face` transition; the glow switches on at once.) */
+.lib-tile.drop-over .lib-folder {
+  transform: translateY(-3px) scale(1.06);
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18)) drop-shadow(0 0 3px var(--accent))
+    drop-shadow(0 0 10px var(--accent));
+}
+
+/* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc
+   back out to the root. */
+.library-crumb {
+  transition:
+    background 160ms var(--emph),
+    box-shadow 160ms var(--emph);
+}
+.library-crumb.drop-over {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: 0 0 0 2px var(--accent);
+  border-radius: var(--shape-full);
+}
+
+body.lib-dragging,
+body.lib-dragging .lib-face {
+  cursor: grabbing;
+}
+
+/* The floating ghost of the document being dragged. The outer element's transform is
+   written imperatively by the hook to follow the pointer; the cover keeps a jaunty tilt. */
+.lib-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  width: 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  will-change: transform;
+}
+.lib-drag-cover {
+  width: 82px;
+  transform: rotate(-4deg);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.34);
+  animation: lib-ghost-pop 150ms var(--spring);
+}
+.lib-drag-name {
+  max-width: 100%;
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border-radius: var(--shape-full);
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@keyframes lib-ghost-pop {
+  from {
+    transform: rotate(-4deg) scale(0.82);
+  }
+  to {
+    transform: rotate(-4deg) scale(1);
+  }
+}
+
 /* --- Card popover menu --- */
 .library-menu-scrim {
   position: fixed;
