@@ -1,14 +1,20 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { bytesFromBase64, useImports } from "../state/useImports.ts";
+import { base64FromBytes, bytesFromBase64, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
+import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
+import { CropEditor } from "./reader/CropEditor.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { addMark, canRedo, canUndo, marksOnPage, removeMarks, useAnnot } from "./annot/markDoc.ts";
 import { simplify, toPath } from "./annot/inkGeom.ts";
 import {
   ERASE_RADIUS_FRACTION,
   exportAnnotatedPdf,
+  exportPageSize,
   EXPORT_JPEG_QUALITY,
+  EXPORT_LONG_EDGE_PX,
   HIGHLIGHTER_ALPHA,
   HIGHLIGHTER_COLOR,
   HIGHLIGHTER_WIDTH_FRACTION,
@@ -86,6 +92,8 @@ import {
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import { RecordingsPanel } from "./RecordingsPanel.tsx";
+import { useRecordings } from "./recordings.ts";
 import {
   THUMB_CACHE_CAP,
   THUMB_MAX_PX,
@@ -452,8 +460,31 @@ export function PdfReader({
    * automatically — picking up the Pencil IS the request.
    */
   const [toolsOpen, setToolsOpen] = useState(false);
-  /** The settings popover in the top bar (page-turn direction). */
+  /** The settings popover in the top bar. A small MENU now, not a single row — see the
+   *  menu block near the top bar. `settingsView` is which page of it is showing. */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  /**
+   * Performance mode: while it is on, a tap on the sheet no longer toggles the chrome, so the
+   * top bar and filmstrip stay OUT of the way for a performance/lesson. A single floating ✕
+   * (top-right, always visible) is the only way back — see the exit button. Mirrored into a ref
+   * so the synchronous pointer handlers, registered once for the mount, read the live value.
+   */
+  const [performanceMode, setPerformanceMode] = useState(false);
+  const performanceModeRef = useRef(false);
+  performanceModeRef.current = performanceMode;
+  /** The page number whose crop editor is open (null = closed). Crop is non-destructive: the
+   *  editor hands back a rect and `composeCopy` bakes it into a NEW PDF (shared or saved as a
+   *  copy) — the open document is never modified in place. */
+  const [cropPage, setCropPage] = useState<number | null>(null);
+  /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  /** The "book" page-flip leaf (a paper panel that turns over the destination page while the
+   *  scroll jumps instantly beneath it). Driven imperatively — a flip is transient chrome that
+   *  should never re-render the reader. See `playBookFlip`. */
+  const bookFlipRef = useRef<HTMLDivElement | null>(null);
+  const bookFlipTimerRef = useRef(0);
   /**
    * Inline rename of the open scan, tapped from the top-bar title.
    *
@@ -754,6 +785,11 @@ export function PdfReader({
   const bookmarks = useBookmarks((s) => s.pages);
   const openBookmarks = useBookmarks((s) => s.open);
   const toggleBookmark = useBookmarks((s) => s.toggle);
+
+  // Performance recordings hang off the same content hash (see recordings.ts); opening the
+  // store here (idempotent) lets the top-bar 🎙 show a take count without mounting the panel.
+  const openRecordings = useRecordings((s) => s.open);
+  const recordingCount = useRecordings((s) => (s.scoreId === importId ? s.list.length : 0));
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
@@ -801,6 +837,24 @@ export function PdfReader({
   // one screenful either way.
   const direction = useSheetPrefs((s) => s.direction);
   const horizontal = direction === "horizontal";
+  // Reader display prefs (device-local; see useReaderPrefs). These change how the sheet is
+  // DRAWN and PAGED, not what the document is.
+  const warmColors = useReaderPrefs((s) => s.warmColors);
+  const miniPreview = useReaderPrefs((s) => s.miniPreview);
+  const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
+  const spreadMode = useReaderPrefs((s) => s.spreadMode);
+  const pageAnim = useReaderPrefs((s) => s.pageAnim);
+  const setWarmColors = useReaderPrefs((s) => s.setWarmColors);
+  const setMiniPreview = useReaderPrefs((s) => s.setMiniPreview);
+  const setHideStatusBar = useReaderPrefs((s) => s.setHideStatusBar);
+  const setSpreadMode = useReaderPrefs((s) => s.setSpreadMode);
+  const setPageAnim = useReaderPrefs((s) => s.setPageAnim);
+  /** The bottom filmstrip is shown only when there is more than one page AND the player
+   *  hasn't turned the mini preview off. One derived fact so every strip-presence check agrees. */
+  const showStrip = numPages > 1 && miniPreview;
+  /** Scroll behaviour for a PROGRAMMATIC page turn (arrows, bookmarks, filmstrip, edge turn).
+   *  `instant` jumps; everything else animates. A manual swipe tracks the finger regardless. */
+  const turnBehavior: ScrollBehavior = pageAnim === "instant" ? "auto" : "smooth";
   const [viewport, setViewport] = useState(() => ({
     w: typeof window === "undefined" ? 0 : window.innerWidth,
     h: typeof window === "undefined" ? 0 : window.innerHeight,
@@ -815,6 +869,34 @@ export function PdfReader({
       window.removeEventListener("orientationchange", onResize);
     };
   }, []);
+
+  // Hide the native iOS status bar while reading, if the player asked for it. The cleanup
+  // shows it again — whether the toggle went off or the reader unmounted — so a full-bleed
+  // page never leaks out of the reader. `import()` matches how the rest of the app reaches the
+  // plugin (main.tsx / useTheme.ts); on web the import rejects and we no-op.
+  useEffect(() => {
+    if (!hideStatusBar) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const { StatusBar } = await import("@capacitor/status-bar");
+        if (alive) await StatusBar.hide();
+      } catch {
+        /* not on a native shell — nothing to hide */
+      }
+    })();
+    return () => {
+      alive = false;
+      void (async () => {
+        try {
+          const { StatusBar } = await import("@capacitor/status-bar");
+          await StatusBar.show();
+        } catch {
+          /* not on a native shell */
+        }
+      })();
+    };
+  }, [hideStatusBar]);
 
   // --- load the document from the session cache or the local pin ----------------
   useEffect(() => {
@@ -950,7 +1032,8 @@ export function PdfReader({
 
     const hostW = host.clientWidth || viewport.w;
     const hostH = host.clientHeight || viewport.h;
-    const perScreen = pagesPerScreen(hostW > hostH);
+    // `single` forces one page even in landscape; otherwise a sideways screen is a spread.
+    const perScreen = spreadMode === "single" ? 1 : pagesPerScreen(hostW > hostH);
     // Space one page may occupy once the gaps are removed. A page is fitted INSIDE this
     // slot preserving its aspect, so nothing is ever cropped or stretched.
     const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
@@ -1115,7 +1198,7 @@ export function PdfReader({
       paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h, horizontal]);
+  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode]);
 
   /**
    * The page currently on screen, computed from the live scroll offset.
@@ -1196,7 +1279,7 @@ export function PdfReader({
     // no-op on every ordinary turn and moves the reader only when it is actually stuck between pages.
     if (Math.abs(target - pos) > 1) {
       host.scrollTo(
-        axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+        axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
       );
     }
   };
@@ -1326,6 +1409,42 @@ export function PdfReader({
    * settle is dropped first: it targets the page we are LEAVING, and letting it finish afterwards
    * would drag the reader straight back off the page just asked for.
    */
+  /**
+   * Play the "book" page-flip: a paper leaf hinged at the spine sweeps over the destination
+   * (which the scroll has already jumped to), so it reads as a page turning. Stylised, not a
+   * photoreal curl — a blank leaf over the real next page — but it's cheap, self-contained, and
+   * never touches the render pipeline. Restarted by clearing and re-setting the CSS animation.
+   */
+  const playBookFlip = (dir: "forward" | "back"): void => {
+    const el = bookFlipRef.current;
+    if (!el) return;
+    if (bookFlipTimerRef.current) window.clearTimeout(bookFlipTimerRef.current);
+    const axisH = axisHorizontalRef.current;
+    const name = axisH
+      ? dir === "forward"
+        ? "tnt-flip-fwd-h"
+        : "tnt-flip-back-h"
+      : dir === "forward"
+        ? "tnt-flip-fwd-v"
+        : "tnt-flip-back-v";
+    el.style.transformOrigin = axisH
+      ? dir === "forward"
+        ? "left center"
+        : "right center"
+      : dir === "forward"
+        ? "center top"
+        : "center bottom";
+    el.style.display = "block";
+    el.style.animation = "none";
+    void el.offsetWidth; // reflow so the animation restarts even on a rapid re-turn
+    el.style.animation = `${name} 440ms ease-in-out forwards`;
+    bookFlipTimerRef.current = window.setTimeout(() => {
+      bookFlipTimerRef.current = 0;
+      el.style.display = "none";
+      el.style.animation = "none";
+    }, 470);
+  };
+
   const goToPage = (n: number): void => {
     const host = hostRef.current;
     if (!host) return;
@@ -1334,10 +1453,12 @@ export function PdfReader({
     if (!(step > 0)) return;
     const screen = Math.round((Math.max(1, n) - 1) / (perScreenRef.current || 1));
     const target = screen * step;
+    // A "book" flip plays over the top while the scroll itself jumps instantly underneath, so the
+    // page is already in place when the flip lands. Slide/Instant just scroll (smooth / auto).
+    const behavior: ScrollBehavior = pageAnim === "book" ? "auto" : turnBehavior;
+    if (pageAnim === "book") playBookFlip(target > (axisHorizontalRef.current ? host.scrollLeft : host.scrollTop) ? "forward" : "back");
     host.scrollTo(
-      axisHorizontalRef.current
-        ? { left: target, behavior: "smooth" }
-        : { top: target, behavior: "smooth" },
+      axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
   };
 
@@ -2077,7 +2198,7 @@ export function PdfReader({
       host.removeEventListener("scroll", onScroll);
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
-  }, [numPages, horizontal, viewport.w, viewport.h]);
+  }, [numPages, horizontal, viewport.w, viewport.h, spreadMode]);
 
   /**
    * Stop the native pan from sliding the page out from under a pinch (Bug B).
@@ -2279,11 +2400,27 @@ export function PdfReader({
     // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
     // strand the user with no visible close button. With a Pencil the finger is the navigator and
     // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
-    if (settingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode)) return;
+    if (settingsOpen || recordingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode))
+      return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, recordingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
+
+  // Performance mode hides the chrome and keeps it hidden: the only way it comes back is the
+  // floating ✕ (which exits the mode). A tap on the sheet, which normally toggles the bars, is
+  // suppressed while it is on (see the two toggle sites), so this is what puts them away.
+  useEffect(() => {
+    if (performanceMode) setChrome(false);
+  }, [performanceMode]);
+
+  // Drop the book-flip timer if the reader unmounts mid-flip.
+  useEffect(
+    () => () => {
+      if (bookFlipTimerRef.current) window.clearTimeout(bookFlipTimerRef.current);
+    },
+    [],
+  );
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -2321,7 +2458,9 @@ export function PdfReader({
     void openScore(importId);
     // Bookmarks are keyed by the same content hash, for the same reason — see `bookmarks.ts`.
     openBookmarks(importId);
-  }, [importId, openScore, openBookmarks]);
+    // Recordings too — same key, so a re-imported PDF inherits its takes.
+    openRecordings(importId);
+  }, [importId, openScore, openBookmarks, openRecordings]);
 
   /**
    * Apple Pencil double-tap → eraser, springing back on lift.
@@ -3285,7 +3424,9 @@ export function PdfReader({
           if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
           tapChromeTimerRef.current = window.setTimeout(() => {
             tapChromeTimerRef.current = 0;
-            setChrome((c) => !c);
+            // Performance mode: a tap never brings the bars back (read the live ref — this
+            // handler is registered once for the mount).
+            if (!performanceModeRef.current) setChrome((c) => !c);
           }, 300);
         }
       }
@@ -3321,8 +3462,10 @@ export function PdfReader({
         // 260ms instead of being cleared.
         const at = axisH ? host.scrollLeft : host.scrollTop;
         settleTargetRef.current = target === at ? null : { target, axisHorizontal: axisH };
+        // A manual swipe is direct manipulation; the settle just snaps to a page. `instant` jumps
+        // it; slide/book both glide (no flip leaf here — the finger already did the turning).
         host.scrollTo(
-          axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+          axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
         );
       }
       restoreSnap();
@@ -3336,7 +3479,195 @@ export function PdfReader({
     });
   };
 
-  // --- flattened export ----------------------------------------------------------
+  // --- page surgery (crop / organize) + flattened export -------------------------
+
+  /** Encode a canvas as JPEG bytes. */
+  const canvasToJpeg = (canvas: HTMLCanvasElement, quality: number): Promise<Uint8Array> =>
+    new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("couldn't encode a page"));
+            return;
+          }
+          blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject);
+        },
+        "image/jpeg",
+        quality,
+      );
+    });
+
+  /**
+   * Render one page to a real canvas at a target long edge, THROUGH the reader's per-page
+   * queue — the same reason `runExport` queues: a pdf.js render that runs concurrently with the
+   * on-screen render of the same page loses its decoded image objects and comes out blank.
+   */
+  const renderPageCanvas = (n: number, longEdgePx: number): Promise<HTMLCanvasElement> =>
+    new Promise((resolve, reject) => {
+      queue(n, async () => {
+        try {
+          const doc = docRef.current;
+          if (!doc) throw new Error("document closed");
+          const pg = await doc.getPage(n);
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          const box = exportPageSize(base.width, base.height, longEdgePx);
+          const canvas = document.createElement("canvas");
+          canvas.width = box.width;
+          canvas.height = box.height;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            const vp = pg.getViewport({ scale: box.width / base.width });
+            await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+          }
+          resolve(canvas);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+
+  /**
+   * Build a NEW PDF from a plan of source pages — reordered, duplicated, dropped, and/or
+   * cropped (see `PageOp`). Non-destructive: it never touches the open document, it produces
+   * bytes the caller shares or saves as a copy. Same rasterise-and-JPEG trade the annotated
+   * export makes (a scan is already a photograph, so nothing meaningful is lost), which is what
+   * buys page surgery with no PDF writer. One page at a time to bound memory on a phone.
+   */
+  const composeCopy = async (
+    ops: PageOp[],
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<Uint8Array> => {
+    if (ops.length === 0) throw new Error("no pages to export");
+    const pages: JpegPage[] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      const full = await renderPageCanvas(op.src, EXPORT_LONG_EDGE_PX);
+      let out = full;
+      const c = op.crop;
+      if (c && (c.w < 1 || c.h < 1 || c.x > 0 || c.y > 0)) {
+        const sx = Math.round(c.x * full.width);
+        const sy = Math.round(c.y * full.height);
+        const sw = Math.max(1, Math.round(c.w * full.width));
+        const sh = Math.max(1, Math.round(c.h * full.height));
+        const cropped = document.createElement("canvas");
+        cropped.width = sw;
+        cropped.height = sh;
+        const cctx = cropped.getContext("2d");
+        if (cctx) cctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+        full.width = 0; // release the full-page surface (iOS keeps it charged until GC)
+        full.height = 0;
+        out = cropped;
+      }
+      const jpeg = await canvasToJpeg(out, EXPORT_JPEG_QUALITY);
+      pages.push({ jpeg, width: out.width, height: out.height });
+      out.width = 0;
+      out.height = 0;
+      onProgress?.(i + 1, ops.length);
+    }
+    return jpegPagesToPdf(pages);
+  };
+
+  /**
+   * Deliver composed bytes: `share` hands the PDF to the OS sheet (Save to Files / mail /
+   * AirDrop — the user's "export to wherever"); `library` adds it as a NEW entry (a copy —
+   * the original is untouched, so page surgery is never destructive). Returns a status line.
+   */
+  const deliverComposed = async (
+    ops: PageOp[],
+    bytes: Uint8Array,
+    suffix: string,
+    mode: "share" | "library",
+  ): Promise<string> => {
+    if (mode === "share") {
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-${suffix}.pdf`, {
+        type: "application/pdf",
+      });
+      const how = await shareOrSaveFile(file);
+      return how === "shared" ? "Shared PDF" : "Saved PDF";
+    }
+    // Save a copy into the Library. Intrinsic size (PDF points) of the first output page is the
+    // annotation reference frame the copy will normalise against, so derive it from op 1.
+    const doc = docRef.current;
+    const first = ops[0];
+    let iw = 612;
+    let ih = 792;
+    if (doc && first) {
+      const vp = (await doc.getPage(first.src)).getViewport({ scale: 1 });
+      iw = vp.width * (first.crop?.w ?? 1);
+      ih = vp.height * (first.crop?.h ?? 1);
+    }
+    const id = await hashBytes(bytes);
+    const row = await useImports.getState().add(
+      {
+        id,
+        kind: "pdf",
+        title: `${docName} (edited)`,
+        source: "edit",
+        byteSize: bytes.length,
+        pageCount: ops.length,
+        intrinsicW: iw,
+        intrinsicH: ih,
+      },
+      base64FromBytes(bytes),
+    );
+    return row ? "Saved a copy to your Library" : "Couldn’t save the copy";
+  };
+
+  /** A small thumbnail of page `n` as a data URL, for the organizer gallery. */
+  const renderThumb = async (n: number): Promise<string | null> => {
+    try {
+      const c = await renderPageCanvas(n, 260);
+      const u = c.toDataURL("image/jpeg", 0.6);
+      c.width = 0;
+      c.height = 0;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
+  /** A larger preview of page `n` as a data URL, for the crop editor. */
+  const renderPreview = async (n: number): Promise<string | null> => {
+    try {
+      const c = await renderPageCanvas(n, 1500);
+      const u = c.toDataURL("image/jpeg", 0.82);
+      c.width = 0;
+      c.height = 0;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Compose + deliver a page plan, wiring the reader's progress indicator. Used by both modals. */
+  const exportPlan = async (
+    ops: PageOp[],
+    mode: "share" | "library",
+    onProgress: (done: number, total: number) => void,
+  ): Promise<string> => {
+    const bytes = await composeCopy(ops, onProgress);
+    return deliverComposed(ops, bytes, "pages", mode);
+  };
+
+  /** Crop-editor callback: build the page plan for the chosen scope, then compose + deliver. */
+  const exportCrop = async (
+    crop: { x: number; y: number; w: number; h: number },
+    scope: "page" | "document",
+    mode: "share" | "library",
+    onProgress: (done: number, total: number) => void,
+  ): Promise<string> => {
+    const target = cropPage ?? 1;
+    const ops: PageOp[] =
+      scope === "page"
+        ? [{ src: target, crop }]
+        : Array.from({ length: numPages }, (_, i) => ({
+            src: i + 1,
+            crop: i + 1 === target ? crop : undefined,
+          }));
+    const bytes = await composeCopy(ops, onProgress);
+    return deliverComposed(ops, bytes, "cropped", mode);
+  };
 
   /**
    * Rasterise + flatten this document and hand it to the OS share sheet.
@@ -3444,7 +3775,7 @@ export function PdfReader({
    * (a ref), which the tiles read but cannot subscribe to.
    */
   const filmstrip = useMemo(() => {
-    if (numPages <= 1 || loading || error) return null;
+    if (!showStrip || loading || error) return null;
     return (
       <div
         ref={stripRef}
@@ -3490,7 +3821,7 @@ export function PdfReader({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
+  }, [showStrip, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
 
   return createPortal(
     <div
@@ -3504,8 +3835,9 @@ export function PdfReader({
           return;
         }
         // While a tool is armed the chrome is what you are aiming at — hiding it on a stray
-        // tap would take the palette away mid-annotation.
-        if (!drawing) setChrome((c) => !c);
+        // tap would take the palette away mid-annotation. In performance mode a tap never
+        // summons the bars (the ✕ is the only way back).
+        if (!drawing && !performanceMode) setChrome((c) => !c);
       }}
     >
       <div
@@ -3516,6 +3848,34 @@ export function PdfReader({
         onPointerUp={endSurfacePointer}
         onPointerCancel={endSurfacePointer}
       />
+
+      {/* Warm-paper tint over the pages, under the chrome (see warmOverlayStyle). */}
+      {warmColors && <div style={warmOverlayStyle} aria-hidden />}
+
+      {/* The "book" page-flip leaf (display:none until a turn plays it). Its keyframes hinge at
+          whichever edge is the spine for the current axis/direction — set on `.transformOrigin`. */}
+      {pageAnim === "book" && (
+        <>
+          <style>{BOOK_FLIP_KEYFRAMES}</style>
+          <div ref={bookFlipRef} style={bookFlipStyle} aria-hidden />
+        </>
+      )}
+
+      {/* Performance mode's one way out — always visible, even with the chrome hidden. */}
+      {performanceMode && (
+        <button
+          aria-label="Exit performance mode"
+          title="Exit performance mode"
+          style={perfExitStyle}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPerformanceMode(false);
+            setChrome(true);
+          }}
+        >
+          ✕
+        </button>
+      )}
 
       {/*
         One SVG of marks per nearby page, portaled into that page's overlay host.
@@ -3677,40 +4037,208 @@ export function PdfReader({
           ✎
         </button>
 
+        {/* Record or play a performance against this sheet — ForScore/Newzik's audio-on-a-score.
+            Shares the top-right with settings, so opening one closes the other. */}
+        <button
+          aria-label="Recordings"
+          title="Recordings"
+          aria-pressed={recordingsOpen}
+          style={barBtnStyle(recordingsOpen)}
+          onClick={() => {
+            setSettingsOpen(false);
+            setRecordingsOpen((v) => !v);
+          }}
+        >
+          🎙
+          {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
+        </button>
+
         <button
           aria-label="Reader settings"
           title="Reader settings"
           aria-pressed={settingsOpen}
           style={barBtnStyle(settingsOpen)}
-          onClick={() => setSettingsOpen((v) => !v)}
+          onClick={() => {
+            setRecordingsOpen(false);
+            setSettingsOpen((v) => !v);
+            setSettingsView("main");
+          }}
         >
           ⚙
         </button>
       </div>
 
-      {/* Settings. A popover under the bar rather than a route: these are things you change
+      {/* Settings. A small MENU under the bar rather than a route: these are things you change
           BECAUSE of the page in front of you, so leaving the page to change them is the wrong
-          shape. Page-turn direction is device-global and shared with Settings (`useSheetPrefs`). */}
-      {settingsOpen && chrome && (
-        <div style={settingsPanelStyle} onClick={(e) => e.stopPropagation()}>
-          <span style={settingsLabelStyle}>Page turn</span>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              style={barBtnStyle(!horizontal)}
-              aria-pressed={!horizontal}
-              onClick={() => setDirection("vertical")}
-            >
-              ↕
-            </button>
-            <button
-              style={barBtnStyle(horizontal)}
-              aria-pressed={horizontal}
-              onClick={() => setDirection("horizontal")}
-            >
-              ↔
-            </button>
+          shape. Two pages: the main list, and a Display sub-panel for how the sheet is drawn. */}
+      {settingsOpen && chrome && settingsView === "main" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          {/* Page-turn axis — device-global and shared with Settings (`useSheetPrefs`). */}
+          <div style={menuRowStyle}>
+            <span style={menuLabelStyle}>Page turn</span>
+            <div style={segGroupStyle}>
+              <button
+                style={segBtnStyle(!horizontal)}
+                aria-pressed={!horizontal}
+                title="Turn pages up and down"
+                onClick={() => setDirection("vertical")}
+              >
+                ↕
+              </button>
+              <button
+                style={segBtnStyle(horizontal)}
+                aria-pressed={horizontal}
+                title="Turn pages left and right"
+                onClick={() => setDirection("horizontal")}
+              >
+                ↔
+              </button>
+            </div>
+          </div>
+
+          <div style={menuDividerStyle} />
+
+          <button
+            style={menuActionRowStyle}
+            onClick={() => {
+              setSettingsOpen(false);
+              setPerformanceMode(true);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Performance mode</span>
+            <span style={menuHintStyle}>taps won’t show the bars</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              setCropPage(page);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Crop page {numPages > 1 ? page : ""}…</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              setOrganizeOpen(true);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Organize pages…</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={exporting !== null || numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              void runExport();
+            }}
+          >
+            <span style={menuActionLabelStyle}>Export PDF</span>
+            <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "↗"}</span>
+          </button>
+
+          <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
+            <span style={menuActionLabelStyle}>Display settings</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+        </div>
+      )}
+
+      {settingsOpen && chrome && settingsView === "display" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <button style={menuBackRowStyle} onClick={() => setSettingsView("main")}>
+            <span style={menuChevronStyle}>‹</span>
+            <span style={menuActionLabelStyle}>Display settings</span>
+          </button>
+
+          <div style={menuDividerStyle} />
+
+          {/* A two-page spread only materialises in landscape (portrait always shows one page);
+              `single` overrides that so a sideways screen stays one page too. */}
+          <div style={menuRowStyle}>
+            <span style={menuLabelStyle}>Two-page spread</span>
+            <div style={segGroupStyle}>
+              <button
+                style={segBtnStyle(spreadMode === "single")}
+                aria-pressed={spreadMode === "single"}
+                onClick={() => setSpreadMode("single")}
+              >
+                Single
+              </button>
+              <button
+                style={segBtnStyle(spreadMode === "auto")}
+                aria-pressed={spreadMode === "auto"}
+                onClick={() => setSpreadMode("auto")}
+              >
+                Double
+              </button>
+            </div>
+          </div>
+
+          <MenuToggle
+            label="Warm colours"
+            hint="tint the paper warmer"
+            on={warmColors}
+            onChange={setWarmColors}
+          />
+          <MenuToggle
+            label="Mini page preview"
+            hint="the strip along the bottom"
+            on={miniPreview}
+            onChange={setMiniPreview}
+          />
+          <MenuToggle
+            label="Hide status bar"
+            hint="clock, date, battery"
+            on={hideStatusBar}
+            onChange={setHideStatusBar}
+          />
+
+          <div style={menuDividerStyle} />
+
+          <div style={{ ...menuRowStyle, flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <span style={menuLabelStyle}>Page-turn animation</span>
+            <div style={segGroupStyle}>
+              {(
+                [
+                  ["slide", "Slide"],
+                  ["book", "Book"],
+                  ["instant", "Instant"],
+                ] as const
+              ).map(([value, text]) => (
+                <button
+                  key={value}
+                  style={segBtnStyle(pageAnim === value)}
+                  aria-pressed={pageAnim === value}
+                  onClick={() => setPageAnim(value)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
+      )}
+
+      {/* Recordings. Deliberately NOT gated on `chrome`: it stays mounted while open even after the
+          top bar auto-hides, because unmounting it would tear down the recorder and drop a take in
+          progress. It carries its own dark backdrop and ✕ (disabled mid-record), so it doesn't need
+          the bar to be visible. */}
+      {recordingsOpen && (
+        <RecordingsPanel
+          scoreId={importId}
+          page={page}
+          onJumpToPage={(n) => goToPage(n)}
+          onClose={() => setRecordingsOpen(false)}
+        />
       )}
 
       {/* Every page, side by side, tap to jump — the reference the user pointed at. Memoised in
@@ -3751,7 +4279,7 @@ export function PdfReader({
           // The dock rides WITH the banners: when the bottom filmstrip is up it sits above it, and
           // when the banners hide (a tap, or the 3s auto-hide) it drops into the freed space; the
           // top bar does the same for a top-docked bar. Both collapse to 0 when the banner is gone.
-          bottomInset={chrome && numPages > 1 ? STRIP_H : 0}
+          bottomInset={chrome && showStrip ? STRIP_H : 0}
           topInset={chrome ? TOP_BAR_H : 0}
           extra={
             <button
@@ -3798,8 +4326,58 @@ export function PdfReader({
           {exportNote}
         </p>
       )}
+
+      {/* Page surgery — separate full-screen modals (their own portals), so the reader's delicate
+          gesture surface is never behind them. Both are non-destructive: they output a copy. */}
+      {organizeOpen && numPages > 0 && (
+        <PageOrganizer
+          pageCount={numPages}
+          renderThumb={renderThumb}
+          onExport={exportPlan}
+          onClose={() => setOrganizeOpen(false)}
+        />
+      )}
+      {cropPage !== null && (
+        <CropEditor
+          page={cropPage}
+          renderPreview={renderPreview}
+          onExport={exportCrop}
+          onClose={() => setCropPage(null)}
+        />
+      )}
     </div>,
     document.body,
+  );
+}
+
+/** A labelled on/off switch row in the reader settings menu. */
+function MenuToggle({
+  label,
+  hint,
+  on,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  on: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <div style={menuRowStyle}>
+      <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+        <span style={menuLabelStyle}>{label}</span>
+        {hint && <span style={menuHintStyle}>{hint}</span>}
+      </span>
+      <button
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        style={switchTrackStyle(on)}
+        onClick={() => onChange(!on)}
+      >
+        <span style={switchKnobStyle(on)} />
+      </button>
+    </div>
   );
 }
 
@@ -4391,21 +4969,208 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   flex: "0 0 auto",
 });
 
-const settingsPanelStyle: CSSProperties = {
+// --- reader settings menu ----------------------------------------------------
+// A small dark card hanging off the ⚙ button. Column of rows, its own scroll if it
+// outgrows the viewport, so the Display sub-panel never runs off the bottom on a phone.
+const menuPanelStyle: CSSProperties = {
   position: "absolute",
   top: `calc(env(safe-area-inset-top, 0px) + ${TOUCH_TARGET_PX + 24}px)`,
   right: "calc(env(safe-area-inset-right, 0px) + 10px)",
   zIndex: 1003,
+  width: 268,
+  maxWidth: "calc(100vw - 20px)",
+  maxHeight: "calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 120px)",
+  overflowY: "auto",
+  display: "flex",
+  flexDirection: "column",
+  padding: 8,
+  borderRadius: 16,
+  background: "rgba(24,24,26,.96)",
+  color: "#fff",
+  boxShadow: "0 12px 40px rgba(0,0,0,.5)",
+  WebkitOverflowScrolling: "touch",
+};
+
+/** A settings row with a label on the left and a control on the right. */
+const menuRowStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
+  justifyContent: "space-between",
   gap: 10,
-  padding: "10px 14px",
-  borderRadius: 14,
-  background: "rgba(0,0,0,.88)",
+  padding: "8px 8px",
+  minHeight: 40,
+};
+
+/** A full-width tappable row (opens a sub-panel or runs an action). */
+const menuActionRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 10,
+  padding: "10px 8px",
+  minHeight: 44,
+  width: "100%",
+  border: "none",
+  background: "transparent",
+  color: "#fff",
+  cursor: "pointer",
+  textAlign: "left",
+  borderRadius: 10,
+};
+
+const menuBackRowStyle: CSSProperties = {
+  ...menuActionRowStyle,
+  justifyContent: "flex-start",
+  gap: 6,
+  fontWeight: 600,
+};
+
+const menuLabelStyle: CSSProperties = {
+  fontSize: 14,
+  color: "rgba(255,255,255,.92)",
+};
+
+const menuActionLabelStyle: CSSProperties = {
+  fontSize: 14,
   color: "#fff",
 };
 
-const settingsLabelStyle: CSSProperties = {
-  fontSize: 13,
-  color: "rgba(255,255,255,.8)",
+const menuHintStyle: CSSProperties = {
+  fontSize: 11,
+  color: "rgba(255,255,255,.45)",
+  flex: "0 0 auto",
 };
+
+const menuChevronStyle: CSSProperties = {
+  fontSize: 16,
+  color: "rgba(255,255,255,.55)",
+  flex: "0 0 auto",
+};
+
+const menuDividerStyle: CSSProperties = {
+  height: 1,
+  background: "rgba(255,255,255,.1)",
+  margin: "4px 6px",
+};
+
+/** A segmented control (page-turn axis, spread, animation). */
+const segGroupStyle: CSSProperties = {
+  display: "flex",
+  gap: 4,
+  padding: 3,
+  borderRadius: 10,
+  background: "rgba(255,255,255,.08)",
+  flex: "0 0 auto",
+};
+
+const segBtnStyle = (on: boolean): CSSProperties => ({
+  minWidth: 40,
+  height: 30,
+  padding: "0 10px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 8,
+  border: "none",
+  background: on ? "#fff" : "transparent",
+  color: on ? "#111" : "rgba(255,255,255,.85)",
+  fontSize: 14,
+  fontWeight: on ? 600 : 400,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "1 1 auto",
+});
+
+/** The little iOS-style switch used for the boolean display prefs. */
+const switchTrackStyle = (on: boolean): CSSProperties => ({
+  position: "relative",
+  width: 44,
+  height: 26,
+  borderRadius: 999,
+  border: "none",
+  padding: 0,
+  flex: "0 0 auto",
+  cursor: "pointer",
+  background: on ? "#34c759" : "rgba(255,255,255,.22)",
+  transition: "background .15s",
+});
+
+const switchKnobStyle = (on: boolean): CSSProperties => ({
+  position: "absolute",
+  top: 3,
+  left: on ? 21 : 3,
+  width: 20,
+  height: 20,
+  borderRadius: "50%",
+  background: "#fff",
+  transition: "left .15s",
+  boxShadow: "0 1px 2px rgba(0,0,0,.4)",
+});
+
+/** Floating exit button for performance mode — always visible, even with the chrome hidden. */
+const perfExitStyle: CSSProperties = {
+  position: "absolute",
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  right: "calc(env(safe-area-inset-right, 0px) + 12px)",
+  zIndex: 1004,
+  width: 40,
+  height: 40,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: "rgba(0,0,0,.5)",
+  color: "#fff",
+  fontSize: 18,
+  lineHeight: 1,
+  cursor: "pointer",
+};
+
+/**
+ * The warm-paper tint. A full-viewport amber layer in `multiply` blend: white paper is
+ * multiplied toward cream, black notation stays black (×amber = black), so it warms the
+ * ground without muddying the ink. Sits above the pages and below the chrome, taking no
+ * pointer events. Fixed to the viewport so it still covers a page mid-zoom.
+ */
+const warmOverlayStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  pointerEvents: "none",
+  background: "#ffe7bf",
+  mixBlendMode: "multiply",
+};
+
+// A single paper leaf that turns over the destination page for the "book" animation. The
+// content is deliberately blank paper (a full snapshot of the outgoing page would cost a
+// raster on the turn path); a blank leaf sweeping over the real next page reads as a turn.
+const bookFlipStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  display: "none",
+  pointerEvents: "none",
+  background: "linear-gradient(105deg, rgba(0,0,0,.16), rgba(255,255,255,0) 30%), #faf8f2",
+  boxShadow: "0 0 60px rgba(0,0,0,.28)",
+  backfaceVisibility: "hidden",
+  willChange: "transform, opacity",
+};
+
+const BOOK_FLIP_KEYFRAMES = `
+@keyframes tnt-flip-fwd-h {
+  from { transform: perspective(1800px) rotateY(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateY(-108deg); opacity: 0; }
+}
+@keyframes tnt-flip-back-h {
+  from { transform: perspective(1800px) rotateY(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateY(108deg); opacity: 0; }
+}
+@keyframes tnt-flip-fwd-v {
+  from { transform: perspective(1800px) rotateX(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateX(108deg); opacity: 0; }
+}
+@keyframes tnt-flip-back-v {
+  from { transform: perspective(1800px) rotateX(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateX(-108deg); opacity: 0; }
+}`;
