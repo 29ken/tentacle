@@ -9829,6 +9829,22 @@ html.dark {
   border-radius: 5px 5px 46% 46% / 5px 5px 100% 100%;
   background: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
 }
+
+/* Empty folder: the front closes flat over the back so it reads as a shut folder
+   (just the tab pokes above), instead of an open pocket you can see down into. */
+.lib-folder.is-empty .lib-folder-front {
+  inset: 17% 3% 6% 3%; /* rise up to just below the back-panel top edge */
+  border-radius: 6px 8px 11px 11px;
+  box-shadow:
+    var(--elev-1),
+    inset 0 2px 0 rgba(255, 255, 255, 0.22); /* no open-pocket floor shadow */
+}
+.lib-folder.is-empty .lib-folder-front::before {
+  height: 30%; /* a flat cover sheen, not a scooped-pocket mouth */
+  border-radius: 6px 8px 0 0;
+  background: linear-gradient(rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0));
+}
+
 @media (hover: hover) {
   /* the folder casts a shape-following drop-shadow, not the flat box-shadow the
      base .lib-face:hover would paint around its transparent bounds */
@@ -9841,6 +9857,12 @@ html.dark {
       var(--elev-2),
       inset 0 2px 0 rgba(255, 255, 255, 0.28),
       inset 0 -14px 22px rgba(0, 0, 0, 0.08);
+  }
+  /* the closed cover keeps its flat shadow on hover (no open-pocket floor) */
+  .lib-folder.is-empty:hover .lib-folder-front {
+    box-shadow:
+      var(--elev-2),
+      inset 0 2px 0 rgba(255, 255, 255, 0.22);
   }
   /* on hover the pocket eases open a touch, revealing more of the pages */
   .lib-folder:hover .lib-folder-papers {

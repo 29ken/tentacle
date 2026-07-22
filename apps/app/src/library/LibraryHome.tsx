@@ -362,7 +362,7 @@ function FolderTile({
     <div className={["lib-tile", dropOver ? "drop-over" : ""].join(" ")}>
       <button
         ref={faceRef}
-        className="lib-face lib-folder"
+        className={["lib-face", "lib-folder", count === 0 ? "is-empty" : ""].join(" ")}
         data-color={folder.color}
         onClick={onOpen}
         aria-label={`Open folder ${folder.name}`}
@@ -370,8 +370,9 @@ function FolderTile({
         {/* A folder drawn in layers so it reads with real depth: a shaded back
             panel with a raised tab, sheets of music paper peeking out, and a
             lit front pocket over the top. All decorative — see `.lib-folder`.
-            The paper only shows when the folder actually holds something, so an
-            empty folder reads as an empty pocket rather than a stuffed one. */}
+            An empty folder drops the paper and the front closes flat over the
+            back (`.is-empty`), so it reads as a shut, empty folder; adding the
+            first item reveals the paper peeking out of an open pocket. */}
         <span className="lib-folder-back" aria-hidden="true" />
         {count > 0 && <span className="lib-folder-papers" aria-hidden="true" />}
         <span className="lib-folder-front" aria-hidden="true" />
