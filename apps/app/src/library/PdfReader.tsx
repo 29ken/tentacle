@@ -538,6 +538,14 @@ export function PdfReader({
   /** Bumped (rAF-coalesced) when the strip is scrolled, to re-run the thumbnail driver. */
   const [stripTick, setStripTick] = useState(0);
   const stripFrameRef = useRef(0);
+  /**
+   * Bumped by the scroll watchdog's `done()` — i.e. each time the READER's own scroller comes to
+   * rest. It exists so work that must not run mid-turn (the thumbnail driver below) can decline a
+   * pass while `scrollingRef` is up and still be guaranteed a re-run at rest: `page` flips at the
+   * MIDDLE of a turn, so an effect keyed on `page` alone fires exactly once, at the worst moment,
+   * and a declined pass would otherwise never come back.
+   */
+  const [settleTick, setSettleTick] = useState(0);
 
   // --- pinch-zoom state ---------------------------------------------------------
   /**
@@ -1237,29 +1245,36 @@ export function PdfReader({
    *
    * Called from the scroll watchdog `done()` — i.e. ONLY once motion has fully stopped — so
    * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). It heals
-   * the leak at both ends: restore mandatory snapping (so the next turn snaps), and nudge the
-   * current off-grid rest onto its nearest page.
+   * the leak at both ends, but ONE END AT A TIME: parked off-grid it glides onto the nearest page
+   * with snapping still off and reports `true` (a heal scroll is in flight); parked on-grid it
+   * restores mandatory snapping and reports `false`. Never both in one pass — restoring `mandatory`
+   * on an off-grid scroller makes WebKit start its OWN re-snap animation toward the nearest snap
+   * point the moment the property lands, while the nudge's smooth `scrollTo` animates toward the
+   * rounded page: two animators tugging at one scroller, which the user sees as the page freezing
+   * between two pages and then creeping across over several seconds. The heal scroll's own rest
+   * re-enters here through `done()`, lands in the on-grid branch, and restores mandatory with
+   * nothing left in flight to fight.
    *
    * It must never fire while a finger is still on the glass (a reader deliberately holding a page
    * mid-turn), so liveness is asked of the DOM, not of `pointersRef`: a dropped `pointerup` leaves a
    * stale entry the element has already disowned (`hasPointerCapture` is false) — which is exactly
    * the wedged turn we DO want to heal — while a real held finger still reports its capture.
    */
-  const resnapIfParkedOffGrid = (): void => {
+  const resnapIfParkedOffGrid = (): boolean => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!host) return false;
     // Zoomed / parked-above-fit owns an off-fit offset on purpose; a live pinch/pan is mid-gesture.
-    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return;
+    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return false;
     const step = screenSizeRef.current || 0;
-    if (!(step > 0)) return;
+    if (!(step > 0)) return false;
     // Any pointer the DOM still holds is a finger genuinely down — leave it be. A pointer we never
     // captured (a native one-finger turn) is unjudgeable, so treat it as down too: its rest is
     // native snapping's to resolve, not ours.
     const pts = pointersRef.current;
     for (const pid of pts.keys()) {
       const el = captureElRef.current.get(pid);
-      if (!el) return; // uncaptured → cannot confirm gone → do not touch the scroller
-      if (el.isConnected && el.hasPointerCapture(pid)) return; // still down
+      if (!el) return false; // uncaptured → cannot confirm gone → do not touch the scroller
+      if (el.isConnected && el.hasPointerCapture(pid)) return false; // still down
     }
     // Every tracked pointer is gone; drop the stale bookkeeping a lost `pointerup` left behind so a
     // fresh gesture starts clean.
@@ -1267,21 +1282,29 @@ export function PdfReader({
     captureElRef.current.clear();
     navDragRef.current = null;
     const axisH = axisHorizontalRef.current;
-    // Restore snapping so the NEXT swipe lands on a page — this undoes the leaked `none`. It matches
-    // what React's `pagesStyle` wants at fit, so the imperative write can never desync from React.
-    host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
     const pos = axisH ? host.scrollLeft : host.scrollTop;
     const maxScroll = axisH
       ? host.scrollWidth - host.clientWidth
       : host.scrollHeight - host.clientHeight;
     const target = Math.min(Math.max(Math.round(pos / step) * step, 0), Math.max(0, maxScroll));
-    // Only when genuinely parked off a boundary. A normal rest is already on the grid, so this is a
-    // no-op on every ordinary turn and moves the reader only when it is actually stuck between pages.
+    // Only when genuinely parked off a boundary. A normal rest is already on the grid, so every
+    // ordinary turn takes the restore branch and moves nothing.
     if (Math.abs(target - pos) > 1) {
+      // Glide onto the page with snapping still OFF — see the freeze-and-creep note above. The
+      // explicit write matters: the abandoned-native-snap flavour of this parking leaves
+      // `mandatory` up, and scrolling under live mandatory snapping is the exact fight this
+      // function exists to end.
+      host.style.scrollSnapType = "none";
       host.scrollTo(
         axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
       );
+      return true;
     }
+    // At rest ON the grid: the one moment snapping can come back without starting a fight. This
+    // undoes the leaked `none` (and the heal scroll's own `none` one rest later). It matches what
+    // React's `pagesStyle` wants at fit, so the imperative write can never desync from React.
+    host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
+    return false;
   };
 
   /**
@@ -2151,10 +2174,20 @@ export function PdfReader({
       settleTargetRef.current = null;
       // Motion has fully stopped: this is the one safe moment to re-snap. If a dropped `pointerup`
       // on a hand-driven turn (or a mid-momentum DOM mutation) left the reader parked between two
-      // pages with snapping quietly off, put it right — see `resnapIfParkedOffGrid`. A no-op on an
-      // ordinary rest, which is already on the grid.
-      resnapIfParkedOffGrid();
+      // pages with snapping quietly off, put it right — see `resnapIfParkedOffGrid`. On an
+      // ordinary rest (already on the grid) it just restores snapping and reports false.
+      if (resnapIfParkedOffGrid()) return;
+      // ^ true = the heal just launched its own settle scroll, i.e. this was NOT a real rest.
+      // Reconciling under that animation is the documented mid-momentum snap-abandon trigger (a
+      // canvas swap while the scroller moves), which would strand the heal exactly where the
+      // original parking stranded the turn. The heal scroll re-enters `done()` at ITS rest, and
+      // everything below runs then.
       reconcile();
+      // Re-decide the resting layer promotion here rather than mid-turn — see `syncPromotion`'s
+      // scrolling guard. Its own effect fired at the page flip, i.e. mid-scroll, and declined.
+      syncPromotion();
+      // Release any pass that declined while the turn was live (the thumbnail driver).
+      setSettleTick((t) => t + 1);
     };
     /**
      * `scrollend` fires once scrolling AND the snap animation have finished, which is the only
@@ -2348,6 +2381,13 @@ export function PdfReader({
    */
   useEffect(() => {
     if (!chrome || numPages === 0 || pageGeom.length === 0) return;
+    // Never START thumbnail work mid-turn. This effect is keyed on `page`, which flips at the
+    // MIDDLE of a turn — so with the strip up, a cold tile meant a full-resolution decode (or a
+    // pdf.js render) landing as a multi-hundred-ms main-thread block at the exact seam of the
+    // snap animation. That is the stall that lets the 260ms watchdog fire mid-motion and starves
+    // the settle into a crawl. A declined pass is not lost: `done()` bumps `settleTick`, so it
+    // re-runs the moment the reader is at rest.
+    if (scrollingRef.current) return;
     const strip = stripRef.current;
     if (!strip) return;
     const range = visibleThumbRange(
@@ -2371,7 +2411,7 @@ export function PdfReader({
     const slots = THUMB_CONCURRENCY - thumbPendingRef.current.size;
     for (const n of want.slice(0, Math.max(0, slots))) void makeThumb(n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
+  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick, settleTick]);
 
   /** Keep the current page's tile in view as the reader turns pages. */
   useEffect(() => {
@@ -2538,6 +2578,12 @@ export function PdfReader({
    */
   const syncPromotion = (forPage: number = pageRef.current): void => {
     if (gestureActiveRef.current) return;
+    // Nor mid-scroll: `page` flips at the MIDDLE of a turn, so the effect below lands this hint
+    // change with the snap animation still in flight — tearing down the outgoing screen's
+    // compositor layer while it is half on glass is a compositing rebuild under a live snap, the
+    // same class of mid-momentum disturbance `reconcile` refuses. The watchdog's `done()` calls
+    // this again once the turn has settled.
+    if (scrollingRef.current) return;
     const parked = isZoomed(zoomRef.current);
     const idx = Math.round((forPage - 1) / (perScreenRef.current || 1));
     const screen = parked ? null : screensRef.current[idx] ?? null;
@@ -3462,13 +3508,26 @@ export function PdfReader({
         // 260ms instead of being cleared.
         const at = axisH ? host.scrollLeft : host.scrollTop;
         settleTargetRef.current = target === at ? null : { target, axisHorizontal: axisH };
-        // A manual swipe is direct manipulation; the settle just snaps to a page. `instant` jumps
-        // it; slide/book both glide (no flip leaf here — the finger already did the turning).
-        host.scrollTo(
-          axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
-        );
+        if (target === at) {
+          // Nothing will move (a spring-back that never left, or a pre-layout step): no scroll
+          // event will ever fire, so no `done()` would run — snapping has to come back here.
+          restoreSnap();
+        } else {
+          // A manual swipe is direct manipulation; the settle just snaps to a page. `instant`
+          // jumps it; slide/book both glide (no flip leaf here — the finger already did the
+          // turning). Snapping stays OFF until this settle lands: restoring `mandatory` now, with
+          // the scroller mid-page, makes WebKit start its own re-snap toward the NEAREST page
+          // while this scroll animates toward the COMMITTED one — after a short flick those are
+          // OPPOSITE pages, and the two animators tugging at the scroller is the "page freezes
+          // between two pages, then creeps across" bug. The settle's rest runs `done()` →
+          // `resnapIfParkedOffGrid`, which restores mandatory once nothing is in flight.
+          host.scrollTo(
+            axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
+          );
+        }
+      } else {
+        restoreSnap();
       }
-      restoreSnap();
       return;
     }
     restoreSnap();
