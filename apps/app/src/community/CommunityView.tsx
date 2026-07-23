@@ -1963,9 +1963,7 @@ function ProfileRepertoire({
         </ul>
       ) : (
         <p className="hint" style={{ margin: "6px 0 0" }}>
-          {isMe
-            ? "Save pieces from the Library (“Add to repertoire”) to build your list."
-            : "No pieces saved yet."}
+          No pieces saved yet.
         </p>
       )}
     </section>
