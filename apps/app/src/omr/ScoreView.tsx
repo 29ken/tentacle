@@ -38,8 +38,10 @@
  * audience uses has already made.
  */
 import {
+  forwardRef,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -134,6 +136,14 @@ export interface AnnotationProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  /**
+   * Clearance handed to the palette for a shell whose own chrome overlays the reader's edges —
+   * `StampPalette` docks on any of the four edges, and without the shell's top-bar height here a
+   * top-docked palette sits buried under that bar (see `StampPalette.topInset`, built for exactly
+   * this). Inline readers have no overlay chrome and omit these.
+   */
+  paletteTopInset?: number;
+  paletteBottomInset?: number;
 }
 
 interface ScoreViewProps {
@@ -154,6 +164,14 @@ interface ScoreViewProps {
    * this with the beat that was landed on. Omit to disable seeking.
    */
   onSeekBeat?: (beat: number) => void;
+  /**
+   * Whether a plain TAP seeks (the default). The fullscreen shell turns this off so a tap can
+   * toggle its chrome instead — dragging the cursor line (and the shell's own scrubber) remain
+   * the seek gestures there, which is how every PDF/video surface this audience uses behaves.
+   * With this off, taps are left to bubble to the shell; the click that follows a line-drag is
+   * still swallowed AND stopped, so dropping the line never doubles as a chrome toggle.
+   */
+  seekOnTap?: boolean;
   /**
    * Scale the engraving to fill the available section instead of holding the manual zoom.
    * Turned on while a piece plays live (the notation takes over the screen — `.live-stage`).
@@ -185,6 +203,24 @@ interface ScoreViewProps {
    * reader is where pagination is edited. Inline callers omit this and are completely unaffected.
    */
   immersive?: boolean;
+  /**
+   * Page count + the page under the viewport, reported after each real render and as the user
+   * scrolls. What a shell's page counter and filmstrip highlight read. Deduplicated — fires only
+   * when either number actually changes.
+   */
+  onPageInfo?: (info: { count: number; current: number }) => void;
+  /**
+   * A real engraving render just landed (first layout, a pagination reflow, the blank-sheet
+   * self-heal). The signal a shell uses to (re)build page thumbnails — scroll and zoom never
+   * fire it, because the engraving is frozen and only these events change the pixels.
+   */
+  onRendered?: () => void;
+}
+
+/** What a shell can ask of the reader imperatively. */
+export interface ScoreViewHandle {
+  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
+  scrollToPage(index: number): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -326,19 +362,22 @@ function cacheRender(key: string, snap: RenderSnapshot): void {
  *
  * The page renders on a white canvas regardless of app theme so notation stays legible.
  */
-export function ScoreView({
+export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function ScoreView({
   musicXmlUrl,
   musicXml,
   flaggedMeasures = NO_FLAGS,
   cursorBeat,
   onSeekBeat,
+  seekOnTap = true,
   autoFit = false,
   previewOnly = false,
   onRequestFullscreen,
   breakOverrides = NO_OVERRIDES,
   annotation,
   immersive = false,
-}: ScoreViewProps) {
+  onPageInfo,
+  onRendered,
+}: ScoreViewProps, ref) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
@@ -555,6 +594,47 @@ export function ScoreView({
     applyView(readFit * userFactorRef.current);
   }, [applyView]);
 
+  // ---- page info for a wrapping shell (counter + filmstrip) -------------------
+  const onPageInfoRef = useRef(onPageInfo);
+  onPageInfoRef.current = onPageInfo;
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
+  const lastPageInfoRef = useRef<{ count: number; current: number } | null>(null);
+  /** Report {count, current} when either changes. Cheap enough to be the scroll handler. */
+  const reportPageInfo = useCallback(() => {
+    const cb = onPageInfoRef.current;
+    const wrap = wrapRef.current;
+    const count = frozenRef.current?.pageOrigins.length ?? 0;
+    if (!cb || !wrap || count === 0) return;
+    const ph = pageSizePxRef.current.height * viewRef.current;
+    if (!(ph > 0)) return;
+    const current = Math.max(0, Math.min(count - 1, pageIndexAt(wrap.scrollTop, ph)));
+    const last = lastPageInfoRef.current;
+    if (last && last.count === count && last.current === current) return;
+    lastPageInfoRef.current = { count, current };
+    cb({ count, current });
+  }, []);
+
+  /** The shell's imperative surface — see `ScoreViewHandle`. */
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToPage(index: number) {
+        const wrap = wrapRef.current;
+        const origins = frozenRef.current?.pageOrigins;
+        if (!wrap || !origins || origins.length === 0) return;
+        const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+        // The real measured page top (origins carry inter-page gaps), scaled by the transform —
+        // the uniform-height estimate is only the fallback for a page that never measured.
+        const o = origins[i];
+        const ph = pageSizePxRef.current.height * viewRef.current;
+        const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
+        wrap.scrollTo({ top, behavior: "smooth" });
+      },
+    }),
+    [],
+  );
+
   /**
    * Everything that depends on the engraved geometry, run once after each real render:
    * measure the pages out of the DOM, rebuild the snapshot, re-fit, and replace the cursor.
@@ -589,8 +669,12 @@ export function ScoreView({
     setPageSizePx(pageBox);
     setNatural({ width: frozenPageWidthPx(), height: host.offsetHeight });
     refit();
+    // Mirror the refs the report reads BEFORE reporting — the setState above lands later.
+    pageSizePxRef.current = pageBox;
+    reportPageInfo();
+    onRenderedRef.current?.();
     if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, [refit]);
+  }, [refit, reportPageInfo]);
 
   /**
    * The single OSMD render path. Renders ONCE at the canonical scale into the fixed-width
@@ -833,6 +917,12 @@ export function ScoreView({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Discharge a stale post-drag click suppression. `handlePointerUp` latches it expecting a
+    // trailing click to consume it — but iOS synthesizes NO click after a touch that actually
+    // dragged, so after every real line-drag the latch survives and would eat the NEXT tap
+    // (the seek here; the chrome toggle in the fullscreen shell). A genuine drag-drop click is
+    // always dispatched before the next pointerdown, so clearing here never un-swallows one.
+    suppressClickRef.current = false;
     // The Pencil reaches THIS handler (not the marks overlay) while the reader is in read mode:
     // the overlay takes no events when the tool is `select`, so the sheet itself is where the
     // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
@@ -885,8 +975,12 @@ export function ScoreView({
     if (!onSeekBeat || loading || !loadedRef.current || pinchActiveRef.current) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
+      // The click that follows dropping the dragged line is not a tap — and must not reach a
+      // shell whose taps toggle its chrome (see `seekOnTap`).
+      e.stopPropagation();
       return;
     }
+    if (!seekOnTap) return; // the tap belongs to the shell; the line drag above still seeks
     const beat = beatAt(e.clientX, e.clientY);
     if (beat != null) onSeekBeat(beat);
   };
@@ -1350,6 +1444,7 @@ export function ScoreView({
         onPointerUp={handlePointerUp}
         onPointerCancel={() => (seekDragRef.current = null)}
         onClick={handleClick}
+        onScroll={reportPageInfo}
         style={{
           ...(onSeekBeat ? { cursor: "pointer" } : {}),
           // Preview: clip to the first screen and don't scroll — reading the whole
@@ -1360,7 +1455,11 @@ export function ScoreView({
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
             : {}),
         }}
-        title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
+        title={
+          onSeekBeat && seekOnTap
+            ? "Tap a note to listen from there; drag the line to seek"
+            : undefined
+        }
       >
         {loading && <NotationSkeleton />}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
@@ -1473,6 +1572,8 @@ export function ScoreView({
           onRedo={annotation.onRedo ?? (() => {})}
           penMode={penMode}
           onPenModeChange={setPenMode}
+          topInset={annotation.paletteTopInset ?? 0}
+          bottomInset={annotation.paletteBottomInset ?? 0}
         />
       )}
 
@@ -1497,7 +1598,7 @@ export function ScoreView({
       )}
     </div>
   );
-}
+});
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",

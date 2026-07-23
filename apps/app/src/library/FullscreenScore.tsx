@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { ScoreView, type AnnotationProps } from "../omr/ScoreView.tsx";
+import {
+  ScoreView,
+  type AnnotationProps,
+  type ScoreViewHandle,
+} from "../omr/ScoreView.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { fetchListenTimeline } from "../live/listenParts.ts";
 import { partLabels } from "./partLabels.ts";
@@ -13,32 +17,61 @@ import {
 import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { markScoreId } from "./layout/readerGeometry.ts";
+import { FROZEN_PAGE_ASPECT } from "./layout/frozenLayout.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
+import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, useAnnot } from "./annot/markDoc.ts";
 import { PEN_COLOR } from "./annot/exportPdf.ts";
 import type { StampSymbol } from "./annot/types.ts";
 
 /**
- * Full-screen, page-flipping sheet-music reader for a library piece.
+ * Full-screen sheet-music reader for a library piece.
  *
- * WHAT THIS IS NOW (and why it is so much smaller than it was). The reader used to own its own
- * OpenSheetMusicDisplay engine, its own paginated render, its own pinch/pan/seek gesture layer
- * and its own marks overlay — a second, parallel implementation of everything `ScoreView`
- * already does. The two drifted, and freehand ink could not be page-anchored on this surface
- * because it reflowed on every note-size change and rotation.
+ * WHAT THIS IS (and why it is so much smaller than it once was). The reader used to own its own
+ * OpenSheetMusicDisplay engine — a second, parallel implementation of everything `ScoreView`
+ * already does. It now RENDERS THROUGH `ScoreView` (one frozen engraving, pinch-zoomed by a
+ * viewport transform, page-frame ink, page-break lock — all device-proven), and owns only what
+ * `ScoreView` does not: the immersive shell, and the playback transport.
  *
- * So this reader now RENDERS THROUGH `ScoreView` — the one frozen engraving, pinch-zoomed by a
- * viewport transform, with page-frame ink and the page-break lock all built in and already
- * proven on device. What is left here is exactly the part `ScoreView` does not do: the immersive
- * full-screen shell, and the playback TRANSPORT (Listen engine + scrubber + part picker + the
- * play-along / download / mark-up actions). Playback drives `ScoreView`'s cursor by beat and
- * `ScoreView` follows it; tapping or dragging on the score seeks back through `onSeekBeat`.
+ * THE CHROME COPIES `PdfReader`, deliberately. Same top bar (close · title + page counter ·
+ * actions), same bottom banner anchored to the bottom edge with a tap-to-jump filmstrip, same
+ * tap-anywhere-to-toggle with the same 3s auto-hide and the same 200ms opacity fade — so the two
+ * kinds of sheet music in the library read as ONE reader with one habit set. What is different
+ * is exactly what a score can do that a picture cannot: the bottom banner carries a playback
+ * transport (play/pause + scrubber on the performance clock, a part picker for multi-part
+ * scores, and Play along into live grading).
  *
- * BEATS vs SECONDS, the one subtlety worth stating: the score cursor tracks NOTES (a beat, which
- * jumps back on a repeat) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds,
- * repeats expanded, monotonic). They are deliberately two different quantities from two different
- * ListenButton callbacks (`onBeat` vs `onTime`) — see the callbacks below.
+ * TAPS TOGGLE CHROME, NOT SEEK — the one behavior that departs from the inline reader. Both
+ * gestures want the same tap, and this surface resolves it the way every PDF/video surface the
+ * audience uses does: a tap flips the chrome; seeking is dragging the playback line (still live,
+ * `ScoreView`'s own gesture) or the scrubber. `seekOnTap={false}` is that decision, and
+ * `ScoreView` stops the propagation of a line-drag's trailing click so dropping the line never
+ * doubles as a chrome toggle.
+ *
+ * BEATS vs SECONDS: the score cursor tracks NOTES (a beat — jumps back on a repeat, from
+ * `onBeat`) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds, monotonic, from
+ * `onTime`). They are deliberately two different quantities from two different callbacks.
  */
+
+/** Same auto-hide the PDF reader uses — one habit, both readers. */
+const CHROME_AUTOHIDE_MS = 3000;
+/** Filmstrip tile height, matching `PdfReader`'s strip so the two readers' bottoms rhyme. */
+const THUMB_TILE_H = 92;
+const THUMB_TILE_GAP = 4;
+/**
+ * Pages past this many get a numbered tile instead of a picture. Each thumbnail retains the
+ * page's full serialized SVG in a blob for the reader's lifetime — fine for the etudes and
+ * sonata movements this audience reads, but a symphony movement would pin tens of MB on a
+ * device this app already has to nurse past jetsam (see the PDF reader's thumbnail caps). A
+ * numbered tile still jumps; only the preview is given up, exactly `PdfReader`'s placeholder.
+ */
+const MAX_THUMB_PAGES = 24;
+/**
+ * The top bar's height over the sheet, handed to the palette as `paletteTopInset` so a
+ * top-docked `StampPalette` clears the bar instead of sitting buried under it (the bar is
+ * pinned visible for all of marking mode). 48px touch targets + 2×8px padding.
+ */
+const TOP_BAR_H = 64;
 
 /**
  * The stamp a fresh reader offers — a bow direction, matching `PdfReader` and `ScoreView` so the
@@ -46,13 +79,6 @@ import type { StampSymbol } from "./annot/types.ts";
  * per passage.
  */
 const DEFAULT_STAMP: StampSymbol = "bowDown";
-
-/**
- * Above the annotation tool bar (`StampPalette` docks at z 1002 and can be dragged to any edge). On
- * a phone that bar is wider than the screen, so at an equal z-index it paints over the top-right
- * corner and the later sibling wins — the ways out of marking mode have to outrank it.
- */
-const ABOVE_PALETTE_Z = 1004;
 
 /** How long the piece actually PLAYS, in seconds — repeats expanded, each section at its own
  *  tempo. (The written length would under-report a piece with repeats.) */
@@ -83,6 +109,13 @@ export function FullscreenScore({
   onClose: () => void;
 }) {
   const listenRef = useRef<ListenHandle>(null);
+  const scoreRef = useRef<ScoreViewHandle>(null);
+  /** The div the reader fills — also where the filmstrip finds the engraved page SVGs. */
+  const fillRef = useRef<HTMLDivElement>(null);
+
+  // --- chrome (the PDF reader's state machine) -----------------------------------------
+  const [chrome, setChrome] = useState(true);
+  const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
 
   // --- playback transport --------------------------------------------------------------
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
@@ -98,8 +131,16 @@ export function FullscreenScore({
   const [scrub, setScrub] = useState<number | null>(null); // seconds; non-null while dragging
   const scrubbingRef = useRef(false);
   /**
+   * State mirror of `scrubbingRef`, because the auto-hide pin must engage when the finger LANDS
+   * on the scrubber. `scrub` goes non-null only on the first value CHANGE, so pinning on it alone
+   * let the 3s timer expire under a finger that was still aiming — the banner faded mid-grab and
+   * the rest of the drag drove an invisible slider (iOS keeps delivering the touch to the element
+   * it started on). A ref can't re-run the effect; this can. Cleared where the ref is cleared.
+   */
+  const [scrubbing, setScrubbing] = useState(false);
+  /**
    * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`)
-   * while sounding, and by a tap/line-drag on the score (`onSeekBeat`) while stopped. Never set
+   * while sounding, and by dragging the line on the score (`onSeekBeat`) while stopped. Never set
    * to null — the line stays put as a place-marker when playback stops, which is also the handle
    * you grab to seek.
    */
@@ -107,13 +148,14 @@ export function FullscreenScore({
 
   // --- annotation ----------------------------------------------------------------------
   /**
-   * Marking mode. Off, the palette is hidden and the tool is `select`, so `ScoreView` draws saved
-   * marks read-only and the transport owns the bottom edge; on, `ScoreView` renders the shared
-   * `StampPalette` and the transport stands down (the two never fight for the same pixels). The
-   * gate is which annotation callbacks we pass: the palette shows only when `onStampChange` /
-   * `onInkColorChange` are present, so passing them only while marking is what toggles it — while
-   * `onToolChange` is ALWAYS passed, so a Pencil landing on the sheet can arm the writer and enter
-   * this mode on its own (see the annotation object below).
+   * Marking mode. The ✎ in the top bar toggles it (exactly `PdfReader`'s pencil button). While
+   * on, the bottom banner stands down — `ScoreView` renders the shared `StampPalette`, and the
+   * two must not fight for the bottom edge — and the chrome is PINNED open (see the auto-hide
+   * effect): with a writer armed the marks layer swallows every tap, so a hidden top bar could
+   * never be summoned back and ✕/✎ would be unreachable. The palette gate is which callbacks we
+   * pass: `ScoreView` shows its palette only when the stamp/color callbacks are present, so
+   * passing them only while marking is what toggles it — while `onToolChange` is ALWAYS passed,
+   * so a Pencil landing on the sheet can arm the writer and enter this mode on its own.
    */
   const [annotating, setAnnotating] = useState(false);
   const [tool, setTool] = useState<AnnotTool>("select");
@@ -130,7 +172,7 @@ export function FullscreenScore({
   const applyMarks = useAnnot((s) => s.apply);
   // Is the global, single-document marks store actually holding THIS score right now? `open()` is
   // async (flush → placeholder → read), and writing onto the wrong document during that window
-  // destroys the real one — so every read/write is gated on this, exactly as the old reader did.
+  // destroys the real one — so every read/write is gated on this.
   const annotReady = annotScoreId === scoreId && !annotLoading;
   const marks = annotReady ? annotHistory.present.marks : [];
 
@@ -144,6 +186,7 @@ export function FullscreenScore({
 
   const enterAnnotating = () => {
     setAnnotating(true);
+    setChrome(true); // marking needs the top bar (✎/✕); it is pinned while the mode is on
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
   };
   const exitAnnotating = () => {
@@ -152,9 +195,120 @@ export function FullscreenScore({
   };
 
   /**
-   * A tap on a bar, or a drop of the dragged playback line, reported by `ScoreView`. Move the
-   * cursor there; if we're already sounding, re-seek playback to it (a notation beat — the first
-   * pass through that bar), otherwise just park the line and let the Play button start from it.
+   * The filmstrip's activity tick — `PdfReader`'s `stripTick`, kept for the same reason: browsing
+   * the strip changes no other state, so without it the auto-hide timer keeps counting from when
+   * the chrome appeared and fades the banner mid-scroll. rAF-coalesced; a strip scroll fires per
+   * frame and each bump re-renders the banner.
+   */
+  const [stripTick, setStripTick] = useState(0);
+  const stripTickRafRef = useRef(0);
+  const onStripScroll = () => {
+    if (stripTickRafRef.current) return;
+    stripTickRafRef.current = requestAnimationFrame(() => {
+      stripTickRafRef.current = 0;
+      setStripTick((t) => t + 1);
+    });
+  };
+  useEffect(() => () => cancelAnimationFrame(stripTickRafRef.current), []);
+
+  /**
+   * Auto-hide, from the PDF reader: 3s after the chrome comes up it fades — unless PINNED
+   * (marking mode, or a finger on the scrubber, either of which would strand the user
+   * mid-interaction) — and every banner activity RE-ARMS the timer: play/pause, a page turn,
+   * strip browsing (`stripTick`), part picking (`chosenParts`). Anything the user is actively
+   * touching must not fade under their finger.
+   */
+  useEffect(() => {
+    if (!chrome) return;
+    if (annotating || scrubbing || scrub != null) return; // pinned open
+    const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
+    return () => window.clearTimeout(t);
+  }, [chrome, annotating, scrubbing, scrub, playing, pageInfo, stripTick, chosenParts]);
+
+  /** Fade-and-disarm, the PDF reader's `hide()` — the bars stay mounted so layout never jumps. */
+  const hide = (base: CSSProperties): CSSProperties =>
+    chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
+
+  // --- filmstrip thumbnails ------------------------------------------------------------
+  /**
+   * One `<img>` per engraved page, from the page's own SVG serialized to a blob URL.
+   *
+   * This is far cheaper than the PDF reader's canvas pipeline and needs none of its concurrency
+   * caps: the engraving is already vector DOM, serialization is a string copy, and the browser
+   * rasterizes each `<img>` at its 65px display size — not at page size. Verified self-contained:
+   * OSMD draws every glyph as a `<path>` (no external refs, no fonts for the notation); only text
+   * labels fall back to a default font in the thumbnail, which at this size is unreadable anyway.
+   * Rebuilt on `onRendered` — the only moments the frozen engraving's pixels can change — and
+   * never on zoom or scroll.
+   */
+  const [thumbs, setThumbs] = useState<(string | null)[]>([]);
+  const thumbsRef = useRef<string[]>([]);
+  const [renderTick, setRenderTick] = useState(0);
+  useEffect(() => {
+    if (renderTick === 0) return; // nothing engraved yet
+    const fill = fillRef.current;
+    if (!fill) return;
+    // ONE page per frame, capped: serializing a dense page is ~hundreds of KB of string work,
+    // and doing a whole score in one callback is a visible stall right when the sheet appears.
+    // Tiles fill in progressively, numbered placeholders first — PdfReader's exact behavior.
+    const svgs = Array.from(fill.querySelectorAll(".score-host svg")).slice(0, MAX_THUMB_PAGES);
+    const ser = new XMLSerializer();
+    const urls: (string | null)[] = [];
+    const replaced = thumbsRef.current;
+    let raf = 0;
+    let committed = false;
+    const step = () => {
+      if (urls.length >= svgs.length) {
+        committed = true;
+        thumbsRef.current = urls.filter((u): u is string => u != null);
+        setThumbs(urls);
+        // Revoke the REPLACED thumbs only after the new ones have committed and painted:
+        // WKWebView blanks an <img> whose blob URL is revoked while it is still attached
+        // (the same detach-before-revoke rule the PDF reader's page images follow).
+        window.setTimeout(() => replaced.forEach((u) => URL.revokeObjectURL(u)), 1000);
+        return;
+      }
+      try {
+        const el = svgs[urls.length];
+        urls.push(
+          URL.createObjectURL(new Blob([ser.serializeToString(el)], { type: "image/svg+xml" })),
+        );
+      } catch {
+        urls.push(null); // an unserializable page keeps its numbered tile; the rest still work
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      // A superseded pass (another render landed mid-serialize) must not leak what it made.
+      // A COMPLETED pass's URLs are the live thumbs — those are revoked by the next pass's
+      // `replaced` handoff, or by the unmount cleanup below.
+      if (!committed) urls.forEach((u) => u && URL.revokeObjectURL(u));
+    };
+  }, [renderTick]);
+  useEffect(
+    () => () => {
+      thumbsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    },
+    [],
+  );
+
+  // Keep the current page's tile in view as pages turn (playback auto-follow included).
+  // `annotating` is a dep because leaving marking mode REMOUNTS the banner: a fresh strip is
+  // parked at scrollLeft 0, and without re-centering here it would stay there however deep in
+  // the score the reader is.
+  const stripRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!chrome || annotating) return;
+    const tile = stripRef.current?.children[pageInfo.current] as HTMLElement | undefined;
+    tile?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, [pageInfo, chrome, annotating]);
+
+  /**
+   * A line-drag drop reported by `ScoreView` (plain taps toggle chrome instead — `seekOnTap` is
+   * off). Move the cursor there; if already sounding, re-seek playback to it (a notation beat —
+   * the first pass through that bar), otherwise park the line for the Play button.
    */
   const onSeekBeat = (b: number) => {
     setBeat(b);
@@ -170,10 +324,13 @@ export function FullscreenScore({
     onAdd: (m) => applyMarks((d) => addMark(d, m)),
     onErase: (ids) => applyMarks((d) => removeMarks(d, ids)),
     onSkippedChange: setSkipped,
+    // The top bar is pinned visible for all of marking mode — a top-docked palette must clear it.
+    paletteTopInset: TOP_BAR_H,
     // Always present: lets a Pencil landing on the sheet arm the writer and enter marking mode.
     onToolChange: (t) => {
       setTool(t);
       setAnnotating(true);
+      setChrome(true); // the same pin `enterAnnotating` applies — a Pencil entry must not differ
     },
     // Present only while marking — their presence is what makes `ScoreView` render the palette.
     ...(annotating
@@ -231,6 +388,7 @@ export function FullscreenScore({
   const commitScrub = () => {
     if (!scrubbingRef.current && scrub == null) return;
     scrubbingRef.current = false;
+    setScrubbing(false);
     const b = scrub;
     // Adopt the dropped position BEFORE clearing `scrub`, or the thumb snaps back to the old time.
     if (b != null) setPlaySec(b);
@@ -269,32 +427,95 @@ export function FullscreenScore({
   return createPortal(
     <div style={overlayStyle}>
       {/* The frozen engraving, pinch-zoom, cursor, page-frame ink and page-break lock are all
-          ScoreView's. The shell only fills it and wraps it with the transport below. */}
-      <div style={scoreFillStyle}>
+          ScoreView's. A tap here toggles the chrome (seekOnTap is off; ScoreView stops the
+          propagation of a line-drag's trailing click, and the marks layer swallows everything
+          while a writer is armed — so only genuine reading-mode taps arrive). */}
+      <div
+        ref={fillRef}
+        style={scoreFillStyle}
+        onClick={() => {
+          if (!annotating) setChrome((c) => !c);
+        }}
+      >
         <ScoreView
+          ref={scoreRef}
           musicXmlUrl={musicXmlUrl}
           cursorBeat={beat}
           onSeekBeat={onSeekBeat}
+          seekOnTap={false}
           annotation={annotation}
           immersive
+          onPageInfo={setPageInfo}
+          onRendered={() => setRenderTick((t) => t + 1)}
         />
       </div>
 
-      <button aria-label="Exit full screen" style={closeStyle} onClick={onClose}>
-        ✕
-      </button>
+      {/* Headless playback engine. OUTSIDE the banner so hiding chrome or entering marking mode
+          can never unmount it mid-song. NOT passed a `timeline` prop: ListenButton's effect
+          depends on it and its cleanup STOPS playback, so handing it one mid-song would cut the
+          audio; it fetches its own from `target`. */}
+      <div style={{ display: "none" }}>
+        <ListenButton
+          ref={listenRef}
+          target={listen.target}
+          title={listen.title}
+          tempoMap={listen.tempoMap}
+          parts={chosenParts}
+          onParts={setScoreParts}
+          // The score cursor follows the NOTES (a beat — jumps back on a repeat); the transport
+          // follows the CLOCK (seconds — never does). The null onBeat fires on stop is ignored so
+          // the line stays put as a place-marker.
+          onBeat={(b) => {
+            if (b != null && !scrubbingRef.current) setBeat(b);
+          }}
+          onTime={(sec) => {
+            if (!scrubbingRef.current) setPlaySec(sec);
+          }}
+          onPlayingChange={(p) => {
+            setPlaying(p);
+            if (!p) setChrome(true); // stopping is when you reach for the controls
+          }}
+          onTimeline={setTimeline}
+        />
+      </div>
 
-      {/* The way out of marking mode — beside ✕, never inside the palette (whose trailing end is
-          clipped by the reader's overflow on a phone). Above the palette so it stays reachable. */}
-      {annotating && (
-        <button aria-label="Finish marking up" style={doneMarkingStyle} onClick={exitAnnotating}>
-          Done
+      {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
+      <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
+        <button aria-label="Close" style={barBtnStyle(false)} onClick={onClose}>
+          ✕
         </button>
-      )}
+        <div style={topBarTitleStyle}>
+          <span style={topBarNameStyle}>{listen.title}</span>
+          {pageInfo.count > 1 && (
+            <span style={topBarPageStyle}>
+              {pageInfo.current + 1} / {pageInfo.count}
+            </span>
+          )}
+        </div>
+        <a
+          aria-label="Download"
+          title="Download MusicXML"
+          style={{ ...barBtnStyle(false), textDecoration: "none" }}
+          href={downloadUrl}
+          target="_blank"
+          rel="noreferrer"
+          download
+        >
+          ⤓
+        </a>
+        <button
+          aria-label={annotating ? "Finish marking up" : "Mark up"}
+          aria-pressed={annotating}
+          style={barBtnStyle(annotating)}
+          onClick={() => (annotating ? exitAnnotating() : enterAnnotating())}
+        >
+          ✎
+        </button>
+      </div>
 
       {/* Marks the current layout could not place — never silent (a missing bowing is
-          indistinguishable from one the app lost). Hidden while marking (the palette is up). */}
-      {skipped > 0 && !annotating && (
+          indistinguishable from one the app lost). */}
+      {skipped > 0 && (
         <div style={skippedNoticeStyle}>
           {skipped} mark{skipped === 1 ? "" : "s"} could not be placed on this layout
         </div>
@@ -303,126 +524,120 @@ export function FullscreenScore({
       {/* Marks that could not be stored anywhere. Not dismissible on purpose: the condition (a
           full disk) does not clear itself and every later edit is unsaved too. */}
       {annotSaveFailed && (
-        <div style={saveFailedStyle}>Your marks aren’t being saved — this device is out of storage.</div>
+        <div style={saveFailedStyle}>
+          Your marks aren’t being saved — this device is out of storage.
+        </div>
       )}
 
-      {/* The transport stands down while marking — the palette takes this edge. */}
-      <div style={annotating ? { ...barStyle, display: "none" } : barStyle}>
-        {/* Headless playback engine — the transport below drives it through listenRef. NOT passed
-            a `timeline` prop: ListenButton's effect depends on it and its cleanup STOPS playback,
-            so handing it one mid-song would cut the audio. It fetches its own from `target`. */}
-        <div style={{ display: "none" }}>
-          <ListenButton
-            ref={listenRef}
-            target={listen.target}
-            title={listen.title}
-            tempoMap={listen.tempoMap}
-            parts={chosenParts}
-            onParts={setScoreParts}
-            // The score cursor follows the NOTES (a beat — jumps back on a repeat); the transport
-            // follows the CLOCK (seconds — never does). Ignore the null onBeat fires on stop so the
-            // line stays put as a place-marker.
-            onBeat={(b) => {
-              if (b != null && !scrubbingRef.current) setBeat(b);
-            }}
-            onTime={(sec) => {
-              if (!scrubbingRef.current) setPlaySec(sec);
-            }}
-            onPlayingChange={setPlaying}
-            onTimeline={setTimeline}
-          />
-        </div>
-
-        <div style={transportRow}>
-          <button
-            className="tonal"
-            style={playBtnStyle}
-            onClick={togglePlay}
-            aria-label={playing ? "Pause" : "Play"}
-          >
-            {playing ? <PauseIcon /> : <PlayIcon />}
-          </button>
-          <span className="mono" style={timeTextStyle}>
-            {fmtTime(currentS)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(durationS, 0.01)}
-            step={0.01}
-            value={currentS}
-            disabled={durationS <= 0}
-            aria-label="Seek"
-            onPointerDown={(e) => {
-              scrubbingRef.current = true;
-              e.stopPropagation();
-            }}
-            onChange={(e) => setScrub(Number(e.currentTarget.value))}
-            onPointerUp={commitScrub}
-            onPointerCancel={commitScrub}
-            onKeyUp={commitScrub}
-            style={{ flex: 1, minWidth: 90, accentColor: "#2563eb" }}
-          />
-          <span className="mono" style={timeTextStyle}>
-            {fmtTime(durationS)}
-          </span>
-        </div>
-
-        {/* Which instruments to hear. A grand staff arrives as two parts; a duet as soloist +
-            accompaniment. By default sound them ALL; tap to isolate — tapping the last one off
-            falls back to "all", so the reader is never left silently playing nothing. */}
-        {scoreParts.length > 1 && (
-          <div style={partsRow}>
+      {/* ---- bottom banner — transport + parts + filmstrip. Stands down while marking:
+              the StampPalette owns the bottom edge in that mode. ---- */}
+      {!annotating && (
+        <div style={hide(bottomStyle)} onClick={(e) => e.stopPropagation()}>
+          <div style={transportRow}>
             <button
-              className={chosenParts.length === 0 ? "tonal" : "text-btn"}
-              style={partChipStyle}
-              aria-pressed={chosenParts.length === 0}
-              onClick={() => setChosenParts([])}
+              className="tonal"
+              style={playBtnStyle}
+              onClick={togglePlay}
+              aria-label={playing ? "Pause" : "Play"}
             >
-              All parts
+              {playing ? <PauseIcon /> : <PlayIcon />}
             </button>
-            {scoreParts.map((p, i) => {
-              const on = chosenParts.includes(p.index);
-              return (
-                <button
-                  key={p.index}
-                  className={on ? "tonal" : "text-btn"}
-                  style={partChipStyle}
-                  aria-pressed={on}
-                  onClick={() =>
-                    setChosenParts((prev) =>
-                      prev.includes(p.index)
-                        ? prev.filter((x) => x !== p.index)
-                        : [...prev, p.index],
-                    )
-                  }
-                >
-                  {partNames[i]}
-                </button>
-              );
-            })}
+            <span className="mono" style={timeTextStyle}>
+              {fmtTime(currentS)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(durationS, 0.01)}
+              step={0.01}
+              value={currentS}
+              disabled={durationS <= 0}
+              aria-label="Seek"
+              onPointerDown={(e) => {
+                scrubbingRef.current = true;
+                setScrubbing(true); // pins the auto-hide from the GRAB, not the first move
+                e.stopPropagation();
+              }}
+              onChange={(e) => setScrub(Number(e.currentTarget.value))}
+              onPointerUp={commitScrub}
+              onPointerCancel={commitScrub}
+              onKeyUp={commitScrub}
+              style={{ flex: 1, minWidth: 90, accentColor: "#2563eb" }}
+            />
+            <span className="mono" style={timeTextStyle}>
+              {fmtTime(durationS)}
+            </span>
+            <button className="primary" style={playAlongStyle} onClick={onPlayAlong}>
+              <PlayIcon /> Play along
+            </button>
           </div>
-        )}
 
-        <div style={actionRow}>
-          <button className="primary" style={actionItemStyle} onClick={onPlayAlong}>
-            <PlayIcon /> Play along
-          </button>
-          <button className="text-btn" style={actionItemStyle} onClick={enterAnnotating}>
-            ✎ Mark up
-          </button>
-          <a
-            className="text-btn"
-            style={downloadStyle}
-            href={downloadUrl}
-            target="_blank"
-            rel="noreferrer"
-            download
-          >
-            Download
-          </a>
+          {/* Which instruments to hear. A grand staff arrives as two parts; a duet as soloist +
+              accompaniment. By default sound them ALL; tap to isolate — tapping the last one off
+              falls back to "all", so the reader is never left silently playing nothing. */}
+          {scoreParts.length > 1 && (
+            <div style={partsRow}>
+              <button
+                className={chosenParts.length === 0 ? "tonal" : "text-btn"}
+                style={partChipStyle}
+                aria-pressed={chosenParts.length === 0}
+                onClick={() => setChosenParts([])}
+              >
+                All parts
+              </button>
+              {scoreParts.map((p, i) => {
+                const on = chosenParts.includes(p.index);
+                return (
+                  <button
+                    key={p.index}
+                    className={on ? "tonal" : "text-btn"}
+                    style={partChipStyle}
+                    aria-pressed={on}
+                    onClick={() =>
+                      setChosenParts((prev) =>
+                        prev.includes(p.index)
+                          ? prev.filter((x) => x !== p.index)
+                          : [...prev, p.index],
+                      )
+                    }
+                  >
+                    {partNames[i]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* The filmstrip — PdfReader's tap-to-jump, over the engraved pages. A tile whose
+              thumbnail has not landed (or never will — past MAX_THUMB_PAGES) shows its page
+              number instead; it jumps all the same. */}
+          {pageInfo.count > 1 && (
+            <div ref={stripRef} style={stripStyle} onScroll={onStripScroll}>
+              {Array.from({ length: pageInfo.count }, (_, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-label={`Go to page ${i + 1}`}
+                  aria-current={i === pageInfo.current}
+                  style={thumbTileStyle(i === pageInfo.current)}
+                  onClick={() => {
+                    // A jump mid-playback would be yanked straight back by the cursor follow —
+                    // stopping first makes the tap mean what it says. Same as grabbing the line.
+                    if (playingRef.current) listenRef.current?.stop();
+                    scoreRef.current?.scrollToPage(i);
+                  }}
+                >
+                  {thumbs[i] ? (
+                    <img src={thumbs[i]} alt="" style={thumbImgStyle} draggable={false} />
+                  ) : (
+                    <span style={thumbNumStyle}>{i + 1}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>,
     document.body,
   );
@@ -437,8 +652,8 @@ const overlayStyle: CSSProperties = {
   boxSizing: "border-box",
   display: "flex",
   flexDirection: "column",
-  // Keep the notation clear of the notch/status bar (top) and home indicator (bottom); the chrome
-  // sits over this padding, not over the music.
+  // Keep the notation clear of the notch/status bar (top) and home indicator (bottom); the
+  // chrome sits over this padding, not over the music.
   paddingTop: "calc(env(safe-area-inset-top, 0px) + 16px)",
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",
@@ -453,92 +668,78 @@ const scoreFillStyle: CSSProperties = {
   flexDirection: "column",
 };
 
-const roundBtn: CSSProperties = {
+// ---- chrome styles, PdfReader's verbatim where the two readers share a part ----
+
+const topBarStyle: CSSProperties = {
   position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
   zIndex: 1002,
-  minWidth: 44,
-  height: 44,
-  padding: "0 12px",
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "8px 10px",
+  paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
+};
+
+/** Title block takes the slack so the buttons pin to the two ends. */
+const topBarTitleStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  lineHeight: 1.2,
+};
+
+/** The piece's catalog title — plain text (unlike a PDF import, there is nothing to rename). */
+const topBarNameStyle: CSSProperties = {
+  maxWidth: "100%",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "#fff",
+  fontSize: 14,
+};
+
+const topBarPageStyle: CSSProperties = {
+  color: "rgba(255,255,255,.7)",
+  fontSize: 12,
+};
+
+/** All bar buttons; `on` = pressed/active (white fill, dark glyph). PdfReader's. */
+const barBtnStyle = (on: boolean): CSSProperties => ({
+  minWidth: TOUCH_TARGET_PX,
+  height: TOUCH_TARGET_PX,
+  padding: "0 8px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   borderRadius: 999,
   border: "none",
-  background: "rgba(0,0,0,.6)",
-  color: "#fff",
-  fontSize: 16,
+  background: on ? "#fff" : "transparent",
+  color: on ? "#111" : "#fff",
+  fontSize: 18,
   lineHeight: 1,
   cursor: "pointer",
-};
+  flex: "0 0 auto",
+});
 
-const closeStyle: CSSProperties = {
-  ...roundBtn,
-  zIndex: ABOVE_PALETTE_Z, // stays reachable over a top-docked palette
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
-  fontSize: 20,
-};
-
-/** Immediately left of ✕ — same corner, wide enough to read as a word. */
-const doneMarkingStyle: CSSProperties = {
-  ...roundBtn,
-  zIndex: ABOVE_PALETTE_Z,
-  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
-  right: "calc(env(safe-area-inset-right, 0px) + 58px)",
-  width: "auto",
-  minWidth: 64,
-  padding: "0 14px",
-  fontSize: 14,
-  fontWeight: 700,
-};
-
-const skippedNoticeStyle: CSSProperties = {
-  position: "absolute",
-  left: 12,
-  right: 12,
-  top: "calc(env(safe-area-inset-top, 0px) + 64px)",
-  zIndex: 1002,
-  margin: "0 auto",
-  maxWidth: 420,
-  padding: "8px 12px",
-  borderRadius: 10,
-  background: "rgba(180, 83, 9, 0.95)",
-  color: "#fff",
-  fontSize: "0.8rem",
-  textAlign: "center",
-  pointerEvents: "none",
-};
-
-const saveFailedStyle: CSSProperties = {
-  position: "absolute",
-  left: 12,
-  right: 12,
-  top: "calc(env(safe-area-inset-top, 0px) + 102px)",
-  zIndex: 1003,
-  margin: "0 auto",
-  maxWidth: 420,
-  padding: "8px 12px",
-  borderRadius: 10,
-  background: "rgba(185, 28, 28, 0.96)",
-  color: "#fff",
-  fontSize: "0.8rem",
-  textAlign: "center",
-};
-
-const barStyle: CSSProperties = {
+const bottomStyle: CSSProperties = {
   position: "absolute",
   left: 0,
   right: 0,
   bottom: 0,
-  zIndex: 1001,
+  zIndex: 1002,
   display: "flex",
   flexDirection: "column",
-  gap: 10,
-  alignItems: "center",
-  justifyContent: "center",
-  padding: 12,
-  paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 12px)",
-  background: "rgba(0,0,0,.6)",
+  gap: 8,
+  padding: "10px 12px calc(env(safe-area-inset-bottom, 0px) + 8px)",
+  background: "rgba(0,0,0,.62)",
+  transition: "opacity .2s",
 };
 
 const transportRow: CSSProperties = {
@@ -559,8 +760,12 @@ const timeTextStyle: CSSProperties = {
   minWidth: 38,
   textAlign: "center",
 };
+const playAlongStyle: CSSProperties = {
+  flex: "0 0 auto",
+  whiteSpace: "nowrap",
+};
 // Part chips: one line, scrolled sideways rather than wrapped — an orchestral score has far too
-// many parts to stack, and the bar must not grow taller than the music.
+// many parts to stack, and the banner must not grow taller than the music.
 const partsRow: CSSProperties = {
   display: "flex",
   gap: 6,
@@ -576,20 +781,79 @@ const partChipStyle: CSSProperties = {
   padding: "4px 10px",
   whiteSpace: "nowrap",
 };
-const actionRow: CSSProperties = {
+
+/** The strip scrolls on its own axis so a diagonal drag doesn't fight the tiles. PdfReader's. */
+const stripStyle: CSSProperties = {
   display: "flex",
-  gap: 8,
-  alignItems: "stretch",
-  justifyContent: "center",
+  alignItems: "center",
+  gap: THUMB_TILE_GAP,
+  height: THUMB_TILE_H + 8,
   width: "100%",
-  maxWidth: 420,
+  overflowX: "auto",
+  overflowY: "hidden",
+  touchAction: "pan-x",
+  WebkitOverflowScrolling: "touch",
+  overscrollBehavior: "contain",
 };
-const actionItemStyle: CSSProperties = { flex: 1 };
-const downloadStyle: CSSProperties = {
-  ...actionItemStyle,
-  display: "inline-flex",
+
+/** One tile; the current page gets the ring (never a fill over the music). PdfReader's. */
+const thumbTileStyle = (current: boolean): CSSProperties => ({
+  position: "relative",
+  flex: "0 0 auto",
+  // The frozen page is always A4 portrait, so every tile shares one exact aspect.
+  width: Math.round(THUMB_TILE_H / FROZEN_PAGE_ASPECT),
+  height: THUMB_TILE_H,
+  padding: 0,
+  display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  minHeight: 44,
+  borderRadius: 2,
+  border: current ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.25)",
+  background: "#fff",
+  cursor: "pointer",
+  overflow: "hidden",
+});
+
+const thumbImgStyle: CSSProperties = {
+  width: "100%",
+  height: "100%",
+  objectFit: "contain",
+  display: "block",
+  pointerEvents: "none", // the tile is a jump target; no long-press "save image"
+};
+
+/** The page number a tile shows until (or instead of) its thumbnail. PdfReader's placeholder. */
+const thumbNumStyle: CSSProperties = { color: "#888", fontSize: 12 };
+
+const skippedNoticeStyle: CSSProperties = {
+  position: "absolute",
+  left: 12,
+  right: 12,
+  top: "calc(env(safe-area-inset-top, 0px) + 72px)",
+  zIndex: 1002,
+  margin: "0 auto",
+  maxWidth: 420,
+  padding: "8px 12px",
+  borderRadius: 10,
+  background: "rgba(180, 83, 9, 0.95)",
   color: "#fff",
+  fontSize: "0.8rem",
+  textAlign: "center",
+  pointerEvents: "none",
+};
+
+const saveFailedStyle: CSSProperties = {
+  position: "absolute",
+  left: 12,
+  right: 12,
+  top: "calc(env(safe-area-inset-top, 0px) + 110px)",
+  zIndex: 1003,
+  margin: "0 auto",
+  maxWidth: 420,
+  padding: "8px 12px",
+  borderRadius: 10,
+  background: "rgba(185, 28, 28, 0.96)",
+  color: "#fff",
+  fontSize: "0.8rem",
+  textAlign: "center",
 };
