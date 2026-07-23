@@ -1,10 +1,58 @@
 from __future__ import annotations
 
+import os
+import re
+
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
 
 router = APIRouter()
+
+
+# --- Feature gate: feed deferred ---------------------------------------------------
+#
+# The feed (posts, likes, comments) is DEFERRED, not deleted. It is the app's only
+# open user-generated-content surface, which makes it the bulk of the moderation and
+# child-safety burden — and a feed with no critical mass is worse than no feed. The
+# social graph itself (accounts, follows, studios, classrooms) stays on; only the
+# content stream on top of it ships OFF. Flip TENTACLE_FEED_ENABLED=1 to turn it on
+# for everyone; TENTACLE_FEED_ALLOWLIST is a comma/space-separated list of account
+# ids that keep access while it is deferred (internal/demo accounts), so we can keep
+# dogfooding without exposing the surface to the general user base. Deleting posts
+# and comments stays open regardless — users can always remove their own content.
+# GET /feed/enabled hands the same verdict to the client so it knows whether to show
+# the Feed tab at all.
+FEED_ENABLED = os.environ.get("TENTACLE_FEED_ENABLED", "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+_FEED_ALLOWLIST = frozenset(
+    tok for tok in re.split(r"[,\s]+", os.environ.get("TENTACLE_FEED_ALLOWLIST", "")) if tok
+)
+
+
+def _feed_allowed(user_id: int | None) -> bool:
+    """Whether this viewer may use the feed while it is deferred: when enabled
+    globally, or for an allowlisted (internal/demo) account. Anonymous viewers get
+    the global verdict only."""
+    return FEED_ENABLED or (user_id is not None and str(user_id) in _FEED_ALLOWLIST)
+
+
+def _require_feed(user_id: int | None) -> None:
+    if not _feed_allowed(user_id):
+        # 503 (not 403) reads as "temporarily unavailable" and reuses the client's
+        # existing unavailable handling; the client also hides the UI (GET /enabled).
+        raise HTTPException(status_code=503, detail="the community feed is currently unavailable")
+
+
+@router.get("/feed/enabled")
+def feed_enabled(viewer_row: sqlite3.Row | None = Depends(viewer)) -> dict:
+    """Whether the current viewer may see the feed UI. Deferred: the client shows the
+    Feed tab (and post/share surfaces) only when this returns true, so the same
+    shipped app reveals the feed to allowlisted accounts and hides it from everyone
+    else. Every feed endpoint enforces the same check, so this governs visibility
+    only."""
+    return {"enabled": _feed_allowed(viewer_row["id"] if viewer_row is not None else None)}
 
 
 # --- Posts, feed, likes, comments ------------------------------------------------
@@ -16,6 +64,7 @@ def create_post(
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    _require_feed(user["id"])
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
@@ -70,6 +119,7 @@ def feed(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Your timeline: your own posts + everyone you follow, newest first."""
+    _require_feed(user["id"])
     per, offset = _page(page, per_page)
     frag, fp = _block_exclude("p.user_id", user["id"])
     rows = conn.execute(
@@ -89,6 +139,7 @@ def recent_posts(
 ) -> dict:
     """Everyone's newest posts — the signed-out / discover view."""
     viewer_id = viewer_row["id"] if viewer_row is not None else None
+    _require_feed(viewer_id)
     frag, fp = _block_exclude("p.user_id", viewer_id)
     where = " WHERE 1=1" + frag if frag else ""
     rows = conn.execute(
@@ -105,9 +156,10 @@ def user_posts(
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    _require_feed(viewer_id)
     target = _user_or_404(conn, username)
     per, offset = _page(page, per_page)
-    viewer_id = viewer_row["id"] if viewer_row is not None else None
     frag, fp = _block_exclude("p.user_id", viewer_id)
     rows = conn.execute(
         f"{_POST_SELECT} WHERE p.user_id = ?" + frag + " ORDER BY p.id DESC LIMIT ? OFFSET ?",
@@ -135,6 +187,7 @@ def like_post(
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    _require_feed(user["id"])
     _post_or_404(conn, post_id)  # 404 before we touch anything
     conn.execute(
         "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
@@ -152,6 +205,7 @@ def unlike_post(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    _require_feed(user["id"])
     _post_or_404(conn, post_id)
     conn.execute("DELETE FROM likes WHERE post_id = ? AND user_id = ?", (post_id, user["id"]))
     return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
@@ -163,6 +217,7 @@ def list_comments(
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    _require_feed(viewer_row["id"] if viewer_row is not None else None)
     _post_or_404(conn, post_id)
     rows = conn.execute(
         "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
@@ -191,6 +246,7 @@ def add_comment(
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    _require_feed(user["id"])
     _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
     _require_verified_email(user)

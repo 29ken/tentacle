@@ -32,6 +32,7 @@ import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
+import { useFeedEnabled } from "./state/useFeedEnabled.ts";
 import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
@@ -281,10 +282,12 @@ export function App() {
   const sharedFile = usePendingShare((s) => s.file);
   // Lessons is deferred pre-revenue: the server decides per account whether this
   // app may see it. Re-ask on every auth change; default hidden until it answers.
+  // The feed is deferred the same way, per viewer (see state/useFeedEnabled.ts).
   const authToken = useCommunityAuth((s) => s.token);
   const lessonsOn = useLessonsEnabled((s) => s.enabled);
   useEffect(() => {
     void useLessonsEnabled.getState().refresh();
+    void useFeedEnabled.getState().refresh();
   }, [authToken]);
   useEffect(() => {
     // Only auto-open Lessons for a shared media file when the feature is on for

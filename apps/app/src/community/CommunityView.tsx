@@ -38,6 +38,7 @@ import { progressLabel, runLabel, runToAttachment, scoreBand } from "./share.ts"
 import { PROGRESS_ON_BY_DEFAULT, takeProgress } from "./progress.ts";
 import { timeAgo } from "./timeago.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
+import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 
 /**
  * Community: follow other players and share practice results into a feed —
@@ -59,6 +60,10 @@ export function CommunityView({
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
   const [tab, setTab] = useState<"feed" | "people" | "studios" | "classes" | "profile">(initialTab);
+  // The feed is deferred (see state/useFeedEnabled.ts): hide its tab unless the
+  // server allows this account, and land on Players wherever Feed would have shown.
+  const feedOn = useFeedEnabled((s) => s.enabled);
+  const shownTab = tab === "feed" && !feedOn ? "people" : tab;
   // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
   const [viewing, setViewing] = useState<string | null>(null);
   // Drill-in studio room (joining a live studio). null = the tab view.
@@ -138,7 +143,7 @@ export function CommunityView({
     <>
       {/* Profile is opened from the Account header, not a Community tab — so hide
           the tab bar when showing it (nothing in the bar would be selected). */}
-      {tab !== "profile" && (
+      {shownTab !== "profile" && (
         <div className="segmented community-tabs" role="tablist">
           {(
             [
@@ -147,27 +152,29 @@ export function CommunityView({
               ["studios", "Studios"],
               ["classes", "Classes"],
             ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={tab === id}
-              className={["segment", tab === id ? "segment-active" : ""].join(" ")}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </button>
-          ))}
+          )
+            .filter(([id]) => id !== "feed" || feedOn)
+            .map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={shownTab === id}
+                className={["segment", shownTab === id ? "segment-active" : ""].join(" ")}
+                onClick={() => setTab(id)}
+              >
+                {label}
+              </button>
+            ))}
         </div>
       )}
 
-      {tab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
-      {tab === "people" && <PeopleView token={token} onOpenUser={openUser} />}
-      {tab === "studios" && (
+      {shownTab === "feed" && <FeedView token={token} onOpenUser={openUser} />}
+      {shownTab === "people" && <PeopleView token={token} onOpenUser={openUser} />}
+      {shownTab === "studios" && (
         <StudiosTab token={token} onOpenUser={openUser} onOpenStudio={openStudio} />
       )}
-      {tab === "classes" && <ClassroomsTab token={token} onOpen={setViewingClass} />}
-      {tab === "profile" && (
+      {shownTab === "classes" && <ClassroomsTab token={token} onOpen={setViewingClass} />}
+      {shownTab === "profile" && (
         <ProfileView
           username={user.username}
           token={token}
@@ -203,14 +210,21 @@ function Avatar({ name, size = 40, url }: { name: string; size?: number; url?: s
  * something to see, like Instagram's logged-out pages.
  */
 function AuthPanel({ onSignIn }: { onSignIn: () => void }) {
+  // Deferred feed: nothing public to tease while the server has it off (signed out,
+  // the enabled check answers with the global verdict).
+  const feedOn = useFeedEnabled((s) => s.enabled);
   const [preview, setPreview] = useState<Post[] | null>(null);
 
   useEffect(() => {
+    if (!feedOn) {
+      setPreview(null);
+      return;
+    }
     community
       .recentPosts(null)
       .then((r) => setPreview(r.posts.slice(0, 5)))
       .catch(() => setPreview(null));
-  }, []);
+  }, [feedOn]);
 
   return (
     <>
@@ -219,8 +233,11 @@ function AuthPanel({ onSignIn }: { onSignIn: () => void }) {
           <strong>Join the community</strong>
         </div>
         <p className="hint">
-          Follow other players, share what you're practicing, and cheer each other on. Your
-          practice history stays on this device unless you share a run.
+          {feedOn
+            ? "Follow other players, share what you're practicing, and cheer each other on. " +
+              "Your practice history stays on this device unless you share a run."
+            : "Follow other players, join studios and classes, and cheer each other on. " +
+              "Your practice history stays on this device."}
         </p>
         <button className="primary" onClick={onSignIn}>
           Sign in
@@ -1033,6 +1050,8 @@ function ProfileView({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  // Deferred feed: with it off, a profile has no Posts section or posts count.
+  const feedOn = useFeedEnabled((s) => s.enabled);
   // Tapping the followers/following count opens that list as a pushed screen;
   // null = the profile itself. Works for any profile (both lists are public).
   const [followList, setFollowList] = useState<"followers" | "following" | null>(null);
@@ -1051,7 +1070,11 @@ function ProfileView({
     repertoire: RepertoireItem[];
   }>(`community:profile:${username}`, async () => {
     const profile = await community.getProfile(username, token);
-    const posts = await community.userPosts(username, token).then((r) => r.posts, () => []);
+    // Deferred feed: the Posts section is hidden, so don't ask for what the server
+    // would 503 anyway.
+    const posts = useFeedEnabled.getState().enabled
+      ? await community.userPosts(username, token).then((r) => r.posts, () => [])
+      : [];
     const repertoire = await community.repertoire(username).then((r) => r.repertoire, () => []);
     return { profile, posts, repertoire };
   });
@@ -1174,9 +1197,11 @@ function ProfileView({
         </div>
         {profile.bio && <p className="post-caption">{profile.bio}</p>}
         <div className="profile-stats mono">
-          <span>
-            <strong>{profile.posts}</strong> posts
-          </span>
+          {feedOn && (
+            <span>
+              <strong>{profile.posts}</strong> posts
+            </span>
+          )}
           <button
             type="button"
             className="profile-stat-btn"
@@ -1222,40 +1247,42 @@ function ProfileView({
           onOpen={(item) => setViewingItem(item)}
         />
 
-        <section className="profile-section">
-          <strong>Posts</strong>
-          {posts.length > 0 ? (
-            <>
-              <div className="profile-posts">
-                {(showAllPosts ? posts : posts.slice(0, 3)).map((p) => (
-                  <PostCard
-                    key={p.id}
-                    post={p}
-                    token={token}
-                    onChanged={patchPost}
-                    onDeleted={dropPost}
-                    onOpenUser={onOpenUser}
-                  />
-                ))}
-              </div>
-              {!showAllPosts && posts.length > 3 && (
-                <button
-                  className="text-btn"
-                  onClick={() => setShowAllPosts(true)}
-                  style={{ marginTop: 8 }}
-                >
-                  See more ({posts.length - 3})
-                </button>
-              )}
-            </>
-          ) : (
-            <p className="hint" style={{ margin: "6px 0 0" }}>
-              {profile.is_me
-                ? "Nothing shared yet — post a practice run from the Feed tab."
-                : "No posts yet."}
-            </p>
-          )}
-        </section>
+        {feedOn && (
+          <section className="profile-section">
+            <strong>Posts</strong>
+            {posts.length > 0 ? (
+              <>
+                <div className="profile-posts">
+                  {(showAllPosts ? posts : posts.slice(0, 3)).map((p) => (
+                    <PostCard
+                      key={p.id}
+                      post={p}
+                      token={token}
+                      onChanged={patchPost}
+                      onDeleted={dropPost}
+                      onOpenUser={onOpenUser}
+                    />
+                  ))}
+                </div>
+                {!showAllPosts && posts.length > 3 && (
+                  <button
+                    className="text-btn"
+                    onClick={() => setShowAllPosts(true)}
+                    style={{ marginTop: 8 }}
+                  >
+                    See more ({posts.length - 3})
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="hint" style={{ margin: "6px 0 0" }}>
+                {profile.is_me
+                  ? "Nothing shared yet — post a practice run from the Feed tab."
+                  : "No posts yet."}
+              </p>
+            )}
+          </section>
+        )}
       </div>
     </PullToRefresh>
   );
@@ -1963,9 +1990,7 @@ function ProfileRepertoire({
         </ul>
       ) : (
         <p className="hint" style={{ margin: "6px 0 0" }}>
-          {isMe
-            ? "Save pieces from the Library (“Add to repertoire”) to build your list."
-            : "No pieces saved yet."}
+          No pieces saved yet.
         </p>
       )}
     </section>
