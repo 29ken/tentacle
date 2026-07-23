@@ -588,11 +588,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // Reading: show ONE WHOLE PAGE, not a width-filled page whose tall bottom lets the next
     // page peek in (the "1.5 pages" seen on an upright iPad). Falls back to the width fit if
     // the height is somehow unmeasurable. This is now the base the pinch factor multiplies.
-    const readFit = fitPageContain(availW, availH) ?? pageFit;
+    //
+    // EXCEPT the fullscreen reader turned sideways: containing a PORTRAIT page on a landscape
+    // screen parks it in the middle with both sides blank — "the right half of the screen is
+    // blank". There the default is FILL THE WIDTH and scroll down the page, the
+    // rotate-to-read-bigger behavior every PDF reader trains. Immersive-only on purpose: the
+    // inline surfaces keep the whole-page fit that fixed the 1.5-pages complaint.
+    const readFit =
+      (immersive && availW > availH ? pageFit : fitPageContain(availW, availH)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView]);
+  }, [applyView, immersive]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
