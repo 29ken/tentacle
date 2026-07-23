@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import pstdev
 
-from .behavior import ACTIVE_EXPERIMENT, assignment_arm
+from .behavior import Experiment, assignment_arm
 from .model import (
     Goal,
     PerformanceStatistics,
@@ -246,6 +246,22 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             # The record is still ingested and used where it IS valid — the
             # by-minute fatigue curve (behavior.py `_fatigue_curve`, which reads
             # `intonation.by_minute`). Nothing here folds into a skill EWMA.
+            continue
+        if rec.kind == "bow_report":
+            # Open-string bow-control warm-up, graded on-device (practice/bowScore.ts).
+            # The client sends ONE representative score per take — the median of its
+            # rolling 0-100 meter over the actively-bowed span — plus a weight in
+            # seconds of sounding audio. This is the one skill we measure WITHOUT a
+            # score reference that is still honest: the target is a known invariant
+            # (a straight, even, unbroken tone), so distance from it is real signal —
+            # unlike reference-free intonation, which we deliberately drop above.
+            # No piece is involved, so the `bow_take` source skips difficulty scaling.
+            payload = rec.payload or {}
+            bow = payload.get("bow")
+            if isinstance(bow, (int, float)):
+                secs = payload.get("sounding_seconds")
+                weight = float(secs) if isinstance(secs, (int, float)) and secs > 0 else 4.0
+                add("bow_control", float(bow), weight, "bow_take")
             continue
         if rec.kind != "performance_report":
             continue
@@ -907,22 +923,27 @@ class BaselinePracticePlanner(PracticePlanner):
         model: StudentModel,
         recommendations: list[Recommendation],
         constraints: PlanConstraints,
+        experiment: Experiment | None = None,
     ) -> PracticePlan:
         total = max(5, constraints.minutes)
         segments: list[PlanSegment] = []
 
-        # n-of-1 experiment arm for today (see behavior.ACTIVE_EXPERIMENT). On
-        # "with" days a short tuner warm-up leads the plan; on "without" days it
-        # is deliberately absent. Transparent by design — the why says so.
-        if assignment_arm(model.user_id, now_iso()[:10], ACTIVE_EXPERIMENT["id"]) == "with":
-            segments.append(PlanSegment(
-                activity="warmup", title=ACTIVE_EXPERIMENT["segment_title"], minutes=3,
-                why=("Tentacle is testing whether tuner warm-ups improve YOUR intonation. "
-                     "Today is a with-tuner day; some days deliberately aren't — that "
-                     "contrast is what makes the answer trustworthy. Skip freely."),
-                ref="tool:tuner", target_skills=["intonation"],
-                experiment=ACTIVE_EXPERIMENT["id"],
-            ))
+        # Today's n-of-1 arm. The service picks WHICH experiment is running from
+        # the journaled ledger (behavior.active_experiment) and hands it in; the
+        # planner stays a pure function of its inputs. On "with" days the
+        # experiment's segment is injected, on "without" days it is deliberately
+        # absent. Transparent by design — the why says so.
+        exp_segment: PlanSegment | None = None
+        if experiment is not None and assignment_arm(
+                model.user_id, now_iso()[:10], experiment.id) == "with":
+            exp_segment = PlanSegment(
+                activity=experiment.segment_activity, title=experiment.segment_title,
+                minutes=experiment.segment_minutes, why=experiment.segment_why,
+                ref=experiment.segment_ref, target_skills=list(experiment.segment_skills),
+                experiment=experiment.id,
+            )
+            if experiment.segment_position == "lead":
+                segments.append(exp_segment)
 
         exercises = [r for r in recommendations
                      if r.kind == "exercise" and r.status == "open"
@@ -955,6 +976,19 @@ class BaselinePracticePlanner(PracticePlanner):
                 ))
 
         used = sum(s.minutes for s in segments)
+
+        # A "mid" experiment segment (the planned break) lands after the
+        # technique work and before the piece, and comes out of the playing
+        # budget — spending playing minutes IS the cost the experiment is
+        # testing. Skipped when the plan is too short to leave real repertoire
+        # time after it: an un-delivered arm dilutes the effect but, because
+        # outcomes are compared by ASSIGNMENT, cannot bias it.
+        if (exp_segment is not None and experiment is not None
+                and experiment.segment_position == "mid"
+                and total - used - exp_segment.minutes >= 2):
+            segments.append(exp_segment)
+            used += exp_segment.minutes
+
         if total - used >= 2:
             rep = next((r for r in recommendations if r.kind == "repertoire" and r.status == "open"), None)
             segments.append(PlanSegment(

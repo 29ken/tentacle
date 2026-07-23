@@ -8,7 +8,7 @@ import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import { ScorePractice } from "./components/ScorePractice.tsx";
-import { LibrarySearch } from "./library/LibrarySearch.tsx";
+import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
 import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
@@ -27,11 +27,13 @@ import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
+import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
 import { useFeedEnabled } from "./state/useFeedEnabled.ts";
+import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
@@ -53,7 +55,7 @@ import { playStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
-import { DiagnosticNudge } from "./onboarding/Diagnostic.tsx";
+import { IntentPrompt } from "./onboarding/IntentPrompt.tsx";
 import { Tour } from "./tour/Tour.tsx";
 import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
@@ -75,6 +77,7 @@ type Push =
   | "bowcheck"
   | "practiceset"
   | "skills"
+  | "growth"
   | "lessons";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
@@ -99,6 +102,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   settings: { title: "Settings", icon: <GearIcon />, hue: "violet" },
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
+  growth: { title: "Your growth", icon: <TargetIcon />, hue: "green" },
   lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
 
@@ -269,22 +273,28 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  // A file shared into the app (Voice Memos / Files / Photos → "Copy to Tentacle" on
-  // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
-  // it up and processes it (LessonsView consumes + clears the pending file).
-  useSharedImport();
-  // The feed is deferred: the server decides per viewer whether this app may show
-  // it (see state/useFeedEnabled.ts). Re-ask on every auth change; hidden until it
-  // answers.
+  // A file shared into the app ("Copy to Tentacle" on iOS, SEND on Android) is routed by
+  // kind. Media lands in usePendingShare → open the Lessons tool, which consumes + clears
+  // it. A shared score (a PDF from Safari / Chrome / Files / Drive) is already captured
+  // into the Library by the time we hear about it, and a PDF has opened in the reader —
+  // so all that is left is to show the Library, or the import would land invisibly.
+  useSharedImport({ onScore: () => selectTab("library") });
+  const sharedFile = usePendingShare((s) => s.file);
+  // Lessons is deferred pre-revenue: the server decides per account whether this
+  // app may see it. Re-ask on every auth change; default hidden until it answers.
+  // The feed is deferred the same way, per viewer (see state/useFeedEnabled.ts).
   const authToken = useCommunityAuth((s) => s.token);
+  const lessonsOn = useLessonsEnabled((s) => s.enabled);
   useEffect(() => {
+    void useLessonsEnabled.getState().refresh();
     void useFeedEnabled.getState().refresh();
   }, [authToken]);
-  const sharedFile = usePendingShare((s) => s.file);
   useEffect(() => {
-    if (sharedFile) push("lessons");
+    // Only auto-open Lessons for a shared media file when the feature is on for
+    // this account — otherwise a share has nowhere to go, so we leave it be.
+    if (sharedFile && lessonsOn) push("lessons");
     // eslint-disable-next-line react-hooks/exhaustive-deps -- push is stable per render
-  }, [sharedFile]);
+  }, [sharedFile, lessonsOn]);
 
   const pop = () => {
     if (busy.current || pushed === null) return;
@@ -509,7 +519,11 @@ export function App() {
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}
-            {NUDGE_PUSHES.includes(pushed) && <DiagnosticNudge />}
+            {/* The skill-check nudge is now a top notification mounted at the app root
+                (main.tsx: DiagnosticBanner) so it shows on every launch, not just here.
+                Asked here, not in onboarding: it needs a graded run behind it to mean
+                anything, and it yields the slot to the skill check. */}
+            {NUDGE_PUSHES.includes(pushed) && <IntentPrompt />}
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
@@ -536,7 +550,6 @@ export function App() {
             onPlayScore={playScore}
             onResumePiece={resumePiece}
             onOpenPracticeSet={() => push("practiceset")}
-            onOpenProfile={() => push("skills")}
           />
         );
       case "community":
@@ -561,9 +574,16 @@ export function App() {
           />
         );
       case "library":
-        return <LibrarySearch onPractice={playScore} />;
+        return <LibraryHome onPractice={playScore} />;
       case "account":
-        return <AccountView onSignIn={openWelcome} onOpenProfile={openOwnProfile} />;
+        return (
+          <AccountView
+            onSignIn={openWelcome}
+            onOpenProfile={openOwnProfile}
+            onOpenGrowth={() => push("growth")}
+            onOpenSkills={() => push("skills")}
+          />
+        );
     }
   })();
 
@@ -641,6 +661,8 @@ function pushedNode(
       return <SoundCheck onDone={cb.onSoundCheckDone} />;
     case "skills":
       return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
+    case "growth":
+      return <GrowthTimelineView />;
     case "lessons":
       return <LessonsView />;
   }

@@ -54,9 +54,11 @@ class SkillDef:
     edges: tuple[SkillEdge, ...] = field(default=())
     # Which senses can actually measure this skill — the model's honesty about
     # its own blind spots. "graded_take" = score-referenced audio analysis;
-    # "audio" = reference-free passive listening; "vision" = camera (future);
-    # "teacher" = human assessment (lesson notes). A skill whose modalities
-    # aren't connected yet is *stated* as unknown, not silently omitted.
+    # "bow_take" = the on-device open-string bow-control warm-up (no score, but a
+    # known target — a straight, even tone); "audio" = reference-free passive
+    # listening; "vision" = camera (future); "teacher" = human assessment (lesson
+    # notes). A skill whose modalities aren't connected yet is *stated* as unknown,
+    # not silently omitted.
     observable_via: tuple[str, ...] = field(default=("graded_take",))
 
     @property
@@ -116,7 +118,7 @@ def _seed() -> None:
                  edges=_pre("intonation", "shifting")),
         SkillDef("bow_control", "Bow control", "right_hand",
                  "Straight, controlled bowing — contact point, speed and pressure.",
-                 observable_via=("vision", "teacher")),
+                 observable_via=("bow_take", "teacher")),
         SkillDef("string_crossing", "String crossing", "right_hand",
                  "Clean level changes between strings without extra noise.",
                  edges=_pre("bow_control"),

@@ -4,15 +4,18 @@
  * achievement medal cabinet. All data derives from practice history + the
  * persisted gamification store; nothing here talks to the server.
  */
-import { type CSSProperties } from "react";
+import { type CSSProperties, type ReactNode } from "react";
 import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../state/quests.ts";
 import {
   ACHIEVEMENTS,
   closestAchievement,
+  recentlyUnlocked,
   TIER_LABEL,
   TIER_ORDER,
   type Tier,
 } from "../state/achievements.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { formatPractisedTime } from "../state/studioTime.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -37,12 +40,15 @@ const TIER_BLURB: Record<Tier, string> = {
   gold: "The long-haul mastery badges",
 };
 
-export function QuestsView() {
+/** `afterQuests` renders between today's quests and the achievement cabinet, so
+ *  the Account tab can slot its "Analytics & History" group in that gap. */
+export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const bestStreak = useGamification((s) => s.bestStreak);
   const unlocked = useGamification((s) => s.unlocked);
   const totals = useGamification((s) => s.totals);
+  const practiceMs = useStudioSession((s) => s.totals.lifetimeMs);
 
   const now = new Date();
   const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
@@ -51,8 +57,9 @@ export function QuestsView() {
   const badges = ACHIEVEMENTS.filter((a) => a.id in unlocked).length;
 
   // Context shared by every locked-badge progress bar + the "closest" nudge.
-  const ctx = { totals, bestStreak, xp, level };
+  const ctx = { totals, bestStreak, xp, level, practiceMs };
   const closest = closestAchievement(ctx, unlocked);
+  const recent = recentlyUnlocked(unlocked, now);
 
   return (
     <>
@@ -73,6 +80,11 @@ export function QuestsView() {
             {badges}/{ACHIEVEMENTS.length} badges
           </span>
           {bestStreak > 1 && <span className="streak-chip">best streak {bestStreak}</span>}
+          {practiceMs >= 60_000 && (
+            <span className="streak-chip">
+              {formatPractisedTime(Math.floor(practiceMs / 60_000))} practised
+            </span>
+          )}
         </div>
       </div>
 
@@ -92,11 +104,34 @@ export function QuestsView() {
         </p>
       </div>
 
+      {afterQuests}
+
       <div className="panel">
         <div className="row">
           <strong>Achievements</strong>
           <span className="streak-chip">{badges}/{ACHIEVEMENTS.length}</span>
         </div>
+        {recent.length > 0 && (
+          <div className="badge-recent">
+            <span className="badge-recent-head hint">Just earned</span>
+            <ul className="badge-recent-list">
+              {recent.slice(0, 4).map(({ def, at }) => (
+                <li key={def.id} className={`badge-recent-item badge-${def.tier}`}>
+                  <span className="badge-recent-glyph" aria-hidden="true">
+                    <GlyphIcon glyph={def.glyph} />
+                  </span>
+                  <span className="badge-recent-title">{def.title}</span>
+                  <span className="badge-recent-when hint">
+                    {new Date(at).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {closest && (
           <div className="closest-badge">
             <span className="closest-glyph" aria-hidden="true">
@@ -105,7 +140,8 @@ export function QuestsView() {
             <span className="closest-text">
               <strong>Closest: {closest.def.title}</strong>
               <span className="hint" style={{ margin: 0 }}>
-                {closest.current.toLocaleString()} / {closest.target.toLocaleString()} — {closest.def.blurb.toLowerCase()}
+                {closest.current.toLocaleString()} / {closest.target.toLocaleString()}
+                {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
               </span>
             </span>
           </div>

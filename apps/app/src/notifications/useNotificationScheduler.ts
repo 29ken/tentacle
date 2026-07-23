@@ -13,6 +13,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { useNotificationPrefs } from "../state/useNotificationPrefs.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStudentEvents } from "../state/useStudentEvents.ts";
+import { useStringAge } from "../state/useStringAge.ts";
 import { planNotifications } from "./schedule.ts";
 import { applyPlan } from "./localNotifications.ts";
 
@@ -20,10 +21,15 @@ export function useNotificationScheduler(): void {
   const runs = useHistory((s) => s.runs);
   // One scalar that changes iff any local-reminder opt-in flips → re-runs the
   // effect without depending on the store's method identities.
-  const prefsTick = useNotificationPrefs((s) => `${s.practiceReminders}|${s.streakReminders}`);
+  const prefsTick = useNotificationPrefs(
+    (s) => `${s.practiceReminders}|${s.streakReminders}|${s.stringReminders}`,
+  );
   // Re-plan when the player's dated events change (a lesson day added, a
   // holiday declared) — otherwise the queue keeps yesterday's assumptions.
   const eventsTick = useStudentEvents((s) => s.events.length);
+  // Re-plan the moment the player records (or clears) a string-change date,
+  // rather than leaving a stale reminder armed until the next foreground.
+  const stringsTick = useStringAge((s) => `${s.changedOn}|${s.intervalDays}|${s.recordedOn}`);
 
   useEffect(() => {
     const reschedule = () => {
@@ -31,8 +37,13 @@ export function useNotificationScheduler(): void {
       const frozen = new Set(useGamification.getState().frozenDays);
       const now = new Date();
       const calendar = calendarQuiet(useStudentEvents.getState().events, now);
+      const { changedOn, intervalDays, recordedOn } = useStringAge.getState();
       void applyPlan(
-        planNotifications(prefs, useHistory.getState().runs, now, undefined, frozen, calendar),
+        planNotifications(prefs, useHistory.getState().runs, now, undefined, frozen, calendar, {
+          changedOn,
+          intervalDays,
+          recordedOn,
+        }),
       );
     };
     reschedule();
@@ -43,5 +54,5 @@ export function useNotificationScheduler(): void {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [runs, prefsTick, eventsTick]);
+  }, [runs, prefsTick, eventsTick, stringsTick]);
 }

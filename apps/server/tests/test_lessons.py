@@ -33,6 +33,9 @@ def client(pg_db, monkeypatch):
     # tested in isolation — but the job store is real Postgres now (pg_db gives a
     # clean schema; see conftest).
     monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
+    # Lessons ships deferred (off) pre-revenue; the pipeline/quota tests below
+    # exercise the feature itself, so turn it on. The gate has its own tests.
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", True)
     # A 13+/granted user by default (submit_lesson gates on consented_user, which
     # runs _require_consent on whatever current_user returns).
     main.app.dependency_overrides[current_user] = lambda: {
@@ -70,6 +73,25 @@ def test_parse_gladia_extracts_segments_languages_and_duration():
     # lesson that ends with playing.
     assert tr.duration_s == 245.8
     assert _parse_gladia({"transcription": {}}).duration_s == 0.0
+
+
+def test_parse_gladia_keeps_speaker_zero_distinct_from_no_speaker():
+    """Gladia diarizes with 0-based integer speaker ids. Speaker 0 must survive
+    as a real id ("0"), not collapse to "" — otherwise a two-person lesson shows
+    the first speaker unlabeled and only the second as "Person A"."""
+    result = {
+        "transcription": {
+            "utterances": [
+                {"start": 0.0, "end": 2.0, "text": "Let's begin.", "speaker": 0},
+                {"start": 2.0, "end": 4.0, "text": "Okay.", "speaker": 1},
+                {"start": 4.0, "end": 6.0, "text": "From the top.", "speaker": 0},
+                {"start": 6.0, "end": 7.0, "text": "(unattributed)"},  # missing speaker
+            ],
+        },
+    }
+    tr = _parse_gladia(result)
+    # Two distinct, non-empty ids for the two people; missing stays "".
+    assert [s.speaker for s in tr.segments] == ["0", "1", "0", ""]
 
 
 def test_language_config_shapes():
@@ -337,6 +359,55 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-2.5-pro"
 
 
+# --- Output budget: the summary has to fit the lesson ------------------------
+
+
+def test_token_budget_grows_with_the_lesson_and_stays_within_provider_limits():
+    """The schema makes the model re-emit the whole transcript, so a flat cap made
+    lesson LENGTH the failure mode. Budget tracks the transcript, with a floor and a
+    ceiling both providers accept."""
+    short = summ._token_budget(Transcript(text="hello"))
+    assert short == summ._MIN_OUTPUT_TOKENS          # tiny lesson still gets the old floor
+
+    # ~4 words/s of speech; a 30-minute lesson is ~7200 words ~= 40k characters.
+    half_hour = summ._token_budget(Transcript(text="x" * 40_000))
+    assert half_hour > summ._MIN_OUTPUT_TOKENS       # the old 4096 could not hold the echo
+    assert half_hour >= 40_000 / summ._CHARS_PER_TOKEN   # room for the transcript at minimum
+    assert half_hour <= summ._MAX_OUTPUT_TOKENS      # never asks for more than the model allows
+
+    assert summ._token_budget(Transcript(text="x" * 10_000_000)) == summ._MAX_OUTPUT_TOKENS
+
+
+def test_hitting_the_output_cap_is_reported_as_length_not_bad_json(monkeypatch):
+    """Truncation used to arrive as 'no parseable JSON' — the parser blamed for the
+    cap. Both providers now name it."""
+    class _Resp:
+        candidates = [type("C", (), {"finish_reason": "MAX_TOKENS"})()]
+        text = '{"headline": "cut off mid'          # partial JSON, as a real cutoff gives
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(summ, "_gemini_call", lambda *a, **k: _Resp())
+    with pytest.raises(summ.SummaryError, match="too long"):
+        summ.correct_and_summarize(Transcript(text="a lesson"))
+
+
+def test_a_provider_failure_tells_the_user_what_actually_broke(monkeypatch):
+    """'all 1 providers failed' alone sent the reason to CloudWatch and nowhere the
+    user could see it. The last provider's error rides along."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def boom(*a, **k):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+
+    monkeypatch.setattr(summ, "_gemini_call", boom)
+    with pytest.raises(summ.SummaryError) as ei:
+        summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert "RESOURCE_EXHAUSTED" in str(ei.value)
+    assert "quota exceeded" in str(ei.value)
+
+
 # --- Durability, cost, and the per-user spend ceiling -------------------------
 #
 # /lessons/process calls two PAID providers and, before this, had no per-user
@@ -494,3 +565,54 @@ def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
     assert job.audio_seconds == pytest.approx(120.0), "we paid for it; it must be counted"
     submitted, minutes = jobs.usage_since(1, jobs.iso_days_ago(1))
     assert submitted == 1 and minutes == pytest.approx(2.0)
+
+
+# --- Feature gate: deferred pre-revenue --------------------------------------
+#
+# The two providers cost real money per lesson and there's no revenue yet, so the
+# feature ships OFF: /lessons/process 503s before any paid work, an allowlist keeps
+# internal/demo accounts on, and GET /lessons/enabled hands the client the same
+# verdict so it knows whether to show the entry point at all.
+
+
+def test_process_is_off_by_default_when_deferred(client, monkeypatch):
+    """Disabled + empty allowlist: everyone is turned away with a 503 before a
+    provider is ever touched."""
+    _stub_pipeline(monkeypatch)
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset())
+    r = _submit(client)
+    assert r.status_code == 503, r.text
+
+
+def test_allowlisted_account_keeps_access_while_deferred(client, monkeypatch):
+    """Internal/demo accounts stay on via the allowlist even when the feature is
+    globally off — that's how we keep dogfooding/demoing without exposing spend."""
+    _stub_pipeline(monkeypatch)
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset({"1"}))  # user id 1
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    assert _poll(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_enabled_endpoint_reflects_the_allowlist(client, monkeypatch):
+    """The client shows the Lessons UI only when this says so. Visibility only —
+    the paid POST enforces the same allowlist independently."""
+    from app.community.api import viewer
+
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset({"7"}))
+    main.app.dependency_overrides[viewer] = lambda: {"id": 7, "username": "insider"}
+    try:
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": True}
+        main.app.dependency_overrides[viewer] = lambda: {"id": 8, "username": "outsider"}
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": False}
+        # Global on ⇒ everyone true, allowlist or not.
+        monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", True)
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": True}
+        # …but anonymous is always hidden, never an advertised paid path.
+        main.app.dependency_overrides[viewer] = lambda: None
+        assert client.get("/lessons/enabled").json() == {"enabled": False}
+    finally:
+        main.app.dependency_overrides.pop(viewer, None)

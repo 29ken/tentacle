@@ -1,0 +1,158 @@
+import { create } from "zustand";
+
+/**
+ * Folders for the sheet-music library — the GoodNotes-style organisation layer.
+ *
+ * A folder is purely a client-side grouping: the documents themselves already live
+ * in their own stores (local PDF scans in useImports, MusicXML imports on the server,
+ * saved repertoire in the community API, offline pins in useDownloads). This store
+ * only holds the folders and a membership map from a document's stable key to the
+ * folder it's filed under — so filing a piece never copies or moves the underlying
+ * file, it just tags it.
+ *
+ * DOC KEY: the join key is the same stable identity useLibraryDocs builds
+ * (`scan:<hash>` for a scan, `piece:<source>:<ext_id>` for anything MusicXML-backed),
+ * so a re-imported file lands back in its folder instead of orphaning.
+ *
+ * Local-only + persisted to localStorage, mirroring useImports/useDownloads (manual
+ * load/save rather than the persist middleware, to match the rest of the app).
+ */
+const KEY = "tentacle.library.folders";
+
+/** Fixed palette — stored as a key and themed in CSS (`.library-folder[data-color]`)
+ *  so a colour reads correctly in both light and dark. */
+export const FOLDER_COLORS = [
+  "blue",
+  "red",
+  "orange",
+  "amber",
+  "green",
+  "teal",
+  "violet",
+  "pink",
+  "slate",
+] as const;
+export type FolderColor = (typeof FOLDER_COLORS)[number];
+
+export interface LibraryFolder {
+  id: string;
+  name: string;
+  color: FolderColor;
+  /** Starred folders sort to the front and show a badge (GoodNotes favourites). */
+  favorite?: boolean;
+  createdAt: number;
+}
+
+interface Persisted {
+  folders: LibraryFolder[];
+  /** docKey -> folderId. Absent = the document sits at the library root. */
+  membership: Record<string, string>;
+}
+
+function load(): Persisted {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || "{}") as Partial<Persisted>;
+    return {
+      folders: Array.isArray(raw.folders) ? raw.folders : [],
+      membership: raw.membership && typeof raw.membership === "object" ? raw.membership : {},
+    };
+  } catch {
+    return { folders: [], membership: {} };
+  }
+}
+
+function save(state: Persisted): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ folders: state.folders, membership: state.membership }));
+  } catch {
+    /* storage full / unavailable — organisation is best-effort, the files still open */
+  }
+}
+
+/** Stable-enough id without pulling in a dep (WebCrypto where available). */
+function newId(): string {
+  try {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  } catch {
+    /* fall through */
+  }
+  return `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+interface FoldersState extends Persisted {
+  /** Create a folder. Colour defaults to the next one in the palette so a fresh set
+   *  of folders reads as distinct without the user having to pick each time. */
+  create: (name: string, color?: FolderColor) => LibraryFolder;
+  rename: (id: string, name: string) => void;
+  recolor: (id: string, color: FolderColor) => void;
+  toggleFavorite: (id: string) => void;
+  /** Delete a folder; its documents fall back to the library root (files untouched). */
+  remove: (id: string) => void;
+  /** File a document into a folder, or null to move it back to the root. */
+  assign: (docKey: string, folderId: string | null) => void;
+  /** Drop any folder membership for a document that no longer exists (deleted). */
+  forget: (docKey: string) => void;
+}
+
+export const useLibraryFolders = create<FoldersState>((set, get) => ({
+  ...load(),
+
+  create: (name, color) => {
+    const folders = get().folders;
+    const folder: LibraryFolder = {
+      id: newId(),
+      name: name.trim() || "Untitled folder",
+      color: color ?? FOLDER_COLORS[folders.length % FOLDER_COLORS.length],
+      createdAt: Date.now(),
+    };
+    const next = { folders: [...folders, folder], membership: get().membership };
+    save(next);
+    set(next);
+    return folder;
+  },
+
+  rename: (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const folders = get().folders.map((f) => (f.id === id ? { ...f, name: trimmed } : f));
+    save({ folders, membership: get().membership });
+    set({ folders });
+  },
+
+  recolor: (id, color) => {
+    const folders = get().folders.map((f) => (f.id === id ? { ...f, color } : f));
+    save({ folders, membership: get().membership });
+    set({ folders });
+  },
+
+  toggleFavorite: (id) => {
+    const folders = get().folders.map((f) => (f.id === id ? { ...f, favorite: !f.favorite } : f));
+    save({ folders, membership: get().membership });
+    set({ folders });
+  },
+
+  remove: (id) => {
+    const folders = get().folders.filter((f) => f.id !== id);
+    // Drop every membership pointing at the deleted folder — those docs return to root.
+    const membership: Record<string, string> = {};
+    for (const [k, v] of Object.entries(get().membership)) if (v !== id) membership[k] = v;
+    save({ folders, membership });
+    set({ folders, membership });
+  },
+
+  assign: (docKey, folderId) => {
+    const membership = { ...get().membership };
+    if (folderId == null) delete membership[docKey];
+    else membership[docKey] = folderId;
+    save({ folders: get().folders, membership });
+    set({ membership });
+  },
+
+  forget: (docKey) => {
+    if (!(docKey in get().membership)) return;
+    const membership = { ...get().membership };
+    delete membership[docKey];
+    save({ folders: get().folders, membership });
+    set({ membership });
+  },
+}));

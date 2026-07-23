@@ -25,6 +25,8 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PracticeLockPlugin())
         bridge?.registerPluginInstance(AudioExtractPlugin())
         bridge?.registerPluginInstance(ImslpCapturePlugin())
+        bridge?.registerPluginInstance(PencilInteractionPlugin())
+        bridge?.registerPluginInstance(SharedImportPlugin())
     }
 
     /**
@@ -911,5 +913,38 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             }
             call.resolve(result)
         }
+    }
+}
+
+
+/**
+ * Bridges the Apple Pencil DOUBLE-TAP to JS.
+ *
+ * The Pencil's double-tap is a `UIPencilInteraction` gesture delivered only to UIKit — a WKWebView
+ * never forwards it — so the web reader (see `library/pencil.ts`) has no way to hear it without
+ * this. On load we attach a `UIPencilInteraction` to the web view and forward every tap through
+ * `notifyListeners`, matching the event-plugin shape `PracticeLockPlugin` uses.
+ *
+ * Lives in this already-compiled file, so it needs no Xcode/pbxproj change (same reason as the
+ * other app-local plugins).
+ */
+@objc(PencilInteractionPlugin)
+public class PencilInteractionPlugin: CAPPlugin, CAPBridgedPlugin, UIPencilInteractionDelegate {
+    public let identifier = "PencilInteractionPlugin"
+    public let jsName = "PencilInteraction"
+    public let pluginMethods: [CAPPluginMethod] = []
+
+    override public func load() {
+        // The web view exists by load(); attach on the main thread to be safe.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let webView = self.bridge?.webView else { return }
+            let interaction = UIPencilInteraction()
+            interaction.delegate = self
+            webView.addInteraction(interaction)
+        }
+    }
+
+    public func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        notifyListeners("doubleTap", data: nil)
     }
 }

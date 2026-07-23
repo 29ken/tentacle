@@ -5,10 +5,14 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.student.behavior import (
-    ACTIVE_EXPERIMENT,
+    EXPERIMENT_ENROLLED_DAYS_PER_ARM,
+    EXPERIMENTS,
     BaselineBehaviorAnalyzer,
+    active_experiment,
     assignment_arm,
 )
+
+FIRST_EXPERIMENT = EXPERIMENTS[0]
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
@@ -213,18 +217,19 @@ def test_assignment_arm_deterministic_and_balanced():
 
 def test_experiment_outcomes_compare_by_assignment():
     """Intent-to-treat: outcome days are grouped by the ASSIGNED arm."""
+    exp = FIRST_EXPERIMENT
     sessions, assignments = [], []
     for day in range(1, 13):
         arm = "with" if day % 2 else "without"
         assignments.append({"day": f"2026-06-{day:02d}",
-                            "experiment": ACTIVE_EXPERIMENT["id"], "arm": arm})
+                            "experiment": exp.id, "arm": arm})
         s = graded(day, "karaoke", 70.0)
-        s.analyses[0].summary["pitch"] = 74.0 if arm == "with" else 66.0
+        s.analyses[0].summary[exp.outcome] = 74.0 if arm == "with" else 66.0
         sessions.append(s)
 
     hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions, assignments)
     by_id = {h.id: h for h in hyps}
-    h = by_id[f"experiment:{ACTIVE_EXPERIMENT['id']}"]
+    h = by_id[f"experiment:{exp.id}"]
     assert h.extras["delta"] == pytest.approx(8.0, abs=0.01)
     assert h.extras["days_with"] == 6 and h.extras["days_without"] == 6
     assert "n-of-1" in h.statement
@@ -232,7 +237,155 @@ def test_experiment_outcomes_compare_by_assignment():
 
     # No assignments -> no experiment claims, even with the same sessions.
     quiet = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
-    assert f"experiment:{ACTIVE_EXPERIMENT['id']}" not in {h.id for h in quiet}
+    assert f"experiment:{exp.id}" not in {h.id for h in quiet}
+
+
+def test_every_experiment_in_the_queue_can_report():
+    """A retired trial keeps its conclusion — scoring only the running one would
+    silently erase last term's answer as soon as the queue advanced."""
+    sessions, assignments = [], []
+    for i, exp in enumerate(EXPERIMENTS):
+        for day in range(1 + i * 12, 13 + i * 12):
+            arm = "with" if day % 2 else "without"
+            assignments.append({"day": f"2026-06-{day:02d}", "experiment": exp.id, "arm": arm})
+            s = graded(day, "karaoke", 70.0)
+            s.analyses[0].summary[exp.outcome] = 74.0 if arm == "with" else 66.0
+            sessions.append(s)
+
+    ids = {h.id for h in
+           BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions, assignments)}
+    assert {f"experiment:{e.id}" for e in EXPERIMENTS} <= ids
+
+
+def test_experiments_are_pre_registered_and_distinct():
+    """The queue is a fixed list of DISTINCT questions — two trials sharing an
+    id or an outcome would collide in the ledger and in the hypothesis set."""
+    assert len({e.id for e in EXPERIMENTS}) == len(EXPERIMENTS)
+    assert len({e.outcome for e in EXPERIMENTS}) == len(EXPERIMENTS)
+    for e in EXPERIMENTS:
+        assert e.question and e.arm_label and e.segment_why
+        assert e.segment_minutes > 0
+        assert e.segment_position in ("lead", "mid")
+        # Never a covert manipulation: the segment says on its face that it is
+        # an experiment, and its `why` says what is being tested.
+        assert "experiment" in e.segment_title.lower()
+        assert "testing" in e.segment_why.lower()
+
+
+def test_queue_runs_one_experiment_at_a_time_in_order():
+    """Strictly sequential: the second trial cannot start while the first is
+    still short of its enrolment bar on either arm."""
+    first, second = EXPERIMENTS[0], EXPERIMENTS[1]
+    assert active_experiment([], "2026-06-01").id == first.id
+
+    def ledger(exp_id, with_days, without_days):
+        out = []
+        for i in range(with_days):
+            out.append({"day": f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}",
+                        "experiment": exp_id, "arm": "with"})
+        for i in range(without_days):
+            out.append({"day": f"2026-{5 + i // 28:02d}-{1 + i % 28:02d}",
+                        "experiment": exp_id, "arm": "without"})
+        return out
+
+    bar = EXPERIMENT_ENROLLED_DAYS_PER_ARM
+    # One arm saturated, the other not -> still the first experiment.
+    lopsided = ledger(first.id, bar + 10, bar - 1)
+    assert active_experiment(lopsided, "2026-09-01").id == first.id
+    # Both arms saturated -> the queue advances.
+    done = ledger(first.id, bar, bar)
+    assert active_experiment(done, "2026-09-01").id == second.id
+    # Queue exhausted -> None, not a made-up question.
+    all_done = done + ledger(second.id, bar, bar)
+    assert active_experiment(all_done, "2026-09-01") is None
+
+
+def test_a_day_never_changes_experiment_midway():
+    """A day already in the ledger keeps its trial even once that trial retires,
+    so re-requesting a plan can't enroll one day in two experiments at once."""
+    first, second = EXPERIMENTS[0], EXPERIMENTS[1]
+    bar = EXPERIMENT_ENROLLED_DAYS_PER_ARM
+    led = [{"day": f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}", "experiment": first.id,
+            "arm": "with" if i % 2 else "without"} for i in range(4 * bar)]
+    today = led[-1]["day"]
+    assert active_experiment(led, today).id == first.id      # today is already first's
+    assert active_experiment(led, "2026-12-25").id == second.id  # a fresh day moves on
+
+
+def _user_on_arm(experiment_id: str, arm: str) -> int:
+    """A user id whose assignment for TODAY lands on ``arm`` — the planner reads
+    the real clock, so the test picks the subject instead of the date."""
+    day = now_iso()[:10]
+    return next(u for u in range(1, 1000) if assignment_arm(u, day, experiment_id) == arm)
+
+
+def _plan_recs():
+    return [
+        Recommendation(id="r1", kind="exercise", ref="ex_a", title="Slow shifts",
+                       reason="because", target_skills=["shifting"], priority=0.9),
+        Recommendation(id="r2", kind="repertoire", ref="minuet_g", title="Minuet in G",
+                       reason="because", target_skills=[]),
+    ]
+
+
+@pytest.mark.parametrize("exp", EXPERIMENTS, ids=[e.id for e in EXPERIMENTS])
+def test_planner_injects_each_experiments_segment_on_with_days(exp):
+    """Every queued experiment must actually be deliverable by the planner, on
+    its assigned arm only, without breaking the minute budget."""
+    from app.student.baseline import BaselinePracticePlanner
+    from app.student.interfaces import PlanConstraints
+
+    planner = BaselinePracticePlanner()
+    con = PlanConstraints(minutes=45)
+
+    with_plan = planner.plan(StudentModel(user_id=_user_on_arm(exp.id, "with")),
+                             _plan_recs(), con, experiment=exp)
+    segs = [s for s in with_plan.segments if s.experiment == exp.id]
+    assert len(segs) == 1 and segs[0].minutes == exp.segment_minutes
+    assert sum(s.minutes for s in with_plan.segments) == with_plan.total_minutes == 45
+
+    without_plan = planner.plan(StudentModel(user_id=_user_on_arm(exp.id, "without")),
+                                _plan_recs(), con, experiment=exp)
+    assert [s for s in without_plan.segments if s.experiment == exp.id] == []
+    assert sum(s.minutes for s in without_plan.segments) == 45
+
+    # No experiment handed in (queue exhausted) -> no experiment segment at all.
+    none_plan = planner.plan(StudentModel(user_id=_user_on_arm(exp.id, "with")),
+                             _plan_recs(), con)
+    assert all(s.experiment == "" for s in none_plan.segments)
+
+
+def test_planned_break_interrupts_playing_and_costs_playing_time():
+    """A break that leads the session interrupts nothing, and one that is free
+    isn't the intervention being tested — it must sit mid-plan and come out of
+    the playing budget."""
+    from app.student.baseline import BaselinePracticePlanner
+    from app.student.interfaces import PlanConstraints
+
+    brk = next(e for e in EXPERIMENTS if e.segment_position == "mid")
+    planner = BaselinePracticePlanner()
+    con = PlanConstraints(minutes=45)
+    user_with, user_without = _user_on_arm(brk.id, "with"), _user_on_arm(brk.id, "without")
+
+    plan = planner.plan(StudentModel(user_id=user_with), _plan_recs(), con, experiment=brk)
+    activities = [s.activity for s in plan.segments]
+    assert "break" in activities
+    assert 0 < activities.index("break") < len(activities) - 1  # neither first nor last
+
+    control = planner.plan(StudentModel(user_id=user_without), _plan_recs(), con,
+                           experiment=brk)
+
+    def playing(p):
+        return sum(s.minutes for s in p.segments if s.activity != "break")
+
+    assert playing(plan) == playing(control) - brk.segment_minutes
+
+    # Too short to leave real repertoire time either side -> the arm goes
+    # undelivered rather than swallowing the session. Dilutes, never biases.
+    tiny = planner.plan(StudentModel(user_id=user_with), _plan_recs(),
+                        PlanConstraints(minutes=5), experiment=brk)
+    assert all(s.activity != "break" for s in tiny.segments)
+    assert sum(s.minutes for s in tiny.segments) == tiny.total_minutes == 5
 
 
 def test_plan_assigns_and_journals_experiment_arm(client):
@@ -247,13 +400,15 @@ def test_plan_assigns_and_journals_experiment_arm(client):
         ledger = student_store.list_assignments(conn, user_id)
     finally:
         conn.close()
+    # A brand-new student enrolls in the FIRST queued experiment, and only that
+    # one: parallel trials would confound each other.
     assert len(ledger) == 1
     entry = ledger[0]
-    assert entry["experiment"] == ACTIVE_EXPERIMENT["id"]
-    assert entry["arm"] == assignment_arm(user_id, entry["day"], ACTIVE_EXPERIMENT["id"])
+    assert entry["experiment"] == FIRST_EXPERIMENT.id
+    assert entry["arm"] == assignment_arm(user_id, entry["day"], FIRST_EXPERIMENT.id)
 
     # The plan itself matches the journaled arm, and stays transparent about it.
-    exp_segments = [s for s in plan["segments"] if s["experiment"] == ACTIVE_EXPERIMENT["id"]]
+    exp_segments = [s for s in plan["segments"] if s["experiment"] == FIRST_EXPERIMENT.id]
     if entry["arm"] == "with":
         assert len(exp_segments) == 1
         assert "experiment" in exp_segments[0]["title"].lower() or "testing" in exp_segments[0]["why"]
@@ -270,11 +425,19 @@ def test_plan_assigns_and_journals_experiment_arm(client):
         conn.close()
 
     # The model reports enrolled days per arm — progress, never an interim delta.
-    exp = client.get("/student/model", headers=auth).json()["experiment"]
-    assert exp["id"] == ACTIVE_EXPERIMENT["id"]
+    model = client.get("/student/model", headers=auth).json()
+    exp = model["experiment"]
+    assert exp["id"] == FIRST_EXPERIMENT.id
     assert exp["days_with"] + exp["days_without"] == 1
     assert exp["needed_per_arm"] == 4
+    assert exp["running"] is True
+    assert exp["question"]
     assert "delta" not in exp
+    # The queue is reported too, but only the trials actually under way — the
+    # unstarted ones would promise a richer profile than the cadence delivers.
+    assert [e["id"] for e in model["experiments"]] == [FIRST_EXPERIMENT.id]
+    for e in model["experiments"]:
+        assert not {"delta", "mean_with", "mean_without"} & set(e)
 
 
 def test_recommendation_effect_feedback_loop():

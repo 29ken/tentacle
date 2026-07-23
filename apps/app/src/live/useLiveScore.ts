@@ -122,10 +122,16 @@ export interface UseLiveScore extends LiveScoreState {
   recordingUrl: string | null;
   setA4: (hz: number) => void;
   /** Begin a graded play-along. `accompaniment` controls what sounds while you play;
-   *  `expressive` forgives sharp leading/high notes for advanced players. */
+   *  `accompanimentParts` is the merged OTHER-parts timeline sounded under the player
+   *  when `accompaniment.accompaniment` is on (a multi-part piece); `expressive`
+   *  forgives sharp leading/high notes for advanced players. */
   start: (
     timeline: PlayTimeline,
-    opts?: { accompaniment?: AccompanimentOptions; expressive?: boolean },
+    opts?: {
+      accompaniment?: AccompanimentOptions;
+      accompanimentParts?: PlayTimeline | null;
+      expressive?: boolean;
+    },
   ) => Promise<void>;
   /** Abandon the run and reset to idle — no score. */
   stop: () => void;
@@ -704,7 +710,11 @@ export function useLiveScore(): UseLiveScore {
   const start = useCallback(
     async (
       timeline: PlayTimeline,
-      opts?: { accompaniment?: AccompanimentOptions; expressive?: boolean },
+      opts?: {
+        accompaniment?: AccompanimentOptions;
+        accompanimentParts?: PlayTimeline | null;
+        expressive?: boolean;
+      },
     ) => {
       timelineRef.current = timeline;
       expressiveRef.current = opts?.expressive ?? false;
@@ -767,25 +777,28 @@ export function useLiveScore(): UseLiveScore {
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
       // last moment before any sound is scheduled: this also catches headphones
-      // unplugged after the guide was enabled, and any path that bypassed the UI
-      // gate. The melody guide must never play through the speaker during grading —
-      // the mic would hear the in-tune guide and grade every note green. (iOS only;
+      // unplugged after the guide/accompaniment was enabled, and any path that
+      // bypassed the UI gate. Neither the melody guide NOR the multi-part
+      // accompaniment may play through the speaker during grading — the mic would
+      // hear the in-tune backing and grade every note green. (iOS only;
       // detectAudioRoute resolves null elsewhere, leaving the chosen options as-is.)
         let options = opts?.accompaniment ?? DEFAULT_ACCOMPANIMENT;
-        if (options.melody) {
+        if (options.melody || options.accompaniment) {
           const route = await detectAudioRoute();
-          if (route && !route.external) options = { ...options, melody: false };
+          if (route && !route.external) options = { ...options, melody: false, accompaniment: false };
         }
 
       // The accompaniment owns the master clock: it schedules the count-in +
-      // metronome (and any melody guide) on one AudioContext and hands back
-      // the performance.now() time of beat 0, which the scorer anchors to.
+      // metronome (and any melody guide / multi-part accompaniment) on one
+      // AudioContext and hands back the performance.now() time of beat 0, which the
+      // scorer anchors to.
         const acc = await startAccompaniment(timeline, {
           bpm: timeline.bpm,
           a4: pitch.a4,
           countInBeats,
           options,
           ctx,
+          accompaniment: opts?.accompanimentParts ?? null,
         });
         // Stopped while we awaited (mic prompt, context resume)? Don't start a
         // zombie metronome for a run that no longer exists — and release the mic

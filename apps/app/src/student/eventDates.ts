@@ -55,8 +55,10 @@ export function whenLabel(ev: StudentEvent, now: Date = new Date()): string {
 // OFFLINE: local notifications are scheduled on-device with no network, so the
 // client cannot ask the server what today means.
 
-/** JS `getDay()` is 0=Sun..6=Sat; events use 0=Mon..6=Sun (Python's weekday()). */
-function mondayIndex(d: Date): number {
+/** JS `getDay()` is 0=Sun..6=Sat; events use 0=Mon..6=Sun (Python's weekday()).
+ *  Exported so anything that CREATES an event converts the same way — a
+ *  second, Sunday-first copy silently stores every weekday one day off. */
+export function mondayIndex(d: Date): number {
   return (d.getDay() + 6) % 7;
 }
 

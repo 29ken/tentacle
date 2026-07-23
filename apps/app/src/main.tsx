@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
 import { QuestToaster } from "./quests/widgets.tsx";
+import { DiagnosticBanner } from "./onboarding/Diagnostic.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { apiBaseUrl } from "./api/client.ts";
 import { initTheme } from "./state/useTheme.ts";
@@ -53,6 +54,9 @@ createRoot(rootEl).render(
       {/* Celebration toasts (quest done / badge earned / streak extended) —
           outside App so page-turn transitions never unmount one mid-show. */}
       <QuestToaster />
+      {/* Cold-start skill-check notification — mounted here (not inside App) so it
+          drops down on every launch, over any tab or pushed view, until it's done. */}
+      <DiagnosticBanner />
     </ErrorBoundary>
   </StrictMode>,
 );

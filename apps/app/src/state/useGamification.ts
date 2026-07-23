@@ -34,6 +34,7 @@ import {
 import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./quests.ts";
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
 import { useHistory } from "./useHistory.ts";
+import { useStudioSession } from "./useStudioSession.ts";
 import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.gamify.v1";
@@ -154,7 +155,8 @@ function save(p: Persisted): void {
 interface GamifyState extends Persisted {
   /** Pending celebration toasts, oldest first (not persisted). */
   celebrations: Celebration[];
-  sync: (runs: PracticeRun[], now?: Date) => void;
+  /** `practiceMs` is the Studio lifetime clock (see AchievementCtx.practiceMs). */
+  sync: (runs: PracticeRun[], now?: Date, practiceMs?: number) => void;
   /** Replace the persisted snapshot wholesale (account sync, after a merge). */
   hydrate: (p: Persisted) => void;
   dismissCelebration: () => void;
@@ -179,7 +181,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
   ...load(),
   celebrations: [],
 
-  sync: (runs, now = new Date()) => {
+  sync: (runs, now = new Date(), practiceMs = 0) => {
     const s = get();
     const fresh: Celebration[] = [];
 
@@ -259,7 +261,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
     // Achievements (judged on lifetime facts, so they also unlock retroactively
     // for players upgrading with existing history).
     const unlocked = { ...s.unlocked };
-    const ctx = { totals, bestStreak, xp, level };
+    const ctx = { totals, bestStreak, xp, level, practiceMs };
     for (const id of newlyUnlocked(ctx, unlocked)) {
       unlocked[id] = now.toISOString();
       const def = ACHIEVEMENTS.find((a) => a.id === id)!;
@@ -327,10 +329,14 @@ accountScope.register({
 export function useGamificationEngine(): void {
   const runs = useHistory((s) => s.runs);
   const sync = useGamification((s) => s.sync);
+  // The Studio clock advances without producing runs, so the time badges need
+  // it as a second trigger. Watching whole minutes (not raw ms) keeps this to
+  // one re-sync a minute while a session is live, instead of one a tick.
+  const practiceMinutes = useStudioSession((s) => Math.floor(s.totals.lifetimeMs / 60_000));
   useEffect(() => {
-    sync(runs);
+    sync(runs, new Date(), practiceMinutes * 60_000);
     // Mirror the new state onto the iOS home-screen widgets (no-op elsewhere).
     const g = useGamification.getState();
     void publishWidgetSnapshot(buildWidgetSnapshot(runs, g.xp, new Date(), new Set(g.frozenDays)));
-  }, [runs, sync]);
+  }, [runs, sync, practiceMinutes]);
 }

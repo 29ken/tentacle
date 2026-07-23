@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Tentacle uses the camera so you can take a profile picture.</string>
+	<string>Tentacle uses the camera so you can photograph printed sheet music to keep and read in your library, and take a profile picture.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tentacle connects to your practice server on the local network to fetch scores and grade recordings.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -38,7 +38,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tentacle saves photos you take for your profile picture.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Tentacle accesses your photos so you can choose a profile picture.</string>
+	<string>Tentacle accesses your photos so you can bring in a picture of sheet music, or choose a profile picture.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -87,10 +87,31 @@
 				<string>com.googleusercontent.apps.1034379744865-sc2jmkbkp5643ag8vd6021pkpsc2lgkc</string>
 			</array>
 		</dict>
+		<dict>
+			<!-- The ShareExtension's best-effort nudge to bring the app forward after a PDF
+			     share opens tentacle-share://import. Harmless if the open is a no-op (the
+			     usual case) — the file is drained from the App Group container regardless. -->
+			<key>CFBundleURLName</key>
+			<string>com.tentacle.app.shareimport</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tentacle-share</string>
+			</array>
+		</dict>
 	</array>
-	<!-- Receive audio/video shared from other apps (Voice Memos, Files, Photos): the app
-	     appears as "Copy to Tentacle" in the share sheet; the file lands in Documents/Inbox
-	     and fires appUrlOpen, which the JS routes into a lesson. -->
+	<!-- Receive files shared from other apps: the app appears as "Copy to Tentacle" in the
+	     share sheet; the file lands in Documents/Inbox and fires appUrlOpen, which the JS
+	     (state/useSharedImport) routes by kind — media into a lesson, a PDF into the Library.
+
+	     LSHandlerRank is "Alternate" on purpose: we handle these formats but are not their
+	     default app, so registering a PDF here does NOT take plain PDF opening away from
+	     Books/Safari — it only adds Tentacle as a destination.
+
+	     Deliberately NO LSSupportsOpeningDocumentsInPlace: that hands back a file:// URL
+	     OUTSIDE our sandbox that needs security-scoped access, which the plain
+	     Filesystem.readFile path in useSharedImport cannot read. Copy-in (Documents/Inbox)
+	     is what the JS expects, and a copy is right anyway — an imported score is pinned
+	     locally, not a live link to a file the user may move or delete. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -102,6 +123,16 @@
 			<array>
 				<string>public.audio</string>
 				<string>public.movie</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Sheet music PDF</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
 			</array>
 		</dict>
 	</array>

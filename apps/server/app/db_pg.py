@@ -40,6 +40,15 @@ _pools: dict[str, "ConnectionPool"] = {}
 _pool_lock = threading.Lock()
 # Per-DSN cap. Three DSNs (community/analytics/student) x this, against Aurora.
 POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
+# Aurora Serverless v2 is configured to scale to 0 ACU after 5 idle minutes (see
+# infra/aws/db.yaml). A pool with min_size>0 holds a keepalive connection open forever,
+# which BLOCKS that pause -- we paid for 0.5 ACU around the clock with zero users. Worse,
+# once the DB did pause, the pool's background worker fell into reconnect backoff and
+# getconn() (which never dials on the calling thread, it only waits on the queue) timed
+# out at 30s forever: nothing dialled Aurora, so Aurora never resumed. Hard-down.
+# min_size=0 fixes both -- idle means idle, and a real request dials, which is what wakes
+# Aurora. The wake costs ~15-30s, so the wait has to outlast it or we 500 on the cold hit.
+POOL_TIMEOUT = float(os.environ.get("TENTACLE_PG_POOL_TIMEOUT", "90"))
 
 
 def _pool_for(dsn: str):
@@ -55,8 +64,9 @@ def _pool_for(dsn: str):
         if pool is None:
             pool = ConnectionPool(
                 dsn,
-                min_size=1,
+                min_size=0,
                 max_size=POOL_MAX,
+                timeout=POOL_TIMEOUT,
                 kwargs={"row_factory": _row_factory},
                 open=False,
             )
@@ -181,8 +191,17 @@ def connect(dsn: str, init: Callable[["Conn"], None]) -> "Conn":
         # lock only bites on the cold-start race (see note above the lock).
         with _init_lock:
             if key not in _initialized:
-                init(conn)
-                conn.commit()
+                try:
+                    init(conn)
+                    conn.commit()
+                except BaseException:
+                    # Hand the connection back before propagating. Without this a failing
+                    # init leaks one pooled connection PER REQUEST, so POOL_MAX failures
+                    # exhaust the pool and every later request -- including ones that
+                    # would now succeed -- blocks until PoolTimeout. That turned a
+                    # missing column into a total outage that outlived the schema fix.
+                    conn.close()
+                    raise
                 _initialized.add(key)
     return conn
 

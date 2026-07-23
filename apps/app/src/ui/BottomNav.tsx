@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BookIcon, HomeIcon, MicIcon, PeopleIcon, PersonIcon } from "./icons.tsx";
 import { impactMedium, selectionChanged, selectionEnd, selectionStart } from "./haptics.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { levelFromXp } from "../state/quests.ts";
 
 /** The five primary destinations, in bar order. */
 export type RootTab = "home" | "community" | "karaoke" | "library" | "account";
@@ -25,6 +28,23 @@ const HOLD_MS = 260;
 /** Cancel the hold if the finger wanders more than this before it fires. */
 const HOLD_SLOP = 14;
 
+/** The tab that owns the medal cabinet — QuestsView renders inside AccountView. */
+const BADGE_TAB: RootTab = "account";
+/** How long a freshly-earned badge keeps a dot on that tab. */
+const NEW_BADGE_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * True when any badge was earned in the last NEW_BADGE_MS. Derived from the
+ * unlock dates the store already keeps, so this needs no "seen" bookkeeping of
+ * its own — the dot simply ages out.
+ */
+function hasFreshBadge(unlocked: Record<string, string>, now: number): boolean {
+  return Object.values(unlocked).some((at) => {
+    const t = Date.parse(at);
+    return !Number.isNaN(t) && t <= now && t >= now - NEW_BADGE_MS;
+  });
+}
+
 /**
  * Persistent bottom tab bar — the app's primary navigation. Two ways to switch:
  *  • a plain tap, or
@@ -48,6 +68,21 @@ export function BottomNav({
 
   // The item the finger is hovering during a slide (null = not scrubbing).
   const [hover, setHover] = useState<RootTab | null>(null);
+
+  // Level progress + a fresh-badge dot ride on the Account tab, so the bar
+  // itself shows the motivation loop advancing instead of hiding it two taps in.
+  // Level and badges belong to the account, so signed out the Account tab stays
+  // a plain icon — matching HomeWidgets, which swaps its streak/XP tiles for a
+  // sign-in invite rather than showing anonymous progress.
+  const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
+  const xp = useGamification((s) => s.xp);
+  const unlocked = useGamification((s) => s.unlocked);
+  const { level, into, toNext } = levelFromXp(xp);
+  // Same NaN guard as LevelRing: a non-finite ratio would reach CSS as an
+  // invalid conic-gradient stop.
+  const ratio = into / toNext;
+  const frac = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
+  const fresh = signedIn && hasFreshBadge(unlocked, Date.now());
 
   useEffect(() => {
     const nav = navRef.current;
@@ -155,13 +190,19 @@ export function BottomNav({
         const on = active === it.id;
         const primary = it.id === "karaoke";
         const hovered = hover === it.id;
+        const ringed = it.id === BADGE_TAB && signedIn;
+        const dot = ringed && fresh;
         return (
           <button
             key={it.id}
             data-tab={it.id}
             role="tab"
             aria-selected={on}
-            aria-label={it.label}
+            aria-label={
+              ringed
+                ? `${it.label} — level ${level}${dot ? ", new badge earned" : ""}`
+                : it.label
+            }
             data-tour={`nav-${it.id}`}
             className={[
               "bottom-nav-item",
@@ -171,9 +212,14 @@ export function BottomNav({
             ].join(" ")}
             onClick={() => onSelect(it.id)}
           >
-            <span className="bottom-nav-icon" aria-hidden="true">
+            <span
+              className={["bottom-nav-icon", ringed ? "bottom-nav-level" : ""].join(" ")}
+              style={ringed ? ({ "--p": frac * 100 } as CSSProperties) : undefined}
+              aria-hidden="true"
+            >
               {it.icon(on)}
             </span>
+            {dot && <span className="bottom-nav-dot" aria-hidden="true" />}
             <span className="bottom-nav-label">{it.label}</span>
           </button>
         );

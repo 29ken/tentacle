@@ -89,6 +89,11 @@ trap restore EXIT
 for f in $FILES; do
   owners="$(awk -F'\t' -v f="$f" '$1==f{print $2}' "$TMP/pairs")"
   n="$(printf '%s\n' "$owners" | grep -c .)"
+  # A branch may add files in a directory that doesn't exist on main (a feature in a
+  # new subfolder). Without this the redirect below fails with "No such file or
+  # directory", those files never land, and the build dies on a dangling import from
+  # the one file that DID overlay — a confusing failure a long way from its cause.
+  mkdir -p "$(dirname "$ROOT/$f")"
   if [ "$n" = 1 ]; then
     git -C "$ROOT" show "$owners:$f" > "$ROOT/$f"
   else
@@ -130,6 +135,19 @@ echo "=== install ==="
 xcrun devicectl device install app --device "$DEVICE_ID" "$APP_PATH" > "$TMP/install.log" 2>&1 \
   || { echo "install FAILED:"; tail -15 "$TMP/install.log"; exit 7; }
 echo "installed"
+# Kill any running instance first. `launch` on an already-running app just brings it to the
+# FOREGROUND — it does not reload the WKWebView bundle — so without this the device keeps showing
+# the OLD JS after a successful install and the deploy looks like it did nothing. Terminate, then
+# launch cold so the freshly-installed web bundle is actually loaded.
+echo "=== terminate running instance (so the new bundle loads) ==="
+RUNNING_PID="$(xcrun devicectl device info processes --device "$DEVICE_ID" 2>/dev/null \
+  | awk -v b="/$(basename "$APP_PATH")/" '$0 ~ b && $0 !~ /PlugIns|\.appex|System/ {print $1; exit}')"
+if [ -n "$RUNNING_PID" ]; then
+  xcrun devicectl device process terminate --device "$DEVICE_ID" --pid "$RUNNING_PID" >/dev/null 2>&1 \
+    && echo "terminated pid $RUNNING_PID" || echo "terminate skipped"
+else
+  echo "not running"
+fi
 echo "=== launch ==="
 if xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" > "$TMP/launch.log" 2>&1; then
   echo "launched"

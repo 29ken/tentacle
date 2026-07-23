@@ -22,7 +22,20 @@ from ..llm import AllProvidersFailed, Attempt, Result, call_llm
 from .glossary import GLOSSARY_HINT
 from .model import LessonSummary, Transcript
 
-_MAX_TOKENS = 4096
+# Output budget. This was a flat 4096, which quietly capped the FEATURE: the schema
+# makes the model re-emit the whole lesson in `corrected_transcript`, so the floor on
+# output is the transcript itself. ~4 words/s of speech puts a 30-minute lesson near
+# 5k tokens of echo before a single summary field is written — unreachable at 4096,
+# and truncation arrives as unparseable JSON rather than as "too long". Size the
+# budget to the transcript instead, and leave room for a thinking model to reason
+# before it answers (thinking tokens are drawn from this same allowance).
+_SUMMARY_TOKENS = 1500        # headline/topics/feedback/checklist/pieces/terms + JSON scaffolding
+_ECHO_FACTOR = 2.0            # corrected_transcript re-emits the transcript: corrections,
+                              # JSON escaping and thinking headroom all ride on top of it
+_CHARS_PER_TOKEN = 4          # rough for Latin scripts; conservative (undercounts) for CJK
+_MIN_OUTPUT_TOKENS = 4096     # never ask for less than the old flat cap
+_MAX_OUTPUT_TOKENS = 32000    # well inside both providers' limits (Gemini 65k, Claude 64k)
+
 # Per-provider default model; TENTACLE_LESSON_MODEL overrides either. Use the Gemini
 # "-latest" alias so a retired pinned version (e.g. gemini-2.5-flash) can't break
 # summaries — it always resolves to the current flash model.
@@ -57,6 +70,14 @@ _LANG_NAMES = {
 
 def _lang_name(code: str) -> str:
     return _LANG_NAMES.get(code.lower().strip(), code)
+
+
+def _token_budget(transcript: Transcript) -> int:
+    """How many output tokens this lesson needs. Only a ceiling — providers bill for
+    tokens produced, not tokens allowed — so it errs high on purpose."""
+    approx_transcript = len(transcript.text) / _CHARS_PER_TOKEN
+    want = _SUMMARY_TOKENS + approx_transcript * _ECHO_FACTOR
+    return int(min(max(want, _MIN_OUTPUT_TOKENS), _MAX_OUTPUT_TOKENS))
 
 
 def _summary_language(
@@ -150,10 +171,12 @@ def correct_and_summarize(
             "(set GEMINI_API_KEY or ANTHROPIC_API_KEY)")
     user = _user_prompt(transcript, _summary_language(output_languages, transcript, summary_lang))
 
+    max_tokens = _token_budget(transcript)
+
     def attempt(provider: str) -> Attempt:
         model = _model_for(provider)
         fn = _gemini_summarize if provider == "gemini" else _claude_summarize
-        return Attempt(provider, model, lambda: fn(user, model))
+        return Attempt(provider, model, lambda: fn(user, model, max_tokens))
 
     try:
         res = call_llm("lesson-summary", [attempt(p) for p in providers])
@@ -166,35 +189,65 @@ def correct_and_summarize(
     return _to_summary(data, engine=f"lesson-summary:{res.provider}:{res.model}")
 
 
-def _gemini_summarize(user: str, model: str) -> Result:
+def _truncated(limit: int) -> SummaryError:
+    """Hitting the output ceiling used to surface as 'no parseable JSON' (the model
+    stops mid-object, or spends the whole allowance thinking and returns no text at
+    all), which points the reader at the parser instead of at the cap. Name it."""
+    return SummaryError(
+        f"the lesson was too long to summarize in one pass "
+        f"(model stopped at the {limit}-token output limit)")
+
+
+def _gemini_call(user: str, model: str, max_tokens: int):
+    """The raw provider round-trip, split from the error handling below so tests can
+    stand in for the SDK without a key or a network."""
     key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     try:
         from google import genai
         from google.genai import types
     except ImportError as e:  # pragma: no cover
         raise SummaryUnavailable("google-genai SDK not installed") from e
+    client = genai.Client(api_key=key)
+    return client.models.generate_content(
+        model=model,
+        contents=user,
+        config=types.GenerateContentConfig(
+            system_instruction=_SYSTEM,
+            response_mime_type="application/json",
+            max_output_tokens=max_tokens,
+        ),
+    )
+
+
+def _gemini_summarize(user: str, model: str, max_tokens: int) -> Result:
     try:
-        client = genai.Client(api_key=key)
-        resp = client.models.generate_content(
-            model=model,
-            contents=user,
-            config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM,
-                response_mime_type="application/json",
-                max_output_tokens=_MAX_TOKENS,
-            ),
-        )
-        um = getattr(resp, "usage_metadata", None)
-        return Result(
-            value=(resp.text or "").strip(),
-            tokens_in=getattr(um, "prompt_token_count", None),
-            tokens_out=getattr(um, "candidates_token_count", None),
-        )
+        resp = _gemini_call(user, model, max_tokens)
+    except SummaryUnavailable:
+        raise                                  # "not configured", not "call failed"
     except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
         raise SummaryError(f"summarization failed: {e}") from e
+    if _gemini_hit_cap(resp):
+        raise _truncated(max_tokens)
+    um = getattr(resp, "usage_metadata", None)
+    return Result(
+        value=(resp.text or "").strip(),
+        tokens_in=getattr(um, "prompt_token_count", None),
+        tokens_out=getattr(um, "candidates_token_count", None),
+    )
 
 
-def _claude_summarize(user: str, model: str) -> Result:
+def _gemini_hit_cap(resp) -> bool:
+    """True when the response stopped at max_output_tokens. ``finish_reason`` is an
+    enum whose value is the string MAX_TOKENS; compare on the name so a plain-string
+    stub (tests) and the SDK enum both read the same."""
+    for cand in getattr(resp, "candidates", None) or []:
+        fr = getattr(cand, "finish_reason", None)
+        if fr is not None and str(getattr(fr, "name", fr)).upper().endswith("MAX_TOKENS"):
+            return True
+    return False
+
+
+def _claude_summarize(user: str, model: str, max_tokens: int) -> Result:
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     try:
         import anthropic
@@ -203,17 +256,19 @@ def _claude_summarize(user: str, model: str) -> Result:
     try:
         client = anthropic.Anthropic(api_key=key)
         msg = client.messages.create(
-            model=model, max_tokens=_MAX_TOKENS, system=_SYSTEM,
+            model=model, max_tokens=max_tokens, system=_SYSTEM,
             messages=[{"role": "user", "content": user}],
-        )
-        usage = getattr(msg, "usage", None)
-        return Result(
-            value="".join(getattr(b, "text", "") for b in msg.content).strip(),
-            tokens_in=getattr(usage, "input_tokens", None),
-            tokens_out=getattr(usage, "output_tokens", None),
         )
     except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
         raise SummaryError(f"summarization failed: {e}") from e
+    if getattr(msg, "stop_reason", None) == "max_tokens":
+        raise _truncated(max_tokens)
+    usage = getattr(msg, "usage", None)
+    return Result(
+        value="".join(getattr(b, "text", "") for b in msg.content).strip(),
+        tokens_in=getattr(usage, "input_tokens", None),
+        tokens_out=getattr(usage, "output_tokens", None),
+    )
 
 
 def _extract_json(text: str) -> dict | None:

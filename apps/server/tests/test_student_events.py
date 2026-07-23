@@ -8,6 +8,9 @@ actually reorder work, not merely be stored.
 
 from __future__ import annotations
 
+import pytest
+
+import app.student.baseline as baseline
 from app.student.baseline import (
     BaselinePracticePlanner,
     _goal_boost,
@@ -25,6 +28,14 @@ from app.student.interfaces import PlanConstraints
 from app.student.model import Goal, Recommendation, StudentEvent, StudentModel
 
 TODAY = "2026-07-19"          # a Sunday (weekday 6)
+
+
+@pytest.fixture(autouse=True)
+def _frozen_clock(monkeypatch):
+    """BaselinePracticePlanner.plan() has no ``today`` parameter — plan_phase
+    and _repertoire_why fall back to the wall clock — so events anchored to
+    TODAY drift into the past as real days pass. Pin the clock to TODAY."""
+    monkeypatch.setattr(baseline, "now_iso", lambda: TODAY + "T12:00:00")
 
 
 def ev(**kw) -> StudentEvent:

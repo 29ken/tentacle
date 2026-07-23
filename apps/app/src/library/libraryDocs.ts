@@ -1,0 +1,137 @@
+import type { LibraryScore } from "../api/client.ts";
+import type { RepertoireItem } from "../api/community.ts";
+import type { DownloadedPiece } from "../state/useDownloads.ts";
+import type { SavedImport } from "../state/useImports.ts";
+
+/**
+ * Pure model for the unified library document list (no React, no stores) so the
+ * merge/dedup rules can be unit-tested. The hook that gathers the live data lives in
+ * useLibraryDocs.ts.
+ */
+export type LibraryDocKind = "pdf" | "score";
+
+export interface LibraryDoc {
+  /** Stable identity: dedup key, folder-membership join key, and React key. */
+  key: string;
+  title: string;
+  composer?: string | null;
+  /** pdf = a scan (PDF reader); score = MusicXML (LibraryDetail). */
+  kind: LibraryDocKind;
+  /** For sorting newest-first; 0 when the source carries no timestamp. */
+  addedAt: number;
+  origin: "scan" | "import" | "repertoire" | "download";
+  /** kind === "pdf": the scan to open in the reader. */
+  scan?: SavedImport;
+  /** kind === "score": a LibraryScore good enough for LibraryDetail to render/play. */
+  score?: LibraryScore;
+  /** origin === "repertoire": the row id, so the piece can be un-saved from the detail. */
+  repertoireId?: number;
+  /** Pinned for offline use — drives an "Offline" badge. */
+  offline?: boolean;
+}
+
+/** The stable identity of a MusicXML-backed piece, shared across the stores that can
+ *  each hold it (import / repertoire / download) so it lists once. */
+export const pieceKey = (source: string, extId: string): string => `piece:${source}:${extId}`;
+
+/** Minimal LibraryScore from a saved repertoire row — enough for LibraryDetail to open
+ *  it from its pinned/served MusicXML. Mirrors LibrarySearch.downloadedToScore. */
+export function repertoireToScore(r: RepertoireItem): LibraryScore {
+  return {
+    // Repertoire carries no library uid; a source:ext identity is stable enough for the
+    // detail view's download/offline bookkeeping.
+    uid: `${r.source}:${r.ext_id}`,
+    source: r.source,
+    ext_id: r.ext_id,
+    title: r.title,
+    composer: r.composer,
+    instrument: r.instrument,
+    musicxml_url: r.musicxml_url,
+    kind: (r.kind as LibraryScore["kind"]) ?? "musicxml",
+  };
+}
+
+export function downloadedToScore(d: DownloadedPiece): LibraryScore {
+  return {
+    uid: d.uid,
+    source: d.source,
+    ext_id: d.ext_id,
+    title: d.title,
+    composer: d.composer,
+    instrument: d.instrument,
+    musicxml_url: d.musicxml_url,
+    kind: "musicxml",
+  };
+}
+
+/**
+ * Pure merge — deduped, newest first. Priority for a shared identity: repertoire
+ * (removable, dated) > import > download; a lower-priority source that arrives after
+ * only marks the existing doc as offline. Scans are always their own identity.
+ */
+export function mergeLibraryDocs(input: {
+  scans: SavedImport[];
+  imports: LibraryScore[];
+  repertoire: RepertoireItem[];
+  downloads: DownloadedPiece[];
+}): LibraryDoc[] {
+  const byKey = new Map<string, LibraryDoc>();
+
+  for (const s of input.imports) {
+    const key = pieceKey(s.source, s.ext_id);
+    byKey.set(key, {
+      key,
+      title: s.title,
+      composer: s.composer,
+      kind: "score",
+      addedAt: 0,
+      origin: "import",
+      score: s,
+    });
+  }
+
+  for (const r of input.repertoire) {
+    const key = pieceKey(r.source, r.ext_id);
+    byKey.set(key, {
+      key,
+      title: r.title,
+      composer: r.composer,
+      kind: "score",
+      addedAt: Date.parse(r.created_at) || 0,
+      origin: "repertoire",
+      score: repertoireToScore(r),
+      repertoireId: r.id,
+    });
+  }
+
+  for (const d of input.downloads) {
+    const key = pieceKey(d.source, d.ext_id);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.offline = true; // already listed (starred/imported) — just flag it
+      continue;
+    }
+    byKey.set(key, {
+      key,
+      title: d.title,
+      composer: d.composer,
+      kind: "score",
+      addedAt: 0,
+      origin: "download",
+      score: downloadedToScore(d),
+      offline: true,
+    });
+  }
+
+  const scans: LibraryDoc[] = input.scans.map((s) => ({
+    key: `scan:${s.id}`,
+    title: s.title,
+    composer: s.composer,
+    kind: "pdf",
+    addedAt: s.addedAt,
+    origin: "scan",
+    scan: s,
+  }));
+
+  return [...scans, ...byKey.values()].sort((a, b) => b.addedAt - a.addedAt);
+}

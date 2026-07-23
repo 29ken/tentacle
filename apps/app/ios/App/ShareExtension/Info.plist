@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The label shown under the icon in the share sheet's top row. Set explicitly so
+	     it reads "Tentacle" regardless of what the Xcode target is named. -->
+	<key>CFBundleDisplayName</key>
+	<string>Tentacle</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.share-services</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<!-- Only offer Tentacle when EVERY attachment of the (single) shared item is a
+			     PDF, so we do not appear as a share target for photos, links, text, etc.
+			     A plain NSExtensionActivationSupportsFileWithMaxCount would light us up for
+			     any file — this predicate restricts us to PDFs only. -->
+			<key>NSExtensionActivationRule</key>
+			<string>SUBQUERY (
+				extensionItems,
+				$extensionItem,
+				SUBQUERY (
+					$extensionItem.attachments,
+					$attachment,
+					$attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf"
+				).@count == $extensionItem.attachments.@count
+			).@count == 1</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

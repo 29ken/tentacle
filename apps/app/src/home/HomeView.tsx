@@ -5,12 +5,8 @@ import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community, type Post } from "../api/community.ts";
 import {
   fetchPracticePlan,
-  fetchStudentModel,
-  type StudentEvent,
-  type StudentModelOut,
   type StudentPlanOut,
 } from "../api/student.ts";
-import { nextCommitment, nextMilestone } from "../student/eventDates.ts";
 import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
@@ -54,9 +50,6 @@ interface HomeViewProps {
   onResumePiece: (xml: string, title: string) => void;
   /** Open the full daily practice-set screen (start / edit / record). */
   onOpenPracticeSet: () => void;
-  /** Open the "Your playing" student-profile screen. Optional so the card
-   *  degrades gracefully while the profile view ships separately. */
-  onOpenProfile?: () => void;
 }
 
 /** Rebuild the minimal LibraryScore a play session needs from a history group.
@@ -112,7 +105,6 @@ export function HomeView({
   onPlayScore,
   onResumePiece,
   onOpenPracticeSet,
-  onOpenProfile,
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
@@ -181,7 +173,7 @@ export function HomeView({
       </header>
 
       {/* The dark hero — a centred splash: kicker · Inky · title · play button. */}
-      <button className="hb-hero" onClick={onOpenKaraoke} aria-label="Play something">
+      <button className="hb-hero" data-tour="play" onClick={onOpenKaraoke} aria-label="Play something">
         <span className="hb-hero-rings" aria-hidden="true" />
         <span className="hb-hero-kicker">Strings karaoke</span>
         <span className="hb-hero-mascot" aria-hidden="true">
@@ -197,11 +189,7 @@ export function HomeView({
         <HomeWidgets onOpen={onOpenAccount} onSignIn={onSignIn} />
       </div>
 
-      <DailyPracticeSetPreview onOpen={onOpenPracticeSet} />
-
-      <PlanPeek onLaunchRef={onLaunchRef} />
-
-      <SkillsPeek onOpenProfile={onOpenProfile} />
+      <TodayPanel onOpen={onOpenPracticeSet} onLaunchRef={onLaunchRef} />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -234,20 +222,46 @@ const STEP_HUE: Record<StepKind, string> = {
 };
 
 /**
- * Home preview of the daily routine. Mirrors the other feed sections (Community,
- * Resume a piece): an <h2> + text action sit above in a .feed-section-head, and
- * the activities live in one bordered box below that is a single tap target —
- * pressing the box (or "Open") opens the full practice-set screen. A reminder
- * line nudges the player to finish the set, and each step shows a check once
- * it's done for the day.
+ * Today — the home screen's single "what should I do now" panel. It fuses two
+ * things that used to sit as separate feed sections:
+ *
+ *   • the student model's PLAN for today (a proportional time-budget bar of
+ *     suggested focus, each block launchable and carrying its rationale), shown
+ *     as advisory context up top when signed in / online; and
+ *   • your editable daily PRACTICE SET — the routine you actually work through,
+ *     each step checking itself off once done, with a progress ring.
+ *
+ * The plan frames the session ("here's roughly how to spend it"); the checklist
+ * is what you tap to do it and track. Signed out / offline the plan bar simply
+ * drops and the panel is your routine alone. Pressing the box (or "Open") opens
+ * the full practice-set screen.
+ *
+ * Fetching the plan has one deliberate side effect: the server journals today's
+ * n-of-1 experiment arm, so surfacing it here is what enrolls the day in the
+ * experiment — experiment segments are marked, and their `why` says what's tested.
  */
-function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
+function TodayPanel({
+  onOpen,
+  onLaunchRef,
+}: {
+  onOpen: () => void;
+  onLaunchRef?: (ref: string, title?: string) => void;
+}) {
   const steps = usePracticeSet((s) => s.steps);
   const done = useDailyProgress((s) => s.done);
   const refresh = useDailyProgress((s) => s.refresh);
   // Re-sync today's checks whenever the home feed mounts (catches an overnight
   // roll-over so yesterday's completions don't linger).
   useEffect(() => refresh(), [refresh]);
+
+  const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    fetchPracticePlan(20).then((p) => live && setPlan(p));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const completed = steps.filter((s) => done.includes(s.id)).length;
   const allDone = steps.length > 0 && completed >= steps.length;
@@ -260,10 +274,12 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
       ? "Take a few minutes to finish today's practice set"
       : `${completed} of ${steps.length} done — finish today's set`;
 
+  const hasPlan = Boolean(plan && plan.segments.length > 0);
+
   return (
     <section className="feed-section">
       <div className="feed-section-head">
-        <h2>Daily practice set</h2>
+        <h2>Today</h2>
         <div className="hb-head-right">
           {steps.length > 0 && (
             <span className="hb-ring" style={{ "--p": pct } as CSSProperties} aria-hidden="true">
@@ -277,6 +293,36 @@ function DailyPracticeSetPreview({ onOpen }: { onOpen: () => void }) {
           </button>
         </div>
       </div>
+
+      {/* Suggested focus from the student model — advisory, framing the routine
+          below. Only present when signed in / online (else it renders nothing). */}
+      {hasPlan && plan && (
+        <div style={{ marginBottom: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginBottom: 6,
+            }}
+          >
+            <span
+              style={{
+                fontSize: "0.68rem",
+                fontWeight: 700,
+                letterSpacing: "0.03em",
+                textTransform: "uppercase",
+                color: "var(--md-on-surface-variant)",
+              }}
+            >
+              Suggested focus
+            </span>
+            <span className="hint">{plan.total_minutes} min</span>
+          </div>
+          <PlanBar plan={plan} onLaunchRef={onLaunchRef} />
+        </div>
+      )}
+
       <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
       <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
         <ol className="practice-list">
@@ -510,196 +556,87 @@ function HomeSpotlight({
   );
 }
 
-/** "intonation" -> "Intonation", "double_stops" -> "Double stops". */
-function skillLabel(id: string): string {
-  const words = id.replace(/_/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 /**
- * Today's plan — the student model's practice plan for today, segment by
- * segment with each engine's rationale as the tooltip. Renders nothing when
- * signed out / offline. Fetching it has one deliberate side effect: the server
- * journals today's n-of-1 experiment arm, so opening Home is what enrolls the
- * day in the experiment — experiment segments are marked, and their `why`
- * says exactly what is being tested.
+ * The plan as one proportional time-budget bar (used inside TodayPanel): each
+ * block's width is its share of the day's minutes, so the plan reads as a shape
+ * at a glance rather than a row per segment. Startable segments stay tappable and
+ * launch what they recommend; every block carries its engine's rationale as the
+ * tooltip, and experiment arms are drawn dashed.
  */
-function PlanPeek({ onLaunchRef }: { onLaunchRef?: (ref: string, title?: string) => void }) {
-  const [plan, setPlan] = useState<StudentPlanOut | null | undefined>(undefined);
-
-  useEffect(() => {
-    let live = true;
-    fetchPracticePlan(20).then((p) => live && setPlan(p));
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  if (!plan || plan.segments.length === 0) return null;
+function PlanBar({
+  plan,
+  onLaunchRef,
+}: {
+  plan: StudentPlanOut;
+  onLaunchRef?: (ref: string, title?: string) => void;
+}) {
   return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Today&apos;s plan</h2>
-        <span className="hint">{plan.total_minutes} min</span>
-      </div>
-      <div style={{ display: "grid", gap: 6 }}>
+    <div style={{ display: "flex", gap: 3, height: 50 }}>
         {plan.segments.map((seg, i) => {
-          // A plan row that tells you what to practise should let you practise it.
-          // Every segment already carries a `ref`; the client just never read it.
           const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
-          const row = (
+          // A brass ramp — earlier segments a touch warmer — keeps the bar on
+          // theme without inventing hues.
+          const tint = `color-mix(in srgb, var(--accent) ${Math.max(16, 46 - i * 7)}%, var(--md-surface-container-high))`;
+          const block: CSSProperties = {
+            flex: `${seg.minutes} 1 0`,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+            gap: 1,
+            padding: "0 9px",
+            background: tint,
+            color: "var(--md-on-surface)",
+            border: seg.experiment ? "1.5px dashed var(--accent)" : "none",
+            borderRadius:
+              i === 0
+                ? "13px 5px 5px 13px"
+                : i === plan.segments.length - 1
+                  ? "5px 13px 13px 5px"
+                  : 5,
+            overflow: "hidden",
+          };
+          const label = (
             <>
-              <span className="chip" style={{ flexShrink: 0, width: 52, textAlign: "center" }}>
-                {seg.minutes} min
-              </span>
-              <span style={{ fontSize: "0.9rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span
+                style={{
+                  fontSize: "0.64rem",
+                  fontWeight: 700,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
                 {seg.title}
               </span>
-              {seg.experiment ? (
-                <span className="chip" style={{ flexShrink: 0, opacity: 0.75 }}>
-                  experiment
-                </span>
-              ) : null}
+              <span className="mono" style={{ fontSize: "0.7rem", fontWeight: 800 }}>
+                {seg.minutes}m{seg.experiment ? " · exp" : ""}
+              </span>
             </>
           );
-          const style = { display: "flex", alignItems: "center", gap: 10 } as const;
-
-          // A real <button> when it does something — keyboard, focus ring, and
-          // screen-reader semantics for free. A plain div when it doesn't, rather
-          // than a button that looks tappable and isn't.
+          // A real <button> when it launches something; a plain div otherwise,
+          // so nothing looks tappable that isn't.
           return startable ? (
             <button
               key={i}
               type="button"
               title={seg.why}
+              aria-label={`${seg.title}, ${seg.minutes} minutes`}
               onClick={() => onLaunchRef?.(seg.ref ?? "", seg.title)}
-              style={{
-                ...style,
-                width: "100%",
-                background: "none",
-                border: "none",
-                padding: 0,
-                font: "inherit",
-                color: "inherit",
-                textAlign: "left",
-                cursor: "pointer",
-              }}
+              style={{ ...block, cursor: "pointer", font: "inherit", textAlign: "left" }}
             >
-              {row}
+              {label}
             </button>
           ) : (
-            <div key={i} style={style} title={seg.why}>
-              {row}
+            <div key={i} title={seg.why} style={block}>
+              {label}
             </div>
           );
         })}
       </div>
-    </section>
   );
 }
 
-/**
- * Your skills — the student model's per-skill estimates as bars (weakest
- * first), the top open recommendation, and one behavioral insight (rotating
- * daily — the teaser for the full "Your playing" screen). Renders nothing when
- * signed out / offline (the model lives server-side); shows a starter hint
- * when signed in but no graded take has been ingested yet.
- */
-/**
- * The next date that matters, as one quiet line: "🎯 Conservatoire audition —
- * in 12 days". A milestone outranks the weekly lesson (it's the thing being
- * worked toward); the lesson shows only inside its run-up, so a Tuesday lesson
- * isn't a permanent fixture on Wednesday morning.
- */
-function CountdownChip({ events }: { events: StudentEvent[] }) {
-  const milestone = nextMilestone(events);
-  const lesson = nextCommitment(events);
-  const show = milestone ?? (lesson && lesson.days <= 2 ? lesson : null);
-  if (!show) return null;
-  const icon = milestone ? "🎯" : "🎓";
-  const when =
-    show.days === 0 ? "today" : show.days === 1 ? "tomorrow" : `in ${show.days} days`;
-  return (
-    <p className="hint" style={{ margin: "0 0 8px" }}>
-      {icon} {show.event.title} — <strong>{when}</strong>
-    </p>
-  );
-}
-
-function SkillsPeek({ onOpenProfile }: { onOpenProfile?: () => void }) {
-  // undefined = loading, null = signed out / unreachable (render nothing).
-  const [model, setModel] = useState<StudentModelOut | null | undefined>(undefined);
-
-  useEffect(() => {
-    let live = true;
-    fetchStudentModel().then((m) => live && setModel(m));
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  if (!model) return null;
-  const skills = Object.values(model.technical.skills)
-    .filter((s) => s.level != null)
-    .sort((a, b) => a.level! - b.level!);
-  const rec = model.recommendations.find((r) => r.status === "open");
-  // One insight a day, rotating through the model's beliefs (highest
-  // confidence first) — a teaser, not the full list; that's the profile's job.
-  const hyps = (model.hypotheses ?? []).slice().sort((a, b) => b.confidence - a.confidence);
-  const dayIndex = Math.floor(Date.now() / 86_400_000);
-  const insight = hyps.length > 0 ? hyps[dayIndex % hyps.length] : null;
-
-  return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Your skills</h2>
-        {onOpenProfile && (
-          <button className="text-btn" onClick={onOpenProfile}>
-            Your playing
-          </button>
-        )}
-      </div>
-      <CountdownChip events={model.events ?? []} />
-      {skills.length === 0 ? (
-        <p className="hint" style={{ margin: 0 }}>
-          Play a graded take (karaoke, a piece, or a scale) to start your skill map.
-        </p>
-      ) : (
-        <div style={{ display: "grid", gap: 8 }}>
-          {skills.map((s) => (
-            <div
-              key={s.skill_id}
-              style={{ display: "flex", alignItems: "center", gap: 10 }}
-              title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
-                s.confidence * 100,
-              )}%`}
-            >
-              <span style={{ width: 110, flexShrink: 0, fontSize: "0.85rem" }}>
-                {skillLabel(s.skill_id)}
-              </span>
-              {/* Confidence shows as bar opacity: a faint bar is an early guess,
-                  a solid one is well-evidenced. */}
-              <span className="meter" style={{ opacity: 0.4 + 0.6 * s.confidence }}>
-                <span style={{ width: `${Math.max(2, s.level!)}%` }} />
-              </span>
-              <span className={`chip grade-${scoreBand(s.level!)}`}>{Math.round(s.level!)}</span>
-            </div>
-          ))}
-          {insight && (
-            <p className="hint" style={{ margin: "4px 0 0" }}>
-              Noticed: {insight.statement} ({Math.round(insight.confidence * 100)}% sure)
-            </p>
-          )}
-          {rec && (
-            <p className="hint" style={{ margin: "4px 0 0" }}>
-              Try: <strong>{rec.title}</strong> — {rec.reason}
-            </p>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
 
 function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
   const [posts, setPosts] = useState<Post[] | null>(null);

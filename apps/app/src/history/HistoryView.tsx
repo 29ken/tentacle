@@ -1,6 +1,14 @@
-import { useState } from "react";
-import { CONSISTENCY_DAYS, consistency, groupByPiece, streakDays } from "../state/history.ts";
+import { useEffect, useState } from "react";
+import {
+  CONSISTENCY_DAYS,
+  consistency,
+  groupByPiece,
+  streakDays,
+  withNote,
+  type PracticeRun,
+} from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
 import { RunDetail } from "./RunDetail.tsx";
 
 /** Cap a long "a → b → c" chain to its recent tail so the row never runs off screen. */
@@ -22,16 +30,62 @@ function dateLabel(iso: string): string {
  * localStorage).
  */
 export function HistoryView() {
-  const runs = useHistory((s) => s.runs);
+  const cached = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
   const remove = useHistory((s) => s.remove);
+  const annotate = useHistory((s) => s.annotate);
   const clear = useHistory((s) => s.clear);
   const [open, setOpen] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
+  // Runs paged in from the uncapped archive (state/runArchive), older than the
+  // display cache's window. Component state, not the store: the store is the
+  // capped cache by design and must stay small.
+  const [older, setOlder] = useState<PracticeRun[]>([]);
+  const [archived, setArchived] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    countArchivedRuns().then((n) => live && setArchived(n));
+    return () => {
+      live = false;
+    };
+  }, [cached.length]);
+
+  const runs = older.length > 0 ? [...cached, ...older] : cached;
+  // How many runs exist only in the archive — what "load older" can still reach.
+  const beyond = Math.max(0, archived - cached.length - older.length);
+
+  const saveNote = (run: PracticeRun, note: string | undefined) => {
+    annotate(run, note);
+    // Runs paged in from the archive live in component state, not the store, so
+    // the edit has to be reflected here too — annotate() persisted it, but this
+    // list is what's on screen.
+    setOlder((prev) => prev.map((r) => (r.id === run.id ? withNote(r, note) : r)));
+  };
+
+  const loadOlder = async () => {
+    setLoadingOlder(true);
+    // Page backwards from the oldest run on screen; the archive's upper bound is
+    // exclusive, so nothing already shown comes back.
+    const oldest = runs.reduce<string | undefined>(
+      (min, r) => (min == null || r.date < min ? r.date : min),
+      undefined,
+    );
+    const page = await listArchivedRuns({ before: oldest, limit: 50 });
+    setOlder((prev) => {
+      const seen = new Set([...cached, ...prev].map((r) => r.id));
+      return [...prev, ...page.filter((r) => !seen.has(r.id))];
+    });
+    setLoadingOlder(false);
+  };
 
   const groups = groupByPiece(runs);
-  const streak = streakDays(runs);
-  const consist = consistency(runs);
+  // Streak and consistency stay on the cache: they look at recent days, which
+  // the cache always covers, and recomputing them mid-page would make the
+  // numbers jump as you scroll.
+  const streak = streakDays(cached);
+  const consist = consistency(cached);
 
   if (runs.length === 0) {
     return (
@@ -202,7 +256,7 @@ export function HistoryView() {
                     </div>
                   )}
                   <ul className="history-runs">
-                    {g.runs.map((r) => (
+                    {g.runs.map((r, ri) => (
                       <li key={r.id} className="history-run">
                         <div className="history-run-row">
                           <button
@@ -221,13 +275,36 @@ export function HistoryView() {
                               {r.grades.green}g/{r.grades.yellow}y/{r.grades.red}r
                               {r.grades.missing ? `/${r.grades.missing}m` : ""}
                             </span>
+                            {/* Marks a run that carries a note, so a session
+                                worth remembering is findable without opening
+                                every run in the list. */}
+                            {r.note && (
+                              <span
+                                className="hint"
+                                style={{ margin: 0 }}
+                                role="img"
+                                aria-label="has a note"
+                              >
+                                ✎
+                              </span>
+                            )}
                             <strong className="history-score">{Math.round(r.overall)}</strong>
                           </button>
                           <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
                             Delete
                           </button>
                         </div>
-                        {openRun === r.id && <RunDetail run={r} sheets={sheets} />}
+                        {openRun === r.id && (
+                          <RunDetail
+                            run={r}
+                            sheets={sheets}
+                            /* Runs are newest-first within a piece, so the next
+                               entry along is the previous take — what the note
+                               stub compares this one's intonation against. */
+                            prev={g.runs[ri + 1]}
+                            onNote={saveNote}
+                          />
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -237,6 +314,14 @@ export function HistoryView() {
           ))}
         </div>
       </div>
+
+      {beyond > 0 && (
+        <div className="row" style={{ justifyContent: "center" }}>
+          <button className="text-btn" disabled={loadingOlder} onClick={() => void loadOlder()}>
+            {loadingOlder ? "Loading…" : `Load ${Math.min(50, beyond)} older run${beyond === 1 ? "" : "s"}`}
+          </button>
+        </div>
+      )}
 
       <div className="row" style={{ justifyContent: "flex-end" }}>
         <button className="text-btn" onClick={() => window.confirm("Clear all practice history?") && clear()}>

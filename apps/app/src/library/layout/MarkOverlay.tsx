@@ -1,0 +1,540 @@
+/**
+ * The marks layer: an SVG sheet of glass over the frozen engraving.
+ *
+ * WHY IT IS THIS THIN: there is no jsdom in this project, so nothing in this file can be
+ * unit-tested. Everything that could be wrong in an interesting way has therefore been pushed
+ * out — anchor resolution to `annot/anchors.ts`, stroke geometry and glyph choice to
+ * `markRender.ts`, the pen/finger policy to `penRouting.ts`, document mutation to
+ * `annot/markDoc.ts`. What is left here is the part that genuinely needs a DOM: coordinate
+ * transforms off real pointer events, and `<path>`/`<text>` elements.
+ *
+ * WHY IT LIVES INSIDE THE TRANSFORMED LAYER: the overlay is a sibling of the OSMD host inside
+ * the same scaled wrapper, so it inherits the viewport transform for free and its coordinates
+ * are always the frozen rendering's own pixels. The alternative — an overlay outside the
+ * transform, positioned in screen pixels — is what the existing flag overlays did, and it is
+ * why `.score-wrap.pinching` has to hide them mid-gesture: they do not ride the transform and
+ * float out of place. Inside the layer there is nothing to hide and nothing to recompute.
+ *
+ * POINTER COORDINATES: a pointer event arrives in client pixels, and the layer under it is
+ * scaled by the viewport transform, so `getBoundingClientRect` on the layer already reflects
+ * that scale. Dividing by it recovers the frozen rendering's coordinates, which is the space
+ * every anchor and every stored stroke is expressed in. That division is the only reason a
+ * mark drawn at 300% zoom lands in the same place as one drawn at 60%.
+ */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import type { LayoutSnapshot } from "../annot/anchors.ts";
+import { anchorToPoint, placeAnchored, pointToAnchor } from "../annot/anchors.ts";
+import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
+import { INK_SIMPLIFY_TOLERANCE, simplify, toPath } from "../annot/inkGeom.ts";
+import {
+  INK_WIDTH_STAFF_SPACES,
+  PIXEL_INK_SIMPLIFY_TOLERANCE,
+  drawMarks,
+  hitMarkEngraved,
+  pageAtPoint,
+  splitStrokeToPixelInk,
+  toMarkUnits,
+  type RenderGeometry,
+} from "./markRender.ts";
+import { isPenPointer, penSeenForRouting, routePointer, type AnnotTool } from "./penRouting.ts";
+
+interface MarkOverlayProps {
+  marks: readonly Mark[];
+  snapshot: LayoutSnapshot;
+  geometry: RenderGeometry;
+  /** Size of the frozen rendering in its own pixels — the SVG's coordinate box. */
+  hostSize: { width: number; height: number };
+  /** The viewport transform currently applied to the layer this sits in. */
+  viewScale: number;
+  /**
+   * The engraving under this overlay is FROZEN — laid out once, zoomed only by a CSS transform,
+   * never reflowed (`omr/ScoreView`). When set, freehand ink is anchored to the PAGE (a `pixel`
+   * anchor, a fraction of the fixed page) instead of to a single measure, so a stroke spanning
+   * several systems or a page turn is stored on its own page rather than clipped to one barline —
+   * `splitStrokeToPixelInk`. Leave OFF for a surface that still re-lays-out on a size or rotation
+   * change (`library/FullscreenScore`), where a region anchor's approximate reflow-survival is the
+   * better trade. The one thing that would move a frozen page — a page-break edit — is locked by
+   * the caller once ink exists, which is why fixing the pages here is safe.
+   */
+  framePages?: boolean;
+  tool: AnnotTool;
+  stampSymbol: StampSymbol;
+  inkColor: string;
+  layer: "student" | "teacher";
+  onAdd: (mark: Mark) => void;
+  onErase: (ids: string[]) => void;
+  /** How many marks could not be placed against the current layout. Never silent. */
+  onSkipped?: (count: number) => void;
+  /**
+   * Has a Pencil been seen on this surface this session? Owned by the parent (it also drives the
+   * tool bar), passed down so the touch-action below is REACTIVE: the frame a Pencil first
+   * lands, the finger must switch from drawing to scrolling, and a ref cannot re-render to make
+   * that happen. The synchronous routing still reads `penSeenRef` (a ref is the only value
+   * available inside a pointerdown before React commits), and the two agree because the same
+   * event that sets the ref calls `onPenSeen`.
+   */
+  penSeen: boolean;
+  /** Fired the first time a `pen` pointer is observed, so the parent can latch its state and
+   *  arm a writer if it was in read mode. */
+  onPenSeen: () => void;
+  /**
+   * Raised true the instant a pen/finger stroke begins and false when it ends or is cancelled.
+   * The parent uses it to FREEZE its own finger-driven pan/pinch (the wrap's touch listeners) for
+   * the duration of a stroke: a resting palm or a stray second finger firing a concurrent touch is
+   * a gesture that scrolls the sheet out from under the Pencil, and iOS answers that with a
+   * `pointercancel` that snaps the line off. Blocking navigation while a stroke is live removes
+   * that whole class of interruption. Optional so a caller with no pan of its own can ignore it.
+   */
+  onStrokeActiveChange?: (active: boolean) => void;
+  /**
+   * Pointers this layer decided are NAVIGATION, handed back to the surface.
+   *
+   * Needed by any surface that mounts this overlay through a PORTAL. React propagates events
+   * along the React tree, not the DOM tree, so a portalled overlay's events never reach the
+   * scroller's own React handlers however deeply nested it is in the real DOM — and because an
+   * armed tool also sets `touch-action: none` here, the browser will not scroll from these
+   * pointers either. Between the two, a portalling surface loses BOTH ways to navigate unless
+   * the pan is driven by hand, which is what these hand back. `PdfReader` learned this the same
+   * way and drives its own overlay's `overlayNav*` from exactly this branch.
+   *
+   * `ScoreView` renders this component inline instead, so its events bubble normally and it
+   * passes none of these — which is why they are optional rather than required.
+   */
+  onNavDown?: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onNavMove?: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  onNavUp?: (e: ReactPointerEvent<SVGSVGElement>) => void;
+}
+
+/** Ids only have to be unique within one document; `randomUUID` is absent in older WebViews. */
+function newId(): string {
+  const c: Crypto | undefined = typeof crypto !== "undefined" ? crypto : undefined;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  return `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function MarkOverlay({
+  marks,
+  snapshot,
+  geometry,
+  hostSize,
+  viewScale,
+  framePages,
+  tool,
+  stampSymbol,
+  inkColor,
+  layer,
+  onAdd,
+  onErase,
+  onSkipped,
+  penSeen,
+  onPenSeen,
+  onStrokeActiveChange,
+  onNavDown,
+  onNavMove,
+  onNavUp,
+}: MarkOverlayProps) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const penSeenRef = useRef(false);
+  const strokeRef = useRef<{ pointerId: number; points: MarkPt[] } | null>(null);
+  const erasedRef = useRef<Set<string>>(new Set());
+  /**
+   * The single `<path>` that shows the stroke UNDER THE PEN, updated by writing its `d` attribute
+   * directly — never through React state. The old code held the preview in `useState` and called
+   * `setPreview` on every pointermove, i.e. a full re-render (this component plus its `drawn`
+   * marks) 60-120x/second while drawing; the frames dropped from that re-render storm stalled the
+   * pointer stream until iOS fired `pointercancel` and the line broke. A ref + one `setAttribute`
+   * costs nothing and, crucially, never re-renders — so the SVG is never remounted mid-stroke and
+   * `setPointerCapture` on the pen is held for the whole line. `d` is left OUT of the JSX so React
+   * never manages it: a stray parent re-render can't wipe an in-progress stroke.
+   */
+  const livePathRef = useRef<SVGPathElement>(null);
+  const paintPreview = (d: string): void => {
+    const el = livePathRef.current;
+    if (el) el.setAttribute("d", d);
+  };
+
+  /**
+   * Release the parent's finger-navigation freeze if this overlay is torn down MID-STROKE.
+   *
+   * `onStrokeActiveChange(true)` is raised at pointerdown and lowered in `handleUp` — which never
+   * runs if the component unmounts first (annotation switched off, the score reloaded, a parent
+   * that stops rendering the overlay). The parent's flag then stays latched true, and on ScoreView
+   * that flag is what makes `onTouchStart` return early: finger pan AND pinch would be dead for
+   * the rest of the mount, with nothing to unstick them. A ref for the callback so this is a true
+   * unmount-only cleanup rather than one that re-fires whenever the parent passes a new closure.
+   */
+  const strokeActiveCbRef = useRef(onStrokeActiveChange);
+  strokeActiveCbRef.current = onStrokeActiveChange;
+  /** Whether WE raised the freeze — `strokeRef` is also set on an erase drag, which never does. */
+  const freezeRaisedRef = useRef(false);
+  useEffect(
+    () => () => {
+      if (freezeRaisedRef.current) strokeActiveCbRef.current?.(false);
+    },
+    [],
+  );
+
+  const placement = useMemo(() => placeAnchored(marks, snapshot), [marks, snapshot]);
+  const render = useMemo(() => drawMarks(placement.placed, geometry), [placement, geometry]);
+  const drawn = render.drawn;
+
+  // Marks the current layout cannot place are never silently dropped — `placeAnchored` hands
+  // them back and the count goes to the caller, which is the only reason a student would ever
+  // find out that a re-import moved their fingerings out of reach. Reported from an effect
+  // rather than during render: the caller almost certainly turns this into state of its own.
+  //
+  // BOTH stages count. A mark can survive anchor resolution and still not be drawable — its
+  // page may not be in `pageOrigins` yet after a partial render — and reporting only the first
+  // stage told the user "0 skipped" about marks that were not on screen. Anything that went in
+  // and did not come out is a skip, wherever it was lost.
+  const skipped = placement.skipped.length + render.skipped.length;
+  useEffect(() => {
+    onSkipped?.(skipped);
+  }, [skipped, onSkipped]);
+
+  /** Client pixels -> the frozen rendering's own pixels. */
+  const toHost = useCallback(
+    (e: { clientX: number; clientY: number }): MarkPt | null => {
+      const el = svgRef.current;
+      if (!el || !(viewScale > 0)) return null;
+      const r = el.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / viewScale, y: (e.clientY - r.top) / viewScale };
+    },
+    [viewScale],
+  );
+
+  /** Host pixels -> the page-local point `anchors.ts` speaks, or null off the pages. */
+  const toPagePoint = useCallback(
+    (p: MarkPt): { page: number; x: number; y: number } | null => {
+      const page = pageAtPoint(p, geometry);
+      if (page === null) return null;
+      const origin = geometry.pageOrigins[page];
+      if (!origin) return null;
+      return { page, x: p.x - origin.x, y: p.y - origin.y };
+    },
+    [geometry],
+  );
+
+  const eraseAt = useCallback(
+    (host: MarkPt) => {
+      const hits: string[] = [];
+      for (const { item, point } of placement.placed) {
+        if (erasedRef.current.has(item.id)) continue;
+        const local = toMarkUnits(host, point, geometry, viewScale);
+        if (!local) continue;
+        // Every kind, not just ink: a stamp IS the mark type this surface exists for, and
+        // skipping it made a misplaced fingering permanent once undo ran out.
+        if (hitMarkEngraved(item, local.point, local.radius)) hits.push(item.id);
+      }
+      if (hits.length === 0) return;
+      for (const id of hits) erasedRef.current.add(id);
+      onErase(hits);
+    },
+    [placement, geometry, viewScale, onErase],
+  );
+
+  const handleDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    // A SECOND pointer arriving while a stroke is already down (a resting palm, a stray finger) is
+    // ignored outright: starting anything with it — a pan, an erase — is a gesture that could
+    // cancel the pen mid-line. Swallow it so the active stroke keeps its captured pointer.
+    const active = strokeRef.current;
+    if (active && active.pointerId !== e.pointerId) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
+    // touch-action re-render. The ref is what this handler reads synchronously below; the
+    // callback is what makes the change visible.
+    if (isPenPointer(e.pointerType) && !penSeenRef.current) {
+      penSeenRef.current = true;
+      onPenSeen();
+    }
+    // Route on BOTH latches (see `penSeenForRouting`): the Pencil commonly arms the writer via
+    // ScoreView's sheet handler BENEATH this overlay, which sets the parent `penSeen` prop true
+    // but never touches our local ref — reading the ref alone would then let a finger draw in
+    // Pencil-only mode. A remount that resets the ref while the prop persists is the same trap.
+    const penSeenNow = penSeenForRouting(penSeen, penSeenRef.current);
+    const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenNow });
+    if (action === "pan") {
+      // Hand it back rather than merely declining it: a portalling surface has no other way to
+      // see this pointer, and `touch-action: none` means the browser will not act on it either.
+      onNavDown?.(e);
+      return;
+    }
+
+    const host = toHost(e);
+    if (!host) return;
+    e.preventDefault();
+    e.stopPropagation(); // a stamp tap must not also seek playback
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (action === "stamp") {
+      const pp = toPagePoint(host);
+      if (!pp) return;
+      const anchor = pointToAnchor(pp, snapshot, "note");
+      if (!anchor) return;
+      onAdd({ kind: "stamp", id: newId(), anchor, layer, at: Date.now(), symbol: stampSymbol });
+      return;
+    }
+    if (action === "erase") {
+      erasedRef.current = new Set();
+      strokeRef.current = { pointerId: e.pointerId, points: [] };
+      // An erase drag owns the surface exactly as a drawing stroke does, so it raises the same
+      // freeze. It did not before, which left the parent's "is a stroke live?" guards blind for
+      // its whole duration — and the parent uses those to decide whether it may scroll. A page
+      // sliding under an erasing pen deletes marks the user never went near, because every
+      // sample is mapped through the layer's own moving bounding box.
+      freezeRaisedRef.current = true;
+      onStrokeActiveChange?.(true);
+      eraseAt(host);
+      return;
+    }
+    strokeRef.current = { pointerId: e.pointerId, points: [host] };
+    // A pen/finger drawing stroke is now live — freeze the parent's finger navigation for its
+    // duration (see `onStrokeActiveChange`). A stamp is a tap, not a drag, and never reaches here.
+    freezeRaisedRef.current = true;
+    onStrokeActiveChange?.(true);
+    paintPreview(toPath([host])); // imperative: the dot shows without a re-render
+  };
+
+  const handleMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const stroke = strokeRef.current;
+    // Not our stroke: either a navigating finger (hand it back — the surface tracks which
+    // pointers it took at `onNavDown`, so a pen HOVER moving over the sheet is ignored there
+    // rather than being mistaken for a drag) or a stray pointer we already swallowed.
+    if (!stroke || stroke.pointerId !== e.pointerId) {
+      if (!stroke) onNavMove?.(e);
+      return;
+    }
+    const host = toHost(e);
+    if (!host) return;
+    const action = routePointer({
+      tool,
+      pointerType: e.pointerType,
+      penSeen: penSeenForRouting(penSeen, penSeenRef.current),
+    });
+    if (action === "erase") {
+      eraseAt(host);
+      return;
+    }
+    stroke.points.push(host);
+    // Rebuild the whole path (Catmull-Rom needs neighbours, so it is not truly incremental) but
+    // write it straight to the DOM — no setState, so no re-render, so no dropped frames and no
+    // pointercancel. This is the core of the mid-stroke fix.
+    paintPreview(toPath(stroke.points));
+  };
+
+  const handleUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const stroke = strokeRef.current;
+    // Any pointer that is not the stroke's own is handed back — INCLUDING while a stroke is
+    // live. An earlier version forwarded only when no stroke existed, which lost exactly the
+    // release that matters most: the ordinary way to write on a tablet is palm down first,
+    // then pen, and when that palm lifts (or iOS palm-rejection cancels it) mid-line its `up`
+    // arrives here with a stroke in flight. The surface tracks navigation by pointer id and
+    // ignores ids it never took, so forwarding unconditionally is safe; NOT forwarding
+    // stranded the surface's drag state with page snapping suspended.
+    if (!stroke || stroke.pointerId !== e.pointerId) {
+      onNavUp?.(e);
+      return;
+    }
+    strokeRef.current = null;
+    freezeRaisedRef.current = false;
+    onStrokeActiveChange?.(false); // stroke over — hand navigation back to the finger
+    paintPreview(""); // clear the live path; the committed mark (if any) renders below
+    if (tool !== "pen" && tool !== "highlighter") return;
+    const first = stroke.points[0];
+    if (!first) return;
+
+    // On a FROZEN engraving, freehand ink is anchored to the PAGE, not a measure: a stroke over
+    // several systems (or across a page turn) is split at the seams and stored on its own page,
+    // so it is never clipped to one barline's page the way a region anchor is, and it survives
+    // zoom exactly because the page does not reflow. `framePages` says this surface qualifies;
+    // page-break edits (the only thing that would move a frozen page) are locked once ink exists.
+    if (framePages) {
+      const segments = splitStrokeToPixelInk(stroke.points, geometry);
+      if (segments.length > 0) {
+        // Same visible weight as the region path — a staff-space width expressed as a fraction of
+        // the page, which `drawMarks` multiplies back by the page width to the same pixels.
+        const widthFraction =
+          (INK_WIDTH_STAFF_SPACES[tool] * geometry.staffSpacePx) / geometry.pageSizePx.width;
+        for (const seg of segments) {
+          const points = simplify(seg.points, PIXEL_INK_SIMPLIFY_TOLERANCE);
+          if (points.length === 0) continue;
+          onAdd({
+            kind: "ink",
+            id: newId(),
+            anchor: { kind: "pixel", page: seg.page, x: seg.anchor.x, y: seg.anchor.y },
+            layer,
+            at: Date.now(),
+            tool,
+            points,
+            color: inkColor,
+            width: widthFraction,
+          });
+        }
+        return;
+      }
+      // The stroke touched no page (drawn entirely in a gap) — fall through to a region anchor.
+    }
+
+    const pp = toPagePoint(first);
+    if (!pp) return;
+    // Ink gets a REGION anchor, not a note anchor: a slur or a circle spans notes and is drawn
+    // in the space between them, so asking for the strongest anchor would attach the whole
+    // stroke to whichever note happened to be nearest its first sample.
+    const anchor = pointToAnchor(pp, snapshot, "region");
+    if (!anchor) return;
+    const origin = anchorToPoint(anchor, snapshot);
+    if (!origin || origin.unit !== "px") return;
+    const pageOrigin = geometry.pageOrigins[origin.page];
+    if (!pageOrigin || !(geometry.staffSpacePx > 0)) return;
+    const ox = pageOrigin.x + origin.x;
+    const oy = pageOrigin.y + origin.y;
+    // Stored relative to the anchor and in staff spaces — the two properties that make the
+    // stroke survive a re-layout and a zoom respectively.
+    const rel = stroke.points.map((p) => ({
+      x: (p.x - ox) / geometry.staffSpacePx,
+      y: (p.y - oy) / geometry.staffSpacePx,
+    }));
+    const points = simplify(rel, INK_SIMPLIFY_TOLERANCE);
+    if (points.length === 0) return;
+    onAdd({
+      kind: "ink",
+      id: newId(),
+      anchor,
+      layer,
+      at: Date.now(),
+      tool,
+      points,
+      color: inkColor,
+      width: INK_WIDTH_STAFF_SPACES[tool],
+    });
+  };
+
+  // A mid-stroke `pointercancel` COMMITS the partial ink rather than dropping it — the same
+  // choice the PDF reader's overlay makes (`onPointerCancel={onUp}`). `touch-action: none`
+  // suppresses the scroll-triggered cancel that made the feature unusable, but it does not
+  // eliminate every source on iOS WKWebView (a system interruption, an incoming notification, a
+  // Control-Center edge swipe, a second concurrent touch stealing the captured pointer). If one
+  // of those still fires, the Pencil line the user drew must be KEPT, not silently lost — that
+  // silent loss is the exact failure class this whole layer's fix targets. `handleUp` already
+  // does the right thing for every tool: it commits pen/highlighter ink, and for erase/stamp it
+  // just clears the (already-applied-incrementally) in-progress state, so routing cancel here is
+  // safe. It reads `e.pointerId`, which a `pointercancel` event carries, so the id guard holds.
+  const handleCancel = handleUp;
+
+  // `select` hands every event straight through to the sheet below (tap-to-seek, scrolling).
+  // With a tool armed we take pointer events AND freeze native gestures on this layer — see the
+  // `touch-action` note below.
+  const interactive = tool !== "select";
+  /**
+   * Disarming the tool mid-stroke has to lift the surface's navigation freeze too.
+   *
+   * Going non-interactive sets `pointerEvents: none` and drops every handler, so the pointer's
+   * eventual `up`/`cancel` is never delivered here and `handleUp` — the only other place that
+   * lowers the freeze — never runs. The component does NOT unmount, so the unmount cleanup
+   * above does not cover it either. Without this the surface stays frozen for the rest of the
+   * mount: on the reader that means press-and-hold to grab the playback line silently stops
+   * working, with no visible cause and no way back short of leaving the score.
+   *
+   * Reachable with one hand: start a stroke with a finger (a device with no Pencil, where the
+   * finger draws) and tap ✋ Read on the tool bar with another — the bar is outside this
+   * overlay, so it takes the tap while the stroke is still down.
+   */
+  useEffect(() => {
+    if (interactive || !freezeRaisedRef.current) return;
+    strokeRef.current = null;
+    freezeRaisedRef.current = false;
+    strokeActiveCbRef.current?.(false);
+  }, [interactive]);
+  const previewWidth =
+    (tool === "highlighter" ? INK_WIDTH_STAFF_SPACES.highlighter : INK_WIDTH_STAFF_SPACES.pen) *
+    geometry.staffSpacePx;
+
+  return (
+    <svg
+      ref={svgRef}
+      width={hostSize.width}
+      height={hostSize.height}
+      viewBox={`0 0 ${hostSize.width} ${hostSize.height}`}
+      style={{
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width: hostSize.width,
+        height: hostSize.height,
+        pointerEvents: interactive ? "auto" : "none",
+        // With a tool armed this layer is ALWAYS `touch-action: none`, whether the writer is a
+        // finger or a Pencil. That is the fix for the broken-off stroke: `auto` let iOS decide a
+        // Pencil drag past ~1cm was a scroll and fire `pointercancel`, ending the line — and
+        // preventDefault on pointerdown does NOT reliably stop that on iOS, only touch-action
+        // does. `none` means the pen owns its pointer for the whole stroke, so the line is
+        // continuous and the pen never scrolls or turns a page. The cost is that a FINGER can no
+        // longer scroll natively here once a Pencil is in use, so ScoreView drives the finger's
+        // pan (and its existing pinch) by hand from the wrap's touch listeners — the GoodNotes
+        // split: pen writes, finger navigates.
+        touchAction: interactive ? "none" : "auto",
+      }}
+      onPointerDown={interactive ? handleDown : undefined}
+      onPointerMove={interactive ? handleMove : undefined}
+      onPointerUp={interactive ? handleUp : undefined}
+      onPointerCancel={interactive ? handleCancel : undefined}
+      // A pointerdown that stops propagating does NOT stop the click the browser synthesises
+      // afterwards, so without this a tap that placed a fingering would ALSO reach the sheet's
+      // tap-to-seek handler and jump playback.
+      onClick={interactive ? (e) => e.stopPropagation() : undefined}
+    >
+      {drawn.map((d) =>
+        d.kind === "ink" ? (
+          <path
+            key={d.id}
+            d={d.d}
+            fill="none"
+            stroke={d.color}
+            strokeWidth={d.widthPx}
+            strokeOpacity={d.opacity}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : d.kind === "stamp" ? (
+          <text
+            key={d.id}
+            x={d.x}
+            y={d.y}
+            fontSize={d.fontPx}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fill="#1a1a1a"
+            style={{ fontWeight: 600 }}
+          >
+            {d.glyph}
+          </text>
+        ) : (
+          <text key={d.id} x={d.x} y={d.y} fontSize={d.fontPx} fill="#1a1a1a">
+            {d.text}
+          </text>
+        ),
+      )}
+      {/* The live stroke, drawn IMPERATIVELY: `d` is omitted from JSX and set via `setAttribute`
+          on every pointermove (see `livePathRef`), so a stroke costs zero React renders and the
+          element is never remounted mid-line. Colour/width come from props and only change between
+          strokes, never during one, so leaving them React-controlled is free. */}
+      <path
+        ref={livePathRef}
+        fill="none"
+        stroke={inkColor}
+        strokeWidth={previewWidth}
+        strokeOpacity={tool === "highlighter" ? 0.35 : 1}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

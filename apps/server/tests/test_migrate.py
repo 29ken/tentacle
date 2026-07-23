@@ -58,3 +58,57 @@ def test_stamp_adopts_without_running(pg_db, monkeypatch):
     assert _versions(pg_db) == _expected()
     migrate.main(["up"])  # no-op, no collision
     assert _versions(pg_db) == _expected()
+
+def _build_schema_like_boot():
+    """Every Postgres-backed store's init_db, the way a live boot builds them.
+
+    0001 is a pg_dump of all five together, so a test that only inits community leaves
+    the other four's tables missing and a later migration ALTERing them fails on a
+    table that prod actually has.
+    """
+    from app.analytics import db as analytics_db
+    from app.community import db as community_db
+    from app.lessons import db as lessons_db
+    from app.library import userdb as library_userdb
+    from app.student import store as student_store
+
+    for mod in (community_db, analytics_db, library_userdb, student_store, lessons_db):
+        mod.connect().close()
+
+
+def _columns(dsn, table):
+    with psycopg.connect(dsn, autocommit=True) as c:
+        rows = c.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_schema='public' AND table_name=%s",
+            (table,),
+        ).fetchall()
+    return {r[0] for r in rows}
+
+
+def test_stamp_named_file_leaves_the_rest_pending(pg_db, monkeypatch):
+    """The prod case: a DB predating the runner has 0001's schema but not 0002's columns.
+
+    A blanket `stamp` records 0002 as done without ever running its ALTER TABLE, so the
+    column stays missing and every insert against it fails -- which is exactly how
+    community went down. Stamping only the baseline leaves the real DDL pending for `up`.
+    """
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    _build_schema_like_boot()  # all five stores, no bookkeeping rows
+
+    migrate.main(["stamp", "0001_initial.sql"])
+    assert _versions(pg_db) == ["0001_initial"]
+
+    migrate.main(["up"])  # applies the 0002s for real
+    assert _versions(pg_db) == _expected()
+    assert "idempotency_key" in _columns(pg_db, "posts")
+    assert "content_sha256" in _columns(pg_db, "user_scores")
+
+
+def test_stamp_rejects_an_unknown_file(pg_db, monkeypatch):
+    """A typo'd filename must fail loudly, not silently stamp nothing."""
+    import pytest
+
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    with pytest.raises(SystemExit):
+        migrate.main(["stamp", "0009_nope.sql"])

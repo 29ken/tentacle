@@ -57,6 +57,9 @@ export const SCOPED_BASES = [
   // Cache of the server's dated events, so offline reminder scheduling can ask
   // "is tonight a lesson night?". Personal data: must be purged on sign-out.
   "tentacle.studentevents.v1",
+  // When this player last changed their strings — their instrument, not the
+  // device's, so it must not follow the device to the next account.
+  "tentacle.stringage.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

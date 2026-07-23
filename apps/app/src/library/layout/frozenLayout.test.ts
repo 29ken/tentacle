@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+import {
+  CANONICAL_SCALE,
+  MAX_VIEW_FACTOR,
+  MIN_VIEW_FACTOR,
+  FROZEN_PAGE_ASPECT,
+  FROZEN_PAGE_WIDTH_UNITS,
+  clampView,
+  fitContentScale,
+  fitPageContain,
+  fitPageScale,
+  frozenPageWidthPx,
+  frozenStaffSpacePx,
+  liveStageScale,
+  scrollForZoom,
+  unionBox,
+  viewPercent,
+} from "./frozenLayout.ts";
+
+describe("the frozen surface", () => {
+  it("is a fixed size that no container can influence", () => {
+    // The whole freeze rests on this: the page's pixel width is a constant, so OSMD's
+    // pageWidth = containerPx / zoom / 10 is a constant too, on every device.
+    expect(frozenPageWidthPx()).toBe(FROZEN_PAGE_WIDTH_UNITS * 10 * CANONICAL_SCALE);
+    expect(frozenStaffSpacePx()).toBe(10 * CANONICAL_SCALE);
+  });
+});
+
+describe("fitPageScale", () => {
+  it("scales the page to the available width", () => {
+    const s = fitPageScale(frozenPageWidthPx());
+    expect(s).not.toBeNull();
+    // Slightly under 1 — the slack that keeps the fit from tripping the scrollbar.
+    expect(s!).toBeLessThan(1);
+    expect(s!).toBeGreaterThan(0.95);
+  });
+
+  it("refuses a container it cannot measure", () => {
+    expect(fitPageScale(0)).toBeNull();
+    expect(fitPageScale(Number.NaN)).toBeNull();
+  });
+});
+
+describe("fitPageContain", () => {
+  const pageW = frozenPageWidthPx();
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+
+  it("shows ONE whole page — the page never exceeds the viewport on either axis", () => {
+    // An upright iPad: roughly 3:4. Fitting to width alone left the page taller than this and
+    // the next page peeked; contain must keep the whole page inside the box.
+    const availW = 1000;
+    const availH = 1333;
+    const s = fitPageContain(availW, availH)!;
+    expect(s).not.toBeNull();
+    expect(pageW * s).toBeLessThanOrEqual(availW);
+    expect(pageH * s).toBeLessThanOrEqual(availH);
+  });
+
+  it("binds on HEIGHT for an upright iPad, so it is tighter than the width-only fit", () => {
+    const availW = 1000;
+    const availH = 1333;
+    // The bug was width-fit; contain must be no larger, and strictly smaller when height binds.
+    expect(fitPageContain(availW, availH)!).toBeLessThan(fitPageScale(availW)!);
+  });
+
+  it("matches the width fit on a tall narrow phone — phone reading is unchanged", () => {
+    // A phone is far taller than an A4 page fitted to its width, so width is the binding term
+    // and contain collapses to exactly the width fit.
+    const availW = 390;
+    const availH = 844;
+    expect(fitPageContain(availW, availH)!).toBeCloseTo(fitPageScale(availW)!, 10);
+  });
+
+  it("refuses a container it cannot measure", () => {
+    expect(fitPageContain(0, 500)).toBeNull();
+    expect(fitPageContain(500, 0)).toBeNull();
+    expect(fitPageContain(Number.NaN, 500)).toBeNull();
+  });
+});
+
+describe("fitContentScale", () => {
+  const stage = { w: 800, h: 300 };
+
+  it("blows a short scale up to fill the stage — the live-stage case", () => {
+    // A two-bar scale drawn in the top corner of an A4 page. Fitting the PAGE would leave it
+    // tiny; fitting its content spreads it across the stage.
+    const scale = fitContentScale(stage.w, stage.h, { x: 40, y: 40, width: 400, height: 90 });
+    expect(scale).not.toBeNull();
+    expect(scale!).toBeGreaterThan(1.9); // width-limited: ~800/400
+  });
+
+  it("comes out below 1 for content taller than the stage, so a long score still scrolls", () => {
+    const scale = fitContentScale(stage.w, stage.h, { x: 0, y: 0, width: 400, height: 4000 });
+    expect(scale!).toBeLessThan(1);
+  });
+
+  it("has no answer when nothing was drawn", () => {
+    expect(fitContentScale(stage.w, stage.h, null)).toBeNull();
+    expect(fitContentScale(stage.w, stage.h, { x: 0, y: 0, width: 0, height: 10 })).toBeNull();
+  });
+});
+
+describe("clampView", () => {
+  it("bounds zoom as a multiple of page-fit, so the limits mean the same on every device", () => {
+    expect(clampView(100, 0.5)).toBe(0.5 * MAX_VIEW_FACTOR);
+    expect(clampView(0.0001, 0.5)).toBe(0.5 * MIN_VIEW_FACTOR);
+    expect(clampView(0.75, 0.5)).toBe(0.75);
+  });
+
+  it("degrades to the fit scale rather than producing NaN geometry", () => {
+    expect(clampView(Number.NaN, 0.5)).toBe(0.5);
+    expect(clampView(1, 0)).toBe(1);
+  });
+});
+
+describe("viewPercent", () => {
+  it("calls page-fit 100%", () => {
+    expect(viewPercent(0.4, 0.4)).toBe(100);
+    expect(viewPercent(0.8, 0.4)).toBe(200);
+  });
+});
+
+describe("unionBox", () => {
+  it("covers every box", () => {
+    expect(unionBox([
+      { x: 10, y: 5, width: 10, height: 10 },
+      { x: 0, y: 20, width: 5, height: 5 },
+    ])).toEqual({ x: 0, y: 5, width: 20, height: 20 });
+  });
+
+  it("is null rather than a zero box when there is nothing usable", () => {
+    // A zero box would divide into Infinity in every fit calculation downstream.
+    expect(unionBox([])).toBeNull();
+    expect(unionBox([{ x: Number.NaN, y: 0, width: 1, height: 1 }])).toBeNull();
+  });
+});
+
+describe("scrollForZoom", () => {
+  it("holds the point under the fingers still", () => {
+    // The focal point sits 100px into the viewport, over content coordinate 300 at scale 1.
+    const before = { left: 200, top: 0 };
+    const focal = { x: 100, y: 0 };
+    const after = scrollForZoom(before, focal, 1, 2);
+    // At scale 2 that content coordinate is at 600, so it must be 100px into the viewport.
+    expect(after.left + focal.x).toBe(600);
+  });
+
+  it("is the identity when the scale does not change", () => {
+    const s = { left: 40, top: 90 };
+    expect(scrollForZoom(s, { x: 10, y: 10 }, 1.5, 1.5)).toEqual(s);
+  });
+
+  it("passes the scroll through untouched on a degenerate scale", () => {
+    const s = { left: 40, top: 90 };
+    expect(scrollForZoom(s, { x: 10, y: 10 }, 0, 2)).toEqual(s);
+  });
+});
+
+// REGRESSION: the live-stage auto-fit lost its "only ever ENLARGES" rule. `fitContentScale`
+// takes the MIN of the width and height terms, so for any real piece — a first page of music
+// taller than the stage — the height term won and the sheet was scaled DOWN to the clamp floor
+// of half page-fit: the score shrank to half the stage width the moment the user pressed play.
+// A score too tall for the stage is simply long, and a long score must stay at reading size
+// and scroll under the cursor, which is what it did before.
+describe("liveStageScale", () => {
+  it("never shrinks a long score below page fit", () => {
+    // A 13" iPad live stage against a full A4 first page: availW 1000, availH 500.
+    const pageFit = fitPageScale(1000)!;
+    const content = fitContentScale(1000, 500, { x: 0, y: 0, width: 1900, height: 2600 });
+    expect(content!).toBeLessThan(pageFit); // the regression's precondition
+    expect(liveStageScale(pageFit, content)).toBe(pageFit);
+  });
+
+  it("still enlarges a one-line scale to fill the stage — the case it exists for", () => {
+    // Page-relative so the assertion survives a change to the engraving width: a one-line scale
+    // occupies a fraction of the page width and is short, so it can be scaled past page-fit.
+    const w = frozenPageWidthPx();
+    const pageFit = fitPageScale(w)!;
+    const content = fitContentScale(w, w * 0.5, { x: 0, y: 0, width: w * 0.6, height: w * 0.1 });
+    expect(content!).toBeGreaterThan(pageFit);
+    expect(liveStageScale(pageFit, content)).toBe(content);
+  });
+
+  it("falls back to page fit when there is no measured content", () => {
+    const pageFit = fitPageScale(1000)!;
+    expect(liveStageScale(pageFit, null)).toBe(pageFit);
+    expect(liveStageScale(pageFit, 0)).toBe(pageFit);
+    expect(liveStageScale(pageFit, Number.NaN)).toBe(pageFit);
+  });
+});

@@ -11,6 +11,7 @@ import {
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
@@ -67,6 +68,9 @@ export function StudioView(props: StudioViewProps) {
   const room = useStudioRoom((s) => s.room);
   const token = useCommunityAuth((s) => s.token);
   const me = useCommunityAuth((s) => s.user);
+  // Lessons is deferred pre-revenue — the tile shows only for accounts the server
+  // allows (internal/demo). Everyone else never sees this entry point.
+  const lessonsOn = useLessonsEnabled((s) => s.enabled);
 
   // Showing the lobby = not inside a tool right now; clear what we report.
   useEffect(() => {
@@ -125,7 +129,7 @@ export function StudioView(props: StudioViewProps) {
       </header>
 
       <div className="studio-tools">
-        {TOOLS.map((t) => (
+        {TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn).map((t) => (
           <button key={t.label} className={`studio-tool hue-${t.hue}`} onClick={() => launch(t)}>
             <span className="studio-tool-icon" aria-hidden="true">
               {t.icon}

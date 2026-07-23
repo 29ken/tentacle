@@ -76,10 +76,13 @@ export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot): Practi
 }
 
 /** A cheap content signature, so we only upload on a real change (sheet bodies
- *  are summarized by length, not hashed — a length change is change enough). */
+ *  are summarized by length, not hashed — a length change is change enough).
+ *  Runs fold in their note: it is the one field that changes *after* a run is
+ *  recorded, so the id alone would make an edited note look like no change and
+ *  it would never reach the account. */
 export function snapshotSignature(s: PracticeSnapshot): string {
   return JSON.stringify({
-    r: s.runs.map((x) => x.id),
+    r: s.runs.map((x) => (x.note ? `${x.id}\u0000${x.note}` : x.id)),
     s: Object.fromEntries(Object.entries(s.sheets).map(([k, v]) => [k, v.xml.length])),
     g: s.gamify,
   });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { recordBowTake } from "../api/student.ts";
 import { subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { Select } from "../ui/Select.tsx";
@@ -20,7 +21,10 @@ import {
 } from "./bowScore.ts";
 
 /**
- * Open-strings / bow-control warm-up — graded on-device, no server.
+ * Open-strings / bow-control warm-up — graded on-device. Each finished take is
+ * reduced to one representative score (the median of the rolling meter over the
+ * steadily-bowed span) and posted to the student model's bow_control skill via
+ * recordBowTake; the on-device scoring itself is unchanged.
  *
  * Bow control is purely about HOW the bow is drawn, not WHICH note sounds. The
  * scoring engine lives in bowScore.ts: four strands (cleanliness, dynamic
@@ -39,6 +43,14 @@ import {
  */
 
 const WINDOW = 160; // ~frames kept for the rolling read (a few seconds at ~50fps)
+const TICK_MS = 200; // score-recompute cadence; also the unit of "seconds bowed"
+// Aggregation gates for the whole-take score sent to the student model. A tick is
+// kept only when at least this much of the rolling window is sounding (steady
+// bowing), so the median isn't dragged down by rests, the opening attack or the
+// closing bow-lift; a take needs at least this many kept ticks before it's worth
+// seeding the model. Tunable pedagogy knobs, like bowScore's calibration.
+const MIN_SOUNDING_FRAMES = Math.floor(WINDOW / 2);
+const MIN_TAKE_TICKS = 15; // ~3s of steady bowing
 // With AEC on, the echo canceller spends its first seconds ADAPTING its filter to
 // the speaker→mic path; until it converges the mic is suppressed/distorted and
 // clarity reads artificially low, which (with the ~3s rolling window) shows as the
@@ -59,6 +71,12 @@ const SUBDIVISIONS = [
 
 const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n)));
 
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
 function verdict(bow: number): { label: string; cls: string } {
   if (bow >= 80) return { label: "Smooth, even bow — lovely tone", cls: "in-tune" };
   if (bow >= 55) return { label: "Decent — keep the pressure and speed steady", cls: "near-tune" };
@@ -76,6 +94,12 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const guardRef = useRef(new AttackGuard());
   const pitchRef = useRef(new PitchDefectTracker());
   const strokesRef = useRef(new StrokeTracker());
+  // Whole-take aggregation for the student model: the live meter is a ~3s rolling
+  // window, so its LAST value reflects only the final seconds (often a bow-lift).
+  // We collect the score on every steadily-bowed tick and submit their median.
+  const takeScoresRef = useRef<number[]>([]);
+  const stringTallyRef = useRef<Record<string, number>>({});
+  const lastMetricsRef = useRef<BowMetrics | null>(null);
   const [metrics, setMetrics] = useState<BowMetrics | null>(null);
   const [liveClarity, setLiveClarity] = useState(0);
   // The browser/OS echo canceller can subtract the metronome click the phone plays
@@ -134,6 +158,9 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     },
   });
   const running = status === "running";
+  // Latest note reading, read inside the score interval without making it a dep.
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
 
   // The pacing click runs through the metronome engine, whose output is gated by
   // the ring/silent switch (audio/silentGate.ts), so on silent it is muted while
@@ -156,16 +183,50 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     if (!running) return;
     const id = window.setInterval(() => {
       if (warming && performance.now() >= gradeFromRef.current) setWarming(false);
-      setMetrics(score(samplesRef.current, strokesRef.current.cvs, tuneRef.current));
-    }, 200);
+      const m = score(samplesRef.current, strokesRef.current.cvs, tuneRef.current);
+      setMetrics(m);
+      // Aggregate the take: keep this tick's score only when the window is mostly
+      // sounding (steady bowing), so the median isn't pulled down by rests, the
+      // opening attack or the closing bow-lift. Tally the open string too.
+      const sounding = samplesRef.current.reduce((n, s) => n + (s.sounding ? 1 : 0), 0);
+      if (m && sounding >= MIN_SOUNDING_FRAMES) {
+        takeScoresRef.current.push(m.bow);
+        lastMetricsRef.current = m;
+        const name = readingRef.current?.name;
+        if (name) stringTallyRef.current[name] = (stringTallyRef.current[name] ?? 0) + 1;
+      }
+    }, TICK_MS);
     return () => window.clearInterval(id);
   }, [running, warming]);
+
+  // Reduce the finished take to one representative score and hand it to the student
+  // model. Best-effort: signed-out or too-short takes simply don't seed anything.
+  const submitTake = () => {
+    const scores = takeScoresRef.current;
+    if (scores.length < MIN_TAKE_TICKS) return; // too little steady bowing to grade
+    const tally = stringTallyRef.current;
+    const string = Object.keys(tally).sort((a, b) => (tally[b] ?? 0) - (tally[a] ?? 0))[0];
+    const m = lastMetricsRef.current;
+    void recordBowTake({
+      bow: median(scores),
+      soundingSeconds: scores.length * (TICK_MS / 1000),
+      cleanliness: m?.cleanliness,
+      evenness: m?.evenness,
+      pitch: m?.pitch,
+      continuity: m?.continuity,
+      string,
+      bpm,
+    });
+  };
 
   const begin = () => {
     samplesRef.current = [];
     guardRef.current = new AttackGuard();
     pitchRef.current = new PitchDefectTracker();
     strokesRef.current = new StrokeTracker();
+    takeScoresRef.current = [];
+    stringTallyRef.current = {};
+    lastMetricsRef.current = null;
     setMetrics(null);
     // Hold grading through the AEC convergence window (none when AEC is off).
     gradeFromRef.current = performance.now() + (echoCancel ? AEC_WARMUP_MS : 0);
@@ -174,6 +235,7 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
     void metro.start();
   };
   const end = () => {
+    submitTake();
     stop();
     metro.stop();
     setLiveClarity(0);

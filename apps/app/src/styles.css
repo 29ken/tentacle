@@ -3139,6 +3139,111 @@ html.dark .score-wrap {
   opacity: 0.85;
 }
 
+/* Cold-start "skill check" notification (onboarding/Diagnostic.tsx). Drops down from
+   the top on every launch until the diagnostic is done; swipe up to dismiss, tap to
+   open. Mounted at the app root so it floats above all app chrome. JS owns the drag
+   transform, so it always re-includes translateX(-50%) to stay centred. */
+.diag-toast {
+  position: fixed;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  transform: translateX(-50%);
+  z-index: 1000;
+  width: min(94vw, 460px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 12px;
+  border-radius: 20px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: var(--elev-2);
+  animation: diag-drop 420ms var(--spring, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+
+@keyframes diag-drop {
+  from {
+    transform: translateX(-50%) translateY(-140%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+  }
+}
+
+.diag-toast-grab {
+  align-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.28;
+}
+
+.diag-toast-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.diag-toast-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diag-toast-icon {
+  flex: none;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.diag-toast-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diag-toast-text strong {
+  font-size: 0.95rem;
+}
+
+.diag-toast-text span {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.diag-toast-x {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  opacity: 0.7;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.diag-toast-x:hover {
+  opacity: 1;
+}
+
 /* ----------------------------------------------------------------------------
    15. SETTINGS
    -------------------------------------------------------------------------- */
@@ -5528,6 +5633,9 @@ button.chip:active {
    lag a frame-perfect track. */
 .tour-spot {
   position: fixed;
+  /* Fallback only: Tour.tsx overrides this inline with the target's own
+     computed radius, so the ring stays circular around the round header
+     buttons and keeps the hero's big corners instead of clipping them. */
   border-radius: var(--shape-m);
   box-shadow:
     0 0 0 9999px rgba(0, 0, 0, 0.55),
@@ -9376,4 +9484,889 @@ html.dark {
   .skeleton::after {
     animation: none;
   }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   23 · GAMIFIED NAVIGATION + RECENTLY-EARNED BADGES
+   The bar wears the player's level, and the medal cabinet leads with what was
+   just won. Palette unchanged — accent brass on the existing surfaces.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Anchor for the fresh-badge dot. */
+.bottom-nav-item {
+  position: relative;
+}
+
+/* Account tab: the pill becomes a disc wearing a conic XP ring, so level
+   progress is visible from anywhere instead of two taps deep. Out-specifies
+   the .active / .scrub-hover pill fills below by tinting the inner disc. */
+.bottom-nav-item .bottom-nav-icon.bottom-nav-level {
+  --p: 0;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--md-outline-variant) 0);
+  transition: background 420ms var(--emph), color 140ms;
+}
+
+.bottom-nav-icon.bottom-nav-level::before {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: var(--md-surface);
+  transition: background 180ms var(--emph);
+}
+
+/* The active/scrubbed tint moves to the inner disc — the ring stays legible. */
+.bottom-nav-item.active .bottom-nav-icon.bottom-nav-level::before,
+.bottom-nav-item.scrub-hover .bottom-nav-icon.bottom-nav-level::before {
+  background: var(--md-primary-container);
+}
+
+.bottom-nav-icon.bottom-nav-level svg {
+  position: relative; /* above the ::before disc */
+  width: 18px;
+  height: 18px;
+}
+
+/* A badge landed in the last two days. Ages out on its own — no seen-state. */
+.bottom-nav-dot {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  margin-left: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--md-surface);
+  animation: nav-dot-in 360ms var(--spring) both;
+}
+
+@keyframes nav-dot-in {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* — "Just earned": the last week's badges, newest first, above the cabinet — */
+.badge-recent {
+  margin: 2px 0 12px;
+}
+
+.badge-recent-head {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.badge-recent-list {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+  scrollbar-width: none;
+}
+
+.badge-recent-list::-webkit-scrollbar {
+  display: none;
+}
+
+.badge-recent-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px 7px 8px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-1);
+}
+
+/* The glyph disc picks up the same metal as the badge's tier medal. */
+.badge-recent-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #3a2a10;
+  background: var(--tier-bronze-grad);
+}
+
+.badge-recent-item.badge-silver .badge-recent-glyph {
+  background: var(--tier-silver-grad);
+  color: #23282f;
+}
+
+.badge-recent-item.badge-gold .badge-recent-glyph {
+  background: var(--tier-gold-grad);
+}
+
+.badge-recent-glyph svg {
+  width: 15px;
+  height: 15px;
+}
+
+.badge-recent-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.badge-recent-when {
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-dot {
+    animation: none;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   24 · BOLDER TAB BAR — the active destination glows and lifts
+   Visible to everyone on every screen (no auth/XP gate). Brass accent on the
+   existing glass; all values derived from the palette tokens.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Give the bar more presence: a hairline brass top edge + a soft lift. */
+.bottom-nav {
+  border-top: 1px solid color-mix(in srgb, var(--accent) 26%, var(--md-outline-variant));
+  box-shadow: 0 -8px 24px -16px var(--glow-hero);
+}
+
+/* Idle icons sit a touch quieter so the active one clearly wins. */
+.bottom-nav-item:not(.active):not(.bottom-nav-primary) {
+  color: color-mix(in srgb, var(--md-on-surface-variant) 82%, transparent);
+}
+
+/* A soft brass halo blooms behind the active destination. Sits on the item
+   (not the icon) so it never fights the Account tab's XP ring. */
+.bottom-nav-item.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 60px;
+  height: 44px;
+  border-radius: var(--shape-full);
+  background: radial-gradient(62% 62% at 50% 42%, var(--glow-hero), transparent 72%);
+  pointer-events: none;
+  animation: nav-glow-in 320ms var(--emph);
+}
+
+@keyframes nav-glow-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* The active item lifts; its label turns brass and bold. */
+.bottom-nav-item.active {
+  transform: translateY(-3px);
+  color: var(--accent);
+}
+
+.bottom-nav-item.active .bottom-nav-label {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+/* Active icon pill: a brass-tinted gradient with a warm glow and a top
+   highlight, so it reads as a raised chip rather than a flat swatch. The XP
+   ring (Account tab) keeps its own conic fill — :not() leaves it alone. */
+.bottom-nav-item.active .bottom-nav-icon:not(.bottom-nav-level) {
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--accent) 38%, var(--md-primary-container)),
+    var(--md-primary-container)
+  );
+  color: var(--on-mint-container);
+  box-shadow:
+    0 4px 14px -4px var(--glow-hero),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* The active icon itself springs up a hair as it becomes active. */
+.bottom-nav-item.active .bottom-nav-icon svg {
+  animation: nav-icon-pop 360ms var(--spring);
+}
+
+@keyframes nav-icon-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Karaoke centre button: wrap the raised disc in a brass glow so the primary
+   action reads as the hero of the bar. */
+.bottom-nav-primary .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 24px -6px var(--glow-hero);
+}
+
+.bottom-nav-primary.active .bottom-nav-icon {
+  box-shadow:
+    var(--elev-2),
+    0 0 30px -4px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ── Earned medals glow with their metal ──────────────────────────────────── */
+.badge.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 9px var(--glow-hero));
+}
+
+.badge.badge-gold.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 11px color-mix(in srgb, var(--tier-gold) 55%, transparent));
+}
+
+.badge.badge-silver.badge-on .badge-medal {
+  filter: drop-shadow(0 3px 10px color-mix(in srgb, var(--tier-silver) 50%, transparent));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-nav-item.active::before,
+  .bottom-nav-item.active .bottom-nav-icon svg {
+    animation: none;
+  }
+}
+/* ============================================================================
+   Library home — GoodNotes-style folders + documents grid (library/LibraryHome)
+   The Library tab lands here; "+ New" opens the search / import / scan screen.
+   ========================================================================== */
+.library-home-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.library-home-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+.library-crumb {
+  padding: 0;
+  margin-right: 8px;
+}
+.library-home-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.library-home-filter {
+  width: 100%;
+  margin: 14px 0 2px;
+  padding: 10px 14px;
+  border-radius: var(--shape-full);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface);
+  font-size: 0.95rem;
+}
+
+.library-new-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 2px 4px 10px;
+}
+
+/* --- "+ New Music" picker: search vs. import ------------------------------- */
+.library-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 4px;
+}
+.library-choice-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  text-align: left;
+  padding: 20px;
+  border-radius: var(--shape-l);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.05s ease;
+}
+.library-choice-card:hover {
+  background: var(--md-surface-container);
+  border-color: var(--md-outline);
+}
+.library-choice-card:active {
+  transform: scale(0.99);
+}
+.library-choice-card:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.library-choice-icon {
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.library-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.library-choice-text strong {
+  font-size: 1.05rem;
+}
+
+/* --- The grid ------------------------------------------------------------- */
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  gap: 20px 14px;
+  margin-top: 16px;
+}
+@media (min-width: 700px) {
+  .library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
+    gap: 26px 18px;
+  }
+}
+
+.lib-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lib-face {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  border: none;
+  border-radius: var(--shape-l);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transition:
+    transform 220ms var(--spring),
+    box-shadow 200ms var(--emph);
+}
+@media (hover: hover) {
+  .lib-face:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--elev-2);
+  }
+}
+.lib-face:active {
+  transform: scale(0.97);
+}
+
+/* --- Folder face: a real manila-style folder built from stacked layers so it
+       reads with depth — a shaded back panel + raised tab, sheets of music paper
+       peeking out, and a lit front pocket over them. Distinct from paper docs. --- */
+.lib-folder {
+  aspect-ratio: 1.12 / 1; /* landscape, like a folder (docs stay portrait 4/5) */
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible; /* let the tab, papers and drop shadow spill out */
+  /* soft ground shadow under the whole folder, for lift */
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18));
+}
+
+/* Back panel — the rear half of the folder, sitting in shade (darker), with the
+   raised tab as its own top-left extension. */
+.lib-folder-back {
+  position: absolute;
+  inset: 15% 5% 7% 5%;
+  border-radius: 4px 12px 11px 11px;
+  background: linear-gradient(158deg, var(--fc-hi), var(--fc-lo));
+  filter: brightness(0.82) saturate(1.05); /* rear of the folder is in shadow */
+}
+.lib-folder-back::before {
+  content: ""; /* the raised tab */
+  position: absolute;
+  top: -17%;
+  left: 0;
+  width: 46%;
+  height: 20%;
+  border-radius: 8px 12px 0 0;
+  background: linear-gradient(160deg, var(--fc-hi), var(--fc-lo));
+  filter: brightness(0.82) saturate(1.05);
+}
+
+/* Sheets of music paper tucked inside, peeking above the front pocket. The
+   element is the top sheet (with faint staff lines); its ::before/::after are
+   two more sheets fanned slightly behind it. */
+.lib-folder-papers {
+  position: absolute;
+  inset: 24% 15% 26% 15%;
+  isolation: isolate; /* scope the fanned sheets (::before/::after, z-index:-1)
+                         so they sit behind the top sheet but above the back panel */
+  transition: transform 220ms var(--spring); /* eases up on hover (below) */
+  border-radius: 2px 2px 3px 3px;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(90, 90, 110, 0.42) 0 1px,
+      transparent 1px 5px
+    ),
+    linear-gradient(#fffdf7, #f2ebdd);
+  background-size: 62% 14px, auto;
+  background-position: 50% 22%, 0 0;
+  background-repeat: no-repeat, no-repeat;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+.lib-folder-papers::before,
+.lib-folder-papers::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 2px 2px 3px 3px;
+  background: linear-gradient(#fffdf7, #efe7d6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  z-index: -1; /* fan out behind the top sheet */
+}
+.lib-folder-papers::before {
+  transform: translate(-7%, -7%) rotate(-3deg);
+}
+.lib-folder-papers::after {
+  transform: translate(7%, -4%) rotate(2.5deg);
+}
+
+/* Front pocket — the near half, lifted and lit, covering the lower two-thirds so
+   the papers appear to sit inside it. */
+.lib-folder-front {
+  position: absolute;
+  inset: 33% 2% 4% 2%;
+  border-radius: 5px 5px 12px 12px;
+  background: linear-gradient(158deg, var(--fc-hi), var(--fc-lo));
+  box-shadow:
+    var(--elev-1),
+    inset 0 2px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -14px 22px rgba(0, 0, 0, 0.08);
+}
+.lib-folder-front::before {
+  content: ""; /* glossy lip highlight across the pocket's top edge */
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 42%;
+  border-radius: 5px 5px 46% 46% / 5px 5px 100% 100%;
+  background: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
+}
+
+/* Empty folder: the front closes flat over the back so it reads as a shut folder
+   (just the tab pokes above), instead of an open pocket you can see down into. */
+.lib-folder.is-empty .lib-folder-front {
+  inset: 17% 3% 6% 3%; /* rise up to just below the back-panel top edge */
+  border-radius: 6px 8px 11px 11px;
+  box-shadow:
+    var(--elev-1),
+    inset 0 2px 0 rgba(255, 255, 255, 0.22); /* no open-pocket floor shadow */
+}
+.lib-folder.is-empty .lib-folder-front::before {
+  height: 30%; /* a flat cover sheen, not a scooped-pocket mouth */
+  border-radius: 6px 8px 0 0;
+  background: linear-gradient(rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0));
+}
+
+@media (hover: hover) {
+  /* the folder casts a shape-following drop-shadow, not the flat box-shadow the
+     base .lib-face:hover would paint around its transparent bounds */
+  .lib-folder:hover {
+    box-shadow: none;
+    filter: drop-shadow(0 11px 15px rgba(0, 0, 0, 0.24));
+  }
+  .lib-folder:hover .lib-folder-front {
+    box-shadow:
+      var(--elev-2),
+      inset 0 2px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -14px 22px rgba(0, 0, 0, 0.08);
+  }
+  /* the closed cover keeps its flat shadow on hover (no open-pocket floor) */
+  .lib-folder.is-empty:hover .lib-folder-front {
+    box-shadow:
+      var(--elev-2),
+      inset 0 2px 0 rgba(255, 255, 255, 0.22);
+  }
+  /* on hover the pocket eases open a touch, revealing more of the pages */
+  .lib-folder:hover .lib-folder-papers {
+    transform: translateY(-4%);
+  }
+}
+.lib-star {
+  position: absolute;
+  top: 40%;
+  right: 11%;
+  z-index: 2; /* above the front pocket */
+  color: #ffdc7a;
+  font-size: 0.95rem;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+/* Folder colour palette. Each rule sets the gradient stops used by the folder
+   face, the swatch chips, and the move-sheet dots. Saturated on purpose so the
+   colours read on both the warm-paper light theme and the dark theme. */
+.lib-folder[data-color="blue"],   .lib-swatch[data-color="blue"],   .lib-sheet-dot[data-color="blue"]   { --fc-hi: #5b9bff; --fc-lo: #2f6fe0; }
+.lib-folder[data-color="red"],    .lib-swatch[data-color="red"],    .lib-sheet-dot[data-color="red"]    { --fc-hi: #ff8a80; --fc-lo: #e0483c; }
+.lib-folder[data-color="orange"], .lib-swatch[data-color="orange"], .lib-sheet-dot[data-color="orange"] { --fc-hi: #ffab5e; --fc-lo: #f0762a; }
+.lib-folder[data-color="amber"],  .lib-swatch[data-color="amber"],  .lib-sheet-dot[data-color="amber"]  { --fc-hi: #ffd45c; --fc-lo: #e9a70f; }
+.lib-folder[data-color="green"],  .lib-swatch[data-color="green"],  .lib-sheet-dot[data-color="green"]  { --fc-hi: #6fd08a; --fc-lo: #2ea25a; }
+.lib-folder[data-color="teal"],   .lib-swatch[data-color="teal"],   .lib-sheet-dot[data-color="teal"]   { --fc-hi: #57cbc3; --fc-lo: #1e948d; }
+.lib-folder[data-color="violet"], .lib-swatch[data-color="violet"], .lib-sheet-dot[data-color="violet"] { --fc-hi: #ab93ff; --fc-lo: #6f4fe0; }
+.lib-folder[data-color="pink"],   .lib-swatch[data-color="pink"],   .lib-sheet-dot[data-color="pink"]   { --fc-hi: #ff90c1; --fc-lo: #e5559a; }
+.lib-folder[data-color="slate"],  .lib-swatch[data-color="slate"],  .lib-sheet-dot[data-color="slate"]  { --fc-hi: #9aa7bd; --fc-lo: #5f6b80; }
+
+/* --- Document face: a paper cover with a faint staff + a music/page glyph --- */
+.lib-doc {
+  background: var(--md-surface-container-highest);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-1);
+  flex-direction: column;
+}
+.lib-doc::before {
+  /* five faint staff lines across the upper third — reads as sheet music */
+  content: "";
+  position: absolute;
+  top: 24%;
+  left: 16%;
+  right: 16%;
+  height: 22px;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--md-outline) 0 1px,
+    transparent 1px 6px
+  );
+  opacity: 0.28;
+}
+.lib-doc-cover {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+.lib-doc[data-kind="pdf"] .lib-doc-cover {
+  color: var(--md-on-surface-variant);
+}
+.lib-kindtag {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+.lib-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+/* --- Caption (name + overflow menu) + subtitle --- */
+.lib-cap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+.lib-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--md-on-surface);
+}
+.lib-sub {
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.lib-menu-btn {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: var(--shape-full);
+}
+.lib-menu-btn:hover {
+  background: var(--md-surface-container-high);
+}
+
+/* --- Drag a document onto a folder to file it (see useFolderDrag) --------------- */
+/* The source tile fades and shrinks while its ghost is being carried. */
+.lib-tile.dragging {
+  opacity: 0.38;
+}
+.lib-tile.dragging .lib-face {
+  transform: scale(0.94);
+  box-shadow: none;
+}
+
+/* A folder lifts and lights up when a dragged document is hovering over it. The glow is
+   a coloured drop-shadow so it hugs the folder silhouette however the tile is drawn; the
+   first drop-shadow keeps the folder's own ground shadow so it isn't lost while lifted.
+   (Transform is animated by the `.lib-face` transition; the glow switches on at once.) */
+.lib-tile.drop-over .lib-folder {
+  transform: translateY(-3px) scale(1.06);
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18)) drop-shadow(0 0 3px var(--accent))
+    drop-shadow(0 0 10px var(--accent));
+}
+
+/* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc
+   back out to the root. */
+.library-crumb {
+  transition:
+    background 160ms var(--emph),
+    box-shadow 160ms var(--emph);
+}
+.library-crumb.drop-over {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: 0 0 0 2px var(--accent);
+  border-radius: var(--shape-full);
+}
+
+body.lib-dragging,
+body.lib-dragging .lib-face {
+  cursor: grabbing;
+}
+
+/* The floating ghost of the document being dragged. The outer element's transform is
+   written imperatively by the hook to follow the pointer; the cover keeps a jaunty tilt. */
+.lib-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  width: 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  will-change: transform;
+}
+.lib-drag-cover {
+  width: 82px;
+  transform: rotate(-4deg);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.34);
+  animation: lib-ghost-pop 150ms var(--spring);
+}
+.lib-drag-name {
+  max-width: 100%;
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border-radius: var(--shape-full);
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@keyframes lib-ghost-pop {
+  from {
+    transform: rotate(-4deg) scale(0.82);
+  }
+  to {
+    transform: rotate(-4deg) scale(1);
+  }
+}
+
+/* --- Card popover menu --- */
+.library-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+}
+.lib-menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 0;
+  z-index: 20;
+  min-width: 196px;
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  box-shadow: var(--elev-2);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* Menu rows only — never the color swatches (which own their own bg/border). */
+.lib-menu button:not(.lib-swatch) {
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  padding: 9px 10px;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.lib-menu button:not(.lib-swatch):hover {
+  background: var(--md-surface-container-highest);
+}
+.lib-menu-danger {
+  color: var(--md-error);
+}
+.lib-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px 4px;
+}
+.lib-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  background: linear-gradient(150deg, var(--fc-hi), var(--fc-lo));
+}
+.lib-swatch.on {
+  border-color: var(--md-on-surface);
+}
+
+/* --- Move-to-folder sheet --- */
+.lib-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+@media (min-width: 700px) {
+  .lib-sheet-scrim {
+    align-items: center;
+  }
+}
+.lib-sheet {
+  width: 100%;
+  max-width: 460px;
+  background: var(--md-surface-container-high);
+  border-radius: var(--shape-xl) var(--shape-xl) 0 0;
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  max-height: 72vh;
+  overflow: auto;
+}
+@media (min-width: 700px) {
+  .lib-sheet {
+    border-radius: var(--shape-xl);
+  }
+}
+.lib-sheet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.lib-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 10px;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  border-radius: var(--shape-m);
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+.lib-sheet-row:hover {
+  background: var(--md-surface-container-highest);
+}
+.lib-sheet-row.on {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.lib-sheet-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: linear-gradient(150deg, var(--fc-hi), var(--fc-lo));
+}
+.lib-sheet-dot[data-color="none"] {
+  background: var(--md-outline);
+}
+.lib-sheet-new {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* --- Empty state --- */
+.library-empty {
+  margin-top: 22px;
+  text-align: center;
+}
+.library-empty-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 14px;
 }
