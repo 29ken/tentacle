@@ -122,6 +122,39 @@ export function LibraryDetail({
   }, [score.uid, score.source, score.ext_id, token, username]);
   const saved = repId != null || offline || score.source === "user";
 
+  // ---- "Save to library" ---------------------------------------------------------------
+  // ONE plain-named action that crosses the gate above. The substance is the offline pin
+  // (works signed out, lands the piece in the library grid instantly, opens offline); a
+  // repertoire add rides along when signed in, so the save also syncs across devices and
+  // feeds the practice-set picker — the two halves the old separate buttons split apart.
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveBusy = useDownloads((s) => s.busy === score.uid);
+  const saveToLibrary = async (): Promise<boolean> => {
+    setSaveFailed(false);
+    const ok = await useDownloads.getState().download(score);
+    if (!ok) {
+      setSaveFailed(true);
+      return false;
+    }
+    if (token) {
+      try {
+        const item = await community.addRepertoire(token, {
+          source: score.source,
+          ext_id: score.ext_id,
+          title: score.title,
+          composer: score.composer ?? null,
+          instrument: score.instrument ?? null,
+          kind: score.kind ?? null,
+          musicxml_url: score.musicxml_url,
+        });
+        setRepId(item.id);
+      } catch {
+        /* non-fatal — the piece is saved on this device either way */
+      }
+    }
+    return true;
+  };
+
   useEffect(() => tempo.reset(score.tempo_bpm), [score.uid, score.tempo_bpm, tempo.reset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isExternal = score.kind === "external";
@@ -226,6 +259,18 @@ export function LibraryDetail({
         </p>
       )}
 
+      {/* The save-to-library CTA, top and prominent on an unsaved piece: saving is the ONE
+          action that turns a preview into a practice piece, so it sits where the eye lands —
+          not buried in the actions row. Saved pieces get a quiet confirmation instead. */}
+      {!isExternal && !saved && (
+        <div style={{ margin: "6px 0 10px" }}>
+          <button className="primary" disabled={saveBusy} onClick={() => void saveToLibrary()}>
+            {saveBusy ? "Saving…" : saveFailed ? "Couldn’t save — retry" : "＋ Save to library"}
+          </button>
+        </div>
+      )}
+      {!isExternal && saved && <p className="hint">✓ In your library</p>}
+
       {isExternal ? (
         // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
         // READ without being thrown out of the app into Safari.
@@ -318,6 +363,7 @@ export function LibraryDetail({
                   tempoMap: tempo.tempoMap ?? undefined,
                 }}
                 saved={saved}
+                onSave={saveToLibrary}
                 onPlayAlong={() => onPractice(score, "live")}
                 onClose={() => setFullscreen(false)}
               />
@@ -346,14 +392,13 @@ export function LibraryDetail({
             ) : (
               <>
                 <p className="hint">
-                  This is a preview — save it to your library (“Save offline”) to play along,
-                  get graded, and mark it up.
+                  This is a preview — “＋ Save to library” above unlocks play-along, grading
+                  and mark-up.
                 </p>
                 <div className="library-actions-secondary">
                   <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
                     Download
                   </a>
-                  <DownloadButton score={score} />
                 </div>
               </>
             )}

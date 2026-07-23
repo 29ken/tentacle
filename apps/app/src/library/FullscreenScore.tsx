@@ -98,6 +98,7 @@ export function FullscreenScore({
   listen,
   downloadUrl,
   saved = true,
+  onSave,
   onPlayAlong,
   onClose,
 }: {
@@ -114,6 +115,13 @@ export function FullscreenScore({
    * of arming a writer). Saving is what makes a piece yours to practice and write on.
    */
   saved?: boolean;
+  /**
+   * Save this piece to the library (offline pin + repertoire when signed in). Shown as the
+   * top bar's CTA while `saved` is false — the preview's one way to become a practice piece
+   * without leaving the reader. Resolves true on success; the parent flipping `saved` is
+   * what dismisses the button and brings ✎ / Play along in.
+   */
+  onSave?: () => Promise<boolean>;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
   onClose: () => void;
@@ -126,6 +134,10 @@ export function FullscreenScore({
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
+
+  // --- save-from-the-reader (preview only — see `onSave`) -------------------------------
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   // --- playback transport --------------------------------------------------------------
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
@@ -230,10 +242,10 @@ export function FullscreenScore({
    */
   useEffect(() => {
     if (!chrome) return;
-    if (annotating || scrubbing || scrub != null) return; // pinned open
+    if (annotating || scrubbing || scrub != null || saveBusy) return; // pinned open
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
-  }, [chrome, annotating, scrubbing, scrub, playing, pageInfo, stripTick, chosenParts]);
+  }, [chrome, annotating, scrubbing, scrub, saveBusy, playing, pageInfo, stripTick, chosenParts]);
 
   /** Fade-and-disarm, the PDF reader's `hide()` — the bars stay mounted so layout never jumps. */
   const hide = (base: CSSProperties): CSSProperties =>
@@ -503,6 +515,24 @@ export function FullscreenScore({
             </span>
           )}
         </div>
+        {/* The preview's one CTA: save from right here, without leaving the reader. The
+            parent flipping `saved` dismisses it and brings ✎ / Play along in live. */}
+        {!saved && onSave && (
+          <button
+            aria-label="Save to library"
+            style={saveBtnStyle}
+            disabled={saveBusy}
+            onClick={() => {
+              setSaveFailed(false);
+              setSaveBusy(true);
+              void onSave()
+                .then((ok) => setSaveFailed(!ok))
+                .finally(() => setSaveBusy(false));
+            }}
+          >
+            {saveBusy ? "Saving…" : saveFailed ? "Retry save" : "＋ Save to library"}
+          </button>
+        )}
         <a
           aria-label="Download"
           title="Download MusicXML"
@@ -723,6 +753,26 @@ const topBarNameStyle: CSSProperties = {
 const topBarPageStyle: CSSProperties = {
   color: "rgba(255,255,255,.7)",
   fontSize: 12,
+};
+
+/** The save CTA in the top bar — a labeled white pill, the one control in the bar that
+ *  asks for attention (everything else is a quiet glyph). */
+const saveBtnStyle: CSSProperties = {
+  height: TOUCH_TARGET_PX,
+  padding: "0 14px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: "#fff",
+  color: "#111",
+  fontSize: 14,
+  fontWeight: 700,
+  lineHeight: 1,
+  cursor: "pointer",
+  flex: "0 0 auto",
+  whiteSpace: "nowrap",
 };
 
 /** All bar buttons; `on` = pressed/active (white fill, dark glyph). PdfReader's. */
