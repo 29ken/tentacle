@@ -1,7 +1,6 @@
 import { Suspense, lazy, useEffect, useState, type CSSProperties } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
-import { community, type RepertoireItem } from "../api/community.ts";
-import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { type RepertoireItem } from "../api/community.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
@@ -60,11 +59,10 @@ interface LibraryDetailProps {
   /** Back-link label — defaults to "← Library"; set when opened from elsewhere
    *  (e.g. a profile's repertoire) so it points back where the user came from. */
   backLabel?: string;
-  /** Repertoire row id when the caller already knows this piece is in the viewer's
-   *  repertoire (e.g. opened from their own profile) — shows it as saved and lets
-   *  them remove it from here, instead of inviting a duplicate add. */
+  /** @deprecated The save-to-repertoire control is gone from this view; accepted (and
+   *  ignored) so existing callers keep compiling until they drop it. */
   savedRepertoireId?: number;
-  /** Fired after the viewer adds or removes this piece from their repertoire. */
+  /** @deprecated No repertoire changes originate here any more — never fired. */
   onRepertoireChange?: (change: RepertoireChange) => void;
 }
 
@@ -73,8 +71,6 @@ export function LibraryDetail({
   onBack,
   onPractice,
   backLabel = "← Library",
-  savedRepertoireId,
-  onRepertoireChange,
 }: LibraryDetailProps) {
   // Tempo state seeds the full-screen reader's Listen playback.
   const tempo = useTempo();
@@ -195,12 +191,6 @@ export function LibraryDetail({
         </p>
       )}
 
-      <SaveToRepertoire
-        score={score}
-        savedId={savedRepertoireId}
-        onChange={onRepertoireChange}
-      />
-
       {isExternal ? (
         // A scan (IMSLP). There's no notation to engrave, play or grade — but it can still be
         // READ without being thrown out of the app into Safari.
@@ -314,121 +304,6 @@ export function LibraryDetail({
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-/** "Save to repertoire" — a toggle that adds this library score to the signed-in
- *  player's repertoire (shown on their public profile, feeds the practice-set
- *  picker), or removes it again once saved. Signed out, it points the player to
- *  the Account tab to sign in. */
-function SaveToRepertoire({
-  score,
-  savedId,
-  onChange,
-}: {
-  score: LibraryScore;
-  /** Repertoire row id if this piece is already saved (enables removing it). */
-  savedId?: number;
-  onChange?: (change: RepertoireChange) => void;
-}) {
-  const token = useCommunityAuth((s) => s.token);
-  // The repertoire row id once known — seeded by the caller, or returned from an
-  // add. null = not in the repertoire, so the button adds rather than removes.
-  const [id, setId] = useState<number | null>(savedId ?? null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Transient flag that drives the firework + "Added" flourish on a fresh save.
-  const [celebrate, setCelebrate] = useState(false);
-
-  // Clear the flourish a few seconds after it fires so it doesn't linger.
-  useEffect(() => {
-    if (!celebrate) return;
-    const t = window.setTimeout(() => setCelebrate(false), 2600);
-    return () => window.clearTimeout(t);
-  }, [celebrate]);
-
-  const add = async () => {
-    if (!token) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const item = await community.addRepertoire(token, {
-        source: score.source,
-        ext_id: score.ext_id,
-        title: score.title,
-        composer: score.composer ?? null,
-        instrument: score.instrument ?? null,
-        kind: score.kind ?? null,
-        musicxml_url: score.musicxml_url,
-      });
-      setId(item.id);
-      onChange?.({ type: "added", item });
-      setCelebrate(true);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!token || id == null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await community.removeRepertoire(token, id);
-      onChange?.({ type: "removed", id });
-      setId(null);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (!token) {
-    return <p className="hint">Sign in (Account tab) to save this to your repertoire.</p>;
-  }
-  const saved = id != null;
-  return (
-    <div className="library-repertoire-save">
-      <span className="repertoire-btn-wrap">
-        <button className="tonal" onClick={saved ? remove : add} disabled={busy}>
-          {busy
-            ? saved
-              ? "Removing…"
-              : "Saving…"
-            : saved
-              ? "★ In your repertoire — tap to remove"
-              : "☆ Add to repertoire"}
-        </button>
-        {celebrate && (
-          <span className="repertoire-firework" aria-hidden="true">
-            {Array.from({ length: 12 }, (_, i) => {
-              const angle = (i / 12) * Math.PI * 2;
-              return (
-                <i
-                  key={i}
-                  style={
-                    {
-                      "--dx": `${Math.cos(angle) * 38}px`,
-                      "--dy": `${Math.sin(angle) * 38}px`,
-                      "--ci": i,
-                    } as React.CSSProperties
-                  }
-                />
-              );
-            })}
-          </span>
-        )}
-      </span>
-      {celebrate && (
-        <span className="repertoire-added" role="status">
-          Added to repertoire list
-        </span>
-      )}
-      {error && <span className="form-error">{error}</span>}
     </div>
   );
 }

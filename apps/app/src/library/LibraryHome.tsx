@@ -72,7 +72,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // "Scan a page" from the "+ New Music" picker → the camera / crop capture flow.
   const [scanning, setScanning] = useState(false);
   // A MusicXML document opened into the detail hub.
-  const [detail, setDetail] = useState<{ score: LibraryScore; repertoireId?: number } | null>(null);
+  const [detail, setDetail] = useState<{ score: LibraryScore } | null>(null);
   // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
   const [menu, setMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<LibraryDoc | null>(null);
@@ -137,7 +137,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       openReader(doc.scan);
     } else if (doc.score) {
       track("piece_opened", { source: doc.score.source, from: "library" });
-      setDetail({ score: doc.score, repertoireId: doc.repertoireId });
+      setDetail({ score: doc.score });
     }
   };
 
@@ -248,13 +248,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       <Suspense fallback={<p className="hint">Loading…</p>}>
         <LibraryDetail
           score={detail.score}
-          savedRepertoireId={detail.repertoireId}
           onBack={() => {
             setDetail(null);
             refresh();
           }}
           onPractice={onPractice}
-          onRepertoireChange={() => refresh()}
         />
       </Suspense>
     );
