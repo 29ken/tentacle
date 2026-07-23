@@ -9,6 +9,7 @@ import {
   fitContentScale,
   fitPageContain,
   fitPageScale,
+  fitSpreadContain,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
@@ -186,5 +187,38 @@ describe("liveStageScale", () => {
     expect(liveStageScale(pageFit, null)).toBe(pageFit);
     expect(liveStageScale(pageFit, 0)).toBe(pageFit);
     expect(liveStageScale(pageFit, Number.NaN)).toBe(pageFit);
+  });
+});
+
+describe("fitSpreadContain", () => {
+  it("fits one whole ROW — two pages side by side — inside the viewport", () => {
+    const pageW = frozenPageWidthPx();
+    const pageH = pageW * FROZEN_PAGE_ASPECT;
+    // A 13" iPad-ish landscape viewport: wider than a page row is tall.
+    const s = fitSpreadContain(1366, 950)!;
+    expect(s * pageW * 2).toBeLessThanOrEqual(1366); // the row fits the width…
+    expect(s * pageH).toBeLessThanOrEqual(950); // …and one page fits the height
+  });
+
+  it("is height-limited on a landscape screen (2×A4 is wider-aspect than the screen)", () => {
+    // 2×A4 aspect ≈ 1.41 vs a 4:3 iPad's ≈ 1.33: the height term must be the binding one,
+    // which is what makes the spread fill almost the whole width — the point of the mode.
+    const pageW = frozenPageWidthPx();
+    const pageH = pageW * FROZEN_PAGE_ASPECT;
+    const s = fitSpreadContain(1366, 950)!;
+    expect(s).toBeCloseTo((950 * 0.98) / pageH, 6);
+  });
+
+  it("is exactly half the single-page width fit for the same width", () => {
+    // Tall viewport so both are width-limited: two pages across = half the scale of one.
+    const one = fitPageScale(1000)!;
+    const two = fitSpreadContain(1000, 100000)!;
+    expect(two).toBeCloseTo(one / 2, 6);
+  });
+
+  it("rejects degenerate viewports", () => {
+    expect(fitSpreadContain(0, 500)).toBeNull();
+    expect(fitSpreadContain(500, 0)).toBeNull();
+    expect(fitSpreadContain(Number.NaN, 500)).toBeNull();
   });
 });

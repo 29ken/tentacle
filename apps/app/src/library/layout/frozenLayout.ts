@@ -196,6 +196,20 @@ export function fitPageContain(availWidthPx: number, availHeightPx: number): num
 }
 
 /**
+ * The two-page SPREAD fit: the largest scale at which one whole ROW — two portrait pages side
+ * by side — fits the viewport. 2×A4 is aspect ~1.41 wide against a landscape iPad's ~1.33, so
+ * this fills nearly the whole screen with notes at printed-part density; the very reason the
+ * spread is the landscape default (see `useSheetPrefs.landscapeSpread`).
+ */
+export function fitSpreadContain(availWidthPx: number, availHeightPx: number): number | null {
+  if (!finite(availWidthPx) || !finite(availHeightPx)) return null;
+  if (availWidthPx <= 0 || availHeightPx <= 0) return null;
+  const pageW = frozenPageWidthPx();
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+  return Math.min((availWidthPx * FIT_SLACK) / (pageW * 2), (availHeightPx * FIT_SLACK) / pageH);
+}
+
+/**
  * The transform scale at which the DRAWN CONTENT fills the section — the live-stage fit.
  *
  * Content, not page, and that distinction is the whole reason this is a separate function. A

@@ -18,6 +18,7 @@ import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { markScoreId } from "./layout/readerGeometry.ts";
 import { FROZEN_PAGE_ASPECT } from "./layout/frozenLayout.ts";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, useAnnot } from "./annot/markDoc.ts";
@@ -134,6 +135,20 @@ export function FullscreenScore({
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
+
+  // --- landscape mode (the Newzik fork: two-page spread vs half-page width-fill) --------
+  const landscapeSpread = useSheetPrefs((s) => s.landscapeSpread);
+  const setLandscapeSpread = useSheetPrefs((s) => s.setLandscapeSpread);
+  const [landscape, setLandscape] = useState(
+    () => window.matchMedia?.("(orientation: landscape)").matches ?? false,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.("(orientation: landscape)");
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => setLandscape(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   // --- save-from-the-reader (preview only — see `onSave`) -------------------------------
   const [saveBusy, setSaveBusy] = useState(false);
@@ -468,6 +483,7 @@ export function FullscreenScore({
           // A preview mounts no annotation layer at all — see the `saved` prop.
           annotation={saved ? annotation : undefined}
           immersive
+          spreadInLandscape={landscapeSpread}
           onPageInfo={setPageInfo}
           onRendered={() => setRenderTick((t) => t + 1)}
         />
@@ -515,6 +531,21 @@ export function FullscreenScore({
             </span>
           )}
         </div>
+        {/* Landscape view toggle — the Newzik fork: two-page spread ⇄ half-page width-fill.
+            Only shown when it means anything (the device is sideways). */}
+        {landscape && (
+          <button
+            aria-label={
+              landscapeSpread ? "Switch to half-page view" : "Switch to two-page spread"
+            }
+            aria-pressed={landscapeSpread}
+            title={landscapeSpread ? "Two-page spread" : "Half page"}
+            style={barBtnStyle(landscapeSpread)}
+            onClick={() => setLandscapeSpread(!landscapeSpread)}
+          >
+            ⧉
+          </button>
+        )}
         {/* The preview's one CTA: save from right here, without leaving the reader. The
             parent flipping `saved` dismisses it and brings ✎ / Play along in live. */}
         {!saved && onSave && (
