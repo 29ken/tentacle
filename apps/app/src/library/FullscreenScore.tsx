@@ -97,6 +97,7 @@ export function FullscreenScore({
   musicXmlUrl,
   listen,
   downloadUrl,
+  saved = true,
   onPlayAlong,
   onClose,
 }: {
@@ -104,6 +105,15 @@ export function FullscreenScore({
   /** What the in-reader Listen button should play. */
   listen: { target: AnalyzeTarget; title: string; tempoMap?: [number, number][] };
   downloadUrl: string;
+  /**
+   * Is this piece IN the user's library (repertoire / offline / their own upload)?
+   *
+   * False = a PREVIEW of a piece they haven't saved: reading, zooming, the transport and the
+   * filmstrip all work, but the practice surfaces stand down — no Play along, no ✎ mark-up
+   * (the annotation layer isn't even mounted, so a Pencil landing on the sheet reads instead
+   * of arming a writer). Saving is what makes a piece yours to practice and write on.
+   */
+  saved?: boolean;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
   onClose: () => void;
@@ -443,7 +453,8 @@ export function FullscreenScore({
           cursorBeat={beat}
           onSeekBeat={onSeekBeat}
           seekOnTap={false}
-          annotation={annotation}
+          // A preview mounts no annotation layer at all — see the `saved` prop.
+          annotation={saved ? annotation : undefined}
           immersive
           onPageInfo={setPageInfo}
           onRendered={() => setRenderTick((t) => t + 1)}
@@ -503,14 +514,16 @@ export function FullscreenScore({
         >
           ⤓
         </a>
-        <button
-          aria-label={annotating ? "Finish marking up" : "Mark up"}
-          aria-pressed={annotating}
-          style={barBtnStyle(annotating)}
-          onClick={() => (annotating ? exitAnnotating() : enterAnnotating())}
-        >
-          ✎
-        </button>
+        {saved && (
+          <button
+            aria-label={annotating ? "Finish marking up" : "Mark up"}
+            aria-pressed={annotating}
+            style={barBtnStyle(annotating)}
+            onClick={() => (annotating ? exitAnnotating() : enterAnnotating())}
+          >
+            ✎
+          </button>
+        )}
       </div>
 
       {/* Marks the current layout could not place — never silent (a missing bowing is
@@ -523,7 +536,7 @@ export function FullscreenScore({
 
       {/* Marks that could not be stored anywhere. Not dismissible on purpose: the condition (a
           full disk) does not clear itself and every later edit is unsaved too. */}
-      {annotSaveFailed && (
+      {saved && annotSaveFailed && (
         <div style={saveFailedStyle}>
           Your marks aren’t being saved — this device is out of storage.
         </div>
@@ -567,9 +580,11 @@ export function FullscreenScore({
             <span className="mono" style={timeTextStyle}>
               {fmtTime(durationS)}
             </span>
-            <button className="primary" style={playAlongStyle} onClick={onPlayAlong}>
-              <PlayIcon /> Play along
-            </button>
+            {saved && (
+              <button className="primary" style={playAlongStyle} onClick={onPlayAlong}>
+                <PlayIcon /> Play along
+              </button>
+            )}
           </div>
 
           {/* Which instruments to hear. A grand staff arrives as two parts; a duet as soloist +

@@ -1,7 +1,9 @@
 import { Suspense, lazy, useEffect, useState, type CSSProperties } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
-import { type RepertoireItem } from "../api/community.ts";
+import { community, type RepertoireItem } from "../api/community.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
+import { loadCachedServerDocs } from "./libraryCache.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
 import type { SavedImport } from "../state/useImports.ts";
@@ -86,6 +88,39 @@ export function LibraryDetail({
   // this screen only had the "← Library" button. Disabled while the full-screen reader is
   // up: that surface uses horizontal swipes to turn pages, and it has its own ✕.
   useSwipeBack(fullscreen ? null : onBack);
+
+  // ---- is this piece IN the library? ---------------------------------------------------
+  // "Saved" gates the practice surfaces — play-along, grading, mark-up. An unsaved piece is
+  // a PREVIEW: look, listen, download; saving is what makes it yours to practice and write
+  // on. Three ways a piece is yours: it's in your repertoire, it's pinned for offline, or
+  // you uploaded it (`source: "user"`). Membership is resolved HERE (cache first for an
+  // instant answer, then the live list) rather than trusted from a caller — the search
+  // screen doesn't know it, and the deprecated `savedRepertoireId` is deliberately not
+  // consulted, so every open of the same piece answers the same way.
+  const token = useCommunityAuth((s) => s.token);
+  const username = useCommunityAuth((s) => s.user?.username ?? null);
+  const offline = useDownloads((s) => s.list.some((d) => d.uid === score.uid));
+  const [repId, setRepId] = useState<number | null>(null);
+  useEffect(() => {
+    setRepId(null);
+    if (!token || !username) return;
+    const match = (r: RepertoireItem) => r.source === score.source && r.ext_id === score.ext_id;
+    const cached = loadCachedServerDocs(username)?.repertoire.find(match) ?? null;
+    if (cached) setRepId(cached.id);
+    let live = true;
+    void community
+      .repertoire(username)
+      .then((r) => {
+        if (!live) return;
+        const hit = r.repertoire.find(match);
+        setRepId(hit ? hit.id : null);
+      })
+      .catch(() => {}); // offline → the cached answer stands
+    return () => {
+      live = false;
+    };
+  }, [score.uid, score.source, score.ext_id, token, username]);
+  const saved = repId != null || offline || score.source === "user";
 
   useEffect(() => tempo.reset(score.tempo_bpm), [score.uid, score.tempo_bpm, tempo.reset]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -282,6 +317,7 @@ export function LibraryDetail({
                   title: score.title,
                   tempoMap: tempo.tempoMap ?? undefined,
                 }}
+                saved={saved}
                 onPlayAlong={() => onPractice(score, "live")}
                 onClose={() => setFullscreen(false)}
               />
@@ -289,18 +325,38 @@ export function LibraryDetail({
           )}
 
           <div className="library-actions">
-            <button className="primary library-play" onClick={() => onPractice(score, "live")}>
-              Play along live
-            </button>
-            <div className="library-actions-secondary">
-              <button className="tonal" onClick={() => onPractice(score, "upload")}>
-                Score a recording
-              </button>
-              <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
-                Download
-              </a>
-              <DownloadButton score={score} />
-            </div>
+            {/* Practicing is for pieces you've SAVED — an unsaved piece is a preview (look,
+                listen, download). The gate is what gives "save to library" its meaning; the
+                hint says how to cross it. Download/offline stay: pinning offline IS the save. */}
+            {saved ? (
+              <>
+                <button className="primary library-play" onClick={() => onPractice(score, "live")}>
+                  Play along live
+                </button>
+                <div className="library-actions-secondary">
+                  <button className="tonal" onClick={() => onPractice(score, "upload")}>
+                    Score a recording
+                  </button>
+                  <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
+                    Download
+                  </a>
+                  <DownloadButton score={score} />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="hint">
+                  This is a preview — save it to your library (“Save offline”) to play along,
+                  get graded, and mark it up.
+                </p>
+                <div className="library-actions-secondary">
+                  <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
+                    Download
+                  </a>
+                  <DownloadButton score={score} />
+                </div>
+              </>
+            )}
           </div>
         </>
       )}

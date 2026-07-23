@@ -1466,12 +1466,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
         {/* The SIZER carries the scaled layout's footprint, so the scroll container scrolls
             the right distance — a CSS transform does not change layout size, so without this
-            a zoomed-in page would simply overflow with nothing to scroll to. */}
+            a zoomed-in page would simply overflow with nothing to scroll to. Centered when
+            narrower than the container (`auto` margins collapse to 0 once it's wider): a
+            contained portrait page on a landscape screen otherwise pins to the LEFT and the
+            right half of the reader sits blank. */}
         <div
           style={{
             position: "relative",
             width: natural.width * view,
             height: natural.height * view,
+            margin: "0 auto",
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
