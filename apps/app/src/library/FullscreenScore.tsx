@@ -100,6 +100,7 @@ export function FullscreenScore({
   downloadUrl,
   saved = true,
   onSave,
+  reviewPageTurnsOnOpen = false,
   onPlayAlong,
   onClose,
 }: {
@@ -123,6 +124,13 @@ export function FullscreenScore({
    * what dismisses the button and brings ✎ / Play along in.
    */
   onSave?: () => Promise<boolean>;
+  /**
+   * Open with the page-turns panel showing — the save-time step: a save from the DETAIL
+   * page lands here so the fresh piece's default turns (publisher's or computed, with
+   * provenance) are shown for a one-glance accept. Closing the panel IS accepting; nothing
+   * is gated on it. A save from the reader's own top bar does the same without this prop.
+   */
+  reviewPageTurnsOnOpen?: boolean;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
   onClose: () => void;
@@ -153,6 +161,13 @@ export function FullscreenScore({
   // --- save-from-the-reader (preview only — see `onSave`) -------------------------------
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+
+  // The save-time page-turn step, when the save happened on the detail page.
+  useEffect(() => {
+    if (reviewPageTurnsOnOpen) scoreRef.current?.openPageTurns();
+    // Mount-time intent only — a later prop flip has no one to show it to.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // --- playback transport --------------------------------------------------------------
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
@@ -557,7 +572,12 @@ export function FullscreenScore({
               setSaveFailed(false);
               setSaveBusy(true);
               void onSave()
-                .then((ok) => setSaveFailed(!ok))
+                .then((ok) => {
+                  setSaveFailed(!ok);
+                  // The save-time step: show the fresh piece's default page turns for a
+                  // one-glance accept (closing the panel is the accept).
+                  if (ok) scoreRef.current?.openPageTurns();
+                })
                 .finally(() => setSaveBusy(false));
             }}
           >
@@ -575,6 +595,16 @@ export function FullscreenScore({
         >
           ⤓
         </a>
+        {saved && (
+          <button
+            aria-label="Page turns"
+            title="Page turns"
+            style={barBtnStyle(false)}
+            onClick={() => scoreRef.current?.openPageTurns()}
+          >
+            ⤵
+          </button>
+        )}
         {saved && (
           <button
             aria-label={annotating ? "Finish marking up" : "Mark up"}

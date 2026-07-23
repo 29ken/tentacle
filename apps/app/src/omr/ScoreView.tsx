@@ -229,6 +229,13 @@ interface ScoreViewProps {
 export interface ScoreViewHandle {
   /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
   scrollToPage(index: number): void;
+  /**
+   * Open the page-turns editor (the immersive shell has no inline toolbar to reach it).
+   * Safe to call before pagination has settled — the panel appears once the layout's
+   * publisher/computed story is known. The save flow calls this right after a save, so
+   * "where do the pages turn" is SHOWN with its defaults rather than asked as a question.
+   */
+  openPageTurns(): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -693,6 +700,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const ph = pageSizePxRef.current.height * viewRef.current;
         const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
         wrap.scrollTo({ top, behavior: "smooth" });
+      },
+      openPageTurns() {
+        setShowBreaks(true);
       },
     }),
     [],
