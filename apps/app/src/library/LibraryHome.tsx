@@ -61,6 +61,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // "+ New Music" overlay: null = the grid, "choose" = the how-to-add picker, "search" =
   // the catalogue search / import screen. The picker lets you fork to import a file first.
   const [newMode, setNewMode] = useState<null | "choose" | "search">(null);
+  // A piece detail is open inside the search screen. It brings its own back button,
+  // so the search bar's would be a second one — hide ours while it's up.
+  const [searchDetail, setSearchDetail] = useState(false);
   // Direct file import from the "+ New Music" picker (MusicXML → gradeable piece, PDF → reader).
   const importInputRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
@@ -69,7 +72,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // "Scan a page" from the "+ New Music" picker → the camera / crop capture flow.
   const [scanning, setScanning] = useState(false);
   // A MusicXML document opened into the detail hub.
-  const [detail, setDetail] = useState<{ score: LibraryScore; repertoireId?: number } | null>(null);
+  const [detail, setDetail] = useState<{ score: LibraryScore } | null>(null);
   // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
   const [menu, setMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<LibraryDoc | null>(null);
@@ -134,7 +137,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       openReader(doc.scan);
     } else if (doc.score) {
       track("piece_opened", { source: doc.score.source, from: "library" });
-      setDetail({ score: doc.score, repertoireId: doc.repertoireId });
+      setDetail({ score: doc.score });
     }
   };
 
@@ -183,20 +186,22 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     };
     return (
       <div className="library-new">
-        <div className="library-new-bar">
-          {/* From search, step back to the picker; from the picker, out to the library. */}
-          <button
-            className="text-btn"
-            onClick={() => (newMode === "search" ? setNewMode("choose") : backToLibrary())}
-          >
-            ← {newMode === "search" ? "Back" : "Library"}
-          </button>
-          <span className="hint">{newMode === "search" ? "Search music" : "New music"}</span>
-        </div>
+        {!(newMode === "search" && searchDetail) && (
+          <div className="library-new-bar">
+            {/* From search, step back to the picker; from the picker, out to the library. */}
+            <button
+              className="text-btn"
+              onClick={() => (newMode === "search" ? setNewMode("choose") : backToLibrary())}
+            >
+              ← {newMode === "search" ? "Back" : "Library"}
+            </button>
+            <span className="hint">{newMode === "search" ? "Search music" : "New music"}</span>
+          </div>
+        )}
 
         {newMode === "search" ? (
           <Suspense fallback={<p className="hint">Loading…</p>}>
-            <LibrarySearch onPractice={onPractice} />
+            <LibrarySearch onPractice={onPractice} onDetailChange={setSearchDetail} />
           </Suspense>
         ) : (
           <NewMusicChoice
@@ -243,13 +248,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       <Suspense fallback={<p className="hint">Loading…</p>}>
         <LibraryDetail
           score={detail.score}
-          savedRepertoireId={detail.repertoireId}
           onBack={() => {
             setDetail(null);
             refresh();
           }}
           onPractice={onPractice}
-          onRepertoireChange={() => refresh()}
         />
       </Suspense>
     );

@@ -38,8 +38,10 @@
  * audience uses has already made.
  */
 import {
+  forwardRef,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -69,6 +71,7 @@ import {
   fitContentScale,
   fitPageContain,
   fitPageScale,
+  fitSpreadContain,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
@@ -134,6 +137,14 @@ export interface AnnotationProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  /**
+   * Clearance handed to the palette for a shell whose own chrome overlays the reader's edges —
+   * `StampPalette` docks on any of the four edges, and without the shell's top-bar height here a
+   * top-docked palette sits buried under that bar (see `StampPalette.topInset`, built for exactly
+   * this). Inline readers have no overlay chrome and omit these.
+   */
+  paletteTopInset?: number;
+  paletteBottomInset?: number;
 }
 
 interface ScoreViewProps {
@@ -154,6 +165,14 @@ interface ScoreViewProps {
    * this with the beat that was landed on. Omit to disable seeking.
    */
   onSeekBeat?: (beat: number) => void;
+  /**
+   * Whether a plain TAP seeks (the default). The fullscreen shell turns this off so a tap can
+   * toggle its chrome instead — dragging the cursor line (and the shell's own scrubber) remain
+   * the seek gestures there, which is how every PDF/video surface this audience uses behaves.
+   * With this off, taps are left to bubble to the shell; the click that follows a line-drag is
+   * still swallowed AND stopped, so dropping the line never doubles as a chrome toggle.
+   */
+  seekOnTap?: boolean;
   /**
    * Scale the engraving to fill the available section instead of holding the manual zoom.
    * Turned on while a piece plays live (the notation takes over the screen — `.live-stage`).
@@ -185,6 +204,31 @@ interface ScoreViewProps {
    * reader is where pagination is edited. Inline callers omit this and are completely unaffected.
    */
   immersive?: boolean;
+  /**
+   * In immersive landscape, lay the frozen pages TWO-UP — an open book. Purely an
+   * arrangement of the already-engraved pages (CSS + re-measure, never a re-render), so
+   * page-anchored ink stays exact in both orientations. Off = landscape keeps the
+   * half-page width-fill. The user's toggle; see `useSheetPrefs.landscapeSpread`.
+   */
+  spreadInLandscape?: boolean;
+  /**
+   * Page count + the page under the viewport, reported after each real render and as the user
+   * scrolls. What a shell's page counter and filmstrip highlight read. Deduplicated — fires only
+   * when either number actually changes.
+   */
+  onPageInfo?: (info: { count: number; current: number }) => void;
+  /**
+   * A real engraving render just landed (first layout, a pagination reflow, the blank-sheet
+   * self-heal). The signal a shell uses to (re)build page thumbnails — scroll and zoom never
+   * fire it, because the engraving is frozen and only these events change the pixels.
+   */
+  onRendered?: () => void;
+}
+
+/** What a shell can ask of the reader imperatively. */
+export interface ScoreViewHandle {
+  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
+  scrollToPage(index: number): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -326,19 +370,23 @@ function cacheRender(key: string, snap: RenderSnapshot): void {
  *
  * The page renders on a white canvas regardless of app theme so notation stays legible.
  */
-export function ScoreView({
+export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function ScoreView({
   musicXmlUrl,
   musicXml,
   flaggedMeasures = NO_FLAGS,
   cursorBeat,
   onSeekBeat,
+  seekOnTap = true,
   autoFit = false,
   previewOnly = false,
   onRequestFullscreen,
   breakOverrides = NO_OVERRIDES,
   annotation,
   immersive = false,
-}: ScoreViewProps) {
+  spreadInLandscape = false,
+  onPageInfo,
+  onRendered,
+}: ScoreViewProps, ref) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
@@ -518,6 +566,28 @@ export function ScoreView({
     setView(v);
   }, []);
 
+  // ---- two-page spread (immersive landscape only — see `spreadInLandscape`) ------------
+  const [spreadActive, setSpreadActive] = useState(false);
+  const spreadRef = useRef(false);
+  const spreadPrefRef = useRef(spreadInLandscape);
+  /** Side-by-side (or back to a stack) — CSS on OSMD's page wrappers, nothing re-renders. */
+  const applySpreadStyles = useCallback((on: boolean) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
+    wraps.forEach((w) => {
+      if (on) {
+        w.style.display = "inline-block";
+        w.style.verticalAlign = "top";
+        w.style.width = `${frozenPageWidthPx()}px`;
+      } else {
+        w.style.display = "";
+        w.style.verticalAlign = "";
+        w.style.width = "";
+      }
+    });
+  }, []);
+
   /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
    *
@@ -546,14 +616,87 @@ export function ScoreView({
       applyView(liveStageScale(pageFit, content));
       return;
     }
-    // Reading: show ONE WHOLE PAGE, not a width-filled page whose tall bottom lets the next
-    // page peek in (the "1.5 pages" seen on an upright iPad). Falls back to the width fit if
-    // the height is somehow unmeasurable. This is now the base the pinch factor multiplies.
-    const readFit = fitPageContain(availW, availH) ?? pageFit;
+    // The spread decision lives here because this is where the viewport is measured. Flipping
+    // it re-arranges the page WRAPPERS (CSS only — the engraving never re-renders); the layout
+    // effect below applies the new arrangement, re-measures, and calls back — so hand over.
+    const wantSpread =
+      immersive &&
+      spreadPrefRef.current &&
+      availW > availH &&
+      (frozenRef.current?.pageOrigins.length ?? 0) > 1;
+    if (wantSpread !== spreadRef.current) {
+      setSpreadActive(wantSpread);
+      return;
+    }
+    // Reading fit, three ways:
+    //  - portrait (and every inline surface): ONE WHOLE PAGE — the "1.5 pages" fix;
+    //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
+    //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
+    //    scaling carried over (the Newzik-style alternative the toggle offers).
+    const readFit =
+      (wantSpread
+        ? fitSpreadContain(availW, availH)
+        : immersive && availW > availH
+          ? pageFit
+          : fitPageContain(availW, availH)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView]);
+  }, [applyView, immersive]);
+
+  // ---- page info for a wrapping shell (counter + filmstrip) -------------------
+  const onPageInfoRef = useRef(onPageInfo);
+  onPageInfoRef.current = onPageInfo;
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
+  const lastPageInfoRef = useRef<{ count: number; current: number } | null>(null);
+  /** Report {count, current} when either changes. Cheap enough to be the scroll handler. */
+  const reportPageInfo = useCallback(() => {
+    const cb = onPageInfoRef.current;
+    const wrap = wrapRef.current;
+    const origins = frozenRef.current?.pageOrigins ?? [];
+    const count = origins.length;
+    if (!cb || !wrap || count === 0) return;
+    const scale = viewRef.current;
+    if (!(scale > 0)) return;
+    // Nearest measured page top — works for the stack AND the spread (where a row's two
+    // pages share a top, and the strict `<` keeps the LEFT one as "current").
+    let current = 0;
+    let best = Infinity;
+    for (let i = 0; i < count; i++) {
+      const o = origins[i];
+      if (!o) continue;
+      const d = Math.abs(o.y * scale - wrap.scrollTop);
+      if (d < best - 1e-6) {
+        best = d;
+        current = i;
+      }
+    }
+    const last = lastPageInfoRef.current;
+    if (last && last.count === count && last.current === current) return;
+    lastPageInfoRef.current = { count, current };
+    cb({ count, current });
+  }, []);
+
+  /** The shell's imperative surface — see `ScoreViewHandle`. */
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToPage(index: number) {
+        const wrap = wrapRef.current;
+        const origins = frozenRef.current?.pageOrigins;
+        if (!wrap || !origins || origins.length === 0) return;
+        const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+        // The real measured page top (origins carry inter-page gaps), scaled by the transform —
+        // the uniform-height estimate is only the fallback for a page that never measured.
+        const o = origins[i];
+        const ph = pageSizePxRef.current.height * viewRef.current;
+        const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
+        wrap.scrollTo({ top, behavior: "smooth" });
+      },
+    }),
+    [],
+  );
 
   /**
    * Everything that depends on the engraved geometry, run once after each real render:
@@ -565,10 +708,18 @@ export function ScoreView({
    * are layout values and are NOT affected by the enclosing CSS transform, which is exactly
    * what we want: the frozen rendering's own coordinates.
    */
-  const afterRender = useCallback(() => {
+  /**
+   * Measure the pages out of the DOM and rebuild the snapshot — split out of `afterRender`
+   * because a SPREAD flip re-arranges the pages without any render, and everything anchored
+   * to the engraving must follow the measured origins either way.
+   */
+  const measurePages = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host) return;
+    // A fresh render rebuilds OSMD's page divs unstyled, so the arrangement is re-asserted
+    // before every measure — idempotent and cheap.
+    applySpreadStyles(spreadRef.current);
     const svgs = Array.from(host.querySelectorAll("svg")) as unknown as HTMLElement[];
     const pageOrigins = svgs.map((el) => ({ x: el.offsetLeft ?? 0, y: el.offsetTop ?? 0 }));
     const first = svgs[0];
@@ -587,10 +738,40 @@ export function ScoreView({
     frozenRef.current = built;
     setFrozen(built);
     setPageSizePx(pageBox);
-    setNatural({ width: frozenPageWidthPx(), height: host.offsetHeight });
+    // Mirror the refs the page-info report reads — the setState above lands later.
+    pageSizePxRef.current = pageBox;
+    // The host's own measured box, not one page's: a spread is two pages wide.
+    setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+  }, [applySpreadStyles]);
+
+  const afterRender = useCallback(() => {
+    const osmd = osmdRef.current;
+    if (!osmd || !hostRef.current) return;
+    measurePages();
     refit();
+    reportPageInfo();
+    onRenderedRef.current?.();
     if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, [refit]);
+  }, [measurePages, refit, reportPageInfo]);
+
+  /**
+   * Apply a spread flip. A LAYOUT effect, after React commits the host's new width — two
+   * inline-block pages can only sit side by side once their container is two pages wide —
+   * and before paint, so the user never sees the intermediate arrangement.
+   */
+  useLayoutEffect(() => {
+    spreadRef.current = spreadActive;
+    if (!loadedRef.current) return;
+    measurePages();
+    refit();
+    reportPageInfo();
+  }, [spreadActive, measurePages, refit, reportPageInfo]);
+
+  // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
+  useEffect(() => {
+    spreadPrefRef.current = spreadInLandscape;
+    refit();
+  }, [spreadInLandscape, refit]);
 
   /**
    * The single OSMD render path. Renders ONCE at the canonical scale into the fixed-width
@@ -822,7 +1003,18 @@ export function ScoreView({
       let page = 0;
       for (let i = 0; i < g.pageOrigins.length; i++) {
         const o = g.pageOrigins[i];
-        if (o && hostY >= o.y && hostY <= o.y + g.pageSizePx.height) page = i;
+        // Both axes: in a two-page spread the left and right page share a y-band, and a
+        // y-only test always resolved to the RIGHT page — seeking the wrong bar for every
+        // tap on the left one.
+        if (
+          o &&
+          hostX >= o.x &&
+          hostX <= o.x + g.pageSizePx.width &&
+          hostY >= o.y &&
+          hostY <= o.y + g.pageSizePx.height
+        ) {
+          page = i;
+        }
       }
       const origin = g.pageOrigins[page] ?? { x: 0, y: 0 };
       // Feed de-scaled, page-local coordinates back through the same host rect the helper
@@ -833,6 +1025,12 @@ export function ScoreView({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Discharge a stale post-drag click suppression. `handlePointerUp` latches it expecting a
+    // trailing click to consume it — but iOS synthesizes NO click after a touch that actually
+    // dragged, so after every real line-drag the latch survives and would eat the NEXT tap
+    // (the seek here; the chrome toggle in the fullscreen shell). A genuine drag-drop click is
+    // always dispatched before the next pointerdown, so clearing here never un-swallows one.
+    suppressClickRef.current = false;
     // The Pencil reaches THIS handler (not the marks overlay) while the reader is in read mode:
     // the overlay takes no events when the tool is `select`, so the sheet itself is where the
     // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
@@ -885,8 +1083,12 @@ export function ScoreView({
     if (!onSeekBeat || loading || !loadedRef.current || pinchActiveRef.current) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
+      // The click that follows dropping the dragged line is not a tap — and must not reach a
+      // shell whose taps toggle its chrome (see `seekOnTap`).
+      e.stopPropagation();
       return;
     }
+    if (!seekOnTap) return; // the tap belongs to the shell; the line drag above still seeks
     const beat = beatAt(e.clientX, e.clientY);
     if (beat != null) onSeekBeat(beat);
   };
@@ -1350,6 +1552,7 @@ export function ScoreView({
         onPointerUp={handlePointerUp}
         onPointerCancel={() => (seekDragRef.current = null)}
         onClick={handleClick}
+        onScroll={reportPageInfo}
         style={{
           ...(onSeekBeat ? { cursor: "pointer" } : {}),
           // Preview: clip to the first screen and don't scroll — reading the whole
@@ -1360,19 +1563,27 @@ export function ScoreView({
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
             : {}),
         }}
-        title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
+        title={
+          onSeekBeat && seekOnTap
+            ? "Tap a note to listen from there; drag the line to seek"
+            : undefined
+        }
       >
         {loading && <NotationSkeleton />}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
 
         {/* The SIZER carries the scaled layout's footprint, so the scroll container scrolls
             the right distance — a CSS transform does not change layout size, so without this
-            a zoomed-in page would simply overflow with nothing to scroll to. */}
+            a zoomed-in page would simply overflow with nothing to scroll to. Centered when
+            narrower than the container (`auto` margins collapse to 0 once it's wider): a
+            contained portrait page on a landscape screen otherwise pins to the LEFT and the
+            right half of the reader sits blank. */}
         <div
           style={{
             position: "relative",
             width: natural.width * view,
             height: natural.height * view,
+            margin: "0 auto",
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
@@ -1394,8 +1605,11 @@ export function ScoreView({
               ref={hostRef}
               // The explicit width is what freezes the engraving: OSMD reads the container's
               // width and divides by zoom to get its page width in units, so pinning it here
-              // pins the layout. Never make this a percentage.
-              style={{ width: frozenPageWidthPx() }}
+              // pins the layout. Never make this a percentage. Two pages wide in a spread —
+              // the pages themselves are engraved identically; only their arrangement moves.
+              style={{
+                width: spreadActive ? frozenPageWidthPx() * 2 : frozenPageWidthPx(),
+              }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass
                 through to the real sheet; the live render replaces it as soon as it lands. */}
@@ -1473,6 +1687,8 @@ export function ScoreView({
           onRedo={annotation.onRedo ?? (() => {})}
           penMode={penMode}
           onPenModeChange={setPenMode}
+          topInset={annotation.paletteTopInset ?? 0}
+          bottomInset={annotation.paletteBottomInset ?? 0}
         />
       )}
 
@@ -1497,7 +1713,7 @@ export function ScoreView({
       )}
     </div>
   );
-}
+});
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",

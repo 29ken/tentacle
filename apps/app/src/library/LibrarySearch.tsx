@@ -68,6 +68,9 @@ const GENRES = ["classical", "folk", "traditional", "jazz", "pop", "ragtime"];
 interface LibrarySearchProps {
   /** Set the active score + switch to the Score tab (live play-along or upload). */
   onPractice: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Reports when a piece detail is open, so the host can drop its own back bar —
+   *  otherwise the detail's back button and the host's stack up as two. */
+  onDetailChange?: (open: boolean) => void;
 }
 
 /**
@@ -75,7 +78,7 @@ interface LibrarySearchProps {
  * results, open one to view its notation / download / practice. Empty query
  * browses the catalog. Selecting a result shows LibraryDetail.
  */
-export function LibrarySearch({ onPractice }: LibrarySearchProps) {
+export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps) {
   // Restore the last session (if any) so a reopen shows results immediately.
   const snap = readCache<LibrarySnapshot>(SNAPSHOT_KEY)?.data;
   const [q, setQ] = useState(snap?.q ?? "");
@@ -107,6 +110,9 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
   useLayoutEffect(() => {
     if (!selected && listScrollRef.current > 0) window.scrollTo(0, listScrollRef.current);
   }, [selected]);
+  useEffect(() => {
+    onDetailChange?.(selected !== null);
+  }, [selected, onDetailChange]);
   const online = useConnectivity((s) => s.online);
   const downloads = useDownloads((s) => s.list);
   // Expanded multi-movement work cards, and the complete movement list fetched for
@@ -252,6 +258,7 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         score={selected}
         onBack={() => setSelected(null)}
         onPractice={onPractice}
+        backLabel="← Back"
       />
     );
   }
