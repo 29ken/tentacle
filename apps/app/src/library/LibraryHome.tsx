@@ -31,6 +31,11 @@ const LibraryDetail = lazy(() =>
 );
 // A scanned PDF opens in the pdf.js reader — heavy, so lazy like everywhere else.
 const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
+// The camera scanner pulls in the whole warp / PDF-encode pipeline, so lazy-load it too —
+// it only loads when someone taps "Scan a page" on the picker.
+const ScanCapture = lazy(() =>
+  import("./scan/ScanCapture.tsx").then((m) => ({ default: m.ScanCapture })),
+);
 
 interface LibraryHomeProps {
   onPractice: (score: LibraryScore, mode: ScoreMode) => void;
@@ -40,8 +45,8 @@ interface LibraryHomeProps {
  * The Library tab — a GoodNotes-style home for the player's saved sheet music:
  * folders and documents in a grid. Tapping a folder drills in; tapping a document
  * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New Music"
- * is where music comes from — it first asks how you want to add (search the catalogue, or
- * import a file), then opens the matching screen. Folders are a local organisation layer
+ * is where music comes from — it first asks how you want to add (search the catalogue,
+ * import a file, or scan a paper page), then opens the matching screen. Folders are a local organisation layer
  * (see useLibraryFolders); a document can be filed into one without moving the underlying file.
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
@@ -61,6 +66,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importAdded, setImportAdded] = useState<string | null>(null);
+  // "Scan a page" from the "+ New Music" picker → the camera / crop capture flow.
+  const [scanning, setScanning] = useState(false);
   // A MusicXML document opened into the detail hub.
   const [detail, setDetail] = useState<{ score: LibraryScore; repertoireId?: number } | null>(null);
   // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
@@ -198,6 +205,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
             added={importAdded}
             onSearch={() => setNewMode("search")}
             onImport={() => importInputRef.current?.click()}
+            onScan={() => setScanning(true)}
           />
         )}
 
@@ -209,6 +217,22 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           style={{ display: "none" }}
           onChange={(e) => void onImportPick(e.target.files?.[0])}
         />
+
+        {/* "Scan a page" fork: photograph a paper score, then drop straight into the reader
+            like a picked PDF — leave the add flow so the grid's reader overlay can show. */}
+        {scanning && (
+          <Suspense fallback={null}>
+            <ScanCapture
+              onCancel={() => setScanning(false)}
+              onSaved={(saved) => {
+                setScanning(false);
+                setNewMode(null);
+                refresh();
+                openReader(saved);
+              }}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -232,6 +256,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   }
 
   const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
+  const folderItemCount = current ? counts.get(current.id) ?? 0 : 0;
   const empty = visibleFolders.length === 0 && visibleDocs.length === 0;
 
   return (
@@ -244,8 +269,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 ref={setRootTarget}
                 className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
                 onClick={() => setFolderId(null)}
+                aria-label="Back to Library"
               >
-                ← Library
+                ←
               </button>
               <strong className="library-home-title">{current.name}</strong>
             </>
@@ -253,9 +279,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
             <strong className="library-home-title">Library</strong>
           )}
           <div className="hint">
-            {docs.length === 0 && !loading
-              ? "No saved music yet"
-              : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
+            {current
+              ? `${folderItemCount} item${folderItemCount === 1 ? "" : "s"}`
+              : docs.length === 0 && !loading
+                ? "No saved music yet"
+                : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
           </div>
         </div>
         <div className="library-home-actions">
@@ -620,10 +648,11 @@ function MoveSheet({
 }
 
 /**
- * The "+ New Music" picker: how do you want to add music? Two paths, matching the two
- * real supply routes — search the public-domain catalogue, or import a file you already
- * have (a teacher's MusicXML, a PDF part). Import routes by content (see onImportPick):
- * a PDF opens in the reader, a MusicXML becomes a gradeable piece in the grid.
+ * The "+ New Music" picker: how do you want to add music? Three paths, matching the real
+ * supply routes — search the public-domain catalogue, import a file you already have (a
+ * teacher's MusicXML, a PDF part), or scan a paper page with the camera. Import routes by
+ * content (see onImportPick): a PDF opens in the reader, a MusicXML becomes a gradeable
+ * piece in the grid; a scan is pinned locally and opens straight in the reader.
  */
 function NewMusicChoice({
   busy,
@@ -631,12 +660,14 @@ function NewMusicChoice({
   added,
   onSearch,
   onImport,
+  onScan,
 }: {
   busy: boolean;
   error: string | null;
   added: string | null;
   onSearch: () => void;
   onImport: () => void;
+  onScan: () => void;
 }) {
   return (
     <div className="library-choice">
@@ -657,6 +688,16 @@ function NewMusicChoice({
         <span className="library-choice-text">
           <strong>{busy ? "Importing…" : "Import a file"}</strong>
           <span className="hint">Bring in a MusicXML or PDF from your device.</span>
+        </span>
+      </button>
+
+      <button className="library-choice-card" onClick={onScan} disabled={busy}>
+        <span className="library-choice-icon">
+          <ScanGlyph />
+        </span>
+        <span className="library-choice-text">
+          <strong>Scan a page</strong>
+          <span className="hint">Photograph a paper score to read it in-app.</span>
         </span>
       </button>
 
@@ -741,6 +782,18 @@ function ImportGlyph() {
       <path d="M12 3v11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <path d="M8 10l4 4 4-4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M5 20h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+// A scan-frame silhouette (bracketed corners + a scan line) — reads as "capture a page".
+function ScanGlyph() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 8V6a2 2 0 0 1 2-2h2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M16 4h2a2 2 0 0 1 2 2v2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M20 16v2a2 2 0 0 1-2 2h-2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M8 20H6a2 2 0 0 1-2-2v-2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M4 12h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
