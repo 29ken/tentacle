@@ -426,6 +426,16 @@ export function PdfReader({
   const entryRef = useRef<ReaderCacheEntry | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
+  /**
+   * The page as of the last SETTLED rest — updated by the scroll watchdog's `done()`, never
+   * mid-turn. The annotation-overlay portals window on THIS, not on `page`: `page` flips at the
+   * exact MIDDLE of a turn, and windowing the portals on it mounted/unmounted React subtrees
+   * inside the scroll-snap container mid-momentum — a DOM commit at the precise moment WebKit is
+   * animating the snap, which it is known to answer by abandoning the snap and parking the
+   * scroller half on each page. Everything else in the container already waits for rest (see
+   * `reconcile`, `attachRasterImg`'s swap guard); this makes the portals do the same.
+   */
+  const [overlayPage, setOverlayPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
   // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
@@ -437,6 +447,14 @@ export function PdfReader({
   // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
   // encoding) is held back until it settles, so nothing can stall the gesture.
   const scrollingRef = useRef(false);
+  /**
+   * Render jobs that finished MID-TURN and are waiting for the scroller to rest before they swap
+   * their canvas into the container (see the wait in `renderPage`). Each entry resumes one parked
+   * job; `done()` flushes them at every rest, and the scroll effect's cleanup flushes them on a
+   * layout rebuild so no job can hang its page's queue for ever (the woken job re-checks
+   * `abandoned()` and discards against the superseded wrapper).
+   */
+  const settleWaitersRef = useRef<(() => void)[]>([]);
   /**
    * True for the whole life of a pinch/zoomed-pan gesture — set the instant it begins (two
    * pointers, or one while already zoomed) and cleared when it ends. While it is true, `reconcile`,
@@ -1244,37 +1262,47 @@ export function PdfReader({
    *     to answer by abandoning the in-progress snap.
    *
    * Called from the scroll watchdog `done()` — i.e. ONLY once motion has fully stopped — so
-   * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). It heals
-   * the leak at both ends, but ONE END AT A TIME: parked off-grid it glides onto the nearest page
-   * with snapping still off and reports `true` (a heal scroll is in flight); parked on-grid it
-   * restores mandatory snapping and reports `false`. Never both in one pass — restoring `mandatory`
-   * on an off-grid scroller makes WebKit start its OWN re-snap animation toward the nearest snap
-   * point the moment the property lands, while the nudge's smooth `scrollTo` animates toward the
-   * rounded page: two animators tugging at one scroller, which the user sees as the page freezing
-   * between two pages and then creeping across over several seconds. The heal scroll's own rest
-   * re-enters here through `done()`, lands in the on-grid branch, and restores mandatory with
-   * nothing left in flight to fight.
+   * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). The
+   * heal is ATOMIC: an INSTANT jump onto the nearest page, then mandatory snapping restored, in
+   * one synchronous pass. Both halves of that are load-bearing:
+   *
+   *   - INSTANT, not smooth. The first version of this glided (smooth `scrollTo`) with snapping
+   *     off and restored `mandatory` at the glide's own rest — and a finger landing MID-GLIDE
+   *     killed the animation but left the `none` behind, with no rest to restore it. Every
+   *     subsequent swipe then free-scrolled ("you can just scroll nonstop"), each off-grid rest
+   *     started another interruptible glide, and the state only healed when a swipe rammed the
+   *     document's end — the clamp being the one rest that lands exactly on the grid. An instant
+   *     jump has no window to interrupt: nothing can be left half-done.
+   *   - RESTORE AFTER THE JUMP, never before. Restoring `mandatory` on an off-grid scroller makes
+   *     WebKit start its OWN animated re-snap toward the nearest snap point; done before (or
+   *     instead of) moving, that animation is the "page frozen between two pages, creeping
+   *     across" the user watched. After the instant jump the offset IS a snap position, so the
+   *     property change has nothing to animate.
+   *
+   * The cost is a visible half-page pop on the rare rest that is genuinely parked mid-page —
+   * accepted deliberately: the pop is the recovery of an already-broken state, and every animated
+   * alternative has proven interruptible or fightable on WebKit.
    *
    * It must never fire while a finger is still on the glass (a reader deliberately holding a page
    * mid-turn), so liveness is asked of the DOM, not of `pointersRef`: a dropped `pointerup` leaves a
    * stale entry the element has already disowned (`hasPointerCapture` is false) — which is exactly
    * the wedged turn we DO want to heal — while a real held finger still reports its capture.
    */
-  const resnapIfParkedOffGrid = (): boolean => {
+  const resnapIfParkedOffGrid = (): void => {
     const host = hostRef.current;
-    if (!host) return false;
+    if (!host) return;
     // Zoomed / parked-above-fit owns an off-fit offset on purpose; a live pinch/pan is mid-gesture.
-    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return false;
+    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return;
     const step = screenSizeRef.current || 0;
-    if (!(step > 0)) return false;
+    if (!(step > 0)) return;
     // Any pointer the DOM still holds is a finger genuinely down — leave it be. A pointer we never
     // captured (a native one-finger turn) is unjudgeable, so treat it as down too: its rest is
     // native snapping's to resolve, not ours.
     const pts = pointersRef.current;
     for (const pid of pts.keys()) {
       const el = captureElRef.current.get(pid);
-      if (!el) return false; // uncaptured → cannot confirm gone → do not touch the scroller
-      if (el.isConnected && el.hasPointerCapture(pid)) return false; // still down
+      if (!el) return; // uncaptured → cannot confirm gone → do not touch the scroller
+      if (el.isConnected && el.hasPointerCapture(pid)) return; // still down
     }
     // Every tracked pointer is gone; drop the stale bookkeeping a lost `pointerup` left behind so a
     // fresh gesture starts clean.
@@ -1288,23 +1316,19 @@ export function PdfReader({
       : host.scrollHeight - host.clientHeight;
     const target = Math.min(Math.max(Math.round(pos / step) * step, 0), Math.max(0, maxScroll));
     // Only when genuinely parked off a boundary. A normal rest is already on the grid, so every
-    // ordinary turn takes the restore branch and moves nothing.
+    // ordinary turn skips straight to the restore below and moves nothing.
     if (Math.abs(target - pos) > 1) {
-      // Glide onto the page with snapping still OFF — see the freeze-and-creep note above. The
-      // explicit write matters: the abandoned-native-snap flavour of this parking leaves
-      // `mandatory` up, and scrolling under live mandatory snapping is the exact fight this
-      // function exists to end.
+      // Jump with snapping explicitly off: the abandoned-native-snap flavour of this parking
+      // leaves `mandatory` up, and even an instant scroll under live mandatory snapping invites
+      // WebKit to adjust the endpoint. The jump is synchronous, so the `none` lives for exactly
+      // the lines between here and the restore — there is no window for a finger to inherit.
       host.style.scrollSnapType = "none";
-      host.scrollTo(
-        axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
-      );
-      return true;
+      host.scrollTo(axisH ? { left: target, behavior: "auto" } : { top: target, behavior: "auto" });
     }
-    // At rest ON the grid: the one moment snapping can come back without starting a fight. This
-    // undoes the leaked `none` (and the heal scroll's own `none` one rest later). It matches what
-    // React's `pagesStyle` wants at fit, so the imperative write can never desync from React.
+    // On the grid (either it already was, or the jump above just put it there): restore snapping.
+    // This undoes any leaked `none`, and it matches what React's `pagesStyle` wants at fit, so
+    // the imperative write can never desync from React.
     host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
-    return false;
   };
 
   /**
@@ -1702,6 +1726,24 @@ export function PdfReader({
         if (abandoned()) {
           discardCanvas(canvas);
           return;
+        }
+        /**
+         * NEVER swap the canvas in while the scroller is moving. This was the one DOM write in
+         * the container that did not wait for rest (`reconcile` is gated, `attachRasterImg`'s
+         * swap declines and re-issues) — and a cold render finishing under a live page turn is a
+         * mid-momentum subtree swap, which WebKit answers by ABANDONING the snap animation: the
+         * turn froze half-way between two pages, at whatever moment the raster happened to land.
+         * Park instead: keep the finished canvas, wait for the watchdog's `done()` to wake this
+         * job at rest, then re-check the claim and attach. The page is still in `inFlightRef`
+         * while parked, so reconcile's self-heal leaves the claim alone, `renderPlan` refuses a
+         * duplicate job, and `release()` still cancels us through the claim check on wake.
+         */
+        while (scrollingRef.current) {
+          await new Promise<void>((wake) => settleWaitersRef.current.push(wake));
+          if (abandoned()) {
+            discardCanvas(canvas);
+            return;
+          }
         }
         // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
         // page showed an empty white rectangle for as long as the scan took to decode.
@@ -2154,6 +2196,9 @@ export function PdfReader({
       const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));
+      // The portal window may follow immediately ONLY at rest (the mount-time call below, a
+      // rebuild): mid-scroll it waits for `done()`, so no portal mounts under a live turn.
+      if (!scrollingRef.current) setOverlayPage(n);
       // Re-derive what should be sharp on EVERY scroll. It is cheap when nothing
       // changed (renderPage returns at once for pages already rendered), and it is what
       // guarantees a page can never be left blank or stuck blurry: whatever state the
@@ -2174,14 +2219,19 @@ export function PdfReader({
       settleTargetRef.current = null;
       // Motion has fully stopped: this is the one safe moment to re-snap. If a dropped `pointerup`
       // on a hand-driven turn (or a mid-momentum DOM mutation) left the reader parked between two
-      // pages with snapping quietly off, put it right — see `resnapIfParkedOffGrid`. On an
-      // ordinary rest (already on the grid) it just restores snapping and reports false.
-      if (resnapIfParkedOffGrid()) return;
-      // ^ true = the heal just launched its own settle scroll, i.e. this was NOT a real rest.
-      // Reconciling under that animation is the documented mid-momentum snap-abandon trigger (a
-      // canvas swap while the scroller moves), which would strand the heal exactly where the
-      // original parking stranded the turn. The heal scroll re-enters `done()` at ITS rest, and
-      // everything below runs then.
+      // pages with snapping quietly off, put it right — instantly and atomically, see
+      // `resnapIfParkedOffGrid`. On an ordinary rest (already on the grid) it only restores
+      // snapping. Either way the scroller is at a genuine rest when it returns, so everything
+      // below is safe to run in the same pass.
+      resnapIfParkedOffGrid();
+      // Wake any render job that finished mid-turn and parked its canvas rather than swapping it
+      // into the container under a live snap animation (see the wait in `renderPage`). Resolved
+      // before `reconcile` so the attaches land as the very next microtasks; parked pages are
+      // still in `inFlightRef`, so reconcile's self-heal cannot mistake them for stale claims.
+      for (const wake of settleWaitersRef.current.splice(0)) wake();
+      // The overlay-portal window follows the SETTLED page, never the mid-turn one — see the
+      // portal render. This is the rest that publishes it.
+      setOverlayPage(pageRef.current);
       reconcile();
       // Re-decide the resting layer promotion here rather than mid-turn — see `syncPromotion`'s
       // scrolling guard. Its own effect fired at the page flip, i.e. mid-scroll, and declined.
@@ -2225,6 +2275,11 @@ export function PdfReader({
       if (frame) cancelAnimationFrame(frame);
       if (settle) clearTimeout(settle);
       scrollingRef.current = false;
+      // Wake every parked render job (see `settleWaitersRef`): this cleanup runs on rotation,
+      // page-count change, axis switch and unmount, and a waiter left behind would block its
+      // page's job queue for the life of the session. The woken jobs re-check `abandoned()` and
+      // discard against the superseded wrapper.
+      for (const wake of settleWaitersRef.current.splice(0)) wake();
       // This effect re-runs on a rotation, a page-count change or an axis switch — all of which
       // invalidate a recorded settle offset. See `settleTargetRef`.
       settleTargetRef.current = null;
@@ -3165,6 +3220,19 @@ export function PdfReader({
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
     if (fingerDrawLock(drawing, penMode)) return; // the finger IS the tool — zoom only in Read mode
+    // BELT-AND-BRACES for a leaked `scroll-snap-type: none`: whatever previously turned snapping
+    // off and failed to restore it (an interrupted settle, a dropped pointerup — every past leak
+    // has been a variant of "the restore was scheduled for a moment that never came"), the next
+    // touch is the moment it stops being theoretical, because THIS gesture's release will want to
+    // snap. touch-action must be declarative before a sequence starts, but snap-type is consulted
+    // at the gesture's release — a pointerdown write is early enough. Only at fit: zoomed, `none`
+    // is pagesStyle's own deliberate state.
+    {
+      const host = hostRef.current;
+      if (host && !isZoomed(zoomRef.current) && host.style.scrollSnapType === "none") {
+        host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+      }
+    }
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -3941,10 +4009,16 @@ export function PdfReader({
         Bounded to the same window the rasteriser keeps sharp: pages outside it are not on
         screen, and mounting an overlay for all of a 200-page IMSLP scan would put hundreds
         of subscribed React subtrees behind every edit for no visible benefit.
+
+        Windowed on `overlayPage` — the page at the last SETTLED rest — never on `page`, which
+        flips at the exact middle of a turn: committing portal mounts/unmounts inside the
+        scroll-snap container mid-momentum makes WebKit abandon the snap animation and park the
+        turn half-way (see `overlayPage`). The overlays for a newly-reached page therefore mount
+        at the turn's rest, which is also when its sharp pixels arrive.
       */}
       {pageGeom.map((box, i) => {
         const host = overlayHostsRef.current[i];
-        if (!host || !isNear(i + 1, page)) return null;
+        if (!host || !isNear(i + 1, overlayPage)) return null;
         return createPortal(
           <MarkOverlay
             key={i}
