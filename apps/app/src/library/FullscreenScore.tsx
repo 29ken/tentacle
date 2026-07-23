@@ -56,6 +56,8 @@ import type { StampSymbol } from "./annot/types.ts";
 
 /** Same auto-hide the PDF reader uses — one habit, both readers. */
 const CHROME_AUTOHIDE_MS = 3000;
+/** Window in which a second tap means ZOOM, not another chrome toggle — PdfReader's 300ms. */
+const DOUBLE_TAP_MS = 300;
 /** Filmstrip tile height, matching `PdfReader`'s strip so the two readers' bottoms rhyme. */
 const THUMB_TILE_H = 92;
 const THUMB_TILE_GAP = 4;
@@ -142,6 +144,9 @@ export function FullscreenScore({
 
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
+  /** Pending single-tap chrome toggle, cancellable by a second tap (= double-tap zoom). */
+  const tapTimerRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(tapTimerRef.current), []);
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
 
   // --- landscape mode (the Newzik fork: two-page spread vs half-page width-fill) --------
@@ -485,8 +490,21 @@ export function FullscreenScore({
       <div
         ref={fillRef}
         style={scoreFillStyle}
-        onClick={() => {
-          if (!annotating) setChrome((c) => !c);
+        onClick={(e) => {
+          if (annotating) return;
+          // Double-tap arbitration, the PDF reader's: a second tap inside the window is a
+          // ZOOM (about the tapped passage), and the deferred chrome toggle is cancelled —
+          // so a double-tap never flickers the bars.
+          if (tapTimerRef.current) {
+            window.clearTimeout(tapTimerRef.current);
+            tapTimerRef.current = 0;
+            scoreRef.current?.toggleZoomAt(e.clientX, e.clientY);
+            return;
+          }
+          tapTimerRef.current = window.setTimeout(() => {
+            tapTimerRef.current = 0;
+            setChrome((c) => !c);
+          }, DOUBLE_TAP_MS);
         }}
       >
         <ScoreView

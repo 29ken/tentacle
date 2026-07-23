@@ -52,11 +52,16 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   applyCursorStyle,
   applyPageMargins,
+  estimateParseMs,
   hideCursor,
+  nextFrame,
   placeCursorAtBeat,
+  recordParseMs,
   renderProgressively,
   type ProgressiveRender,
+  type RenderProgress,
 } from "../ui/osmdView.ts";
+import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
@@ -236,6 +241,8 @@ export interface ScoreViewHandle {
    * "where do the pages turn" is SHOWN with its defaults rather than asked as a question.
    */
   openPageTurns(): void;
+  /** Double-tap zoom: 2× about the given client point, or back to fit if already in. */
+  toggleZoomAt(clientX: number, clientY: number): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -293,6 +300,10 @@ const BREAK_REFLOW_MAX_MEASURES = 400;
 // un-renderable score can't loop forever. (Far rarer now that zoom never re-renders — the
 // pathological-narrow-page failure this originally guarded is structurally gone.)
 const RENDER_MAX_RETRIES = 10;
+
+/** Slice of the immersive progress bar owned by the MusicXML parse (the layout owns the
+ *  rest) — roughly their relative costs on a big score. */
+const PARSE_SHARE = 0.3;
 
 // How long after the last resize to re-measure and re-fit. iOS reports the settled viewport size
 // late after a rotation, so a fit taken on the frame the resize fired can read the OLD orientation's
@@ -404,6 +415,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const loadedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Parse+first-layout progress behind the immersive render cover (inline keeps the skeleton). */
+  const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
   /**
    * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
    * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
@@ -704,8 +717,27 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       openPageTurns() {
         setShowBreaks(true);
       },
+      toggleZoomAt(clientX: number, clientY: number) {
+        // Double-tap zoom, the PDF reader's habit: zoomed out → 2× about the tapped point
+        // (the passage under the finger stays put — scrollForZoom); zoomed in → back to fit.
+        const wrap = wrapRef.current;
+        const fit = fitRef.current;
+        if (!wrap || !(fit > 0)) return;
+        const r = wrap.getBoundingClientRect();
+        const focal = { x: clientX - r.left, y: clientY - r.top };
+        const zoomedIn = viewRef.current > fit * 1.1;
+        const target = zoomedIn ? fit : clampView(fit * 2, fit);
+        pendingScrollRef.current = scrollForZoom(
+          { left: wrap.scrollLeft, top: wrap.scrollTop },
+          focal,
+          viewRef.current,
+          target,
+        );
+        userFactorRef.current = target / fit;
+        applyView(target);
+      },
     }),
-    [],
+    [applyView],
   );
 
   /**
@@ -1319,14 +1351,37 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         loadedXmlRef.current = xml;
 
         prepareFrozen(osmd);
+        if (immersive) {
+          // Let the cover + bar PAINT before the synchronous parse seizes the thread —
+          // without this yield the bar starts life already frozen.
+          setProgress({ value: 0, next: PARSE_SHARE, etaMs: estimateParseMs(xml) });
+          await nextFrame();
+          if (cancelled) return;
+        }
+        const parseT0 = performance.now();
         await osmd.load(xml);
+        recordParseMs(xml, performance.now() - parseT0); // calibrate the next score's estimate
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = CANONICAL_SCALE;
+        if (immersive) setProgress({ value: PARSE_SHARE });
 
         // Content first: draw enough to fill the viewport, drop the spinner and let the user
         // read/scroll, then finish the rest of the score in the background.
-        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, previewOnly });
+        const prog = renderProgressively(osmd, {
+          viewportEl: wrapRef.current,
+          previewOnly,
+          // The layout drives the rest of the bar, above the parse's slice. Harmless after
+          // the cover lifts — the state just stops being rendered.
+          onProgress: immersive
+            ? (p) =>
+                setProgress({
+                  value: PARSE_SHARE + p.value * (1 - PARSE_SHARE),
+                  next: p.next == null ? undefined : PARSE_SHARE + p.next * (1 - PARSE_SHARE),
+                  etaMs: p.etaMs,
+                })
+            : undefined,
+        });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
@@ -1677,6 +1732,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         )}
       </div>
 
+      {/* The immersive render cover: parse + first layout behind a real progress bar (the
+          fullscreen wait on a big score), lifting the moment the first screen is readable —
+          the progressive render's whole point. Inline surfaces keep the lightweight skeleton. */}
+      {immersive && loading && !error && (
+        <div style={renderCoverStyle}>
+          <span className="spinner" />
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
+          <SmoothBar {...progress} />
+        </div>
+      )}
+
       {/* The shared violin tool bar. Text marks are not offered here: an engraved score has no
           stable pixel page to type onto, so `PdfReader` is the only surface that allows one. */}
       {annotation && paletteControls && !previewOnly && (
@@ -1724,6 +1790,22 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     </div>
   );
 });
+
+/** Opaque over the whole reader while the immersive first render lands — the bar IS the
+ *  readout (a React-rendered % can't tick while the parse blocks the thread). */
+const renderCoverStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 6,
+  background: "#fff",
+  color: "#111",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 12,
+  padding: 24,
+};
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",
