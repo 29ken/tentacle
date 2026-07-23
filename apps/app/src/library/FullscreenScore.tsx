@@ -48,7 +48,7 @@ import type { StampSymbol } from "./annot/types.ts";
 const DEFAULT_STAMP: StampSymbol = "bowDown";
 
 /**
- * Above the annotation tool bar (`StampPalette` docks at z 1002 and can flip to the top edge). On
+ * Above the annotation tool bar (`StampPalette` docks at z 1002 and can be dragged to any edge). On
  * a phone that bar is wider than the screen, so at an equal z-index it paints over the top-right
  * corner and the later sibling wins — the ways out of marking mode have to outrank it.
  */
