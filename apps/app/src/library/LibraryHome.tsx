@@ -232,6 +232,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   }
 
   const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
+  const folderItemCount = current ? counts.get(current.id) ?? 0 : 0;
   const empty = visibleFolders.length === 0 && visibleDocs.length === 0;
 
   return (
@@ -244,8 +245,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 ref={setRootTarget}
                 className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
                 onClick={() => setFolderId(null)}
+                aria-label="Back to Library"
               >
-                ← Library
+                ←
               </button>
               <strong className="library-home-title">{current.name}</strong>
             </>
@@ -253,9 +255,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
             <strong className="library-home-title">Library</strong>
           )}
           <div className="hint">
-            {docs.length === 0 && !loading
-              ? "No saved music yet"
-              : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
+            {current
+              ? `${folderItemCount} item${folderItemCount === 1 ? "" : "s"}`
+              : docs.length === 0 && !loading
+                ? "No saved music yet"
+                : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
           </div>
         </div>
         <div className="library-home-actions">
