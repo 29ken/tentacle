@@ -870,6 +870,20 @@ export const community = {
   },
 
   /** Your timeline: you + everyone you follow, newest first. */
+  /** Whether this viewer may see the feed at all. The feed is deferred (see
+   *  state/useFeedEnabled.ts): the server turns it on globally or per
+   *  internal/demo account, and every feed endpoint enforces the same check.
+   *  Defaults to hidden on any error / old server — never publicises the
+   *  surface by accident. */
+  async feedEnabled(token: string | null): Promise<boolean> {
+    try {
+      const r = await request<{ enabled?: boolean }>("/community/feed/enabled", token);
+      return r.enabled === true;
+    } catch {
+      return false;
+    }
+  },
+
   feed(token: string, page = 1): Promise<{ posts: Post[] }> {
     return request<{ posts: Post[] }>(`/community/feed?page=${page}`, token);
   },

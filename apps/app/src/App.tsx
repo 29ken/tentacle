@@ -31,6 +31,7 @@ import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
+import { useFeedEnabled } from "./state/useFeedEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
@@ -272,6 +273,13 @@ export function App() {
   // iOS, SEND on Android) lands in usePendingShare; open the Lessons tool so it picks
   // it up and processes it (LessonsView consumes + clears the pending file).
   useSharedImport();
+  // The feed is deferred: the server decides per viewer whether this app may show
+  // it (see state/useFeedEnabled.ts). Re-ask on every auth change; hidden until it
+  // answers.
+  const authToken = useCommunityAuth((s) => s.token);
+  useEffect(() => {
+    void useFeedEnabled.getState().refresh();
+  }, [authToken]);
   const sharedFile = usePendingShare((s) => s.file);
   useEffect(() => {
     if (sharedFile) push("lessons");
