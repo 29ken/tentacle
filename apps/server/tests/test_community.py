@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
+from app.community import posts as posts_api
 
 # A passphrase that satisfies the password policy (well over the min length, not on the
 # breach/common blocklist) so registrations in these tests succeed.
@@ -17,6 +18,9 @@ def client(pg_db, monkeypatch):
     # No mail server in tests — echo the verification code back so the flow is
     # exercisable end-to-end (register() below reads it to complete sign-up).
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    # The feed ships deferred (off); the post/feed/like/comment tests below exercise
+    # the feature itself, so turn it on. The gate has its own tests at the bottom.
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
     with TestClient(main.app) as c:
         yield c
 
@@ -1900,3 +1904,91 @@ def test_a_reposted_idempotency_key_does_not_dupe_the_post(client):
     ids = {p["id"] for p in client.get("/community/posts/recent", headers=auth).json()["posts"]}
     assert {r1.json()["id"], r3.json()["id"]} <= ids
     assert len([p for p in client.get("/community/posts/recent", headers=auth).json()["posts"]]) == 2
+
+
+# --- Feature gate: feed deferred ---------------------------------------------------
+#
+# The feed (posts, likes, comments) is the app's only open UGC surface and ships OFF
+# while deferred: every feed endpoint 503s, an allowlist keeps internal/demo accounts
+# on, GET /feed/enabled hands the client the same verdict, and deleting your own
+# content keeps working so deferral never traps anyone's data.
+
+
+def _defer_feed(monkeypatch, allowlist=frozenset()):
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", False)
+    monkeypatch.setattr(posts_api, "_FEED_ALLOWLIST", frozenset(allowlist))
+
+
+def _account_id(username):
+    """The allowlist speaks account ids, which the API never exposes — read it
+    straight from the users table."""
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    uid = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()[0]
+    conn.close()
+    return uid
+
+
+def test_feed_is_off_by_default_when_deferred(client, monkeypatch):
+    auth, _ = register(client, "anna")
+    _defer_feed(monkeypatch)
+    assert client.get("/community/feed/enabled", headers=auth).json() == {"enabled": False}
+    assert client.get("/community/feed/enabled").json() == {"enabled": False}  # anonymous
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 503
+    assert client.get("/community/feed", headers=auth).status_code == 503
+    assert client.get("/community/posts/recent").status_code == 503
+    assert client.get("/community/users/anna/posts").status_code == 503
+
+
+def test_allowlisted_account_keeps_feed_while_deferred(client, monkeypatch):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "bob")
+    _defer_feed(monkeypatch, allowlist={str(_account_id("anna"))})
+
+    # Anna (internal/demo) still has the whole surface…
+    assert client.get("/community/feed/enabled", headers=auth_a).json() == {"enabled": True}
+    pid = client.post("/community/posts", json={"caption": "dogfooding"}, headers=auth_a)
+    assert pid.status_code == 200, pid.text
+    pid = pid.json()["id"]
+    assert client.get("/community/feed", headers=auth_a).status_code == 200
+    assert client.put(f"/community/posts/{pid}/like", headers=auth_a).status_code == 200
+    assert (
+        client.post(
+            f"/community/posts/{pid}/comments", json={"text": "nice"}, headers=auth_a
+        ).status_code
+        == 200
+    )
+
+    # …while Bob and the signed-out public see none of it.
+    assert client.get("/community/feed/enabled", headers=auth_b).json() == {"enabled": False}
+    assert client.get("/community/feed", headers=auth_b).status_code == 503
+    assert client.put(f"/community/posts/{pid}/like", headers=auth_b).status_code == 503
+    assert client.get(f"/community/posts/{pid}/comments", headers=auth_b).status_code == 503
+    assert (
+        client.post(
+            f"/community/posts/{pid}/comments", json={"text": "hi"}, headers=auth_b
+        ).status_code
+        == 503
+    )
+    assert client.get("/community/posts/recent").status_code == 503
+
+
+def test_enabled_globally_includes_anonymous(client, monkeypatch):
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    assert client.get("/community/feed/enabled").json() == {"enabled": True}
+    assert client.get("/community/posts/recent").status_code == 200
+
+
+def test_deleting_own_content_survives_deferral(client, monkeypatch):
+    """Turning the feed off must never trap content: existing posts/comments stay
+    deletable by their owners even while every other feed endpoint is 503."""
+    auth, _ = register(client, "anna")
+    pid = client.post("/community/posts", json={"caption": "pre-deferral"}, headers=auth).json()["id"]
+    cid = client.post(
+        f"/community/posts/{pid}/comments", json={"text": "mine"}, headers=auth
+    ).json()["id"]
+
+    _defer_feed(monkeypatch)
+    assert client.delete(f"/community/comments/{cid}", headers=auth).status_code == 200
+    assert client.delete(f"/community/posts/{pid}", headers=auth).status_code == 200
