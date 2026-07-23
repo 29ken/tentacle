@@ -142,6 +142,17 @@ export function FullscreenScore({
   /** The div the reader fills — also where the filmstrip finds the engraved page SVGs. */
   const fillRef = useRef<HTMLDivElement>(null);
 
+  // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
+  // onto the glass; the flick + filmstrip failures reproduce only on hardware.
+  const [dbgText, setDbgText] = useState("");
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const w = window as unknown as { __readerDbg?: Record<string, unknown> };
+      setDbgText(w.__readerDbg ? JSON.stringify(w.__readerDbg) : "(no gesture yet)");
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
   /** Pending single-tap chrome toggle, cancellable by a second tap (= double-tap zoom). */
@@ -549,6 +560,26 @@ export function FullscreenScore({
           }}
           onTimeline={setTimeline}
         />
+      </div>
+
+      {/* TEMP DEBUG — remove after device verification */}
+      <div
+        style={{
+          position: "absolute",
+          left: 8,
+          top: "calc(env(safe-area-inset-top, 0px) + 74px)",
+          maxWidth: "90vw",
+          zIndex: 2000,
+          pointerEvents: "none",
+          background: "rgba(0,0,0,.75)",
+          color: "#0f0",
+          font: "10px/1.4 monospace",
+          padding: "4px 6px",
+          borderRadius: 6,
+          wordBreak: "break-all",
+        }}
+      >
+        {dbgText}
       </div>
 
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}

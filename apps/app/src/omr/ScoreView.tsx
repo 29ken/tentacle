@@ -613,6 +613,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     setView(v);
   }, []);
 
+  // TEMP DEBUG — remove after device verification of the flick gate + filmstrip jump.
+  // Writes the live gesture-gate inputs where the shell's overlay (FullscreenScore) can
+  // show them on the glass; the two failures reproduce only on hardware.
+  const dbg = (patch: Record<string, unknown>): void => {
+    const w = window as unknown as { __readerDbg?: Record<string, unknown> };
+    w.__readerDbg = { ...(w.__readerDbg ?? {}), ...patch, t: Date.now() };
+  };
+
   // ---- two-page spread (immersive landscape only — see `spreadInLandscape`) ------------
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
@@ -739,6 +747,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const o = origins[i];
         const ph = pageSizePxRef.current.height * viewRef.current;
         const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
+        dbg({ jump: { i, top: Math.round(top), n: origins.length, st: Math.round(wrap.scrollTop) } }); // TEMP DEBUG
         wrap.scrollTo({ top, behavior: "smooth" });
       },
       openPageTurns() {
@@ -1298,6 +1307,27 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         return;
       }
       if (f.length !== 1) return;
+      // TEMP DEBUG — every one-finger touchstart records what the turn gate saw.
+      if (immersive) {
+        const s = turnStops();
+        dbg({
+          gate: {
+            v: +viewRef.current.toFixed(4),
+            f: +fitRef.current.toFixed(4),
+            n: s.length,
+            pitch: s.length > 1 ? Math.round(s[1] - s[0]) : -1,
+            vh: wrap.clientHeight,
+            auto: autoFitRef.current,
+            seek: !!seekDragRef.current,
+            on: turnSnapActive({
+              view: viewRef.current,
+              fit: fitRef.current,
+              stops: s,
+              viewportPx: wrap.clientHeight,
+            }),
+          },
+        });
+      }
       // The reading-fit PAGE TURN (immersive only). Checked BEFORE the pen-mode pan so the two
       // navigation styles agree with PdfReader's split: at fit a finger TURNS pages — whether
       // or not a Pencil owns drawing — and only zoomed in does it pan. `seekDragRef` is set by
