@@ -485,6 +485,11 @@ async def analyze(
     # useSkillLevel): "beginner" | "intermediate" | "advanced". None/unknown keeps
     # the historical 15/35 bands, so the deep report grades exactly like the old one.
     level: str | None = Form(None),
+    # The player's instrument (client's useInstrument): "violin" | "viola" | "cello"
+    # | "bass". Selects the pitch detector's low-frequency search config so a cello
+    # low C (65 Hz) or a double-bass E1 (41 Hz) is trackable — violin/viola (and
+    # None/unknown) keep the fast default config, so existing grading is unchanged.
+    instrument: str | None = Form(None),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -500,7 +505,7 @@ async def analyze(
     _check_rate_limit(request)
     return await _run_bounded(lambda: _analyze_impl(
         audio, score_id, score, library_source, library_id, tuning_a, expressive,
-        auto_tempo, lead_ms, graded_notes, pitch_engine, level,
+        auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument,
     ))
 
 
@@ -517,6 +522,7 @@ def _analyze_impl(
     graded_notes: int | None,
     pitch_engine: str | None,
     level: str | None,
+    instrument: str | None = None,
 ) -> dict:
     """The blocking body of POST /analyze — see analyze() for the parameter docs.
 
@@ -586,7 +592,8 @@ def _analyze_impl(
             except Exception:  # noqa: BLE001
                 graded_path = audio_path
         try:
-            points, raw_points = analyze_audio_tracks(graded_path, engine=pitch_engine)
+            points, raw_points = analyze_audio_tracks(
+                graded_path, engine=pitch_engine, instrument=instrument)
             onsets = detect_onsets(graded_path)
         except Exception as e:  # noqa: BLE001
             # Log the real cause (this used to be swallowed, so failures were invisible

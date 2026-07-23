@@ -12,6 +12,7 @@
  */
 
 import { loadSkillLevel } from "../state/useSkillLevel.ts";
+import { loadInstrument } from "../state/useInstrument.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
@@ -222,6 +223,10 @@ export const api = {
     // so the deep report grades at the historical 15/35 bands, like the live scorer.
     const level = loadSkillLevel();
     if (level) form.append("level", level);
+    // The player's instrument (Settings/onboarding → useInstrument). Selects the
+    // server's pitch-detector low-frequency config so a cello/bass low string is
+    // trackable; violin/viola use the unchanged default. Always a valid id.
+    form.append("instrument", loadInstrument());
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
@@ -314,6 +319,8 @@ export const api = {
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
     const level = loadSkillLevel();
     if (level) form.append("level", level);
+    // Instrument-aware pitch detection (see api.analyze). Always a valid id.
+    form.append("instrument", loadInstrument());
     return request<PerformanceReport>("/analyze", { method: "POST", body: form });
   },
 
