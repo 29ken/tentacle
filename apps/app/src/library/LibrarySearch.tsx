@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   type LibraryFilters,
@@ -16,19 +16,7 @@ import { DEFAULT_TTL, isFresh, readCache, writeCache } from "../state/resourceCa
 import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
-import { captureFile } from "./importCapture.ts";
-import { useReaderSession } from "../state/useReaderSession.ts";
 import { track } from "../analytics/track.ts";
-
-// The PDF reader (and pdf.js behind it) is heavy and only needed once a scan is
-// opened — lazy-load it so it never touches the eager Library bundle.
-const PdfReader = lazy(() => import("./PdfReader.tsx").then((m) => ({ default: m.PdfReader })));
-
-// Same reasoning for the camera scanner: it pulls in the whole warp/PDF-encode
-// pipeline and is only reachable from an explicit tap.
-const ScanCapture = lazy(() =>
-  import("./scan/ScanCapture.tsx").then((m) => ({ default: m.ScanCapture })),
-);
 
 const PER_PAGE = 20;
 
@@ -345,8 +333,6 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
         </button>
       </form>
 
-      <MyImports />
-
       <div className="library-controls">
         {sources.length > 1 && (
           <label className="a-ref">
@@ -550,119 +536,5 @@ export function LibrarySearch({ onPractice }: LibrarySearchProps) {
       </p>
     </div>
     </PullToRefresh>
-  );
-}
-
-/**
- * Add your own music — the Library's supply path on the "+ New" screen.
- *
- * The corpus is public-domain and read-only; this is how music that isn't in it (a
- * teacher's arrangement, an exam piece, a scan of a paper part) gets in. Import routes
- * by content: a MusicXML/.mxl becomes a real gradeable LibraryScore (`source: "user"`)
- * on the server; a PDF is pinned locally and opened in the reader.
- *
- * This used to also LIST the saved imports and scans, but the library home now shows
- * every saved piece as a document — so here we only offer the two add actions and
- * confirm that a MusicXML import landed (a scan opens straight into the reader).
- */
-function MyImports() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // A just-imported MusicXML has nowhere to appear on this screen anymore (the library
-  // grid holds saved music now), so a brief note confirms it worked.
-  const [added, setAdded] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  // The open scan lives in a module-level store, not component state, so leaving Library and
-  // coming back (the tab shell remounts `<main key={tab}>`) does NOT drop the reader — it
-  // re-shows the same scan, already decoded (see useReaderSession).
-  const reading = useReaderSession((s) => s.open);
-  const openReader = useReaderSession((s) => s.openReader);
-  const closeReader = useReaderSession((s) => s.closeReader);
-  const [scanning, setScanning] = useState(false);
-
-  const onPick = async (file: File | undefined) => {
-    if (!file) return;
-    setBusy(true);
-    setError(null);
-    setAdded(null);
-    try {
-      // One capture, routed by content: a PDF scan is stored locally and opened in the
-      // reader; a MusicXML/.mxl goes to the server and becomes a gradeable piece.
-      const { pdfMeta } = await import("./pdfjs.ts");
-      const title = file.name.replace(/\.[^.]+$/, "");
-      const res = await captureFile(file, { title, source: "file" }, pdfMeta);
-      if (res.error) setError(res.error);
-      else if (res.score) setAdded(res.score.title); // MusicXML → now in your library
-      else if (res.savedImport) openReader(res.savedImport); // open the scan right away
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-      if (fileRef.current) fileRef.current.value = ""; // re-picking the same file must re-fire
-    }
-  };
-
-  return (
-    <section className="feed-section" style={{ marginTop: 8 }}>
-      <div className="feed-section-head">
-        <h2 style={{ fontSize: "0.95rem" }}>Your own music</h2>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button
-            className="tonal"
-            disabled={busy}
-            onClick={() => setScanning(true)}
-          >
-            Scan
-          </button>
-          <button
-            className="tonal"
-            disabled={busy}
-            onClick={() => fileRef.current?.click()}
-          >
-            {busy ? "Importing…" : "Import"}
-          </button>
-        </div>
-      </div>
-
-      <p className="hint" style={{ marginTop: 2 }}>
-        Import a MusicXML/.mxl file — a teacher&apos;s assignment, a competition piece — to play
-        along and get it graded, or Scan a paper page to read in-app. Whatever you add shows up in
-        your library.
-      </p>
-
-      <input
-        ref={fileRef}
-        type="file"
-        // No `accept` filter: iOS hands MusicXML an inconsistent UTI and a filter
-        // greys the file out in the Files picker (same reason ScorePractice omits it).
-        style={{ display: "none" }}
-        onChange={(e) => void onPick(e.target.files?.[0])}
-      />
-
-      {error && <p className="form-error">{error}</p>}
-      {added && (
-        <p className="hint" role="status" style={{ marginTop: 4 }}>
-          “{added}” was added to your library ✓
-        </p>
-      )}
-
-      {scanning && (
-        <Suspense fallback={null}>
-          <ScanCapture
-            onCancel={() => setScanning(false)}
-            onSaved={(saved) => {
-              setScanning(false);
-              openReader(saved); // straight into the reader, like a picked PDF
-            }}
-          />
-        </Suspense>
-      )}
-
-      {reading && (
-        <Suspense fallback={null}>
-          <PdfReader importId={reading.id} title={reading.title} onClose={() => closeReader()} />
-        </Suspense>
-      )}
-    </section>
   );
 }
