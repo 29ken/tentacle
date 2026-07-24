@@ -2117,7 +2117,23 @@ async function applyPageBreaks(
     // `pageBreaks`. Derive them here; `pageBreaks.test.ts` pins that this equals
     // `publisherBreaks` so the shortcut can't drift.
     const analysis = analysePublisherLayout(xml);
-    const publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
+    let publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
+    // A publisher's page breaks are sized for PRINT density, and the frozen engraving is
+    // deliberately ~1.4× print (see FROZEN_PAGE_WIDTH_UNITS) — so an edition's pages can
+    // simply not FIT our A4. Honouring them anyway makes OSMD overflow each publisher page
+    // onto a capacity-broken continuation: "page turn at m.22" then spans TWO real screens
+    // and every turn lands mid-thought. So the publisher is trusted only when their widest
+    // page fits the capacity this exact engraving measured (×1.25 slack — a slightly full
+    // page compresses fine; a 2× page never does). Demoted, their SYSTEM breaks still
+    // restrict the heuristic below, so we never split a line the engraver set.
+    if (publisher.length > 0 && frozen.measuresOnFirstPage > 0) {
+      const firstNum = frozen.firstMeasureNumber ?? facts.measures[0].number;
+      const lastNum = facts.measures[facts.measures.length - 1].number;
+      const bounds = [firstNum, ...publisher, lastNum + 1];
+      let maxSpan = 0;
+      for (let i = 1; i < bounds.length; i++) maxSpan = Math.max(maxSpan, bounds[i] - bounds[i - 1]);
+      if (maxSpan > frozen.measuresOnFirstPage * 1.25) publisher = [];
+    }
     const heuristic =
       publisher.length > 0
         ? []
@@ -2126,10 +2142,11 @@ async function applyPageBreaks(
             capacityMeasures: frozen.measuresOnFirstPage,
             tempoBpm: facts.tempoBpm,
             // A file whose SYSTEM breaks survived but whose page breaks did not is the single
-            // most likely thing we are handed. Restricting our page breaks to lines the
-            // engraver already broke means we never split one of their systems.
+            // most likely thing we are handed — and a demoted-for-overflow publisher layout
+            // (above) lands here too. Restricting our page breaks to lines the engraver
+            // already broke means we never split one of their systems.
             restrictTo:
-              analysis.sufficiency === "systems-only" ? analysis.systemBreaks : undefined,
+              analysis.sufficiency !== "insufficient" ? analysis.systemBreaks : undefined,
           });
     // The same three inputs the editor shows provenance from, reported whatever happens below:
     // a score that needs no reflow still has a layout the user is entitled to see and edit.
