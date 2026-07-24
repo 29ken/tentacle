@@ -69,6 +69,7 @@ import { useDownloads } from "../state/useDownloads.ts";
 import {
   CANONICAL_SCALE,
   FROZEN_PAGE_FORMAT,
+  FROZEN_PAGE_WIDTH_UNITS,
   MAX_VIEW_FACTOR,
   MIN_VIEW_FACTOR,
   OSMD_UNIT_PX,
@@ -204,6 +205,18 @@ interface ScoreViewProps {
   onRequestFullscreen?: () => void;
   /** User's manual page-break edits, applied over whatever source `pageBreaks` chose. */
   breakOverrides?: BreakOverrides;
+  /**
+   * The frozen page's width in engraving units — the note-SIZE knob (see
+   * `frozenLayout.ENGRAVING_SIZES`; fewer units = bigger notes, fewer measures per line).
+   * Default is L (`FROZEN_PAGE_WIDTH_UNITS`), today's calibrated look — every caller that
+   * passes nothing renders exactly what it always did.
+   *
+   * Respected AT MOUNT: a size change is a different engraving, not a different view of this
+   * one, so the shell REMOUNTS the reader (`key={size}`) and the whole parse→render→paginate
+   * pipeline reruns against the new page. There is deliberately no hot-swap path — half the
+   * state here (snapshots, page origins, break capacity) is derived from one engraving.
+   */
+  engravingUnits?: number;
   /** Turn the sheet into an annotation surface. */
   annotation?: AnnotationProps;
   /**
@@ -422,6 +435,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   previewOnly = false,
   onRequestFullscreen,
   breakOverrides = NO_OVERRIDES,
+  engravingUnits = FROZEN_PAGE_WIDTH_UNITS,
   annotation,
   immersive = false,
   spreadInLandscape = false,
@@ -485,7 +499,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const penStrokeActiveRef = useRef(false);
 
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
-  const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
+  const [natural, setNatural] = useState({ width: frozenPageWidthPx(engravingUnits), height: 0 });
   // The engraved geometry, rebuilt once per real render (never per zoom — that is the point).
   const [frozen, setFrozen] = useState<FrozenSnapshot | null>(null);
   const frozenRef = useRef<FrozenSnapshot | null>(null);
@@ -503,7 +517,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const userFactorRef = useRef(1);
   const preFitFactorRef = useRef<number | null>(null);
-  const [pageSizePx, setPageSizePx] = useState({ width: frozenPageWidthPx(), height: 0 });
+  const [pageSizePx, setPageSizePx] = useState({
+    width: frozenPageWidthPx(engravingUnits),
+    height: 0,
+  });
   // Mirror of the frozen page size for the scroll-alignment layout effect, which runs off an
   // `alignTick` bump (not off `pageSizePx`) and must read the current value without depending on it.
   const pageSizePxRef = useRef(pageSizePx);
@@ -640,14 +657,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (on) {
         w.style.display = "inline-block";
         w.style.verticalAlign = "top";
-        w.style.width = `${frozenPageWidthPx()}px`;
+        w.style.width = `${frozenPageWidthPx(engravingUnits)}px`;
       } else {
         w.style.display = "";
         w.style.verticalAlign = "";
         w.style.width = "";
       }
     });
-  }, []);
+  }, [engravingUnits]);
 
   /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
@@ -664,7 +681,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     const availH =
       wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
-    const pageFit = fitPageScale(availW);
+    const pageFit = fitPageScale(availW, engravingUnits);
     if (pageFit == null) return;
     if (autoFitRef.current) {
       // The live stage still fits to width and lets a long score scroll under the cursor —
@@ -696,14 +713,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     //    scaling carried over (the Newzik-style alternative the toggle offers).
     const readFit =
       (wantSpread
-        ? fitSpreadContain(availW, availH)
+        ? fitSpreadContain(availW, availH, engravingUnits)
         : immersive && availW > availH
           ? pageFit
-          : fitPageContain(availW, availH)) ?? pageFit;
+          : fitPageContain(availW, availH, engravingUnits)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView, immersive]);
+  }, [applyView, immersive, engravingUnits]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
@@ -819,7 +836,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     });
     const first = svgs[0];
     const pageBox = {
-      width: frozenPageWidthPx(),
+      width: frozenPageWidthPx(engravingUnits),
       height: first?.offsetHeight ?? host.offsetHeight,
     };
     const built = buildSnapshot({
@@ -837,7 +854,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     pageSizePxRef.current = pageBox;
     // The host's own measured box, not one page's: a spread is two pages wide.
     setNatural({ width: host.offsetWidth, height: host.offsetHeight });
-  }, [applySpreadStyles]);
+  }, [applySpreadStyles, engravingUnits]);
 
   const afterRender = useCallback(() => {
     const osmd = osmdRef.current;
@@ -1342,6 +1359,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const s = gateArgs.stops;
         dbg({
           gate: {
+            u: engravingUnits, // active engraving size, in page-width units
             v: +viewRef.current.toFixed(4),
             f: +fitRef.current.toFixed(4),
             n: s.length,
@@ -1515,9 +1533,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       followHoldUntilRef.current = 0; // a torn-down gesture must not keep muting cursor-follow
       wrap.style.touchAction = "";
     };
-    // `immersive` is the one prop the turn gesture reads; constant for any real mount (a shell
-    // is immersive or it is not), so re-registering on it is a formality, not a churn source.
-  }, [immersive]);
+    // `immersive` is the one prop the turn gesture READS (engravingUnits only feeds the debug
+    // readout); both are constant for any real mount (a shell is immersive or it is not, and a
+    // size change remounts), so re-registering on them is a formality, not a churn source.
+  }, [immersive, engravingUnits]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1533,7 +1552,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // Instant reopen: if we've rendered this exact score before, paint the cached SVG
     // now (a non-interactive overlay) so there's no blank redraw wait. OSMD still loads
     // below to restore interactivity, then we drop the snapshot.
-    const snapKey = musicXmlUrl ?? null;
+    // Keyed by URL AND size: each engraving size is a different layout, and repainting the
+    // old size's snapshot after a size change would flash wrong-size notation (with every
+    // anchored mark measured against it) until the real render lands.
+    const snapKey = musicXmlUrl ? `${musicXmlUrl}#u${engravingUnits}` : null;
     if (snapKey && snapshotRef.current) {
       const snap = renderCache.get(snapKey);
       snapshotRef.current.innerHTML = snap?.html ?? "";
@@ -1675,7 +1697,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         if (snapKey && hostRef.current) {
           cacheRender(snapKey, {
             html: hostRef.current.innerHTML,
-            width: frozenPageWidthPx(),
+            width: frozenPageWidthPx(engravingUnits),
             height: hostRef.current.offsetHeight,
           });
         }
@@ -1694,8 +1716,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     };
     // view/zoom intentionally excluded — zoom is a transform and never reloads.
     // flaggedKey (content) instead of the array identity avoids reload-per-frame.
+    // engravingUnits included as a safety: the supported path is a REMOUNT (the shell keys on
+    // size), but if a caller ever flips the prop in place, rerunning the whole load is the
+    // only correct response — every downstream layout fact belongs to one engraving.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicXmlUrl, musicXml, flaggedKey]);
+  }, [musicXmlUrl, musicXml, flaggedKey, engravingUnits]);
 
   /**
    * Re-paginate when the user edits the page turns.
@@ -1889,7 +1914,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
               // pins the layout. Never make this a percentage. Two pages wide in a spread —
               // the pages themselves are engraved identically; only their arrangement moves.
               style={{
-                width: spreadActive ? frozenPageWidthPx() * 2 : frozenPageWidthPx(),
+                width: spreadActive
+                  ? frozenPageWidthPx(engravingUnits) * 2
+                  : frozenPageWidthPx(engravingUnits),
               }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass

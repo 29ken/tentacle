@@ -17,7 +17,13 @@ import {
 import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { markScoreId } from "./layout/readerGeometry.ts";
-import { FROZEN_PAGE_ASPECT } from "./layout/frozenLayout.ts";
+import {
+  FROZEN_PAGE_ASPECT,
+  nextEngravingSize,
+  unitsForSize,
+  type EngravingSizeKey,
+} from "./layout/frozenLayout.ts";
+import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
@@ -252,7 +258,57 @@ export function FullscreenScore({
   // Leaving must not lose the last stroke: `useAnnot` debounces writes, so flush on unmount.
   useEffect(() => () => void useAnnot.getState().flush(), []);
 
+  // --- engraving size (true re-flow — see frozenLayout.ENGRAVING_SIZES) -----------------
+  /**
+   * The size this score renders at. Resolution: the size THIS score was last read at
+   * (`scoreSize.ts`) → else the user's default (`useSheetPrefs.engravingSize`). Seeded once at
+   * mount — `scoreId` is fixed for the life of this reader. Changing it REMOUNTS `ScoreView`
+   * (`key={size}`), so the whole parse→render→paginate pipeline reruns at the new page width;
+   * there is no hot-swap of a live layout.
+   */
+  const [size, setSize] = useState<EngravingSizeKey>(
+    () => loadScoreSize(scoreId) ?? useSheetPrefs.getState().engravingSize,
+  );
+  const setEngravingSize = useSheetPrefs((s) => s.setEngravingSize);
+  /**
+   * Pixel-anchored ink is exact against ONE frozen layout, so its existence locks the size.
+   * (Note/region marks follow their measure through a re-flow and lock nothing — the same rule
+   * the page-turn editor applies.) The unlock ceremony is a later phase; today the button just
+   * says why it won't move.
+   */
+  const sizeLocked = marks.some((m) => m.anchor.kind === "pixel");
+  const cycleSize = () => {
+    // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
+    if (!annotReady) return;
+    if (sizeLocked) {
+      window.alert("Size is locked because you've marked up this piece.");
+      return;
+    }
+    const next = nextEngravingSize(size);
+    saveScoreSize(scoreId, next); // this score keeps its size…
+    setEngravingSize(next); // …and the choice becomes the default for unsized scores
+    setSize(next);
+  };
+  /**
+   * Once per open, the consent that makes the lock fair: entering marking mode on a piece with
+   * no pixel ink yet is the moment the CURRENT size becomes permanent, and the user must know
+   * before the first stroke, not after. A ref latch — one confirm covers the whole open (never
+   * per stroke); declining leaves the latch unset so a later attempt asks again.
+   */
+  const sizeLockConfirmedRef = useRef(false);
+  const confirmSizeLock = (): boolean => {
+    if (sizeLockConfirmedRef.current) return true;
+    if (!saved) return true; // previews mount no annotation layer — nothing to lock
+    if (sizeLocked) return true; // already locked — there is nothing new to consent to
+    const ok = window.confirm(
+      `Marking up locks this piece at size ${size} — you won't be able to change the note size while your markings exist. Continue?`,
+    );
+    if (ok) sizeLockConfirmedRef.current = true;
+    return ok;
+  };
+
   const enterAnnotating = () => {
+    if (!confirmSizeLock()) return;
     setAnnotating(true);
     setChrome(true); // marking needs the top bar (✎/✕); it is pinned while the mode is on
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
@@ -396,6 +452,9 @@ export function FullscreenScore({
     paletteTopInset: TOP_BAR_H,
     // Always present: lets a Pencil landing on the sheet arm the writer and enter marking mode.
     onToolChange: (t) => {
+      // The same size-lock consent the ✎ button asks — a Pencil entry must not skip it. Only
+      // on ENTRY: tool switches from the palette (already annotating) are not a new decision.
+      if (!annotating && !confirmSizeLock()) return;
       setTool(t);
       setAnnotating(true);
       setChrome(true); // the same pin `enterAnnotating` applies — a Pencil entry must not differ
@@ -519,8 +578,12 @@ export function FullscreenScore({
         }}
       >
         <ScoreView
+          // Key = size: a size change REMOUNTS the reader so the full parse→render→paginate
+          // pipeline reruns against the new page width — never a hot-swap of a live layout.
+          key={size}
           ref={scoreRef}
           musicXmlUrl={musicXmlUrl}
+          engravingUnits={unitsForSize(size)}
           cursorBeat={beat}
           onSeekBeat={onSeekBeat}
           seekOnTap={false}
@@ -579,6 +642,7 @@ export function FullscreenScore({
           wordBreak: "break-all",
         }}
       >
+        {`size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""} `}
         {dbgText}
       </div>
 
@@ -595,6 +659,22 @@ export function FullscreenScore({
             </span>
           )}
         </div>
+        {/* Engraving size — cycles S→M→L→XL→S, a true re-flow via remount. Locked (dimmed)
+            once pixel ink exists: pixel-exact markings survive only the layout they were
+            drawn on. The unlock/migration ceremony is a later phase. */}
+        <button
+          aria-label="Note size"
+          aria-disabled={sizeLocked}
+          title="Note size"
+          style={{
+            ...barBtnStyle(false),
+            fontWeight: 700,
+            ...(sizeLocked ? { opacity: 0.5 } : {}),
+          }}
+          onClick={cycleSize}
+        >
+          {size}
+        </button>
         {/* Landscape view toggle — the Newzik fork: two-page spread ⇄ half-page width-fill.
             Only shown when it means anything (the device is sideways). */}
         {landscape && (
