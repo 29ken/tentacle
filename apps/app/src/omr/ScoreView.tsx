@@ -95,7 +95,13 @@ import {
 } from "../library/layout/pageBreaks.ts";
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
 import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
-import { settleSnapScroll, snapStops, turnSnapActive } from "../library/layout/pageSnap.ts";
+import {
+  FREE_SCROLL_STEP_FACTOR,
+  screenfulStops,
+  settleSnapScroll,
+  snapStops,
+  turnSnapActive,
+} from "../library/layout/pageSnap.ts";
 import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
 import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
@@ -1246,9 +1252,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     let settleTarget: number | null = null;
     let settleClear = 0;
     /** The measured snap stops at the CURRENT view scale — recomputed per gesture, so a
-     *  rotation or pagination reflow mid-session can never leave the turn on stale offsets. */
-    const turnStops = (): number[] =>
-      snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
+     *  rotation or pagination reflow mid-session can never leave the turn on stale offsets.
+     *  When one page is TALLER than the screen (half-page landscape), whole-page stops are
+     *  subdivided into screenfuls so a flick turns top half → bottom half → next page —
+     *  Newzik's half-page turn — instead of the gesture standing down into free scroll. */
+    const turnStops = (): number[] => {
+      const base = snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
+      if (base.length < 2) return base;
+      const pitch = base[1] - base[0];
+      const vh = wrap.clientHeight;
+      if (!(vh > 0) || pitch <= FREE_SCROLL_STEP_FACTOR * vh) return base;
+      return screenfulStops(base, pitch, vh, wrap.scrollHeight - wrap.clientHeight);
+    };
     // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
     // faster than it paints, so applying the scale on every event queues redundant React renders
     // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
