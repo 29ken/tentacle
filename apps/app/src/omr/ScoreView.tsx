@@ -799,7 +799,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // before every measure — idempotent and cheap.
     applySpreadStyles(spreadRef.current);
     const svgs = Array.from(host.querySelectorAll("svg")) as unknown as HTMLElement[];
-    const pageOrigins = svgs.map((el) => ({ x: el.offsetLeft ?? 0, y: el.offsetTop ?? 0 }));
+    // RECTS, NOT offsetTop — the WKWebView trap `readerGeometry.ts` documents: OSMD's page
+    // wrappers are positioned elements on device, so each svg's offsetParent is its OWN
+    // wrapper and offsetTop reports ~0 for EVERY page. All origins collapsing to zero is
+    // exactly "the flick never engages, the filmstrip jumps to the top, the counter sticks
+    // at page 1". Client rects measure where the pages truly sit; the deltas come back in
+    // screen px (the layer is CSS-scaled), so divide by the view scale into frozen px.
+    const hostRect = host.getBoundingClientRect();
+    const scale = viewRef.current > 0 ? viewRef.current : 1;
+    const pageOrigins = svgs.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: (r.left - hostRect.left) / scale, y: (r.top - hostRect.top) / scale };
+    });
     const first = svgs[0];
     const pageBox = {
       width: frozenPageWidthPx(),
