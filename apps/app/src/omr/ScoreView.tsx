@@ -96,10 +96,10 @@ import {
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
 import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
 import {
-  FREE_SCROLL_STEP_FACTOR,
-  screenfulStops,
+  settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
+  turnHalfPageActive,
   turnSnapActive,
 } from "../library/layout/pageSnap.ts";
 import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
@@ -1251,19 +1251,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // applying it then would fling the sheet to an offset that no longer names a page.
     let settleTarget: number | null = null;
     let settleClear = 0;
-    /** The measured snap stops at the CURRENT view scale — recomputed per gesture, so a
-     *  rotation or pagination reflow mid-session can never leave the turn on stale offsets.
-     *  When one page is TALLER than the screen (half-page landscape), whole-page stops are
-     *  subdivided into screenfuls so a flick turns top half → bottom half → next page —
-     *  Newzik's half-page turn — instead of the gesture standing down into free scroll. */
-    const turnStops = (): number[] => {
-      const base = snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
-      if (base.length < 2) return base;
-      const pitch = base[1] - base[0];
-      const vh = wrap.clientHeight;
-      if (!(vh > 0) || pitch <= FREE_SCROLL_STEP_FACTOR * vh) return base;
-      return screenfulStops(base, pitch, vh, wrap.scrollHeight - wrap.clientHeight);
-    };
+    /** The measured PAGE-TOP snap stops at the CURRENT view scale — one per page (row) —
+     *  recomputed per gesture, so a rotation or pagination reflow mid-session can never leave
+     *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
+     *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
+    const turnStops = (): number[] =>
+      snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
+    /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
+     *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
+    let turnHalf = false;
     // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
     // faster than it paints, so applying the scale on every event queues redundant React renders
     // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
@@ -1333,9 +1329,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         return;
       }
       if (f.length !== 1) return;
+      const gateArgs = {
+        view: viewRef.current,
+        fit: fitRef.current,
+        stops: turnStops(),
+        viewportPx: wrap.clientHeight,
+      };
+      const paged = turnSnapActive(gateArgs);
+      const half = turnHalfPageActive(gateArgs);
       // TEMP DEBUG — every one-finger touchstart records what the turn gate saw.
       if (immersive) {
-        const s = turnStops();
+        const s = gateArgs.stops;
         dbg({
           gate: {
             v: +viewRef.current.toFixed(4),
@@ -1345,12 +1349,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             vh: wrap.clientHeight,
             auto: autoFitRef.current,
             seek: !!seekDragRef.current,
-            on: turnSnapActive({
-              view: viewRef.current,
-              fit: fitRef.current,
-              stops: s,
-              viewportPx: wrap.clientHeight,
-            }),
+            paged,
+            half,
           },
         });
       }
@@ -1360,18 +1360,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // the pointerdown that precedes this touchstart (the ordering the pinch branch's
       // `seekDragRef.current = null` already relies on), so a grab of the playback line stands
       // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
-      // cursor and must never settle.
-      if (
-        immersive &&
-        !autoFitRef.current &&
-        !seekDragRef.current &&
-        turnSnapActive({
-          view: viewRef.current,
-          fit: fitRef.current,
-          stops: turnStops(),
-          viewportPx: wrap.clientHeight,
-        })
-      ) {
+      // cursor and must never settle. Either regime (whole-page snap OR half-page free-scroll)
+      // owns the touch; `turnHalf` records which so the release settles the right way.
+      if (immersive && !autoFitRef.current && !seekDragRef.current && (paged || half)) {
+        turnHalf = half;
         // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
         // real page boundary and consecutive flicks compose — see `settleTarget`.
         if (settleTarget != null) {
@@ -1464,7 +1456,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           !cancelled && sampleIsFresh(samples.last, performance.now())
             ? releaseVelocity(samples.prev, samples.last)
             : 0;
-        const target = settleSnapScroll({
+        // Half-page: a flick turns a whole page, a drag rests freely inside the tall page.
+        // Whole-page: always snaps to a page (flick one on, or nearest for a slow scrub).
+        const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
+        const target = settle({
           stops: turnStops(),
           startScroll: turnStart.top,
           pos: wrap.scrollTop,
@@ -2126,13 +2121,17 @@ async function applyPageBreaks(
     // page fits the capacity this exact engraving measured (×1.25 slack — a slightly full
     // page compresses fine; a 2× page never does). Demoted, their SYSTEM breaks still
     // restrict the heuristic below, so we never split a line the engraver set.
+    let demoted = false;
     if (publisher.length > 0 && frozen.measuresOnFirstPage > 0) {
       const firstNum = frozen.firstMeasureNumber ?? facts.measures[0].number;
       const lastNum = facts.measures[facts.measures.length - 1].number;
       const bounds = [firstNum, ...publisher, lastNum + 1];
       let maxSpan = 0;
       for (let i = 1; i < bounds.length; i++) maxSpan = Math.max(maxSpan, bounds[i] - bounds[i - 1]);
-      if (maxSpan > frozen.measuresOnFirstPage * 1.25) publisher = [];
+      if (maxSpan > frozen.measuresOnFirstPage * 1.25) {
+        publisher = [];
+        demoted = true;
+      }
     }
     const heuristic =
       publisher.length > 0
@@ -2141,12 +2140,17 @@ async function applyPageBreaks(
             measures: facts.measures,
             capacityMeasures: frozen.measuresOnFirstPage,
             tempoBpm: facts.tempoBpm,
-            // A file whose SYSTEM breaks survived but whose page breaks did not is the single
-            // most likely thing we are handed — and a demoted-for-overflow publisher layout
-            // (above) lands here too. Restricting our page breaks to lines the engraver
-            // already broke means we never split one of their systems.
+            // A file whose SYSTEM breaks survived but whose page breaks did not keeps its lines:
+            // restrict our page breaks to the engraver's system breaks so we never split one.
+            // BUT a publisher DEMOTED for overflow (above) must NOT: their systems are sized for
+            // print density and are too sparse for our larger page, so the nearest legal break
+            // before a page overflows lands well short of full — leaving the bottom half blank.
+            // Demoted, we re-flow completely (see `newSystemFromXML` below), so any measure is a
+            // legal break and the heuristic can actually fill each page.
             restrictTo:
-              analysis.sufficiency !== "insufficient" ? analysis.systemBreaks : undefined,
+              !demoted && analysis.sufficiency !== "insufficient"
+                ? analysis.systemBreaks
+                : undefined,
           });
     // The same three inputs the editor shows provenance from, reported whatever happens below:
     // a score that needs no reflow still has a layout the user is entitled to see and edit.
@@ -2182,7 +2186,10 @@ async function applyPageBreaks(
 
     osmd.setOptions({
       newPageFromXML: true,
-      newSystemFromXML: analysis.sufficiency !== "insufficient",
+      // Keep the engraver's system breaks only when we are honouring their layout. A publisher
+      // DEMOTED for overflow must re-flow freely — holding their sparse systems is exactly what
+      // forced the half-blank pages — so it re-systemises to fill our page, like an insufficient file.
+      newSystemFromXML: !demoted && analysis.sufficiency !== "insufficient",
     });
     // setOptions re-runs the compact preset, which silently resets BOTH of these. Margins were
     // being missed: compact mode reads PageTopMarginNarrow and the preset zeroes it, so every
