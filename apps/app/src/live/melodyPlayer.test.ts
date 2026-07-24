@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { dynamicGain, gridFor, scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import {
+  dynamicGain,
+  gridFor,
+  scheduleEventsFrom,
+  vibratoDepthFor,
+  voiceDetunes,
+  voiceEnvelope,
+} from "./melodyPlayer.ts";
 import type { SampleGrid } from "./sampler.ts";
 import { buildPlayPlan, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 
@@ -152,5 +159,27 @@ describe("gridFor", () => {
     expect(gridFor({ piano: null }, "piano")).toBeNull();
     expect(gridFor(bank, "violin")).toBeNull();
     expect(gridFor(undefined, "piano")).toBeNull();
+  });
+
+  it("never samples a violin double stop — baked sample vibrato makes the interval wobble", () => {
+    const violin = { hz: [440], buffers: [] } as unknown as SampleGrid;
+    const both = { piano, violin };
+    expect(gridFor(both, "violin", 2)).toBeNull(); // dyad → pure synth
+    expect(gridFor(both, "violin", 1)).toBe(violin); // melody stays sampled
+    expect(gridFor(both, "piano", 2)).toBe(piano); // piano renders are steady — chords stay sampled
+  });
+});
+
+describe("chord voices are a beat-free tuning reference", () => {
+  it("a chord member is one pure saw; a solo note keeps the ±4c chorus pair", () => {
+    // Two saws ±4c apart guarantee ~2–4 Hz beating at an octave's coincident partial,
+    // which a string player hears as the octave being out of tune.
+    expect(voiceDetunes(true)).toEqual([0]);
+    expect(voiceDetunes(false)).toEqual([-4, 4]);
+  });
+
+  it("a chord's vibrato barely moves; a solo line keeps its expressive depth", () => {
+    expect(vibratoDepthFor(true)).toBeLessThanOrEqual(3);
+    expect(vibratoDepthFor(false)).toBe(9);
   });
 });

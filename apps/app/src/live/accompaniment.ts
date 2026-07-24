@@ -136,9 +136,11 @@ export async function startAccompaniment(
       const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
       // Quieter than the standalone preview so it sits under the player.
       const level = 0.11 / Math.sqrt(hzs.length);
-      // Shared vibrato rate per note so a double stop's interval doesn't wobble.
+      // Shared vibrato rate + inChord per note so a double stop's interval doesn't
+      // wobble or beat (chord voices are pure single saws — see voiceDetunes).
       const vibrato = vibratoRateFor(hzs[0]);
-      for (const hz of hzs) scheduleVoice(ctx, bus, hz, startAt, dur, level, "normal", vibrato);
+      for (const hz of hzs)
+        scheduleVoice(ctx, bus, hz, startAt, dur, level, "normal", vibrato, hzs.length > 1);
     }
   }
 
@@ -180,7 +182,17 @@ export async function startAccompaniment(
         const level = ACCOMPANIMENT_LEVEL / Math.sqrt(hzs.length);
         const vibrato = vibratoRateFor(hzs[0]); // one rate per note — see scheduleVoice
         for (const hz of hzs)
-          scheduleVoice(ctx, bus, hz, startAt, dur, level, n.articulation ?? "normal", vibrato);
+          scheduleVoice(
+            ctx,
+            bus,
+            hz,
+            startAt,
+            dur,
+            level,
+            n.articulation ?? "normal",
+            vibrato,
+            hzs.length > 1,
+          );
         next++;
       }
       if (next >= scheduled.length && pump != null) {

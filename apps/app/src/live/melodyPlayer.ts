@@ -90,11 +90,21 @@ export type SampleBank = Partial<Record<SampleInstrument, SampleGrid | null>>;
  * generated timeline (a scale, a practice drill) carries no instrument, and must keep
  * sounding exactly as it always has. Defaulting those to a piano would quietly turn violin
  * scale practice into a piano.
+ *
+ * A violin DOUBLE STOP (`pitchCount` ≥ 2) is never sampled: the violin renders carry deep
+ * baked-in vibrato (measured ±20–50c within a note) — tolerable melodically, but two
+ * samples an octave apart wobble against each other by up to ±40c, audibly out of tune on
+ * the one kind of note that IS a tuning reference. Those sound as pure synth dyads instead
+ * (a chord voice is a beat-free single saw — see `voiceDetunes`), trading timbre for an
+ * interval that is actually in tune. The piano renders are steady (≤10c), so piano chords
+ * stay sampled.
  */
 export function gridFor(
   bank: SampleBank | undefined,
   instrument: SampleInstrument | undefined,
+  pitchCount = 1,
 ): SampleGrid | null {
+  if (instrument === "violin" && pitchCount > 1) return null;
   return instrument ? (bank?.[instrument] ?? null) : null;
 }
 
@@ -210,16 +220,36 @@ export function vibratoRateFor(hz: number): number {
 }
 
 /**
- * One bowed-string voice: two saws a few cents apart (the gentle beating of a
- * real string) through a pitch-tracking lowpass, a bow-grip noise transient and
- * fast-then-blooming attack so the note speaks on its beat, a brief flat-to-pitch
- * settle, a release, and vibrato that fades in once a held note settles.
+ * Saw detunes (cents) for one voice. A solo melodic note keeps the ±4c pair — the gentle
+ * chorus of a real string. A note inside a double stop / chord gets ONE pure saw: the
+ * pair's beating lands exactly on the interval's coincident partial (an octave's 2f beats
+ * at ~2–4 Hz), and a string player hears beats there as the interval being OUT OF TUNE —
+ * the very thing dyad practice tunes against. Measured: the pair leaves each voice
+ * wandering ±6c window-to-window; the single saw is flat to <1c.
+ */
+export function voiceDetunes(inChord: boolean): number[] {
+  return inChord ? [0] : [-4, 4];
+}
+
+/** Vibrato depth (cents) for a voice. A chord/dyad is a tuning reference, so it barely
+ *  moves; a solo line keeps the expressive ±9c. (Chord voices also share one LFO rate —
+ *  see `scheduleVoice` — so what little movement remains never widens the interval.) */
+export function vibratoDepthFor(inChord: boolean): number {
+  return inChord ? 3 : 9;
+}
+
+/**
+ * One bowed-string voice: saw(s) through a pitch-tracking lowpass, a bow-grip noise
+ * transient and fast-then-blooming attack so the note speaks on its beat, a brief
+ * flat-to-pitch settle, a release, and vibrato that fades in once a held note settles.
+ * A solo note is two saws a few cents apart (the gentle beating of a real string); a
+ * chord member is one pure saw so the interval itself can't beat (see `voiceDetunes`).
  *
  * `vibratoHz` pins the vibrato rate. Callers sounding a double stop / chord MUST pass one
- * shared rate for all its pitches: two same-rate LFOs started at the same time move in
- * lockstep, so the interval stays fixed in cents — one hand vibrating both strings. Left to
- * their own per-pitch rates, an octave's two voices each wander ±9 cents independently and
- * the interval visibly wobbles by up to ~18 cents, which the ear hears as out of tune.
+ * shared rate for all its pitches (and `inChord`): two same-rate LFOs started at the same
+ * time move in lockstep, so the interval stays fixed in cents — one hand vibrating both
+ * strings. Left to their own per-pitch rates, an octave's two voices each wander
+ * independently and the interval visibly wobbles, which the ear hears as out of tune.
  */
 export function scheduleVoice(
   ctx: AudioContext,
@@ -230,8 +260,12 @@ export function scheduleVoice(
   level: number,
   articulation: Articulation = "normal",
   vibratoHz?: number,
+  inChord = false,
 ): void {
   const { speak, bloom, release } = voiceEnvelope(dur, articulation);
+  const detunes = voiceDetunes(inChord);
+  // A single pure saw sums quieter than the incoherent ±4c pair — keep loudness parity.
+  const amp = detunes.length === 1 ? level * Math.SQRT2 : level;
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
@@ -244,16 +278,16 @@ export function scheduleVoice(
 
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0, start);
-  gain.gain.linearRampToValueAtTime(level * 0.8, start + speak);
-  gain.gain.linearRampToValueAtTime(level, start + bloom);
-  gain.gain.setValueAtTime(level, start + Math.max(bloom, dur - release));
+  gain.gain.linearRampToValueAtTime(amp * 0.8, start + speak);
+  gain.gain.linearRampToValueAtTime(amp, start + bloom);
+  gain.gain.setValueAtTime(amp, start + Math.max(bloom, dur - release));
   gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
   filter.connect(gain).connect(out);
 
   const stopAt = start + dur + 0.05;
   // A string speaks a touch under pitch and centers as it settles.
   const settle = Math.min(0.05, dur * 0.3);
-  const oscs = [-4, 4].map((cents) => {
+  const oscs = detunes.map((cents) => {
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
     osc.frequency.value = hz;
@@ -275,7 +309,7 @@ export function scheduleVoice(
   scratch.type = "bandpass";
   scratch.frequency.value = Math.min(Math.max(hz * 2, 800), 3500);
   scratch.Q.value = 1.2;
-  const gripLevel = articulation === "legato" ? level * 0.12 : level * 0.5;
+  const gripLevel = articulation === "legato" ? amp * 0.12 : amp * 0.5;
   const scratchGain = ctx.createGain();
   scratchGain.gain.setValueAtTime(gripLevel, start);
   scratchGain.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(speak * 3, 0.04));
@@ -290,7 +324,7 @@ export function scheduleVoice(
     lfo.frequency.value = vibratoHz ?? vibratoRateFor(hz);
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(0, start);
-    depth.gain.linearRampToValueAtTime(9, start + Math.min(0.4, dur * 0.6));
+    depth.gain.linearRampToValueAtTime(vibratoDepthFor(inChord), start + Math.min(0.4, dur * 0.6));
     lfo.connect(depth);
     for (const osc of oscs) depth.connect(osc.detune);
     lfo.start(start);
@@ -489,8 +523,10 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
 
           // A real recording if we have one that covers this pitch; the oscillator synth if
           // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
-          // the end of the sample grid doesn't cost the whole chord its sampled sound.
-          const grid = gridFor(opts.samples, n.instrument);
+          // the end of the sample grid doesn't cost the whole chord its sampled sound —
+          // except violin double stops, which always take the synth (see gridFor).
+          const inChord = hzs.length > 1;
+          const grid = gridFor(opts.samples, n.instrument, hzs.length);
           // One vibrato rate for the whole note: a double stop's pitches must wobble
           // together or the interval itself wavers (see scheduleVoice).
           const vibrato = vibratoRateFor(hzs[0]);
@@ -499,7 +535,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
               sampleBus ??= buildSampleBus(ctx);
               if (playSample(ctx, sampleBus, grid, hz, startAt, dur, level)) continue;
             }
-            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation, vibrato);
+            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation, vibrato, inChord);
           }
         }
         next++;
