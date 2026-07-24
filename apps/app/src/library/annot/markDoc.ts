@@ -103,6 +103,18 @@ export function removeMarks(doc: MarkDoc, ids: readonly string[]): MarkDoc {
 }
 
 /**
+ * Replace the whole mark list in one revision — what the size-unlock migration commits, so
+ * a re-anchoring of fifty strokes is ONE history step and one undo restores the pixel
+ * originals. An identical list (same length, same references — what a migration with nothing
+ * to migrate produces) returns `doc` itself, the same-reference no-op convention `commit`
+ * and the store's `apply` key off to skip history and storage.
+ */
+export function replaceMarks(doc: MarkDoc, marks: Mark[]): MarkDoc {
+  if (marks.length === doc.marks.length && marks.every((m, i) => m === doc.marks[i])) return doc;
+  return next(doc, marks);
+}
+
+/**
  * Patch one mark in place. Unknown id is a no-op; `id` and `kind` in the patch are
  * ignored (see IMMUTABLE_MARK_FIELDS).
  */

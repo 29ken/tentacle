@@ -114,6 +114,7 @@ import {
 } from "../library/layout/breakOverrides.ts";
 import { StampPalette } from "../library/annot/StampPalette.tsx";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
+import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Mark, StampSymbol } from "../library/annot/types.ts";
 
 interface Overlay {
@@ -264,6 +265,15 @@ export interface ScoreViewHandle {
   openPageTurns(): void;
   /** Double-tap zoom: 2× about the given client point, or back to fit if already in. */
   toggleZoomAt(clientX: number, clientY: number): void;
+  /**
+   * The CURRENT frozen layout, as the pair the marks machinery speaks (`placeAnchored`'s
+   * snapshot + `drawMarks`' geometry) — what a shell needs to re-anchor pixel marks before a
+   * size change re-lays the score out (`annot/markMigrate.ts`). Null before the first layout:
+   * a migration run blind against no geometry would misplace every mark, so the shell must
+   * decline the unlock instead. Read from the refs, not the memoized state, so the handle
+   * (whose deps don't include the layout) always hands back the latest measure pass.
+   */
+  getMigrationContext(): { snapshot: LayoutSnapshot; geometry: RenderGeometry } | null;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -794,6 +804,21 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         );
         userFactorRef.current = target / fit;
         applyView(target);
+      },
+      getMigrationContext() {
+        const built = frozenRef.current;
+        if (!built) return null;
+        return {
+          snapshot: built.snapshot,
+          // The same triple the `geometry` memo assembles for the overlay, but from the refs:
+          // this handle's deps are [applyView], so closing over the memo would hand a shell
+          // the FIRST layout's geometry forever.
+          geometry: {
+            staffSpacePx: built.snapshot.staffSpacePx,
+            pageOrigins: built.pageOrigins,
+            pageSizePx: pageSizePxRef.current,
+          },
+        };
       },
     }),
     [applyView],

@@ -27,7 +27,8 @@ import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
-import { addMark, canRedo, canUndo, removeMarks, useAnnot } from "./annot/markDoc.ts";
+import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
+import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR } from "./annot/exportPdf.ts";
 import type { StampSymbol } from "./annot/types.ts";
 
@@ -273,16 +274,55 @@ export function FullscreenScore({
   /**
    * Pixel-anchored ink is exact against ONE frozen layout, so its existence locks the size.
    * (Note/region marks follow their measure through a re-flow and lock nothing — the same rule
-   * the page-turn editor applies.) The unlock ceremony is a later phase; today the button just
-   * says why it won't move.
+   * the page-turn editor applies.) The lock is no longer a wall: a tap on the locked button
+   * runs the UNLOCK CEREMONY below — warn, best-effort migrate the pixel marks onto the
+   * music, then change the size anyway.
    */
   const sizeLocked = marks.some((m) => m.anchor.kind === "pixel");
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
     if (sizeLocked) {
-      window.alert("Size is locked because you've marked up this piece.");
-      return;
+      /**
+       * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
+       * before the re-flow every pixel mark is re-anchored to its nearest measure (a `region`
+       * mark — survives re-layout approximately, `annot/markMigrate.ts`). The warning is the
+       * honest version of that trade: the markings move WITH the music, but a region anchor
+       * is approximate, so they may shift slightly. Declining leaves everything untouched.
+       */
+      if (
+        !window.confirm(
+          "Changing size will move your markings with the music — they may shift slightly. Continue?",
+        )
+      ) {
+        return;
+      }
+      // The migration needs the layout the marks were drawn on — the CURRENT frozen snapshot
+      // and geometry, which live inside ScoreView. Not there yet (still parsing/laying out)
+      // means migrating blind, which would misplace every mark — keep the old lock instead.
+      const ctx = scoreRef.current?.getMigrationContext();
+      if (!ctx) {
+        window.alert("Size is locked because you've marked up this piece.");
+        return;
+      }
+      // One `apply` = one history step, so a single undo restores the pixel originals (which
+      // also re-locks the size — pixel marks exist again). `replaceMarks` bumps `rev` like
+      // every other mutation, so the debounced saver persists the migrated document.
+      let result: MigrateResult | null = null;
+      applyMarks((d) => {
+        result = migratePixelMarks(d.marks, ctx.snapshot, ctx.geometry);
+        return replaceMarks(d, result.marks);
+      });
+      // A mark no measure could claim (ink drawn out in a margin) has no music-relative home
+      // and was removed — say so, the never-silent rule every skip in this feature follows.
+      const dropped = (result as MigrateResult | null)?.dropped ?? 0;
+      if (dropped > 0) {
+        window.alert(
+          `${dropped} marking${dropped === 1 ? "" : "s"} couldn't be matched to the music and ${dropped === 1 ? "was" : "were"} removed.`,
+        );
+      }
+      // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
+      // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.
     }
     const next = nextEngravingSize(size);
     saveScoreSize(scoreId, next); // this score keeps its size…
@@ -300,8 +340,10 @@ export function FullscreenScore({
     if (sizeLockConfirmedRef.current) return true;
     if (!saved) return true; // previews mount no annotation layer — nothing to lock
     if (sizeLocked) return true; // already locked — there is nothing new to consent to
+    // Truthful about the ceremony: the size is no longer unchangeable — changing it later
+    // migrates the ink onto the music, which is approximate. The consent names that cost.
     const ok = window.confirm(
-      `Marking up locks this piece at size ${size} — you won't be able to change the note size while your markings exist. Continue?`,
+      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
     );
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
@@ -659,12 +701,13 @@ export function FullscreenScore({
             </span>
           )}
         </div>
-        {/* Engraving size — cycles S→M→L→XL→S, a true re-flow via remount. Locked (dimmed)
-            once pixel ink exists: pixel-exact markings survive only the layout they were
-            drawn on. The unlock/migration ceremony is a later phase. */}
+        {/* Engraving size — cycles S→M→L→XL→S, a true re-flow via remount. Dimmed once pixel
+            ink exists: pixel-exact markings survive only the layout they were drawn on, so a
+            tap then runs the unlock ceremony (warn → migrate the marks onto the music →
+            change anyway) instead of cycling silently. Not aria-disabled: the button still
+            does something — the dim is a "this will ask first" cue, not a dead control. */}
         <button
           aria-label="Note size"
-          aria-disabled={sizeLocked}
           title="Note size"
           style={{
             ...barBtnStyle(false),
