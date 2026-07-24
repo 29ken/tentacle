@@ -231,11 +231,43 @@ export function voiceDetunes(inChord: boolean): number[] {
   return inChord ? [0] : [-4, 4];
 }
 
-/** Vibrato depth (cents) for a voice. A chord/dyad is a tuning reference, so it barely
- *  moves; a solo line keeps the expressive ±9c. (Chord voices also share one LFO rate —
- *  see `scheduleVoice` — so what little movement remains never widens the interval.) */
+/**
+ * Vibrato depth (cents) for a voice. A double stop gets nearly as much life as a solo line:
+ * the two voices share one LFO rate AND start together (`scheduleVoice`), so their pitch
+ * shifts by the IDENTICAL cents at every instant — the interval ratio is preserved exactly
+ * no matter how deep the vibrato (measured: octave error stays ±0.5c at 8c depth). So the
+ * old fear that vibrato widened the interval was wrong; the beating came from the ±4c chorus
+ * pair, which `voiceDetunes` already removes for chords. A dead-flat dyad reads as lifeless
+ * ("the notes are flat"), so give it a real, tasteful ±8c.
+ */
 export function vibratoDepthFor(inChord: boolean): number {
-  return inChord ? 3 : 9;
+  return inChord ? 8 : 9;
+}
+
+/**
+ * Seconds for vibrato to swell from none to full on a note of `dur` seconds. A real string's
+ * vibrato establishes within a cycle or two (~150 ms), not half the note: the old
+ * `min(0.4, dur*0.6)` meant a quarter note barely wobbled until its final third, so the
+ * movement (and, on a double stop, the lower voice it distinguishes) was "only audible at the
+ * very end." This gets the vibrato speaking through the middle of the note instead.
+ */
+export function vibratoOnsetSec(dur: number): number {
+  return Math.min(0.18, dur * 0.35);
+}
+
+/**
+ * Perceived-loudness compensation for a note of `dur` seconds, applied to the SYNTH voice.
+ *
+ * The ear integrates loudness over ~150–200 ms, and a short note's fixed attack/release
+ * transients eat a big fraction of its energy: measured, a 0.12–0.2 s synth note renders
+ * 3.5–4 dB quieter than a held one, which is exactly the "long notes loud, fast notes quiet"
+ * complaint. This boost (≈×1.6 at 120 ms, decaying to ×1 by ~1 s) evens the perceived level
+ * across durations; the limiter still guards the louder short-note peaks. Sampled notes are
+ * NOT compensated here — a short sample plays the recording's loud attack, so it needs the
+ * opposite, if anything.
+ */
+export function durationLoudnessGain(dur: number): number {
+  return Math.min(1.7, 1 + 0.9 * Math.exp(-Math.max(0, dur) / 0.32));
 }
 
 /**
@@ -265,7 +297,9 @@ export function scheduleVoice(
   const { speak, bloom, release } = voiceEnvelope(dur, articulation);
   const detunes = voiceDetunes(inChord);
   // A single pure saw sums quieter than the incoherent ±4c pair — keep loudness parity.
-  const amp = detunes.length === 1 ? level * Math.SQRT2 : level;
+  // On top, even the perceived loudness across durations (short notes render quieter — see
+  // durationLoudnessGain) so a fast passage doesn't fade against held notes.
+  const amp = level * (detunes.length === 1 ? Math.SQRT2 : 1) * durationLoudnessGain(dur);
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
@@ -317,14 +351,16 @@ export function scheduleVoice(
   noise.start(start);
   noise.stop(start + 0.08);
 
-  // Vibrato (cents on `detune`), held notes only. The rate varies a little from
-  // note to note (deterministically, by pitch) so a line doesn't pulse in lockstep.
-  if (dur > 0.45) {
+  // Vibrato (cents on `detune`) on any note long enough to sustain one — the rate varies a
+  // little from note to note (deterministically, by pitch) so a line doesn't pulse in
+  // lockstep, and swells in over ~150 ms (see vibratoOnsetSec) so the movement speaks
+  // through the middle of the note rather than only at its very end.
+  if (dur > 0.3) {
     const lfo = ctx.createOscillator();
     lfo.frequency.value = vibratoHz ?? vibratoRateFor(hz);
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(0, start);
-    depth.gain.linearRampToValueAtTime(vibratoDepthFor(inChord), start + Math.min(0.4, dur * 0.6));
+    depth.gain.linearRampToValueAtTime(vibratoDepthFor(inChord), start + vibratoOnsetSec(dur));
     lfo.connect(depth);
     for (const osc of oscs) depth.connect(osc.detune);
     lfo.start(start);

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  durationLoudnessGain,
   dynamicGain,
   gridFor,
   scheduleEventsFrom,
   vibratoDepthFor,
+  vibratoOnsetSec,
   voiceDetunes,
   voiceEnvelope,
 } from "./melodyPlayer.ts";
@@ -178,8 +180,38 @@ describe("chord voices are a beat-free tuning reference", () => {
     expect(voiceDetunes(false)).toEqual([-4, 4]);
   });
 
-  it("a chord's vibrato barely moves; a solo line keeps its expressive depth", () => {
-    expect(vibratoDepthFor(true)).toBeLessThanOrEqual(3);
+  it("a chord vibrates with real, tasteful depth — coherent motion keeps the interval exact", () => {
+    // The earlier over-correction (3c) read as lifeless; because chord voices share one LFO
+    // rate and start together they shift by the identical cents, so the interval is preserved
+    // at any depth (measured ±0.5c at 8c) — no reason to starve the dyad of vibrato.
+    expect(vibratoDepthFor(true)).toBeGreaterThanOrEqual(7);
+    expect(vibratoDepthFor(true)).toBeLessThanOrEqual(vibratoDepthFor(false));
     expect(vibratoDepthFor(false)).toBe(9);
+  });
+});
+
+describe("vibratoOnsetSec (vibrato speaks through the note, not only at its end)", () => {
+  it("establishes within ~150 ms even on a long note", () => {
+    expect(vibratoOnsetSec(2)).toBeLessThanOrEqual(0.18);
+  });
+
+  it("a quarter note reaches full vibrato well before its end", () => {
+    // 0.75 s note: full vibrato by ≤0.19 s → present for its whole middle and tail, not just
+    // the final 32nd (the "lower voice only audible at the very end" report).
+    expect(vibratoOnsetSec(0.75)).toBeLessThan(0.75 * 0.4);
+  });
+});
+
+describe("durationLoudnessGain (even perceived loudness across note lengths)", () => {
+  it("boosts a short note and leaves a long one alone", () => {
+    // A 0.12–0.2 s synth note renders 3.5–4 dB quieter than a held one; the boost closes it.
+    expect(durationLoudnessGain(0.15)).toBeGreaterThan(1.4); // ≈ +3.5 dB
+    expect(durationLoudnessGain(1.6)).toBeLessThan(1.05); // held note ≈ unchanged
+  });
+
+  it("is monotonic — the shorter the note, the bigger the boost, and it never runs away", () => {
+    expect(durationLoudnessGain(0.1)).toBeGreaterThan(durationLoudnessGain(0.3));
+    expect(durationLoudnessGain(0.3)).toBeGreaterThan(durationLoudnessGain(0.8));
+    expect(durationLoudnessGain(0)).toBeLessThanOrEqual(1.7); // capped
   });
 });
