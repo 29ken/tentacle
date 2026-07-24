@@ -11,11 +11,13 @@ import {
   community,
   type Assignment,
   type AssignmentPiece,
+  type AssignmentProgress,
   type ClassroomDetail,
   type ClassroomSummary,
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
+import { armHomework } from "./homeworkReporter.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -735,6 +737,7 @@ function AssignmentCard({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
 
   const toggleDone = async () => {
     if (busy) return;
@@ -785,7 +788,13 @@ function AssignmentCard({
           {assignment.piece ? (
             <button
               className="assignment-piece"
-              onClick={() => onPlayScore(pieceToScore(assignment.piece!), "live")}
+              onClick={() => {
+                // Arm the verified-homework reporter so the graded run that's
+                // about to happen is filed against this assignment. Teachers
+                // previewing their own assignment shouldn't count as a turn-in.
+                if (!isTeacher) armHomework(classId, assignment);
+                onPlayScore(pieceToScore(assignment.piece!), "live");
+              }}
               aria-label={`Open sheet music for ${assignment.piece.title}`}
             >
               <span className="assignment-piece-icon" aria-hidden="true">
@@ -818,12 +827,29 @@ function AssignmentCard({
 
           <span className="assignment-meta hint">
             {assignment.due_at && <span className="chip">Due {assignment.due_at}</span>}
+            {!isTeacher && assignment.verified && (
+              <span className="chip">
+                ✓ Played
+                {assignment.best_score != null && ` · best ${Math.round(assignment.best_score)}`}
+              </span>
+            )}
             {isTeacher ? (
-              <span>{assignment.done_count} turned in</span>
+              <button
+                className="text-btn"
+                onClick={() => setShowProgress((v) => !v)}
+                aria-expanded={showProgress}
+              >
+                {assignment.done_count} turned in · {assignment.verified_count ?? 0} verified{" "}
+                {showProgress ? "▴" : "▾"}
+              </button>
             ) : (
               <span>{timeAgo(assignment.created_at)}</span>
             )}
           </span>
+
+          {isTeacher && showProgress && (
+            <ProgressPanel token={token} classId={classId} assignmentId={assignment.id} />
+          )}
         </div>
         {isTeacher && (
           <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
@@ -831,6 +857,92 @@ function AssignmentCard({
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Teacher-only drill-down under an assignment: who actually played the piece
+ *  (verified, with attempts + best score), who only ticked the box, and who
+ *  hasn't started — fetched on expand so the class view stays one request. */
+function ProgressPanel({
+  token,
+  classId,
+  assignmentId,
+}: {
+  token: string;
+  classId: number;
+  assignmentId: number;
+}) {
+  const [progress, setProgress] = useState<AssignmentProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    community
+      .assignmentProgress(token, classId, assignmentId)
+      .then((p) => !cancelled && setProgress(p))
+      .catch((e: Error) => !cancelled && setError(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [token, classId, assignmentId]);
+
+  if (error) {
+    return (
+      <p className="hint" style={{ margin: "6px 0 0" }}>
+        {error}
+      </p>
+    );
+  }
+  if (!progress) {
+    return (
+      <p className="hint" style={{ margin: "6px 0 0" }}>
+        Loading…
+      </p>
+    );
+  }
+  if (progress.students.length === 0) {
+    return (
+      <p className="hint" style={{ margin: "6px 0 0" }}>
+        No students in this class yet.
+      </p>
+    );
+  }
+  return (
+    <div style={{ marginTop: 6 }}>
+      {progress.students.map((s) => (
+        <div
+          key={s.user.username}
+          className="row"
+          style={{ gap: 8, alignItems: "center", padding: "4px 0" }}
+        >
+          <ClassAvatar name={s.user.display_name} size={28} url={s.user.avatar} />
+          <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
+            <span className="post-display">{s.user.display_name}</span>
+            <span className="post-handle mono">
+              {s.verified
+                ? `Played ${s.attempts}× · best ${Math.round(s.best_score ?? 0)}`
+                : s.done
+                  ? "Marked done — not played here"
+                  : "Not started"}
+            </span>
+          </span>
+          {s.verified ? (
+            <span
+              className="chip"
+              style={{
+                background: "var(--accent-community)",
+                color: "#fff",
+                borderColor: "transparent",
+              }}
+            >
+              ✓ Verified
+            </span>
+          ) : (
+            s.done && <span className="chip">Done</span>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
