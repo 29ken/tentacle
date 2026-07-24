@@ -2173,37 +2173,35 @@ async function applyPageBreaks(
     // page fits the capacity this exact engraving measured (×1.25 slack — a slightly full
     // page compresses fine; a 2× page never does). Demoted, their SYSTEM breaks still
     // restrict the heuristic below, so we never split a line the engraver set.
-    let demoted = false;
+    // SIZE FIRST, THEN FILL (Ken's rule). Capacity was just measured at the user's CHOSEN size,
+    // so the engraver's page layout is only worth keeping when it still fills THAT page — no
+    // blank bottoms, no overflow. Trust the publisher's breaks only when every page lands in a
+    // sensible band of the measured capacity; the natural short LAST page is exempt (a piece just
+    // ends). Otherwise drop them and recompute to fill.
     if (publisher.length > 0 && frozen.measuresOnFirstPage > 0) {
+      const cap = frozen.measuresOnFirstPage;
       const firstNum = frozen.firstMeasureNumber ?? facts.measures[0].number;
       const lastNum = facts.measures[facts.measures.length - 1].number;
       const bounds = [firstNum, ...publisher, lastNum + 1];
-      let maxSpan = 0;
-      for (let i = 1; i < bounds.length; i++) maxSpan = Math.max(maxSpan, bounds[i] - bounds[i - 1]);
-      if (maxSpan > frozen.measuresOnFirstPage * 1.25) {
-        publisher = [];
-        demoted = true;
-      }
+      const spans: number[] = [];
+      for (let i = 1; i < bounds.length; i++) spans.push(bounds[i] - bounds[i - 1]);
+      const overflows = Math.max(...spans) > cap * 1.25; // a page too full → OSMD doubles it
+      const underfills = spans.slice(0, -1).some((s) => s < cap * 0.7); // a non-final page half-empty
+      if (overflows || underfills) publisher = [];
     }
-    const heuristic =
-      publisher.length > 0
-        ? []
-        : heuristicBreaks({
-            measures: facts.measures,
-            capacityMeasures: frozen.measuresOnFirstPage,
-            tempoBpm: facts.tempoBpm,
-            // A file whose SYSTEM breaks survived but whose page breaks did not keeps its lines:
-            // restrict our page breaks to the engraver's system breaks so we never split one.
-            // BUT a publisher DEMOTED for overflow (above) must NOT: their systems are sized for
-            // print density and are too sparse for our larger page, so the nearest legal break
-            // before a page overflows lands well short of full — leaving the bottom half blank.
-            // Demoted, we re-flow completely (see `newSystemFromXML` below), so any measure is a
-            // legal break and the heuristic can actually fill each page.
-            restrictTo:
-              !demoted && analysis.sufficiency !== "insufficient"
-                ? analysis.systemBreaks
-                : undefined,
-          });
+    // Kept only when it fills at this size; otherwise every path recomputes below.
+    const keepPublisher = publisher.length > 0;
+    const heuristic = keepPublisher
+      ? []
+      : heuristicBreaks({
+          measures: facts.measures,
+          capacityMeasures: frozen.measuresOnFirstPage,
+          tempoBpm: facts.tempoBpm,
+          // No `restrictTo`. At the user's chosen size the engraver's system breaks rarely fall
+          // where OUR page fills, so pinning our page breaks to them stranded the last legal
+          // break well short of full — the half-blank bottoms. We let OSMD re-flow systems freely
+          // (`newSystemFromXML` off below) and break wherever the page actually fills.
+        });
     // The same three inputs the editor shows provenance from, reported whatever happens below:
     // a score that needs no reflow still has a layout the user is entitled to see and edit.
     const context: BreakContext = {
@@ -2238,10 +2236,10 @@ async function applyPageBreaks(
 
     osmd.setOptions({
       newPageFromXML: true,
-      // Keep the engraver's system breaks only when we are honouring their layout. A publisher
-      // DEMOTED for overflow must re-flow freely — holding their sparse systems is exactly what
-      // forced the half-blank pages — so it re-systemises to fill our page, like an insufficient file.
-      newSystemFromXML: !demoted && analysis.sufficiency !== "insufficient",
+      // Keep the engraver's system breaks ONLY when we are reproducing their (well-filling) page
+      // layout. Any recomputed layout re-flows systems freely so it can fill the chosen size —
+      // holding sparse engraver systems is exactly what forced the half-blank pages.
+      newSystemFromXML: keepPublisher,
     });
     // setOptions re-runs the compact preset, which silently resets BOTH of these. Margins were
     // being missed: compact mode reads PageTopMarginNarrow and the preset zeroes it, so every
