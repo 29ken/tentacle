@@ -52,11 +52,16 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   applyCursorStyle,
   applyPageMargins,
+  estimateParseMs,
   hideCursor,
+  nextFrame,
   placeCursorAtBeat,
+  recordParseMs,
   renderProgressively,
   type ProgressiveRender,
+  type RenderProgress,
 } from "../ui/osmdView.ts";
+import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
@@ -89,6 +94,8 @@ import {
   type BreakOverrides,
 } from "../library/layout/pageBreaks.ts";
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
+import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
+import { settleSnapScroll, snapStops, turnSnapActive } from "../library/layout/pageSnap.ts";
 import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
 import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
@@ -229,6 +236,15 @@ interface ScoreViewProps {
 export interface ScoreViewHandle {
   /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
   scrollToPage(index: number): void;
+  /**
+   * Open the page-turns editor (the immersive shell has no inline toolbar to reach it).
+   * Safe to call before pagination has settled — the panel appears once the layout's
+   * publisher/computed story is known. The save flow calls this right after a save, so
+   * "where do the pages turn" is SHOWN with its defaults rather than asked as a question.
+   */
+  openPageTurns(): void;
+  /** Double-tap zoom: 2× about the given client point, or back to fit if already in. */
+  toggleZoomAt(clientX: number, clientY: number): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -287,11 +303,30 @@ const BREAK_REFLOW_MAX_MEASURES = 400;
 // pathological-narrow-page failure this originally guarded is structurally gone.)
 const RENDER_MAX_RETRIES = 10;
 
+/** Slice of the immersive progress bar owned by the MusicXML parse (the layout owns the
+ *  rest) — roughly their relative costs on a big score. */
+const PARSE_SHARE = 0.3;
+
 // How long after the last resize to re-measure and re-fit. iOS reports the settled viewport size
 // late after a rotation, so a fit taken on the frame the resize fired can read the OLD orientation's
 // dimensions; re-fitting once the churn stops corrects it. Long enough to outlast the rotate
 // animation (~200ms) plus iOS's own settling, short enough not to be seen as lag.
 const ROTATE_SETTLE_MS = 280;
+
+/**
+ * How long a released page-turn's smooth settle owns the scroll — the old fullscreen reader's
+ * proven value. Long enough for WebKit's smooth `scrollTo` over one page-height to land, short
+ * enough that a stale settle record (or a held-off cursor-follow) cannot linger noticeably.
+ */
+const TURN_SETTLE_MS = 450;
+
+/**
+ * Travel below which a one-finger touch is still a TAP — the shell's chrome toggle, not a turn
+ * drag. Matches `PdfReader`'s 10px slop so the two readers agree on what a tap is, and sits a
+ * hair under `fingerTurn.FLICK_MIN_TRAVEL_PX` by design (see its comment): anything this
+ * surface treats as a tap can never reach the flick decision.
+ */
+const TURN_TAP_SLOP_PX = 10;
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -397,6 +432,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const loadedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Parse+first-layout progress behind the immersive render cover (inline keeps the skeleton). */
+  const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
   /**
    * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
    * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
@@ -529,6 +566,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   // offset together and must not have the browser clamp the offset against a stale size.
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
   const pinchActiveRef = useRef(false);
+  /**
+   * Until when (`performance.now()` ms) playback's cursor-follow must NOT scroll. The
+   * reading-fit turn gesture owns the viewport from touch-down through its settle animation,
+   * and the per-beat `scrollIntoView` would otherwise yank the sheet out from under the finger
+   * mid-flick — two animators tugging at one scroller, the exact fight `PdfReader` documents.
+   * Infinity while the finger is down; release + `TURN_SETTLE_MS` while a settle animates; 0
+   * whenever nothing user-driven is in flight. A ref because the touch handlers that write it
+   * are registered once and the cursor effect must read it without depending on it.
+   */
+  const followHoldUntilRef = useRef(0);
 
   /** Has OSMD actually drawn notation into the host — a sized SVG — as opposed to a
    * cleared/degenerate render that shows as a blank sheet? */
@@ -565,6 +612,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     viewRef.current = v;
     setView(v);
   }, []);
+
+  // TEMP DEBUG — remove after device verification of the flick gate + filmstrip jump.
+  // Writes the live gesture-gate inputs where the shell's overlay (FullscreenScore) can
+  // show them on the glass; the two failures reproduce only on hardware.
+  const dbg = (patch: Record<string, unknown>): void => {
+    const w = window as unknown as { __readerDbg?: Record<string, unknown> };
+    w.__readerDbg = { ...(w.__readerDbg ?? {}), ...patch, t: Date.now() };
+  };
 
   // ---- two-page spread (immersive landscape only — see `spreadInLandscape`) ------------
   const [spreadActive, setSpreadActive] = useState(false);
@@ -692,10 +747,33 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const o = origins[i];
         const ph = pageSizePxRef.current.height * viewRef.current;
         const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
+        dbg({ jump: { i, top: Math.round(top), n: origins.length, st: Math.round(wrap.scrollTop) } }); // TEMP DEBUG
         wrap.scrollTo({ top, behavior: "smooth" });
       },
+      openPageTurns() {
+        setShowBreaks(true);
+      },
+      toggleZoomAt(clientX: number, clientY: number) {
+        // Double-tap zoom, the PDF reader's habit: zoomed out → 2× about the tapped point
+        // (the passage under the finger stays put — scrollForZoom); zoomed in → back to fit.
+        const wrap = wrapRef.current;
+        const fit = fitRef.current;
+        if (!wrap || !(fit > 0)) return;
+        const r = wrap.getBoundingClientRect();
+        const focal = { x: clientX - r.left, y: clientY - r.top };
+        const zoomedIn = viewRef.current > fit * 1.1;
+        const target = zoomedIn ? fit : clampView(fit * 2, fit);
+        pendingScrollRef.current = scrollForZoom(
+          { left: wrap.scrollLeft, top: wrap.scrollTop },
+          focal,
+          viewRef.current,
+          target,
+        );
+        userFactorRef.current = target / fit;
+        applyView(target);
+      },
     }),
-    [],
+    [applyView],
   );
 
   /**
@@ -967,7 +1045,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       hideCursor(osmd);
       return;
     }
-    placeCursorAtBeat(osmd, cursorBeat, true);
+    // Follow only while the user is not driving the scroll: a per-beat scrollIntoView landing
+    // mid-turn (or mid-settle) would fight the gesture for the scroller. The hold is written by
+    // the wrap's turn handlers; the first beat after it expires resumes the follow.
+    placeCursorAtBeat(osmd, cursorBeat, performance.now() >= followHoldUntilRef.current);
   }, [cursorBeat, frozen, loading]);
 
   const geometry: RenderGeometry | null = useMemo(() => {
@@ -1132,6 +1213,31 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // finger navigates the sheet the browser can no longer scroll for us).
     let panning = false;
     let panStart = { x: 0, y: 0, left: 0, top: 0 };
+    // One-finger PAGE-TURN state — immersive reading fit only (see `pageSnap.turnSnapActive`).
+    // The swipe is driven BY HAND even where native scroll is alive: a native flick carries its
+    // own momentum past the settle target and the two animations fight (the reason PdfReader
+    // hand-drives its overlay turns), and the snap children here sit inside a transformed layer
+    // where native scroll-snap cannot be trusted anyway (see `pageSnap.ts`). On release the
+    // page settles by the same flick-or-distance physics the PDF reader uses.
+    let turning = false;
+    let turnStart = { y: 0, top: 0, moved: false };
+    let turnSamples: {
+      prev: { pos: number; t: number } | null;
+      last: { pos: number; t: number } | null;
+    } = { prev: null, last: null };
+    // Where the last release's smooth settle is heading while it still animates, so a second
+    // flick can finish it INSTANTLY before measuring — consecutive flicks then compose into
+    // consecutive turns instead of re-targeting the page being left (mid-animation the scroll
+    // offset is a fraction of a page, which rounds back to the start page — the old fullscreen
+    // reader's proven fix). Expired after TURN_SETTLE_MS: a record that outlives its animation
+    // outlives its layout (a filmstrip jump, a rotation both move the page afterwards), and
+    // applying it then would fling the sheet to an offset that no longer names a page.
+    let settleTarget: number | null = null;
+    let settleClear = 0;
+    /** The measured snap stops at the CURRENT view scale — recomputed per gesture, so a
+     *  rotation or pagination reflow mid-session can never leave the turn on stale offsets. */
+    const turnStops = (): number[] =>
+      snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
     // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
     // faster than it paints, so applying the scale on every event queues redundant React renders
     // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
@@ -1185,6 +1291,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const d = dist(f[0], f[1]);
         if (d <= 0) return;
         panning = false; // a second finger promotes a pan into a pinch
+        turning = false; // …and a turn drag too — a pinch must never end in a page settle
+        followHoldUntilRef.current = 0; // the promoted turn's cursor hold must not outlive it
         startDist = d;
         startView = viewRef.current;
         latestDist = d;
@@ -1198,11 +1306,66 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         wrap.style.touchAction = "none";
         return;
       }
+      if (f.length !== 1) return;
+      // TEMP DEBUG — every one-finger touchstart records what the turn gate saw.
+      if (immersive) {
+        const s = turnStops();
+        dbg({
+          gate: {
+            v: +viewRef.current.toFixed(4),
+            f: +fitRef.current.toFixed(4),
+            n: s.length,
+            pitch: s.length > 1 ? Math.round(s[1] - s[0]) : -1,
+            vh: wrap.clientHeight,
+            auto: autoFitRef.current,
+            seek: !!seekDragRef.current,
+            on: turnSnapActive({
+              view: viewRef.current,
+              fit: fitRef.current,
+              stops: s,
+              viewportPx: wrap.clientHeight,
+            }),
+          },
+        });
+      }
+      // The reading-fit PAGE TURN (immersive only). Checked BEFORE the pen-mode pan so the two
+      // navigation styles agree with PdfReader's split: at fit a finger TURNS pages — whether
+      // or not a Pencil owns drawing — and only zoomed in does it pan. `seekDragRef` is set by
+      // the pointerdown that precedes this touchstart (the ordering the pinch branch's
+      // `seekDragRef.current = null` already relies on), so a grab of the playback line stands
+      // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
+      // cursor and must never settle.
+      if (
+        immersive &&
+        !autoFitRef.current &&
+        !seekDragRef.current &&
+        turnSnapActive({
+          view: viewRef.current,
+          fit: fitRef.current,
+          stops: turnStops(),
+          viewportPx: wrap.clientHeight,
+        })
+      ) {
+        // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
+        // real page boundary and consecutive flicks compose — see `settleTarget`.
+        if (settleTarget != null) {
+          wrap.scrollTop = settleTarget;
+          settleTarget = null;
+        }
+        turning = true;
+        turnStart = { y: f[0].clientY, top: wrap.scrollTop, moved: false };
+        turnSamples = { prev: null, last: { pos: wrap.scrollTop, t: performance.now() } };
+        // Playback's cursor-follow scrolls per beat; while the finger owns the sheet it must
+        // not — held until the release (and its settle) has finished. See the cursor effect.
+        followHoldUntilRef.current = Infinity;
+        wrap.style.touchAction = "none";
+        return;
+      }
       // One finger, and the Pencil has taken over drawing: pan the sheet by hand, since its
       // native scroll is now off (the overlay above is touch-action:none). In every other state
       // (read mode, or a finger-only draw session) we leave the touch alone — native scroll and
       // finger drawing must behave exactly as they did before annotation existed.
-      if (f.length === 1 && navByFingerRef.current) {
+      if (navByFingerRef.current) {
         panning = true;
         pinchActiveRef.current = false;
         seekDragRef.current = null;
@@ -1213,6 +1376,31 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
     const onTouchMove = (e: TouchEvent) => {
       const f = fingers(e.touches);
+      if (turning) {
+        // Stand down mid-drag for the two owners that outrank a turn: a stroke that started
+        // under the pen (the resting palm reached here first — settling on its lift would slide
+        // the sheet out from under the line), and a grab of the playback line (belt for the
+        // touchstart ordering check — the pointer path owns that gesture).
+        if (penStrokeActiveRef.current || seekDragRef.current) {
+          turning = false;
+          wrap.style.touchAction = "";
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
+        // preventDefault from the FIRST move: this is what keeps the browser's own scroll (and
+        // the momentum it would carry past the settle target) out of the gesture entirely.
+        e.preventDefault();
+        const dy = f[0].clientY - turnStart.y;
+        if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
+        const next = turnStart.top - dy;
+        wrap.scrollTop = next;
+        // Keep the last two samples so the release can tell a flick from a slow drag — sampled
+        // from the WANTED offset, not read back from the scroller (a layout read per move).
+        turnSamples.prev = turnSamples.last;
+        turnSamples.last = { pos: next, t: performance.now() };
+        return;
+      }
       if (panning) {
         if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
         e.preventDefault();
@@ -1228,6 +1416,51 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
     const onTouchEnd = (e: TouchEvent) => {
       const f = fingers(e.touches);
+      if (turning) {
+        if (f.length >= 1) return; // a stylus lifted mid-turn — the finger still owns the drag
+        turning = false;
+        wrap.style.touchAction = "";
+        const samples = turnSamples;
+        turnSamples = { prev: null, last: null };
+        // A TAP (never moved past slop) is the shell's chrome toggle — the click that follows
+        // must arrive with the sheet exactly where it was, so no settle. A pen stroke or a line
+        // grab that took over mid-drag gets the same stand-down as the move handler.
+        const cancelled = e.type === "touchcancel";
+        if ((!turnStart.moved && !cancelled) || penStrokeActiveRef.current || seekDragRef.current) {
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        // A CANCEL (the system took the touch — a notification, Control Centre) still settles,
+        // but by DISTANCE only: unlike PdfReader there is no native snap underneath to put a
+        // half-turned page right, so resting mid-seam would strand the reader between pages —
+        // while honouring a velocity the user never released would turn a page they didn't ask for.
+        const velocity =
+          !cancelled && sampleIsFresh(samples.last, performance.now())
+            ? releaseVelocity(samples.prev, samples.last)
+            : 0;
+        const target = settleSnapScroll({
+          stops: turnStops(),
+          startScroll: turnStart.top,
+          pos: wrap.scrollTop,
+          velocity,
+          maxScroll: wrap.scrollHeight - wrap.clientHeight,
+        });
+        if (target === wrap.scrollTop) {
+          // Already resting on the target (a spring-back that never left): nothing animates, so
+          // release the cursor-follow hold now rather than after a phantom settle window.
+          settleTarget = null;
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        settleTarget = target;
+        window.clearTimeout(settleClear);
+        settleClear = window.setTimeout(() => {
+          settleTarget = null;
+        }, TURN_SETTLE_MS);
+        followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+        wrap.scrollTo({ top: target, behavior: "smooth" });
+        return;
+      }
       if (panning) {
         if (f.length === 1) return; // still one finger down — keep panning
         panning = false;
@@ -1256,10 +1489,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       wrap.removeEventListener("touchend", onTouchEnd);
       wrap.removeEventListener("touchcancel", onTouchEnd);
       if (raf) cancelAnimationFrame(raf);
+      window.clearTimeout(settleClear);
       pinchActiveRef.current = false;
+      followHoldUntilRef.current = 0; // a torn-down gesture must not keep muting cursor-follow
       wrap.style.touchAction = "";
     };
-  }, []);
+    // `immersive` is the one prop the turn gesture reads; constant for any real mount (a shell
+    // is immersive or it is not), so re-registering on it is a formality, not a churn source.
+  }, [immersive]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1309,14 +1546,37 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         loadedXmlRef.current = xml;
 
         prepareFrozen(osmd);
+        if (immersive) {
+          // Let the cover + bar PAINT before the synchronous parse seizes the thread —
+          // without this yield the bar starts life already frozen.
+          setProgress({ value: 0, next: PARSE_SHARE, etaMs: estimateParseMs(xml) });
+          await nextFrame();
+          if (cancelled) return;
+        }
+        const parseT0 = performance.now();
         await osmd.load(xml);
+        recordParseMs(xml, performance.now() - parseT0); // calibrate the next score's estimate
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = CANONICAL_SCALE;
+        if (immersive) setProgress({ value: PARSE_SHARE });
 
         // Content first: draw enough to fill the viewport, drop the spinner and let the user
         // read/scroll, then finish the rest of the score in the background.
-        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, previewOnly });
+        const prog = renderProgressively(osmd, {
+          viewportEl: wrapRef.current,
+          previewOnly,
+          // The layout drives the rest of the bar, above the parse's slice. Harmless after
+          // the cover lifts — the state just stops being rendered.
+          onProgress: immersive
+            ? (p) =>
+                setProgress({
+                  value: PARSE_SHARE + p.value * (1 - PARSE_SHARE),
+                  next: p.next == null ? undefined : PARSE_SHARE + p.next * (1 - PARSE_SHARE),
+                  etaMs: p.etaMs,
+                })
+            : undefined,
+        });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
@@ -1667,6 +1927,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         )}
       </div>
 
+      {/* The immersive render cover: parse + first layout behind a real progress bar (the
+          fullscreen wait on a big score), lifting the moment the first screen is readable —
+          the progressive render's whole point. Inline surfaces keep the lightweight skeleton. */}
+      {immersive && loading && !error && (
+        <div style={renderCoverStyle}>
+          <span className="spinner" />
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
+          <SmoothBar {...progress} />
+        </div>
+      )}
+
       {/* The shared violin tool bar. Text marks are not offered here: an engraved score has no
           stable pixel page to type onto, so `PdfReader` is the only surface that allows one. */}
       {annotation && paletteControls && !previewOnly && (
@@ -1714,6 +1985,22 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     </div>
   );
 });
+
+/** Opaque over the whole reader while the immersive first render lands — the bar IS the
+ *  readout (a React-rendered % can't tick while the parse blocks the thread). */
+const renderCoverStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 6,
+  background: "#fff",
+  color: "#111",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 12,
+  padding: 24,
+};
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",

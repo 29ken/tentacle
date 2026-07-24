@@ -56,6 +56,8 @@ import type { StampSymbol } from "./annot/types.ts";
 
 /** Same auto-hide the PDF reader uses — one habit, both readers. */
 const CHROME_AUTOHIDE_MS = 3000;
+/** Window in which a second tap means ZOOM, not another chrome toggle — PdfReader's 300ms. */
+const DOUBLE_TAP_MS = 300;
 /** Filmstrip tile height, matching `PdfReader`'s strip so the two readers' bottoms rhyme. */
 const THUMB_TILE_H = 92;
 const THUMB_TILE_GAP = 4;
@@ -100,6 +102,7 @@ export function FullscreenScore({
   downloadUrl,
   saved = true,
   onSave,
+  reviewPageTurnsOnOpen = false,
   onPlayAlong,
   onClose,
 }: {
@@ -123,6 +126,13 @@ export function FullscreenScore({
    * what dismisses the button and brings ✎ / Play along in.
    */
   onSave?: () => Promise<boolean>;
+  /**
+   * Open with the page-turns panel showing — the save-time step: a save from the DETAIL
+   * page lands here so the fresh piece's default turns (publisher's or computed, with
+   * provenance) are shown for a one-glance accept. Closing the panel IS accepting; nothing
+   * is gated on it. A save from the reader's own top bar does the same without this prop.
+   */
+  reviewPageTurnsOnOpen?: boolean;
   /** Leave the reader for the live play-along screen. */
   onPlayAlong: () => void;
   onClose: () => void;
@@ -132,8 +142,22 @@ export function FullscreenScore({
   /** The div the reader fills — also where the filmstrip finds the engraved page SVGs. */
   const fillRef = useRef<HTMLDivElement>(null);
 
+  // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
+  // onto the glass; the flick + filmstrip failures reproduce only on hardware.
+  const [dbgText, setDbgText] = useState("");
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const w = window as unknown as { __readerDbg?: Record<string, unknown> };
+      setDbgText(w.__readerDbg ? JSON.stringify(w.__readerDbg) : "(no gesture yet)");
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
+  /** Pending single-tap chrome toggle, cancellable by a second tap (= double-tap zoom). */
+  const tapTimerRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(tapTimerRef.current), []);
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
 
   // --- landscape mode (the Newzik fork: two-page spread vs half-page width-fill) --------
@@ -153,6 +177,13 @@ export function FullscreenScore({
   // --- save-from-the-reader (preview only — see `onSave`) -------------------------------
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+
+  // The save-time page-turn step, when the save happened on the detail page.
+  useEffect(() => {
+    if (reviewPageTurnsOnOpen) scoreRef.current?.openPageTurns();
+    // Mount-time intent only — a later prop flip has no one to show it to.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // --- playback transport --------------------------------------------------------------
   const [timeline, setTimeline] = useState<PlayTimeline | null>(null);
@@ -470,8 +501,21 @@ export function FullscreenScore({
       <div
         ref={fillRef}
         style={scoreFillStyle}
-        onClick={() => {
-          if (!annotating) setChrome((c) => !c);
+        onClick={(e) => {
+          if (annotating) return;
+          // Double-tap arbitration, the PDF reader's: a second tap inside the window is a
+          // ZOOM (about the tapped passage), and the deferred chrome toggle is cancelled —
+          // so a double-tap never flickers the bars.
+          if (tapTimerRef.current) {
+            window.clearTimeout(tapTimerRef.current);
+            tapTimerRef.current = 0;
+            scoreRef.current?.toggleZoomAt(e.clientX, e.clientY);
+            return;
+          }
+          tapTimerRef.current = window.setTimeout(() => {
+            tapTimerRef.current = 0;
+            setChrome((c) => !c);
+          }, DOUBLE_TAP_MS);
         }}
       >
         <ScoreView
@@ -518,6 +562,26 @@ export function FullscreenScore({
         />
       </div>
 
+      {/* TEMP DEBUG — remove after device verification */}
+      <div
+        style={{
+          position: "absolute",
+          left: 8,
+          top: "calc(env(safe-area-inset-top, 0px) + 74px)",
+          maxWidth: "90vw",
+          zIndex: 2000,
+          pointerEvents: "none",
+          background: "rgba(0,0,0,.75)",
+          color: "#0f0",
+          font: "10px/1.4 monospace",
+          padding: "4px 6px",
+          borderRadius: 6,
+          wordBreak: "break-all",
+        }}
+      >
+        {dbgText}
+      </div>
+
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
         <button aria-label="Close" style={barBtnStyle(false)} onClick={onClose}>
@@ -557,7 +621,12 @@ export function FullscreenScore({
               setSaveFailed(false);
               setSaveBusy(true);
               void onSave()
-                .then((ok) => setSaveFailed(!ok))
+                .then((ok) => {
+                  setSaveFailed(!ok);
+                  // The save-time step: show the fresh piece's default page turns for a
+                  // one-glance accept (closing the panel is the accept).
+                  if (ok) scoreRef.current?.openPageTurns();
+                })
                 .finally(() => setSaveBusy(false));
             }}
           >
@@ -575,6 +644,16 @@ export function FullscreenScore({
         >
           ⤓
         </a>
+        {saved && (
+          <button
+            aria-label="Page turns"
+            title="Page turns"
+            style={barBtnStyle(false)}
+            onClick={() => scoreRef.current?.openPageTurns()}
+          >
+            ⤵
+          </button>
+        )}
         {saved && (
           <button
             aria-label={annotating ? "Finish marking up" : "Mark up"}

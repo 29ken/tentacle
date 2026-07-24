@@ -129,6 +129,8 @@ export function LibraryDetail({
   // feeds the practice-set picker — the two halves the old separate buttons split apart.
   const [saveFailed, setSaveFailed] = useState(false);
   const saveBusy = useDownloads((s) => s.busy === score.uid);
+  /** Open the reader with the page-turns panel showing — set by a detail-page save. */
+  const [reviewTurns, setReviewTurns] = useState(false);
   const saveToLibrary = async (): Promise<boolean> => {
     setSaveFailed(false);
     const ok = await useDownloads.getState().download(score);
@@ -264,7 +266,20 @@ export function LibraryDetail({
           not buried in the actions row. Saved pieces get a quiet confirmation instead. */}
       {!isExternal && !saved && (
         <div style={{ margin: "6px 0 10px" }}>
-          <button className="primary" disabled={saveBusy} onClick={() => void saveToLibrary()}>
+          <button
+            className="primary"
+            disabled={saveBusy}
+            onClick={() =>
+              void saveToLibrary().then((ok) => {
+                if (!ok) return;
+                // The save-time step: open the reader on the fresh piece with its default
+                // page turns showing — a one-glance accept, never a gate (see the design in
+                // FullscreenScore.reviewPageTurnsOnOpen).
+                setReviewTurns(true);
+                setFullscreen(true);
+              })
+            }
+          >
             {saveBusy ? "Saving…" : saveFailed ? "Couldn’t save — retry" : "＋ Save to library"}
           </button>
         </div>
@@ -364,8 +379,12 @@ export function LibraryDetail({
                 }}
                 saved={saved}
                 onSave={saveToLibrary}
+                reviewPageTurnsOnOpen={reviewTurns}
                 onPlayAlong={() => onPractice(score, "live")}
-                onClose={() => setFullscreen(false)}
+                onClose={() => {
+                  setReviewTurns(false);
+                  setFullscreen(false);
+                }}
               />
             </Suspense>
           )}
