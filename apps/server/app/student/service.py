@@ -118,6 +118,43 @@ class IngestResult:
     diagnosis: Diagnosis | None = None
 
 
+def _library_difficulty(uid: str) -> float | None:
+    """The library's 0-100 algorithmic difficulty for a score uid (the sidecar
+    ``score_difficulty`` table — see library/difficulty.py), or None. Client
+    ``piece.key`` for a library piece IS the catalog uid ("{source}:{ext_id}",
+    user imports "user:{ext_id}"); builtins/own uploads simply miss. Best-effort
+    by contract: no library.db, an unknown uid, or any lookup failure must never
+    break ingest."""
+    if not uid:
+        return None
+    try:
+        from ..library import catalog, difficulty  # local: library.db is optional
+
+        row = difficulty.get(catalog.reader(), uid)
+    except Exception:
+        return None
+    val = (row or {}).get("difficulty")
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and 0.0 <= float(val) <= 100.0:
+        return float(val)
+    return None
+
+
+def resolve_piece_difficulty(session: PracticeSession) -> PracticeSession:
+    """The session the updater should fold: ``piece.difficulty`` filled from the
+    library's algorithmic grade, so the difficulty adjustment actually fires (no
+    client flow sends a difficulty today). The library value wins over a
+    client-sent one — it is the same recalibratable grade the library shows.
+
+    Returns a shallow copy when it resolves; the stored session keeps exactly
+    what the client sent, so a rebuild after a difficulty recalibration folds
+    with the CURRENT grades instead of values baked in at ingest time."""
+    piece = session.piece if isinstance(session.piece, dict) else {}
+    resolved = _library_difficulty(str(piece.get("key") or ""))
+    if resolved is None:
+        return session
+    return replace(session, piece={**piece, "difficulty": resolved})
+
+
 class StudentModelService:
     def __init__(self, conn: db_pg.Conn, engines: EngineSet | None = None):
         self.conn = conn
@@ -236,7 +273,9 @@ class StudentModelService:
     def _apply(self, session: PracticeSession, *, snapshot: bool) -> IngestResult:
         """Fold one session into the projections. Shared by ingest and rebuild."""
         model = self.get_model(session.user_id, snapshots=0)
-        update = self.engines.updater.update(model, session)
+        # The updater sees the piece difficulty resolved from the library grade;
+        # `session` itself stays exactly as the client sent it (see resolver).
+        update = self.engines.updater.update(model, resolve_piece_difficulty(session))
 
         for est in update.skill_estimates.values():
             # Journal the raw observation first so the trend fit below sees this

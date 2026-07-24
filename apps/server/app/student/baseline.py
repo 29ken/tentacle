@@ -149,8 +149,9 @@ def _difficulty_adjust(value: float, difficulty: float) -> float:
 
 
 def _piece_difficulty(session: PracticeSession) -> float | None:
-    """The 0-100 difficulty of the piece a take was on, when the client supplied it
-    (``session.piece['difficulty']``); None otherwise (no adjustment applied)."""
+    """The 0-100 difficulty of the piece a take was on (``session.piece['difficulty']``,
+    resolved by the service from the library's algorithmic grade at fold time, or
+    client-sent); None otherwise (no adjustment applied)."""
     d = (getattr(session, "piece", None) or {}).get("difficulty")
     if isinstance(d, (int, float)) and not isinstance(d, bool) and 0.0 <= float(d) <= 100.0:
         return float(d)

@@ -908,3 +908,24 @@ def test_dismissed_recommendation_does_not_resurface_on_next_ingest(client):
     after = client.get("/student/model", headers=auth).json()["recommendations"]
     assert victim["ref"] not in [r["ref"] for r in after]
 
+
+
+def test_ingest_resolves_piece_difficulty_from_the_library(client, monkeypatch):
+    """The updater folds the library-graded difficulty (an easy piece shifts the
+    take's value DOWN), while the stored session keeps exactly what the client
+    sent — rebuilds re-resolve with current grades."""
+    from app.student import service as student_service
+
+    monkeypatch.setattr(student_service, "_library_difficulty",
+                        lambda uid: 10.0 if uid == "muse:1" else None)
+    auth = register(client, "difficulty")
+    client.post("/student/sessions", headers=auth, json=session_body(
+        piece={"key": "muse:1", "title": "Easy piece"},
+        analyses=[{"kind": "performance_report", "payload": report()}]))
+
+    skills = client.get("/student/model", headers=auth).json()["technical"]["skills"]
+    # First observation defines the level: 100*(1-4/60) = 93.33 shifted by
+    # DIFF_BONUS*(10-50)/100 = -12 for the easy piece.
+    assert skills["intonation"]["level"] == pytest.approx(81.33, abs=0.05)
+    stored = client.get("/student/sessions", headers=auth).json()["sessions"][0]
+    assert "difficulty" not in stored["piece"]   # event log = what the client sent
