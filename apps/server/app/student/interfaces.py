@@ -167,13 +167,20 @@ class RecommendationEngine(ABC):
 
     Returns fresh ``Recommendation`` objects (ids/timestamps unset — the
     service mints them). Must not repeat still-open recommendations already on
-    the model unless it deliberately re-prioritizes them."""
+    the model unless it deliberately re-prioritizes them, and must respect
+    ``recently_closed`` — recommendations the student marked done or dismissed
+    (they are NOT on the model, which carries open ones only). A dismissal is
+    the student saying "not this"; re-minting the same ref on the next take
+    makes the button a lie, so each engine owes closed refs a cool-down."""
 
     name: str = "recommendation"
 
     @abstractmethod
     def recommend(
-        self, model: StudentModel, diagnosis: Diagnosis
+        self,
+        model: StudentModel,
+        diagnosis: Diagnosis,
+        recently_closed: list[Recommendation] | None = None,
     ) -> list[Recommendation]: ...
 
 

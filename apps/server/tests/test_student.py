@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.student.baseline import (
     BaselineDiagnosisEngine,
+    BaselineRecommendationEngine,
     BaselineUpdater,
     extract_observations,
     trend_per_week,
@@ -15,6 +16,7 @@ from app.student.baseline import (
 from app.student.model import (
     AnalysisRecord,
     PracticeSession,
+    Recommendation,
     SkillEstimate,
     StudentModel,
     now_iso,
@@ -820,3 +822,89 @@ def test_delete_data_erases_events(client):
                 json={"kind": "milestone", "title": "Recital", "starts_on": "2026-12-01"})
     assert client.delete("/student/data", headers=auth).json()["deleted"] is True
     assert client.get("/student/events", headers=auth).json()["events"] == []
+
+
+# --- Closed-recommendation cool-down -------------------------------------------
+
+
+def _iso_days_ago(days: float) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime.now(timezone.utc) - timedelta(days=days)
+    return at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _closed_rec(ref, status="dismissed", days_ago=1.0, kind="exercise"):
+    return Recommendation(id="rec_c", kind=kind, ref=ref, title="t", reason="",
+                          status=status, closed_at=_iso_days_ago(days_ago))
+
+
+def _weak_intonation_model():
+    m = StudentModel(user_id=1)
+    m.technical.skills["intonation"] = SkillEstimate(
+        skill_id="intonation", level=40.0, confidence=0.7, observations=10)
+    return m
+
+
+def _recommend(recently_closed):
+    m = _weak_intonation_model()
+    diag = BaselineDiagnosisEngine().diagnose(m, [])
+    return BaselineRecommendationEngine().recommend(m, diag, recently_closed=recently_closed)
+
+
+def test_dismissed_ref_cools_down_next_best_is_minted():
+    """A ref dismissed yesterday is not re-minted; the engine falls through to
+    the next catalog exercise serving the same skill."""
+    refs = [r.ref for r in _recommend([_closed_rec("ex_scale_long_tones")])]
+    assert "ex_scale_long_tones" not in refs
+    assert "ex_octave_frame" in refs        # next intonation exercise in the catalog
+
+
+def test_dismissal_cooldown_expires():
+    refs = [r.ref for r in _recommend([_closed_rec("ex_scale_long_tones", days_ago=30.0)])]
+    assert "ex_scale_long_tones" in refs
+
+
+def test_done_ref_cools_briefly_then_returns():
+    fresh = [r.ref for r in _recommend([_closed_rec("ex_scale_long_tones", status="done",
+                                                    days_ago=1.0)])]
+    assert "ex_scale_long_tones" not in fresh
+    later = [r.ref for r in _recommend([_closed_rec("ex_scale_long_tones", status="done",
+                                                    days_ago=5.0)])]
+    assert "ex_scale_long_tones" in later
+
+
+def test_legacy_closed_rec_without_stamp_gets_no_cooldown():
+    """Pre-closed_at rows have no usable timestamp: resurfacing beats blocking
+    a ref forever on unknown age."""
+    legacy = Recommendation(id="rec_l", kind="exercise", ref="ex_scale_long_tones",
+                            title="t", reason="", status="dismissed")
+    assert "ex_scale_long_tones" in [r.ref for r in _recommend([legacy])]
+
+
+def test_cooling_repertoire_is_skipped_not_downgraded():
+    """When the level-matched repertoire pick is cooling, no repertoire rec is
+    minted at all — an outgrown rung would read as a demotion."""
+    recs = _recommend([_closed_rec("builtin:minuet_g", kind="repertoire")])
+    assert not any(r.kind == "repertoire" for r in recs)
+    # Control: without the dismissal the ladder pick appears.
+    assert any(r.kind == "repertoire" and r.ref == "builtin:minuet_g"
+               for r in _recommend([]))
+
+
+def test_dismissed_recommendation_does_not_resurface_on_next_ingest(client):
+    """End-to-end regression: dismiss a rec, post another session, and the same
+    ref must NOT come back while its cool-down runs."""
+    auth = register(client, "dismisser")
+    for _ in range(2):
+        client.post("/student/sessions", json=session_body(), headers=auth)
+    recs = client.get("/student/model", headers=auth).json()["recommendations"]
+    assert recs
+    victim = recs[0]
+    patched = client.patch(f"/student/recommendations/{victim['id']}",
+                           json={"status": "dismissed"}, headers=auth).json()
+    assert patched["closed_at"]             # the cool-down clock is stamped
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    after = client.get("/student/model", headers=auth).json()["recommendations"]
+    assert victim["ref"] not in [r["ref"] for r in after]
+

@@ -822,18 +822,55 @@ def _repertoire_why(model: StudentModel, phase: str, today: str | None = None) -
 # How much a proven-effective ref (feedback loop) lifts its recommendation.
 _EFFECT_BOOST = 0.2
 
+# Cool-downs for refs the student closed, in days (TUNABLE PEDAGOGY, same knob
+# class as _PHASE_MIX). A dismissal is a "no, not this" — respect it for two
+# weeks rather than re-minting the same exercise on the very next take. A
+# completion just means "done recently": a few days keeps the plan varied
+# without hiding useful repetition for long.
+_DISMISS_COOLDOWN_DAYS = 14.0
+_DONE_COOLDOWN_DAYS = 3.0
+
+
+def _cooling_refs(recently_closed: list[Recommendation] | None,
+                  now: str | None = None) -> set[str]:
+    """Refs still inside their post-close cool-down. Closed recs without a
+    usable timestamp (pre-``closed_at`` rows) get no cool-down — resurfacing an
+    old dismissal beats blocking a ref forever on unknown age."""
+    out: set[str] = set()
+    ref_now = _parse_iso(now or now_iso())
+    for rec in recently_closed or []:
+        stamp = rec.closed_at or rec.completed_at
+        if not stamp:
+            continue
+        try:
+            days = (ref_now - _parse_iso(stamp)).total_seconds() / 86_400.0
+        except ValueError:
+            continue
+        limit = (_DISMISS_COOLDOWN_DAYS if rec.status == "dismissed"
+                 else _DONE_COOLDOWN_DAYS)
+        if days <= limit:
+            out.add(rec.ref)
+    return out
+
 
 class BaselineRecommendationEngine(RecommendationEngine):
     """Top finding (root cause first) -> catalog exercises; plus one repertoire
     suggestion matched to overall level. Recommendations that serve an active
     goal are boosted and cite it, so objectives outrank generic weaknesses.
-    Skips refs already open on the model."""
+    Skips refs already open on the model and refs inside their post-close
+    cool-down (see _cooling_refs)."""
 
     name = "baseline-recommendation"
 
-    def recommend(self, model: StudentModel, diagnosis: Diagnosis) -> list[Recommendation]:
+    def recommend(
+        self,
+        model: StudentModel,
+        diagnosis: Diagnosis,
+        recently_closed: list[Recommendation] | None = None,
+    ) -> list[Recommendation]:
         engine = self.name + _V
         open_refs = {r.ref for r in model.recommendations if r.status == "open"}
+        open_refs |= _cooling_refs(recently_closed)
         goal_skills = _goal_skills(model)
         # Feedback loop: refs the model has learned tend to precede gains for
         # this student (see behavior._recommendation_effects).
@@ -876,7 +913,10 @@ class BaselineRecommendationEngine(RecommendationEngine):
             levels = [e.level for e in model.technical.skills.values() if e.level is not None]
             overall = sum(levels) / len(levels) if levels else 0.0
             fits = [r for r in _REPERTOIRE_LADDER if r[2] <= overall + 5]
-            if fits:
+            # A cooling best-fit skips repertoire entirely rather than falling
+            # back a rung: the student said "not now" to their level's piece,
+            # and recommending an outgrown one instead would read as a demotion.
+            if fits and f"builtin:{fits[-1][0]}" not in open_refs:
                 score_id, title, _ = fits[-1]
                 recs.append(Recommendation(
                     id="", kind="repertoire", ref=f"builtin:{score_id}", title=title,

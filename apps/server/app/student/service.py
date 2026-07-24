@@ -261,8 +261,16 @@ class StudentModelService:
             ))
 
         diagnosis = self.engines.diagnosis.diagnose(model, [session])
+        # Closed recommendations are NOT on the model (open only) — hand them to
+        # the engine so a ref the student dismissed or just completed is not
+        # re-minted while its cool-down runs (baseline._cooling_refs).
+        recently_closed = (
+            store.list_recommendations(self.conn, session.user_id, status="done", limit=50)
+            + store.list_recommendations(self.conn, session.user_id, status="dismissed", limit=50)
+        )
         new_recs: list[Recommendation] = []
-        for rec in self.engines.recommendation.recommend(model, diagnosis):
+        for rec in self.engines.recommendation.recommend(
+                model, diagnosis, recently_closed=recently_closed):
             minted = replace(rec, id=new_id("rec"), created_at=now_iso())
             store.put_recommendation(self.conn, session.user_id, minted)
             new_recs.append(minted)
@@ -373,6 +381,10 @@ class StudentModelService:
         # Stamp the completion clock the feedback loop measures from (first time only).
         if status == "done" and not rec.completed_at:
             rec.completed_at = now_iso()
+        # The cool-down clock: every transition out of "open" refreshes it, so a
+        # reopened-then-redismissed ref cools from the LATEST close.
+        if status in ("done", "dismissed"):
+            rec.closed_at = now_iso()
         store.put_recommendation(self.conn, user_id, rec)
         self.conn.commit()
         # A completion changes the evidence for rec-effect hypotheses.
