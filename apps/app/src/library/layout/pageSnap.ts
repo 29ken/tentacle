@@ -55,6 +55,37 @@ export const AT_FIT_TOLERANCE = 0.02;
  */
 export const FREE_SCROLL_STEP_FACTOR = 1.2;
 
+/**
+ * A tail shorter than this fraction of a screen doesn't earn its own stop — flicking onto a
+ * sliver that shows almost nothing new reads as the gesture "not working", so the previous
+ * screenful simply reaches a little further instead.
+ */
+const SCREENFUL_TAIL_EPSILON = 0.1;
+
+/**
+ * Half-page turning (the Newzik landscape mode): when one page is TALLER than the screen,
+ * whole-page stops would jump past music the reader never saw — so each page is subdivided
+ * into SCREENFUL stops (top half, bottom half, next page's top…) and a flick advances exactly
+ * one. `pageStops` are the per-page stops in scroll px (already view-scaled, sorted);
+ * `pageSpanPx` is one page's scrolled extent (the page pitch — page + gap); stops never
+ * exceed `maxScroll` (the tail of the last page collapses onto it).
+ */
+export function screenfulStops(
+  pageStops: readonly number[],
+  pageSpanPx: number,
+  viewportPx: number,
+  maxScroll: number,
+): number[] {
+  if (!(viewportPx > 0) || !(pageSpanPx > 0)) return [...pageStops];
+  const out = new Set<number>();
+  for (const top of pageStops) {
+    for (let o = 0; o < pageSpanPx - viewportPx * SCREENFUL_TAIL_EPSILON; o += viewportPx) {
+      out.add(Math.min(Math.round(top + o), Math.round(Math.max(0, maxScroll))));
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
 const finite = (n: number): boolean => Number.isFinite(n);
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
 

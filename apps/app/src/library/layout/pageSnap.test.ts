@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AT_FIT_TOLERANCE,
   FREE_SCROLL_STEP_FACTOR,
+  screenfulStops,
   settleSnapScroll,
   snapStops,
   turnSnapActive,
@@ -166,5 +167,28 @@ describe("settleSnapScroll", () => {
 
   it("leaves the container alone when there is no snap grid yet", () => {
     expect(release({ stops: [], pos: 137, velocity: 3 })).toBe(137);
+  });
+});
+
+describe("screenfulStops", () => {
+  it("subdivides a taller-than-screen page into screenful stops (the Newzik half-page turn)", () => {
+    // One 1866px page span on a 935px screen: top half then bottom half, per page.
+    expect(screenfulStops([0, 1866], 1866, 935, 2797)).toEqual([0, 935, 1866, 2797]);
+  });
+
+  it("drops a sliver tail — a stop showing <10% of a screen of new music isn't a stop", () => {
+    // Span 1000, viewport 950: the second screenful would show only 50px of new music.
+    expect(screenfulStops([0], 1000, 950, 50)).toEqual([0]);
+  });
+
+  it("clamps every stop to maxScroll so the last screenful collapses onto the end", () => {
+    const stops = screenfulStops([0, 2000], 2000, 900, 2100);
+    expect(stops[stops.length - 1]).toBe(2100);
+    expect(stops.every((s) => s <= 2100)).toBe(true);
+  });
+
+  it("returns the page stops untouched for degenerate inputs", () => {
+    expect(screenfulStops([0, 100], 0, 900, 500)).toEqual([0, 100]);
+    expect(screenfulStops([0, 100], 500, 0, 500)).toEqual([0, 100]);
   });
 });
