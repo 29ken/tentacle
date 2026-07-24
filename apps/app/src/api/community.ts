@@ -160,6 +160,34 @@ export interface Assignment {
   done: boolean;
   /** How many members have ticked it done (the teacher's turn-in count). */
   done_count: number;
+  /** Whether YOU have at least one graded play-through of the attached piece —
+   *  the verified turn-in (a tick alone is honor-system). */
+  verified: boolean;
+  /** How many graded play-throughs you've recorded on it. */
+  attempts: number;
+  /** Your best graded score (0–100) across those runs, or null before any. */
+  best_score: number | null;
+  /** How many members have a graded run (the teacher's verified count). */
+  verified_count: number;
+}
+
+/** One student's standing on an assignment (a row of the teacher's progress roster). */
+export interface AssignmentProgressRow {
+  user: CommunityUser;
+  done: boolean;
+  done_at: string | null;
+  verified: boolean;
+  attempts: number;
+  best_score: number | null;
+  last_played_at: string | null;
+}
+
+/** The teacher's per-student view of one assignment: verified players first
+ *  (best score high to low), honor-system ticks next, untouched students last. */
+export interface AssignmentProgress {
+  assignment: { id: number; title: string; piece_title: string | null; due_at: string | null };
+  students: AssignmentProgressRow[];
+  counts: { students: number; verified: number; done: number };
 }
 
 /** The full view of a class — roster + assignments (create/join/get all return this). */
@@ -784,6 +812,34 @@ export const community = {
       `/community/classrooms/${id}/assignments/${assignmentId}/done`,
       token,
       { method: done ? "POST" : "DELETE" },
+    );
+  },
+
+  /** Report a finished graded play-through of the assignment's attached piece —
+   *  the verified turn-in. The server also ticks the assignment done, so a run
+   *  never leaves the checkbox behind. */
+  submitAssignmentRun(
+    token: string,
+    id: number,
+    assignmentId: number,
+    run: { score: number; notes_hit?: number; notes_total?: number; duration_s?: number },
+  ): Promise<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }> {
+    return request<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/runs`,
+      token,
+      { method: "POST", body: run },
+    );
+  },
+
+  /** Per-student turn-in roster for one assignment (teacher only). */
+  assignmentProgress(
+    token: string,
+    id: number,
+    assignmentId: number,
+  ): Promise<AssignmentProgress> {
+    return request<AssignmentProgress>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/progress`,
+      token,
     );
   },
 

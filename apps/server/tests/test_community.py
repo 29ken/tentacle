@@ -1832,6 +1832,164 @@ def test_classroom_endpoints_require_auth(client):
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
     assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
     assert client.post("/community/classrooms/1/members/x/deny").status_code == 401
+    assert client.post("/community/classrooms/1/assignments/1/runs", json={"score": 80}).status_code == 401
+    assert client.get("/community/classrooms/1/assignments/1/progress").status_code == 401
+
+
+def _piece_assignment(client, auth_t, cid, title="Play the Gavotte"):
+    """Post an assignment with an attached Library piece; returns its id."""
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": title,
+            "piece": {
+                "source": "pdmx",
+                "ext_id": "abc123",
+                "title": "Gavotte en Rondeau",
+                "kind": "musicxml",
+                "musicxml_url": "/library/pdmx/abc123/musicxml",
+            },
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    return posted.json()["assignments"][0]["id"]
+
+
+def test_graded_run_verifies_and_ticks_assignment(client):
+    """Finishing a graded run of the attached piece is the VERIFIED turn-in: it
+    records attempts/best score and ticks the checkbox by itself — and un-ticking
+    later doesn't erase the evidence that the piece was actually played."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 71.5, "notes_hit": 40, "notes_total": 56, "duration_s": 92.0},
+        headers=auth_s,
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["verified"] is True and body["done"] is True
+    assert body["attempts"] == 1 and body["best_score"] == 71.5
+
+    # The student's class view now shows a verified, auto-ticked assignment.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["done"] is True and s_view["verified"] is True
+    assert s_view["attempts"] == 1 and s_view["best_score"] == 71.5
+    assert s_view["verified_count"] == 1
+
+    # A better second run raises best and attempts; a worse third doesn't lower best.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 88.0}, headers=auth_s,
+    )
+    third = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 63.0}, headers=auth_s,
+    ).json()
+    assert third["attempts"] == 3 and third["best_score"] == 88.0
+
+    # The teacher's own flags stay theirs (they never played it), while the
+    # class-wide counters reflect the student's verified turn-in.
+    t_view = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["assignments"][0]
+    assert t_view["done"] is False and t_view["verified"] is False and t_view["attempts"] == 0
+    assert t_view["done_count"] == 1 and t_view["verified_count"] == 1
+
+    # Un-ticking the checkbox leaves the graded runs (verified evidence) intact.
+    client.delete(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s)
+    s_after = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_after["done"] is False and s_after["verified"] is True and s_after["attempts"] == 3
+
+
+def test_run_rejected_without_piece_membership_or_sane_score(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+
+    # A piece-less assignment has nothing to grade.
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/runs",
+        json={"score": 90}, headers=auth_t,
+    ).status_code == 400
+
+    aid = _piece_assignment(client, auth_t, cid)
+    # A still-pending student and a non-member both bounce off membership.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 90}, headers=auth_s
+    ).status_code == 403
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 90}, headers=auth_x
+    ).status_code == 403
+    # Unknown assignment 404s; out-of-range scores never reach the table.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/99999/runs", json={"score": 90}, headers=auth_t
+    ).status_code == 404
+    _approve(client, auth_t, cid, "student")
+    for bad in (-1, 101):
+        assert client.post(
+            f"/community/classrooms/{cid}/assignments/{aid}/runs",
+            json={"score": bad}, headers=auth_s,
+        ).status_code == 422
+
+
+def test_teacher_progress_roster_orders_verified_then_ticked(client):
+    """The progress roster is the teacher's per-student view: verified players
+    first (best score high to low), honor-system ticks next, untouched last —
+    with the teacher absent from their own roster. Students can't pull it."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_a, _ = register(client, "anna", role="student")
+    auth_b, _ = register(client, "ben", role="student")
+    auth_c, _ = register(client, "cora", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    for auth, name in ((auth_a, "anna"), (auth_b, "ben"), (auth_c, "cora")):
+        _join(client, auth, cls["code"])
+        _approve(client, auth_t, cid, name)
+    aid = _piece_assignment(client, auth_t, cid)
+
+    # anna plays it twice (verified), ben just ticks the box, cora does nothing.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 55}, headers=auth_a
+    )
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 82}, headers=auth_a
+    )
+    client.post(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_b)
+
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_a
+    ).status_code == 403
+
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    )
+    assert prog.status_code == 200, prog.text
+    body = prog.json()
+    assert body["assignment"]["id"] == aid
+    assert body["counts"] == {"students": 3, "verified": 1, "done": 2}
+    names = [r["user"]["username"] for r in body["students"]]
+    assert names == ["anna", "ben", "cora"]
+    anna, ben, cora = body["students"]
+    assert anna["verified"] is True and anna["attempts"] == 2 and anna["best_score"] == 82
+    assert anna["done"] is True and anna["last_played_at"]
+    assert ben["verified"] is False and ben["done"] is True and ben["best_score"] is None
+    assert cora["verified"] is False and cora["done"] is False and cora["attempts"] == 0
+    # Progress of an assignment that isn't in this class 404s.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/99999/progress", headers=auth_t
+    ).status_code == 404
 
 
 def test_rate_limiter_table_stays_bounded(monkeypatch):

@@ -312,6 +312,23 @@ def init_db(conn: db_pg.Conn) -> None:
             done_at       TEXT NOT NULL,
             PRIMARY KEY (assignment_id, user_id)
         );
+        -- A graded play-through of an assignment's attached piece: the client posts
+        -- the run's overall score when the student finishes it in the live view.
+        -- This is what makes a turn-in VERIFIED (vs the honor-system tick above) —
+        -- the teacher sees attempts + best score per student. Kept to the newest
+        -- MAX_RUNS_KEPT rows per (assignment, student); older ones are pruned.
+        CREATE TABLE IF NOT EXISTS assignment_runs (
+            id            SERIAL PRIMARY KEY,
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            score         REAL NOT NULL,
+            notes_hit     INTEGER,
+            notes_total   INTEGER,
+            duration_s    REAL,
+            created_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignment_runs_member
+            ON assignment_runs(assignment_id, user_id, id DESC);
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes
