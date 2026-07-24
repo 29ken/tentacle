@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   CANONICAL_SCALE,
+  DEFAULT_ENGRAVING_SIZE,
+  ENGRAVING_SIZES,
   MAX_VIEW_FACTOR,
   MIN_VIEW_FACTOR,
   FROZEN_PAGE_ASPECT,
@@ -13,8 +15,10 @@ import {
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
+  nextEngravingSize,
   scrollForZoom,
   unionBox,
+  unitsForSize,
   viewPercent,
 } from "./frozenLayout.ts";
 
@@ -24,6 +28,64 @@ describe("the frozen surface", () => {
     // pageWidth = containerPx / zoom / 10 is a constant too, on every device.
     expect(frozenPageWidthPx()).toBe(FROZEN_PAGE_WIDTH_UNITS * 10 * CANONICAL_SCALE);
     expect(frozenStaffSpacePx()).toBe(10 * CANONICAL_SCALE);
+  });
+
+  it("is parameterized by units, with the zero-arg call frozen at today's default", () => {
+    // NO behavior change at the default: every caller passing nothing gets exactly L.
+    expect(frozenPageWidthPx()).toBe(frozenPageWidthPx(FROZEN_PAGE_WIDTH_UNITS));
+    expect(frozenPageWidthPx(100)).toBe(100 * 10 * CANONICAL_SCALE);
+  });
+});
+
+describe("engraving sizes", () => {
+  it("names four deterministic layouts, ordered smallest notes → largest", () => {
+    expect(ENGRAVING_SIZES.map((s) => s.key)).toEqual(["S", "M", "L", "XL"]);
+    // Fewer units = bigger staff — the list must be strictly descending in units.
+    const units = ENGRAVING_SIZES.map((s) => s.units);
+    expect([...units].sort((a, b) => b - a)).toEqual(units);
+  });
+
+  it("keeps L as the calibrated default the frozen constant documents", () => {
+    expect(unitsForSize("L")).toBe(FROZEN_PAGE_WIDTH_UNITS);
+    expect(unitsForSize(DEFAULT_ENGRAVING_SIZE)).toBe(FROZEN_PAGE_WIDTH_UNITS);
+  });
+
+  it("resolves every preset key to its units", () => {
+    for (const s of ENGRAVING_SIZES) expect(unitsForSize(s.key)).toBe(s.units);
+  });
+
+  it("degrades any non-preset value to L rather than an un-engraveable page", () => {
+    expect(unitsForSize("XXL")).toBe(FROZEN_PAGE_WIDTH_UNITS);
+    expect(unitsForSize(null)).toBe(FROZEN_PAGE_WIDTH_UNITS);
+    expect(unitsForSize(undefined)).toBe(FROZEN_PAGE_WIDTH_UNITS);
+  });
+
+  it("cycles S→M→L→XL→S — the top-bar button's tap order", () => {
+    expect(nextEngravingSize("S")).toBe("M");
+    expect(nextEngravingSize("M")).toBe("L");
+    expect(nextEngravingSize("L")).toBe("XL");
+    expect(nextEngravingSize("XL")).toBe("S");
+  });
+
+  it("gives bigger on-screen notes for fewer units — the whole point of the knob", () => {
+    // The same viewport fits the narrower (XL) page at a larger transform scale, which is
+    // exactly what makes its staff spaces bigger on the glass.
+    const availW = 1000;
+    expect(fitPageScale(availW, unitsForSize("XL"))!).toBeGreaterThan(
+      fitPageScale(availW, unitsForSize("S"))!,
+    );
+  });
+
+  it("does not move the staff-space pixel scale — anchors convert identically at every size", () => {
+    // The size knob changes units-per-page, not px-per-unit: a mark offset in staff spaces
+    // multiplies by the same 20px whatever size the score is locked at.
+    expect(frozenStaffSpacePx()).toBe(10 * CANONICAL_SCALE);
+  });
+
+  it("fits with an explicit default-units arg exactly as with none — all three fits", () => {
+    expect(fitPageScale(1000, FROZEN_PAGE_WIDTH_UNITS)).toBe(fitPageScale(1000));
+    expect(fitPageContain(1000, 1333, FROZEN_PAGE_WIDTH_UNITS)).toBe(fitPageContain(1000, 1333));
+    expect(fitSpreadContain(1366, 950, FROZEN_PAGE_WIDTH_UNITS)).toBe(fitSpreadContain(1366, 950));
   });
 });
 

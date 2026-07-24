@@ -55,37 +55,6 @@ export const AT_FIT_TOLERANCE = 0.02;
  */
 export const FREE_SCROLL_STEP_FACTOR = 1.2;
 
-/**
- * A tail shorter than this fraction of a screen doesn't earn its own stop — flicking onto a
- * sliver that shows almost nothing new reads as the gesture "not working", so the previous
- * screenful simply reaches a little further instead.
- */
-const SCREENFUL_TAIL_EPSILON = 0.1;
-
-/**
- * Half-page turning (the Newzik landscape mode): when one page is TALLER than the screen,
- * whole-page stops would jump past music the reader never saw — so each page is subdivided
- * into SCREENFUL stops (top half, bottom half, next page's top…) and a flick advances exactly
- * one. `pageStops` are the per-page stops in scroll px (already view-scaled, sorted);
- * `pageSpanPx` is one page's scrolled extent (the page pitch — page + gap); stops never
- * exceed `maxScroll` (the tail of the last page collapses onto it).
- */
-export function screenfulStops(
-  pageStops: readonly number[],
-  pageSpanPx: number,
-  viewportPx: number,
-  maxScroll: number,
-): number[] {
-  if (!(viewportPx > 0) || !(pageSpanPx > 0)) return [...pageStops];
-  const out = new Set<number>();
-  for (const top of pageStops) {
-    for (let o = 0; o < pageSpanPx - viewportPx * SCREENFUL_TAIL_EPSILON; o += viewportPx) {
-      out.add(Math.min(Math.round(top + o), Math.round(Math.max(0, maxScroll))));
-    }
-  }
-  return [...out].sort((a, b) => a - b);
-}
-
 const finite = (n: number): boolean => Number.isFinite(n);
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
 
@@ -107,16 +76,20 @@ export function snapStops(originsY: readonly number[], view: number): number[] {
   return rows.map((y) => y * view);
 }
 
+/** Whether the finger owns the turn gesture at all: at the reading fit (a pinch off it hands
+ *  back to free native scroll — panning a magnified page), and with at least two stops to move
+ *  between. Shared by both turn regimes below. */
+function turnEngaged(view: number, fit: number, stops: readonly number[], viewportPx: number): boolean {
+  if (!finite(view) || !finite(fit) || fit <= 0) return false;
+  if (!finite(viewportPx) || viewportPx <= 0) return false;
+  if (Math.abs(view - fit) > fit * AT_FIT_TOLERANCE) return false;
+  return stops.length >= 2;
+}
+
 /**
- * Should the one-finger flick-to-turn own the touch at all?
- *
- * Three gates, each a mode this gesture must stand down for:
- *   - OFF the reading fit (zoomed in OR out past `AT_FIT_TOLERANCE`): the finger is panning a
- *     magnified page or surveying a shrunken one — completely free native scrolling, zero snap,
- *     exactly `PdfReader` when zoomed.
- *   - fewer than two stops: a one-page score (or a one-row spread) has nothing to turn to.
- *   - a page taller than the viewport (`FREE_SCROLL_STEP_FACTOR`): the half-page landscape
- *     width-fill, which is intentionally taller than the screen and reads by scrolling.
+ * The WHOLE-PAGE turn regime: one page (or spread row) fits the screen, so a flick snaps to the
+ * next page top and a slow drag settles to the nearest — `settleSnapScroll`. This is portrait
+ * contain and the landscape spread, where the page (row) is at most the viewport tall.
  */
 export function turnSnapActive(args: {
   view: number;
@@ -125,11 +98,26 @@ export function turnSnapActive(args: {
   viewportPx: number;
 }): boolean {
   const { view, fit, stops, viewportPx } = args;
-  if (!finite(view) || !finite(fit) || fit <= 0) return false;
-  if (!finite(viewportPx) || viewportPx <= 0) return false;
-  if (Math.abs(view - fit) > fit * AT_FIT_TOLERANCE) return false;
-  if (stops.length < 2) return false;
+  if (!turnEngaged(view, fit, stops, viewportPx)) return false;
   return stops[1] - stops[0] <= viewportPx * FREE_SCROLL_STEP_FACTOR;
+}
+
+/**
+ * The HALF-PAGE turn regime (Newzik landscape width-fill): the page is TALLER than the screen,
+ * so WITHIN a page the finger scrolls FREELY — resting wherever it likes, no snap — and only a
+ * FLICK turns to a whole new page (`settleHalfPageScroll`). The complement of `turnSnapActive`
+ * over the same engaged set: a page (row) more than `FREE_SCROLL_STEP_FACTOR` viewports tall.
+ * Both cannot be true at once, so the caller picks the settle by which returned true.
+ */
+export function turnHalfPageActive(args: {
+  view: number;
+  fit: number;
+  stops: readonly number[];
+  viewportPx: number;
+}): boolean {
+  const { view, fit, stops, viewportPx } = args;
+  if (!turnEngaged(view, fit, stops, viewportPx)) return false;
+  return stops[1] - stops[0] > viewportPx * FREE_SCROLL_STEP_FACTOR;
 }
 
 /** The state of a hand-driven turn swipe at the moment the finger lifts — `fingerTurn.
@@ -192,4 +180,44 @@ export function settleSnapScroll({
     : nearestStop(stops, pos);
 
   return clamp(stops[index], 0, Math.max(0, maxScroll));
+}
+
+/**
+ * Where a released swipe settles in the HALF-PAGE regime — a page taller than the screen.
+ *
+ * The rule the user asked for, and the one Newzik reads by: WITHIN a page you scroll FREELY, so
+ * a slow release stays exactly where the finger left it — no snapping to a half. Only a FLICK
+ * turns, and it turns to a whole NEW page: the nearest page top strictly beyond the current
+ * position in the flick's direction. So from anywhere on page 2 a forward flick aligns page 3's
+ * top to the screen; to read page 2's lower half you drag (free scroll) rather than flick. The
+ * page tops are `stops` (one per page/row, ascending); `ROW_EPSILON_PX` keeps a rest a hair past
+ * a top from reading as "already on the next page".
+ */
+export function settleHalfPageScroll({
+  stops,
+  startScroll,
+  pos,
+  velocity,
+  maxScroll,
+}: SnapRelease): number {
+  const rest = clamp(pos, 0, Math.max(0, maxScroll));
+  if (stops.length === 0) return rest;
+
+  const travel = Math.abs(pos - startScroll);
+  const flicked =
+    Math.abs(velocity) >= FLICK_VELOCITY_PX_PER_MS && travel >= FLICK_MIN_TRAVEL_PX;
+  if (!flicked) return rest; // a drag rests freely inside the page
+
+  if (velocity > 0) {
+    // Forward: the first page top below where we are now — the next page, aligned to the top.
+    const next = stops.find((s) => s > pos + ROW_EPSILON_PX);
+    return clamp(next ?? stops[stops.length - 1], 0, Math.max(0, maxScroll));
+  }
+  // Backward: the last page top above here — align this page up, or the previous page from its top.
+  let prev = stops[0];
+  for (const s of stops) {
+    if (s < pos - ROW_EPSILON_PX) prev = s;
+    else break;
+  }
+  return clamp(prev, 0, Math.max(0, maxScroll));
 }

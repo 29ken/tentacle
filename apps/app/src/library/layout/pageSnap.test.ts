@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AT_FIT_TOLERANCE,
   FREE_SCROLL_STEP_FACTOR,
-  screenfulStops,
+  settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
+  turnHalfPageActive,
   turnSnapActive,
 } from "./pageSnap.ts";
 import { FLICK_MIN_TRAVEL_PX, FLICK_VELOCITY_PX_PER_MS } from "../fingerTurn.ts";
@@ -170,25 +171,68 @@ describe("settleSnapScroll", () => {
   });
 });
 
-describe("screenfulStops", () => {
-  it("subdivides a taller-than-screen page into screenful stops (the Newzik half-page turn)", () => {
-    // One 1866px page span on a 935px screen: top half then bottom half, per page.
-    expect(screenfulStops([0, 1866], 1866, 935, 2797)).toEqual([0, 935, 1866, 2797]);
+describe("turnHalfPageActive", () => {
+  // A page taller than the screen: the landscape half-page fill Ken reads by.
+  const base = { view: 1, fit: 1, stops: [0, 1500], viewportPx: 1000 };
+
+  it("engages when a page is TALLER than the screen (the complement of turnSnapActive)", () => {
+    expect(turnHalfPageActive(base)).toBe(true);
+    expect(turnSnapActive(base)).toBe(false); // never both at once
   });
 
-  it("drops a sliver tail — a stop showing <10% of a screen of new music isn't a stop", () => {
-    // Span 1000, viewport 950: the second screenful would show only 50px of new music.
-    expect(screenfulStops([0], 1000, 950, 50)).toEqual([0]);
+  it("stands down when the whole page fits — that's the whole-page snap regime", () => {
+    const short = { ...base, stops: [0, 1000 * (FREE_SCROLL_STEP_FACTOR - 0.1)] };
+    expect(turnHalfPageActive(short)).toBe(false);
+    expect(turnSnapActive(short)).toBe(true);
   });
 
-  it("clamps every stop to maxScroll so the last screenful collapses onto the end", () => {
-    const stops = screenfulStops([0, 2000], 2000, 900, 2100);
-    expect(stops[stops.length - 1]).toBe(2100);
-    expect(stops.every((s) => s <= 2100)).toBe(true);
+  it("stands down zoomed off the reading fit (free pan) and with <2 stops", () => {
+    expect(turnHalfPageActive({ ...base, view: 1.2 })).toBe(false);
+    expect(turnHalfPageActive({ ...base, stops: [0] })).toBe(false);
+  });
+});
+
+describe("settleHalfPageScroll", () => {
+  // Three pages, each 1500px tall, on a 1000px screen — taller than the screen.
+  const stops = [0, 1500, 3000];
+  const maxScroll = 4000;
+  const flick = FLICK_VELOCITY_PX_PER_MS * 2;
+  const half = (over: Partial<Parameters<typeof settleHalfPageScroll>[0]>) =>
+    settleHalfPageScroll({ stops, startScroll: 0, pos: 0, velocity: 0, maxScroll, ...over });
+
+  it("a slow drag rests FREELY inside the page — no snap to a half or a top", () => {
+    // Dragged to the middle of page 2, released slowly: stays exactly there.
+    expect(half({ startScroll: 1500, pos: 2200, velocity: 0.001 })).toBe(2200);
   });
 
-  it("returns the page stops untouched for degenerate inputs", () => {
-    expect(screenfulStops([0, 100], 0, 900, 500)).toEqual([0, 100]);
-    expect(screenfulStops([0, 100], 500, 0, 500)).toEqual([0, 100]);
+  it("a forward FLICK turns to a whole new page — the next page top, aligned", () => {
+    // From the top of page 2, a forward flick goes to page 3's top (skips page 2's lower half —
+    // you drag to read that). Uses one screen of travel so the flick registers.
+    expect(half({ startScroll: 1500, pos: 2500, velocity: flick })).toBe(3000);
+  });
+
+  it("a forward flick from mid-page still lands on the next page top", () => {
+    expect(half({ startScroll: 1500, pos: 2300, velocity: flick })).toBe(3000);
+  });
+
+  it("a backward flick from mid-page aligns THIS page's top", () => {
+    // Inside page 2 (1500–3000), released with a backward flick → page 2's top (1500).
+    expect(half({ startScroll: 2400, pos: 1900, velocity: -flick })).toBe(1500);
+  });
+
+  it("a backward flick from a page top goes to the previous page", () => {
+    // At page 2's top (1500), backward flick → page 1's top (0).
+    expect(half({ startScroll: 2000, pos: 1500, velocity: -flick })).toBe(0);
+  });
+
+  it("clamps a forward flick at the last page to the reachable end", () => {
+    // The last page top can exceed maxScroll; the settle never asks for the unreachable offset.
+    expect(half({ stops: [0, 1500, 3000, 4500], startScroll: 3000, pos: 3800, velocity: flick })).toBe(
+      4000,
+    );
+  });
+
+  it("leaves the container where the finger left it when there is no grid yet", () => {
+    expect(settleHalfPageScroll({ stops: [], startScroll: 0, pos: 137, velocity: flick, maxScroll })).toBe(137);
   });
 });
