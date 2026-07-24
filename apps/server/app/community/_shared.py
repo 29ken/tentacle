@@ -206,6 +206,9 @@ MAX_ASSIGN_TITLE = 120
 MAX_ASSIGN_BODY = 2000
 MAX_CLASSROOMS_OWNED = 50
 MAX_ASSIGNMENTS = 500
+# Newest graded runs kept per (assignment, student) — enough to show attempts and
+# best score without letting a replay-happy student grow the table unbounded.
+MAX_RUNS_KEPT = 100
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -450,6 +453,17 @@ class AssignmentPieceIn(BaseModel):
     instrument: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=20)
     musicxml_url: str = Field(min_length=1, max_length=500)
+
+
+class AssignmentRunIn(BaseModel):
+    """The outcome of one graded play-through of an assignment's attached piece,
+    posted by the client when the student finishes the run in the live view. Only
+    the summary numbers travel — the full per-note report stays on the device."""
+
+    score: float = Field(ge=0, le=100)
+    notes_hit: int | None = Field(default=None, ge=0, le=100_000)
+    notes_total: int | None = Field(default=None, ge=0, le=100_000)
+    duration_s: float | None = Field(default=None, ge=0, le=36_000)
 
 
 class AssignmentNew(BaseModel):
@@ -1057,8 +1071,9 @@ def _assignments_payload(
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
         (class_id,),
     ).fetchall()
-    # Two aggregate reads instead of one per assignment: who-many ticked each, and
-    # which ones *you* ticked.
+    # Aggregate reads instead of one per assignment: how many ticked each, which
+    # ones *you* ticked, how many students have a graded run on each, and *your*
+    # run stats (a graded run of the attached piece = a verified turn-in).
     counts = {
         r["assignment_id"]: r["n"]
         for r in conn.execute(
@@ -1074,6 +1089,25 @@ def _assignments_payload(
             "SELECT ad.assignment_id FROM assignment_done ad "
             "JOIN assignments a ON a.id = ad.assignment_id "
             "WHERE a.classroom_id = ? AND ad.user_id = ?",
+            (class_id, user_id),
+        )
+    }
+    verified_counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(DISTINCT ar.user_id) AS n "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? GROUP BY ar.assignment_id",
+            (class_id,),
+        )
+    }
+    my_runs = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(*) AS attempts, MAX(ar.score) AS best, "
+            "MAX(ar.created_at) AS last_at "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.user_id = ? GROUP BY ar.assignment_id",
             (class_id, user_id),
         )
     }
@@ -1104,6 +1138,13 @@ def _assignments_payload(
             "author": _mini_user(r),
             "done": r["id"] in mine,
             "done_count": counts.get(r["id"], 0),
+            # Verified = at least one graded run of the attached piece. `verified`/
+            # `attempts`/`best_score` are the VIEWER's own; verified_count is the
+            # class-wide number of students with a run.
+            "verified": r["id"] in my_runs,
+            "attempts": my_runs[r["id"]]["attempts"] if r["id"] in my_runs else 0,
+            "best_score": my_runs[r["id"]]["best"] if r["id"] in my_runs else None,
+            "verified_count": verified_counts.get(r["id"], 0),
         }
         for r in rows
     ]

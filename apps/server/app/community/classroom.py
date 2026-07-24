@@ -301,3 +301,147 @@ def unmark_assignment_done(
         (assignment_id, user["id"]),
     )
     return {"ok": True, "done": False}
+
+
+def _assignment_in_class_or_404(
+    conn: sqlite3.Connection, class_id: int, assignment_id: int
+) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM assignments WHERE id = ? AND classroom_id = ?",
+        (assignment_id, class_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="that assignment doesn't exist")
+    return row
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/runs")
+def submit_assignment_run(
+    class_id: int,
+    assignment_id: int,
+    body: AssignmentRunIn,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Record a graded play-through of the assignment's attached piece — this is
+    what makes the turn-in *verified* rather than an honor-system tick. Playing
+    also ticks the assignment done, so finishing a run never leaves the checkbox
+    behind. An assignment with no attached piece has nothing to grade (400)."""
+    _require_member(conn, class_id, user)
+    assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
+    if not assignment["piece_musicxml_url"]:
+        raise HTTPException(status_code=400, detail="this assignment has no piece to play")
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO assignment_runs "
+        "(assignment_id, user_id, score, notes_hit, notes_total, duration_s, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            assignment_id,
+            user["id"],
+            body.score,
+            body.notes_hit,
+            body.notes_total,
+            body.duration_s,
+            now,
+        ),
+    )
+    # Bound the history: keep only the newest MAX_RUNS_KEPT runs per student per
+    # assignment (attempts shown to the teacher saturate there too).
+    conn.execute(
+        "DELETE FROM assignment_runs WHERE assignment_id = ? AND user_id = ? "
+        "AND id NOT IN (SELECT id FROM assignment_runs "
+        "WHERE assignment_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?)",
+        (assignment_id, user["id"], assignment_id, user["id"], MAX_RUNS_KEPT),
+    )
+    conn.execute(
+        "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(assignment_id, user_id) DO NOTHING",
+        (assignment_id, user["id"], now),
+    )
+    stats = conn.execute(
+        "SELECT COUNT(*) AS attempts, MAX(score) AS best FROM assignment_runs "
+        "WHERE assignment_id = ? AND user_id = ?",
+        (assignment_id, user["id"]),
+    ).fetchone()
+    return {
+        "ok": True,
+        "done": True,
+        "verified": True,
+        "attempts": stats["attempts"],
+        "best_score": stats["best"],
+    }
+
+
+@router.get("/classrooms/{class_id}/assignments/{assignment_id}/progress")
+def assignment_progress(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Per-student turn-in roster for one assignment (teacher only): who has a
+    verified graded run (with attempts + best score), who only ticked the box,
+    and who hasn't started. Verified players sort first (best score high-to-low),
+    then honor-system ticks, then everyone else in roster order."""
+    _require_teacher(conn, class_id, user)
+    assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
+    students = conn.execute(
+        "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
+        "FROM classroom_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
+        "ORDER BY m.joined_at ASC, u.username ASC",
+        (class_id,),
+    ).fetchall()
+    done_at = {
+        r["user_id"]: r["done_at"]
+        for r in conn.execute(
+            "SELECT user_id, done_at FROM assignment_done WHERE assignment_id = ?",
+            (assignment_id,),
+        )
+    }
+    runs = {
+        r["user_id"]: r
+        for r in conn.execute(
+            "SELECT user_id, COUNT(*) AS attempts, MAX(score) AS best, "
+            "MAX(created_at) AS last_at FROM assignment_runs "
+            "WHERE assignment_id = ? GROUP BY user_id",
+            (assignment_id,),
+        )
+    }
+    rows = []
+    for s in students:
+        uid = s["user_id"]
+        run = runs.get(uid)
+        rows.append(
+            {
+                "user": _mini_user(s),
+                "done": uid in done_at,
+                "done_at": done_at.get(uid),
+                "verified": run is not None,
+                "attempts": run["attempts"] if run is not None else 0,
+                "best_score": run["best"] if run is not None else None,
+                "last_played_at": run["last_at"] if run is not None else None,
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            0 if r["verified"] else (1 if r["done"] else 2),
+            -(r["best_score"] or 0),
+            r["user"]["username"],
+        )
+    )
+    return {
+        "assignment": {
+            "id": assignment["id"],
+            "title": assignment["title"],
+            "piece_title": assignment["piece_title"],
+            "due_at": assignment["due_at"],
+        },
+        "students": rows,
+        "counts": {
+            "students": len(rows),
+            "verified": sum(1 for r in rows if r["verified"]),
+            "done": sum(1 for r in rows if r["done"]),
+        },
+    }
