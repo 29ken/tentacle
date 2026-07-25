@@ -82,8 +82,10 @@ import {
   frozenStaffSpacePx,
   liveStageScale,
   scrollForZoom,
+  unitsToFit,
   viewPercent,
 } from "../library/layout/frozenLayout.ts";
+import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
@@ -108,6 +110,7 @@ import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
   EMPTY_OVERRIDES,
+  isEmptyOverrides,
   loadOverrides,
   saveOverrides,
   type BreakContext,
@@ -250,6 +253,27 @@ interface ScoreViewProps {
    * fire it, because the engraving is frozen and only these events change the pixels.
    */
   onRendered?: () => void;
+  /**
+   * The note-size state, reported whenever it settles. `auto` is on exactly when the user has
+   * CUSTOM page-turn overrides — the note size is then DERIVED to fit their fullest page rather
+   * than taken from the `engravingUnits` preset (see the derive loop), and the shell labels its
+   * size button "Fit" instead of the preset letter and stops cycling presets blindly. `units` is
+   * the size actually rendered; `densest`/`capacity` are the fullest user page and the modeled
+   * page capacity behind the decision — surfaced for the debug overlay, not required by the shell.
+   */
+  onDerivedSize?: (info: DerivedSizeInfo) => void;
+}
+
+/** What `onDerivedSize` reports — see the prop. */
+export interface DerivedSizeInfo {
+  /** The user has custom page turns, so the size is fitted to them rather than a preset. */
+  auto: boolean;
+  /** The engraving units actually in force (preset units when `auto` is false). */
+  units: number;
+  /** Measures on the fullest user page — the binding constraint when `auto`. 0 when not. */
+  densest: number;
+  /** Modeled page capacity at `units` — what `densest` is fitted against. 0 when not `auto`. */
+  capacity: number;
 }
 
 /** What a shell can ask of the reader imperatively. */
@@ -274,6 +298,13 @@ export interface ScoreViewHandle {
    * (whose deps don't include the layout) always hands back the latest measure pass.
    */
   getMigrationContext(): { snapshot: LayoutSnapshot; geometry: RenderGeometry } | null;
+  /**
+   * Drop the user's custom page-turn overrides — the shell's "a preset was picked, so let size
+   * drive the turns again" action. Reverts pagination to the current preset's computed turns and
+   * snaps the derived note size back to the preset (last action wins). No-op when the reader is
+   * not managing overrides (a generated scale, a preview) or when there are none.
+   */
+  clearBreakOverrides(): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -356,6 +387,25 @@ const TURN_SETTLE_MS = 450;
  * surface treats as a tap can never reach the flick decision.
  */
 const TURN_TAP_SLOP_PX = 10;
+
+/**
+ * Derived-size fit band + convergence guards — see `deriveUnits`.
+ *
+ * When the user hand-edits page turns, one note size is derived so their FULLEST page fills a
+ * screen page (`unitsToFit`). The size is left alone while the fullest page sits in the band
+ * `[capacity·FILL_BAND_LOW, capacity]` — full enough not to look half-blank, not so full it
+ * overflows. Outside it, one re-derive re-renders at the fitted size.
+ *
+ * The loop cannot run away: the units² capacity model is a fixed point, so a correct derive lands
+ * IN the band and the next pass is a no-op (see `frozenLayout.unitsToFit`'s convergence test). The
+ * two guards are belt-and-braces for model error and for the legibility clamp — `DERIVE_EPSILON`
+ * stops a re-render for a sub-unit change (and stops a page pinned at the clamp from re-deriving
+ * forever), and `MAX_DERIVE_ITERS` caps the total re-renders charged to any one break edit, reset
+ * when the overrides change. Three is comfortably more than the one a well-behaved score needs.
+ */
+const FILL_BAND_LOW = 0.85;
+const DERIVE_EPSILON = 1.5;
+const MAX_DERIVE_ITERS = 3;
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -451,6 +501,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   spreadInLandscape = false,
   onPageInfo,
   onRendered,
+  onDerivedSize,
 }: ScoreViewProps, ref) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
@@ -508,8 +559,25 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const penStrokeActiveRef = useRef(false);
 
+  /**
+   * The engraving units the frozen layout is ACTUALLY rendered at — the prop is only the seed.
+   *
+   * They part company when the user has custom page turns: the size is then DERIVED to fit their
+   * fullest page (`deriveUnits` below), so every frozen-layout call site reads this state, not the
+   * `engravingUnits` prop. A preset change remounts the reader (the shell keys on size), so this
+   * re-seeds from the new prop at mount and needs no in-place reset for that case. A ref shadows it
+   * for the render path and the derive, which run outside React's state timing.
+   */
+  const [effectiveUnits, setEffectiveUnits] = useState(engravingUnits);
+  const effectiveUnitsRef = useRef(effectiveUnits);
+  effectiveUnitsRef.current = effectiveUnits;
+  // The prop, as a ref, so the derive can snap back to the preset when overrides clear without
+  // taking `engravingUnits` as a dependency everywhere.
+  const propUnitsRef = useRef(engravingUnits);
+  propUnitsRef.current = engravingUnits;
+
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
-  const [natural, setNatural] = useState({ width: frozenPageWidthPx(engravingUnits), height: 0 });
+  const [natural, setNatural] = useState({ width: frozenPageWidthPx(effectiveUnits), height: 0 });
   // The engraved geometry, rebuilt once per real render (never per zoom — that is the point).
   const [frozen, setFrozen] = useState<FrozenSnapshot | null>(null);
   const frozenRef = useRef<FrozenSnapshot | null>(null);
@@ -528,7 +596,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const userFactorRef = useRef(1);
   const preFitFactorRef = useRef<number | null>(null);
   const [pageSizePx, setPageSizePx] = useState({
-    width: frozenPageWidthPx(engravingUnits),
+    width: frozenPageWidthPx(effectiveUnits),
     height: 0,
   });
   // Mirror of the frozen page size for the scroll-alignment layout effect, which runs off an
@@ -579,6 +647,26 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   cursorBeatRef.current = cursorBeat;
   const overridesRef = useRef(effectiveOverrides);
   overridesRef.current = effectiveOverrides;
+  // The resolved layout facts (first/last measure, publisher + computed breaks), as a ref the
+  // derive reads. Mirrored every render AND set imperatively at each pagination pass (below), so a
+  // derive fired synchronously right after a render already sees the fresh context.
+  const breakContextRef = useRef(breakContext);
+  breakContextRef.current = breakContext;
+  const onDerivedSizeRef = useRef(onDerivedSize);
+  onDerivedSizeRef.current = onDerivedSize;
+  /**
+   * RAW page capacity, measured from the FIRST (pre-break) render and remembered with the units it
+   * was measured at. This is the anchor the derive scales by units² — deliberately NOT the live
+   * `frozen.measuresOnFirstPage`, which once the user's breaks are injected reports how many
+   * measures THEIR first page holds (a fixed count OSMD is forced to), never how many WOULD fit.
+   * Capturing capacity while page 0 still paginates by OSMD's own rule is the only honest read of
+   * it, and it is a property of the score at the preset units, so it survives every re-derive.
+   */
+  const rawCapRef = useRef<{ units: number; capacity: number } | null>(null);
+  /** Re-renders charged to the current break edit (see `MAX_DERIVE_ITERS`); reset when they change. */
+  const deriveIterRef = useRef(0);
+  /** Last size reported to `onDerivedSize`, so a settled derive fires it once, not per render. */
+  const lastDerivedRef = useRef<string | null>(null);
   /** The XML this render came from, so re-paginating never re-fetches. */
   const xmlRef = useRef<string | null>(null);
   /** Which override set the current pagination reflects — see the repaginate effect. */
@@ -667,14 +755,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (on) {
         w.style.display = "inline-block";
         w.style.verticalAlign = "top";
-        w.style.width = `${frozenPageWidthPx(engravingUnits)}px`;
+        w.style.width = `${frozenPageWidthPx(effectiveUnits)}px`;
       } else {
         w.style.display = "";
         w.style.verticalAlign = "";
         w.style.width = "";
       }
     });
-  }, [engravingUnits]);
+  }, [effectiveUnits]);
 
   /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
@@ -691,7 +779,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     const availH =
       wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
-    const pageFit = fitPageScale(availW, engravingUnits);
+    const pageFit = fitPageScale(availW, effectiveUnits);
     if (pageFit == null) return;
     if (autoFitRef.current) {
       // The live stage still fits to width and lets a long score scroll under the cursor —
@@ -723,14 +811,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     //    scaling carried over (the Newzik-style alternative the toggle offers).
     const readFit =
       (wantSpread
-        ? fitSpreadContain(availW, availH, engravingUnits)
+        ? fitSpreadContain(availW, availH, effectiveUnits)
         : immersive && availW > availH
           ? pageFit
-          : fitPageContain(availW, availH, engravingUnits)) ?? pageFit;
+          : fitPageContain(availW, availH, effectiveUnits)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView, immersive, engravingUnits]);
+  }, [applyView, immersive, effectiveUnits]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
@@ -820,9 +908,96 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           },
         };
       },
+      clearBreakOverrides() {
+        // Only the reader-managed store (a library piece) is ours to clear — a caller driving the
+        // `breakOverrides` prop owns its own set, and a generated scale has none.
+        if (!breakScoreId || isEmptyOverrides(overridesRef.current)) return;
+        // Persist then set: the repaginate effect reflows to the preset's own turns, and the
+        // derive that follows snaps the note size back off "auto" onto the preset (last action wins).
+        saveOverrides(breakScoreId, EMPTY_OVERRIDES);
+        setStoredOverrides(EMPTY_OVERRIDES);
+      },
     }),
-    [applyView],
+    [applyView, breakScoreId],
   );
+
+  /**
+   * Report the current note-size state to the shell (for the "Fit"/preset button) and the debug
+   * overlay — deduped, so a settled derive fires the callback once, not once per render.
+   */
+  const reportDerived = useCallback((info: DerivedSizeInfo) => {
+    dbg({ fit: { eu: Math.round(info.units), M: info.densest, C: Math.round(info.capacity), auto: info.auto } });
+    const key = `${info.auto}|${Math.round(info.units)}|${info.densest}`;
+    if (lastDerivedRef.current === key) return;
+    lastDerivedRef.current = key;
+    onDerivedSizeRef.current?.(info);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dbg + all refs are stable
+  }, []);
+
+  /**
+   * Pick ONE note size that makes the user's FULLEST hand-edited page fill a screen page — the
+   * whole feature. Runs after every settled render (from `afterRender`) and whenever the overrides
+   * change; a plain no-op when there are none, so a piece with no custom turns renders at its preset
+   * exactly as before.
+   *
+   * WHY A "MEASURE → ADJUST → RE-RENDER" LOOP AND NOT A CLOSED FORM. Size is set by re-rendering at
+   * new units, so this is shaped as one derive per render rather than solved once — but it settles in
+   * a SINGLE re-render. Raw capacity is modeled as `C = C0·(units/u0)²` from the pre-break anchor
+   * (`rawCapRef`), and `unitsToFit`'s sqrt makes that a fixed point: fit the fullest page M once and
+   * the re-measured capacity IS M, so the next pass finds M in the fill band and stops. The iteration
+   * cap and the epsilon guard (`MAX_DERIVE_ITERS`, `DERIVE_EPSILON`) are only for model error and for
+   * the legibility clamp — a page too dense to fit even at MAX units settles AT the clamp, where the
+   * epsilon guard sees no further change and stops, rather than re-deriving forever.
+   *
+   * WHY NOT `frozen.measuresOnFirstPage` AS THE CAPACITY. Once the user's breaks are injected, page 0
+   * holds exactly THEIR first page — a fixed count OSMD is forced to, not how many WOULD fit — so it
+   * cannot answer "is this page full?". The modeled raw capacity can, and (being deterministic in the
+   * overrides + anchor) it also reproduces the very same size on reopen, so page-anchored ink drawn on
+   * a derived layout lands back exactly where it was drawn.
+   */
+  const deriveUnits = useCallback(() => {
+    const prop = propUnitsRef.current;
+    const ov = overridesRef.current;
+    // No custom turns → the preset owns the size, precisely as before this feature existed. Snap the
+    // size back if an earlier edit had derived one away from the preset, and tell the shell its size
+    // button is a plain preset cycle again.
+    if (isEmptyOverrides(ov)) {
+      reportDerived({ auto: false, units: prop, densest: 0, capacity: 0 });
+      if (Math.abs(effectiveUnitsRef.current - prop) > DERIVE_EPSILON) {
+        deriveIterRef.current = 0;
+        effectiveUnitsRef.current = prop;
+        setEffectiveUnits(prop);
+      }
+      return;
+    }
+    const ctx = breakContextRef.current;
+    const anchor = rawCapRef.current;
+    if (!ctx || !anchor || !(anchor.units > 0) || !(anchor.capacity > 0)) return;
+    // The FINAL resolved breaks — publisher/heuristic base with the user's edits on top, exactly
+    // what the renderer paginates to — so the fullest page is the real one, not the raw overrides.
+    const breaks = resolveBreaks({
+      publisher: [...ctx.publisher],
+      heuristic: [...ctx.computed],
+      overrides: ov,
+      firstMeasure: ctx.first,
+    });
+    const densest = densestPageMeasures(breaks, ctx.first, ctx.last);
+    if (!(densest > 0)) return;
+    const units = effectiveUnitsRef.current;
+    // Modeled RAW capacity at the current size — see the note above for why this is NOT read off the
+    // live snapshot.
+    const capacity = anchor.capacity * (units / anchor.units) ** 2;
+    reportDerived({ auto: true, units, densest, capacity });
+    // Full enough (not half-blank) and not overflowing → the size already fits; leave it.
+    if (densest <= capacity && densest >= capacity * FILL_BAND_LOW) return;
+    if (deriveIterRef.current >= MAX_DERIVE_ITERS) return;
+    const target = unitsToFit(units, capacity, densest);
+    if (Math.abs(target - units) <= DERIVE_EPSILON) return; // sub-unit / pinned-at-clamp: not worth a render
+    deriveIterRef.current += 1;
+    effectiveUnitsRef.current = target;
+    setEffectiveUnits(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reportDerived stable; everything else is a ref
+  }, [reportDerived]);
 
   /**
    * Everything that depends on the engraved geometry, run once after each real render:
@@ -861,7 +1036,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     });
     const first = svgs[0];
     const pageBox = {
-      width: frozenPageWidthPx(engravingUnits),
+      width: frozenPageWidthPx(effectiveUnits),
       height: first?.offsetHeight ?? host.offsetHeight,
     };
     const built = buildSnapshot({
@@ -879,7 +1054,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     pageSizePxRef.current = pageBox;
     // The host's own measured box, not one page's: a spread is two pages wide.
     setNatural({ width: host.offsetWidth, height: host.offsetHeight });
-  }, [applySpreadStyles, engravingUnits]);
+  }, [applySpreadStyles, effectiveUnits]);
 
   const afterRender = useCallback(() => {
     const osmd = osmdRef.current;
@@ -889,7 +1064,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     reportPageInfo();
     onRenderedRef.current?.();
     if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, [measurePages, refit, reportPageInfo]);
+    // Fit the note size to the user's page turns (no-op without custom ones). Last, so it reads the
+    // capacity this render just measured; a size change it makes re-renders through the effect below.
+    deriveUnits();
+  }, [measurePages, refit, reportPageInfo, deriveUnits]);
 
   /**
    * Apply a spread flip. A LAYOUT effect, after React commits the host's new width — two
@@ -937,6 +1115,21 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   }, [afterRender, hasRenderedContent, scheduleRetry, clearRetry]);
 
   relayoutRef.current = renderFrozen;
+
+  // Re-render the frozen engraving when the DERIVED size changes (a custom-page-turn fit — see
+  // `deriveUnits`). A LAYOUT effect: React has already committed the host's new width by the time it
+  // runs, so `osmd.render()` reads the new page width and re-paginates at it. The loaded (breaks-
+  // injected) document is unchanged, so the user's page turns hold — only the note size, and how
+  // systems fill each page, changes. `afterRender` inside re-measures and calls `deriveUnits` again,
+  // which finds the fitted size in the fill band and stops. A PRESET change instead remounts the
+  // reader (the shell keys on size), so this never fires for that path — only for an in-mount derive.
+  const prevEffUnitsRef = useRef(effectiveUnits);
+  useLayoutEffect(() => {
+    if (prevEffUnitsRef.current === effectiveUnits) return;
+    prevEffUnitsRef.current = effectiveUnits;
+    if (!loadedRef.current || loading) return; // never mid-load; the load path renders its own
+    renderFrozen();
+  }, [effectiveUnits, loading, renderFrozen]);
 
   // Land a real fit scale BEFORE the first paint. Without this the layer sits at scale 1 for
   // a frame, which on a phone means a 2000px-wide page briefly overflowing a 390px container —
@@ -1384,7 +1577,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const s = gateArgs.stops;
         dbg({
           gate: {
-            u: engravingUnits, // active engraving size, in page-width units
+            u: effectiveUnitsRef.current, // active engraving size, in page-width units (derived or preset)
             v: +viewRef.current.toFixed(4),
             f: +fitRef.current.toFixed(4),
             n: s.length,
@@ -1558,10 +1751,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       followHoldUntilRef.current = 0; // a torn-down gesture must not keep muting cursor-follow
       wrap.style.touchAction = "";
     };
-    // `immersive` is the one prop the turn gesture READS (engravingUnits only feeds the debug
-    // readout); both are constant for any real mount (a shell is immersive or it is not, and a
-    // size change remounts), so re-registering on them is a formality, not a churn source.
-  }, [immersive, engravingUnits]);
+    // `immersive` is the one prop the turn gesture READS; the active size feeds only the debug
+    // readout and is read from `effectiveUnitsRef` so a derive never has to re-register these
+    // listeners. `immersive` is constant for any real mount, so this deps list never churns.
+  }, [immersive]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1573,6 +1766,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     setFrozen(null);
     frozenRef.current = null;
     loadedRef.current = false;
+    // A fresh engraving: drop the derived-size state so the new score starts from its preset and
+    // re-measures its own raw capacity. Belt for the unsupported in-place prop change (the shell
+    // remounts on a preset change), where a size derived for the OLD engraving must not carry over.
+    rawCapRef.current = null;
+    deriveIterRef.current = 0;
+    lastDerivedRef.current = null;
+    setEffectiveUnits(engravingUnits);
+    effectiveUnitsRef.current = engravingUnits;
 
     // Instant reopen: if we've rendered this exact score before, paint the cached SVG
     // now (a non-interactive overlay) so there's no blank redraw wait. OSMD still loads
@@ -1683,6 +1884,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // for any real multi-page score; the fallback below covers the rare case (a very short
         // viewport, or a single-page score) where it does not, keeping the original order there.
         const early = frozenRef.current;
+        // Capture RAW page capacity before any break injection can pin page 0 — the anchor the
+        // size derive scales by units² (see `rawCapRef`), measured at the current (preset) units.
+        // A helper so the fast path (page 0 already final) and the fallback (page 0 measured after
+        // the background finish) capture the same honest number at the same moment: pre-injection.
+        const captureRawCapacity = (snap: FrozenSnapshot | null): void => {
+          if (snap && snap.measuresOnFirstPage > 0) {
+            rawCapRef.current = { units: effectiveUnitsRef.current, capacity: snap.measuresOnFirstPage };
+          }
+        };
         let pagination: PaginationResult;
         if ((early?.pageOrigins.length ?? 0) >= 2) {
           // Fast path: stop the background finish BEFORE it renders (cancel() also restores
@@ -1690,9 +1900,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           // then paginate and render once.
           prog.cancel();
           progressiveRef.current = null;
+          captureRawCapacity(early); // page 0 is final (a second origin proves it)
           pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           osmd.zoom = CANONICAL_SCALE;
@@ -1707,15 +1919,24 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           progressiveRef.current = null;
           if (!hasRenderedContent()) scheduleRetry();
           else afterRender();
+          // Now page 0's capacity is final (the whole score is laid out) and still un-injected —
+          // capture it before applyPageBreaks pins page 0 with the user's own breaks.
+          captureRawCapacity(frozenRef.current);
           pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           if (pagination.reflowed) {
             osmd.zoom = CANONICAL_SCALE;
             osmd.render();
             afterRender();
+          } else {
+            // No reflow means no afterRender above, so the derive would never run for a score
+            // whose file already breaks where we want (a trusted publisher edition) yet still has
+            // custom overrides — run it explicitly against the freshly measured layout.
+            deriveUnits();
           }
         }
 
@@ -1762,6 +1983,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const xml = xmlRef.current;
     if (!osmd || !xml || !loadedRef.current || loading || previewOnly) return;
     if (appliedBreaksRef.current === null || appliedBreaksRef.current === breakKey) return;
+    // A new break edit gets a fresh re-render budget for the size derive (see `MAX_DERIVE_ITERS`).
+    deriveIterRef.current = 0;
     let cancelled = false;
     void (async () => {
       const pagination = await applyPageBreaks(
@@ -1773,17 +1996,26 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       );
       if (cancelled) return;
       appliedBreaksRef.current = breakKey;
-      if (pagination.context) setBreakContext(pagination.context);
+      if (pagination.context) {
+        breakContextRef.current = pagination.context; // freshest context for the derive
+        setBreakContext(pagination.context);
+      }
       if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
-      if (!pagination.reflowed) return;
-      osmd.zoom = CANONICAL_SCALE;
-      osmd.render();
-      afterRender();
+      if (pagination.reflowed) {
+        osmd.zoom = CANONICAL_SCALE;
+        osmd.render();
+        afterRender(); // re-measures capacity, then derives the fitted size
+      } else {
+        // Nothing to re-render (the file already breaks where we want), but the overrides changed:
+        // re-fit the size against the layout in hand — this is also the path that snaps back off
+        // "auto" when the user's edit was a CLEAR that happens to match the preset's own turns.
+        deriveUnits();
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [breakKey, loading, previewOnly, afterRender]);
+  }, [breakKey, loading, previewOnly, afterRender, deriveUnits]);
 
   /**
    * Flagged-measure highlights, read straight off the snapshot.
@@ -1940,8 +2172,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
               // the pages themselves are engraved identically; only their arrangement moves.
               style={{
                 width: spreadActive
-                  ? frozenPageWidthPx(engravingUnits) * 2
-                  : frozenPageWidthPx(engravingUnits),
+                  ? frozenPageWidthPx(effectiveUnits) * 2
+                  : frozenPageWidthPx(effectiveUnits),
               }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass

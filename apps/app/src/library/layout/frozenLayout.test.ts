@@ -7,6 +7,9 @@ import {
   MIN_VIEW_FACTOR,
   FROZEN_PAGE_ASPECT,
   FROZEN_PAGE_WIDTH_UNITS,
+  MAX_ENGRAVING_UNITS,
+  MIN_ENGRAVING_UNITS,
+  clampEngravingUnits,
   clampView,
   fitContentScale,
   fitPageContain,
@@ -19,6 +22,7 @@ import {
   scrollForZoom,
   unionBox,
   unitsForSize,
+  unitsToFit,
   viewPercent,
 } from "./frozenLayout.ts";
 
@@ -282,5 +286,67 @@ describe("fitSpreadContain", () => {
     expect(fitSpreadContain(0, 500)).toBeNull();
     expect(fitSpreadContain(500, 0)).toBeNull();
     expect(fitSpreadContain(Number.NaN, 500)).toBeNull();
+  });
+});
+
+describe("unitsToFit — deriving a size from the user's fullest page", () => {
+  it("is the identity (within the legibility band) when the page already fits", () => {
+    // target === capacity ⇒ scale by sqrt(1) = 1: nothing to change.
+    expect(unitsToFit(72, 12, 12)).toBe(72);
+    expect(unitsToFit(100, 20, 20)).toBe(100);
+  });
+
+  it("moves capacity by units² — sqrt(target/capacity)", () => {
+    // Doubling the wanted measures needs sqrt(2)× the units (≈1.414), NOT 2×: capacity is
+    // quadratic in the page width, so a modest widening buys a lot of measures.
+    expect(unitsToFit(72, 10, 20)).toBeCloseTo(72 * Math.SQRT2, 6);
+    // Four× the measures is exactly 2× the units.
+    expect(unitsToFit(60, 10, 40)).toBeCloseTo(120, 6);
+  });
+
+  it("is monotonic: more target measures ⇒ more units ⇒ smaller notes", () => {
+    const a = unitsToFit(72, 12, 8);
+    const b = unitsToFit(72, 12, 12);
+    const c = unitsToFit(72, 12, 18);
+    const d = unitsToFit(72, 12, 24);
+    expect(a).toBeLessThan(b);
+    expect(b).toBeLessThan(c);
+    expect(c).toBeLessThan(d);
+  });
+
+  it("shrinks the staff for a dense page and enlarges it for a sparse one", () => {
+    // Dense (more measures than fit) → MORE units than the starting 72.
+    expect(unitsToFit(72, 12, 20)).toBeGreaterThan(72);
+    // Sparse (a half-empty page) → FEWER units than 72.
+    expect(unitsToFit(72, 12, 6)).toBeLessThan(72);
+  });
+
+  it("clamps into the legibility band, both ends", () => {
+    // A page so crammed it would need a microscopic staff is pinned at the density floor.
+    expect(unitsToFit(72, 4, 400)).toBe(MAX_ENGRAVING_UNITS);
+    // A nearly-empty page is pinned at the big-note ceiling rather than one bar filling the glass.
+    expect(unitsToFit(72, 40, 1)).toBe(MIN_ENGRAVING_UNITS);
+  });
+
+  it("leaves the size untouched (clamped) for a non-finite or non-positive input", () => {
+    // No defensible fit for a zero capacity / target — the current size survives, only clamped.
+    expect(unitsToFit(72, 0, 12)).toBe(72);
+    expect(unitsToFit(72, 12, 0)).toBe(72);
+    expect(unitsToFit(72, 12, Number.NaN)).toBe(72);
+    // A corrupt current size falls back to the calibrated default, clamped into the band.
+    expect(unitsToFit(Number.NaN, 12, 12)).toBe(clampEngravingUnits(FROZEN_PAGE_WIDTH_UNITS));
+  });
+
+  it("converges in one step: re-deriving at the fitted size is a no-op", () => {
+    // The units² model is a fixed point — capacity(u) = C0·(u/u0)², so once units are set to
+    // fit M the re-measured capacity IS M and the second derive returns the same units. This is
+    // the property ScoreView's derive loop leans on to settle in a single re-render.
+    const u0 = 72;
+    const C0 = 12;
+    const M = 20;
+    const u1 = unitsToFit(u0, C0, M); // first derive
+    const C1 = C0 * (u1 / u0) ** 2; // modeled capacity at the new size
+    expect(C1).toBeCloseTo(M, 6);
+    expect(unitsToFit(u1, C1, M)).toBeCloseTo(u1, 6); // second derive holds still
   });
 });
