@@ -34,6 +34,17 @@
  * tap-a-note seek. This is a reader — page display, pinch-zoom, flick page-turn, page counter, and
  * the filmstrip (via the same `.score-host svg` the shell already serializes).
  *
+ * PAGE TURNS ARE EDITABLE HERE (they were not in the very first cut). The shell's ⤵ button opens
+ * the SAME `BreakEditor` the immersive reader uses; an edit RE-SLICES live — the per-page sizes are
+ * recomputed and every page re-renders at its new size — WITHOUT re-parsing. The load path is split
+ * for exactly this: parse + the whole-score NATURAL render happen once and their facts are pinned in
+ * `parsedRef` (the natural page-turn base most of all — read ONCE from the un-sliced render and kept
+ * stable, `ScoreView.naturalBreaksRef`'s rule, so the user's added/removed always resolve against
+ * OSMD's own turns and not against an already-sliced/re-sized render), while a plain slice-render
+ * loop (`sliceIntoPages`) runs again per override edit over the pinned OSMD instance. There is no ink
+ * yet, so the editor is never `locked`; and because publisher turns are ignored in this reader (like
+ * the immersive one — SIZE first, then fill), its provenance chips only ever read Computed or Yours.
+ *
  * WHY THE FLICK MATH IS SHARED, NOT REWRITTEN. `pageSnap` (whole-page snap vs half-page
  * free-scroll-with-flick) and `fingerTurn` (flick-vs-drag) are pure and device-tuned; this reader
  * feeds them its own measured page tops so the two readers' thumbs feel one habit. Only the gesture
@@ -56,8 +67,9 @@ import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { buildSnapshot } from "./layout/snapshot.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
-import { resolveBreaks } from "./layout/pageBreaks.ts";
-import { loadOverrides } from "./layout/breakOverrides.ts";
+import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
+import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakOverrides.ts";
+import { BreakEditor } from "./layout/BreakEditor.tsx";
 import { perPageSizes, type PageSize } from "./layout/perPageSizing.ts";
 import {
   CANONICAL_SCALE,
@@ -100,6 +112,33 @@ export interface PerPageScoreHandle {
   scrollToPage(index: number): void;
   /** Double-tap zoom: 2× about the given client point, or back to fit if already zoomed in. */
   toggleZoomAt(clientX: number, clientY: number): void;
+  /**
+   * Open the page-turns editor (the immersive shell has no inline toolbar to reach it — same as
+   * `ScoreViewHandle.openPageTurns`). Safe before the pages have landed: the panel appears once the
+   * natural layout is known (`breakContext` set). An edit re-slices the pages live.
+   */
+  openPageTurns(): void;
+}
+
+/** The parsed score + the facts a re-slice reuses, so an override edit never re-parses (see the
+ *  split load path). Pinned in a ref once, on the first natural render; stable for the mount. */
+interface ParsedScore {
+  /** Every printed measure number, document order — `perPageSizes`' measure list + `posOf`'s map. */
+  numbers: number[];
+  /**
+   * OSMD's OWN page turns at this size, read ONCE from the un-sliced whole-score render — the base
+   * the user's edits resolve against. Kept in a ref, not recomputed per edit: re-reading it off an
+   * already-sliced render (which only holds ONE page's measures) would fold the last slice into the
+   * "base" and make the same overrides resolve to a different layout each edit — `ScoreView`'s rule.
+   */
+  naturalBase: number[];
+  /** Measures OSMD fitted on natural page 0 at `baseUnits` — `perPageSizes`' fill anchor. */
+  baseCapacity: number;
+  /** First / last printed measure numbers — the `BreakContext` range and `resolveBreaks`' first. */
+  first: number;
+  last: number;
+  /** Pickup adjustment for the positional slice range (see where it is measured). */
+  adj: number;
 }
 
 interface PerPageScoreViewProps {
@@ -137,6 +176,9 @@ const dbg = (patch: Record<string, unknown>): void => {
   w.__readerDbg = { ...(w.__readerDbg ?? {}), ...patch, t: Date.now() };
 };
 
+/** Identity of an override set — the re-slice gate compares these (`ScoreView.breakKeyOf`). */
+const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.removed.join(",")}`;
+
 /**
  * The parallel per-page reader. Mounts its own OSMD instance in an offscreen capture host, slices
  * one render per page at that page's unit-width, and stacks the captured SVGs into a scroll
@@ -157,10 +199,44 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const wrapRef = useRef<HTMLDivElement>(null);
     /** Offscreen host OSMD engraves each slice into; its SVG is captured, never shown here. */
     const captureHostRef = useRef<HTMLDivElement>(null);
+    /**
+     * The parsed capture instance, kept ALIVE for the whole mount so an override edit re-slices it
+     * without re-parsing (the natural render + parse is the expensive part; a re-slice is only cheap
+     * per-page renders). Torn down on unmount / a piece change.
+     */
+    const captureOsmdRef = useRef<OpenSheetMusicDisplay | null>(null);
+    /** The stable facts the re-slice reuses — see `ParsedScore`. Null until the first render lands. */
+    const parsedRef = useRef<ParsedScore | null>(null);
 
     const [pages, setPages] = useState<RenderedPage[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+
+    // ---- page turns (the SAME editor the immersive reader uses) --------------------------
+    /**
+     * The user's page-turn edits, held in STATE (not re-read from storage each render) so an edit
+     * re-slices through the effect below. Seeded from storage at mount and re-seeded on a piece
+     * change (the load effect). Persisted on every change via `saveOverrides`.
+     */
+    const [overrides, setOverrides] = useState<BreakOverrides>(() => loadOverrides(musicXmlUrl));
+    const overridesRef = useRef(overrides);
+    overridesRef.current = overrides;
+    /** The editor panel's open/closed — the ⤵ button flips it via the imperative handle. */
+    const [showBreaks, setShowBreaks] = useState(false);
+    /**
+     * The layout facts the editor tells its provenance story from — `{ publisher: [], computed:
+     * <stable natural turns>, first, last }`. Publisher is `[]` here exactly as in the immersive
+     * reader (this reader ignores the engraver's turns — SIZE first, then fill), so the editor's
+     * chips only ever read Computed or Yours. Set once, on the first render; stable across edits.
+     */
+    const [breakContext, setBreakContext] = useState<BreakContext | null>(null);
+    /**
+     * Which override set the SHOWN pages reflect — the re-slice gate (mirrors
+     * `ScoreView.appliedBreaksRef`). Null until the first slice lands, so the re-slice effect can
+     * never race the load; equal to the pending key means "already showing this", so a no-op edit
+     * (or the mount's own re-seed) does not re-fire.
+     */
+    const appliedBreakKeyRef = useRef<string | null>(null);
 
     // Transform scale (the pinch), and the scale at which one page fits the reading viewport.
     const [view, setView] = useState(1);
@@ -258,11 +334,109 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           userFactorRef.current = target / f;
           applyView(target);
         },
+        openPageTurns() {
+          setShowBreaks(true);
+        },
       }),
       [applyView],
     );
 
-    // ---- parse once, then slice-render every page at its own unit-width --------------------
+    /**
+     * Slice-render every page for a given override set, at each page's own unit-width, into the
+     * uniform box — the pipeline's SECOND half, factored out so it runs both on the first load and
+     * on every page-turn EDIT (a re-slice) over the same pinned OSMD instance, never re-parsing.
+     *
+     * Reuses `parsedRef` (the stable natural base + measure list + capacity) and `captureOsmdRef`
+     * (the already-loaded score), so a re-slice is only cheap per-page renders — exactly the initial
+     * loop, minus the parse. `isCancelled` is the caller's cancel token (unmount, a piece change, or
+     * a newer edit superseding this one); it is polled between pages, and every page render sits
+     * behind an `await nextFrame()`, so a superseded slice can only bail at a page boundary — never
+     * mid-render, which is what keeps two overlapping edits from interleaving on the one instance.
+     */
+    const sliceIntoPages = useCallback(
+      async (ov: BreakOverrides, isCancelled: () => boolean): Promise<void> => {
+        const osmd = captureOsmdRef.current;
+        const host = captureHostRef.current;
+        const parsed = parsedRef.current;
+        if (!osmd || !host || !parsed) return;
+        const { numbers, naturalBase, baseCapacity, first, adj } = parsed;
+
+        // The user's exact page turns, resolved over OSMD's STABLE natural base (from `parsedRef`,
+        // never re-read from a sliced render) — the same source + precedence the immersive
+        // `ScoreView` uses (publisher ignored; natural is the base).
+        const breaks = resolveBreaks({ publisher: [], heuristic: naturalBase, overrides: ov, firstMeasure: first });
+        const sizes = perPageSizes({ breaks, measures: numbers, baseUnits, baseCapacity });
+        if (sizes.length === 0) throw new Error("no pages to render");
+        dbg({ pp: { n: sizes.length, base: baseUnits, cap: baseCapacity, u: sizes.map((s) => Math.round(s.units)) } });
+
+        // Printed measure number → 1-based POSITIONAL index — `drawFrom/UpToMeasureNumber` are
+        // positional (they map to Min/MaxMeasureToDrawIndex), NOT printed numbers, so a pickup bar
+        // or a numbering gap would slice the wrong measures without this.
+        const posOf = (printed: number, fallbackFromEnd: boolean): number => {
+          const exact = numbers.indexOf(printed);
+          if (exact >= 0) return exact + 1;
+          // No exact match (a break number that names no present measure): take the nearest real
+          // measure on the correct side so the slice never runs empty.
+          if (fallbackFromEnd) {
+            for (let i = numbers.length - 1; i >= 0; i--) if (numbers[i] <= printed) return i + 1;
+            return 1;
+          }
+          for (let i = 0; i < numbers.length; i++) if (numbers[i] >= printed) return i + 1;
+          return numbers.length;
+        };
+
+        // One slice-render per page, at that page's unit-width, into the uniform box.
+        const captured: RenderedPage[] = [];
+        for (let i = 0; i < sizes.length; i++) {
+          if (isCancelled()) return;
+          const pg: PageSize = sizes[i];
+          const fromPos = posOf(pg.startMeasure, false) - adj;
+          const toPos = posOf(pg.endMeasure, true) - adj;
+          osmd.setOptions({ drawFromMeasureNumber: fromPos, drawUpToMeasureNumber: toPos });
+          applyPageMargins(osmd); // setOptions re-runs the compact preset, which zeroes them
+          osmd.zoom = CANONICAL_SCALE;
+          // The units² fit is an APPROXIMATION of OSMD's real line/page breaking, so a
+          // borderline-dense page can spill its last system onto a 2nd OSMD page — which would be
+          // silently DROPPED (only the first svg is captured). Widen the page (smaller notes → more
+          // fits) until it's a single page or we hit the legibility clamp; at MAX we accept the
+          // honest clip for a genuinely over-dense page (the rare case — the point is UNDER-filled
+          // pages, which never spill).
+          let units = pg.units;
+          for (let attempt = 0; ; attempt++) {
+            host.style.width = `${frozenPageWidthPx(units)}px`;
+            osmd.render();
+            if (host.querySelectorAll("svg").length <= 1) break;
+            if (units >= MAX_ENGRAVING_UNITS || attempt >= 4) break;
+            units = Math.min(MAX_ENGRAVING_UNITS, units * 1.15);
+          }
+          const svg = host.querySelector("svg");
+          captured.push({
+            units,
+            // Linear in units, so this is exact: scale a units-wide page up to the base-wide box.
+            innerScale: units > 0 ? baseUnits / units : 1,
+            svgHtml: svg ? svg.outerHTML : "",
+          });
+          // Yield between renders so N slice-renders stay chunked + cancellable rather than one
+          // long blocking burst on a many-page score.
+          await nextFrame();
+        }
+        if (isCancelled()) return;
+
+        // Swap the whole page set at once (a re-slice keeps the OLD pages on screen — under the open
+        // editor — until the new ones are ready, so an edit never flashes to blank). Origins + the
+        // count/first-render report follow off `pages` in the layout effect below.
+        originsYRef.current = captured.map((_, i) => i * pagePitch);
+        setPages(captured);
+        setLoading(false);
+      },
+      // PAGE_W/PAGE_H/pagePitch/baseUnits are all derived from `engravingUnits`, constant per mount
+      // (a size change REMOUNTS this reader — the shell keys on it).
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [baseUnits],
+    );
+
+    // ---- parse ONCE (+ the whole-score natural render), then the first slice ----------------
+    // Split from the slice loop above so a page-turn edit re-slices without paying the parse again.
     useEffect(() => {
       let cancelled = false;
       const host = captureHostRef.current;
@@ -272,6 +446,17 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       setPages([]);
       originsYRef.current = [];
       lastPageInfoRef.current = null;
+      parsedRef.current = null;
+      appliedBreakKeyRef.current = null; // synchronous, BEFORE the re-slice effect can read it
+      // Re-seed the user's turns for THIS piece (a new URL drops the old piece's edits). Reading
+      // storage here — not only in the useState initializer — is what makes a piece change without
+      // a remount start from the new piece's saved turns. Equal-value on a fresh mount (the gate
+      // above is null, so the re-slice effect it triggers early-returns — no double slice).
+      const seeded = loadOverrides(musicXmlUrl);
+      overridesRef.current = seeded;
+      setOverrides(seeded);
+      setShowBreaks(false);
+      setBreakContext(null);
 
       const osmd = new OpenSheetMusicDisplay(host, {
         autoResize: false,
@@ -279,6 +464,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         drawingParameters: "compact",
         drawTitle: false,
       });
+      captureOsmdRef.current = osmd;
 
       void (async () => {
         try {
@@ -288,10 +474,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           await osmd.load(xml);
           if (cancelled) return;
 
-          // 1. Whole-score natural render at the BASE size — reads OSMD's own page turns and the
-          //    page-0 capacity the per-page fit scales from. Drawing everything is one O(score)
-          //    frame (the honest cost of learning the natural layout); the per-page slices below
-          //    are each only one page and cheap.
+          // Whole-score natural render at the BASE size — reads OSMD's own page turns and the
+          // page-0 capacity the per-page fit scales from. Drawing everything is one O(score) frame
+          // (the honest cost of learning the natural layout); the per-page slices are each cheap.
           host.style.width = `${PAGE_W}px`;
           osmd.setOptions({ drawFromMeasureNumber: 1, drawUpToMeasureNumber: Number.MAX_SAFE_INTEGER });
           applyPageMargins(osmd);
@@ -310,38 +495,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             pageOrigins: [], // origins are irrelevant to naturalPageBreaks (it reads page + measure)
             pageSizePx: { width: PAGE_W, height: PAGE_H },
           });
+          // OSMD's own page turns, read HERE, from the un-sliced render — the stable base every
+          // later edit resolves against (pinned in `parsedRef`, never re-read from a sliced render).
           const naturalBase = naturalPageBreaks(built.snapshot.measures);
           const first = numbers[0];
-          // The user's exact page turns, resolved over OSMD's natural base — the same source and
-          // precedence the immersive `ScoreView` uses (publisher ignored; natural is the base).
-          const overrides = loadOverrides(musicXmlUrl);
-          const breaks = resolveBreaks({
-            publisher: [],
-            heuristic: naturalBase,
-            overrides,
-            firstMeasure: first,
-          });
+          const last = numbers[numbers.length - 1];
           const baseCapacity = built.measuresOnFirstPage;
-          const sizes = perPageSizes({ breaks, measures: numbers, baseUnits, baseCapacity });
-          if (sizes.length === 0) throw new Error("no pages to render");
-          dbg({ pp: { n: sizes.length, base: baseUnits, cap: baseCapacity, u: sizes.map((s) => Math.round(s.units)) } });
-
-          // Printed measure number → 1-based POSITIONAL index — `drawFrom/UpToMeasureNumber` are
-          // positional (they map to Min/MaxMeasureToDrawIndex), NOT printed numbers, so a pickup bar
-          // or a numbering gap would slice the wrong measures without this.
-          const posOf = (printed: number, fallbackFromEnd: boolean): number => {
-            const exact = numbers.indexOf(printed);
-            if (exact >= 0) return exact + 1;
-            // No exact match (a break number that names no present measure): take the nearest real
-            // measure on the correct side so the slice never runs empty.
-            if (fallbackFromEnd) {
-              for (let i = numbers.length - 1; i >= 0; i--) if (numbers[i] <= printed) return i + 1;
-              return 1;
-            }
-            for (let i = 0; i < numbers.length; i++) if (numbers[i] >= printed) return i + 1;
-            return numbers.length;
-          };
-
           // OSMD normally maps `drawFrom/UpToMeasureNumber` to index = number − 1, which `posOf`'s
           // +1 cancels. BUT when the first bar is a pickup (`ImplicitMeasure`), OSMD's render drops
           // that −1 and uses the raw number — so on those scores the +1 must be removed or every
@@ -351,50 +510,16 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             (osmd as unknown as { Sheet?: { SourceMeasures?: Array<{ ImplicitMeasure?: boolean }> } })
               .Sheet?.SourceMeasures?.[0]?.ImplicitMeasure,
           );
-          const adj = implicit ? 1 : 0;
+          parsedRef.current = { numbers, naturalBase, baseCapacity, first, last, adj: implicit ? 1 : 0 };
+          // The editor's provenance context — publisher `[]` (this reader ignores engraver turns),
+          // computed = the stable natural base. Stable across edits, so set once here.
+          setBreakContext({ publisher: [], computed: naturalBase, first, last });
 
-          // 2. One slice-render per page, at that page's unit-width, into the uniform box.
-          const captured: RenderedPage[] = [];
-          for (let i = 0; i < sizes.length; i++) {
-            if (cancelled) return;
-            const pg: PageSize = sizes[i];
-            const fromPos = posOf(pg.startMeasure, false) - adj;
-            const toPos = posOf(pg.endMeasure, true) - adj;
-            osmd.setOptions({ drawFromMeasureNumber: fromPos, drawUpToMeasureNumber: toPos });
-            applyPageMargins(osmd); // setOptions re-runs the compact preset, which zeroes them
-            osmd.zoom = CANONICAL_SCALE;
-            // The units² fit is an APPROXIMATION of OSMD's real line/page breaking, so a
-            // borderline-dense page can spill its last system onto a 2nd OSMD page — which would be
-            // silently DROPPED (only the first svg is captured). Widen the page (smaller notes → more
-            // fits) until it's a single page or we hit the legibility clamp; at MAX we accept the
-            // honest clip for a genuinely over-dense page (the rare case — the point is UNDER-filled
-            // pages, which never spill).
-            let units = pg.units;
-            for (let attempt = 0; ; attempt++) {
-              host.style.width = `${frozenPageWidthPx(units)}px`;
-              osmd.render();
-              if (host.querySelectorAll("svg").length <= 1) break;
-              if (units >= MAX_ENGRAVING_UNITS || attempt >= 4) break;
-              units = Math.min(MAX_ENGRAVING_UNITS, units * 1.15);
-            }
-            const svg = host.querySelector("svg");
-            captured.push({
-              units,
-              // Linear in units, so this is exact: scale a units-wide page up to the base-wide box.
-              innerScale: units > 0 ? baseUnits / units : 1,
-              svgHtml: svg ? svg.outerHTML : "",
-            });
-            // Yield between renders so N slice-renders stay chunked + cancellable rather than one
-            // long blocking burst on a many-page score.
-            await nextFrame();
-          }
+          // First slice, at the seeded turns. `appliedBreakKeyRef` records it so the re-slice effect
+          // fires only on a genuine LATER change, never for this initial set (see its gate).
+          await sliceIntoPages(seeded, () => cancelled);
           if (cancelled) return;
-
-          originsYRef.current = captured.map((_, i) => i * pagePitch);
-          setPages(captured);
-          setLoading(false);
-          // Free the capture instance — the shown pages are static SVG now; nothing re-renders.
-          host.innerHTML = "";
+          appliedBreakKeyRef.current = breakKeyOf(seeded);
         } catch (err) {
           if (!cancelled) {
             setError(err instanceof Error ? err.message : String(err));
@@ -408,6 +533,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
 
       return () => {
         cancelled = true;
+        parsedRef.current = null;
+        captureOsmdRef.current = null;
         try {
           osmd.clear();
         } catch {
@@ -417,6 +544,33 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // eslint-disable-next-line react-hooks/exhaustive-deps -- PAGE_W/PAGE_H/pagePitch derive from
       // baseUnits, which is engravingUnits; a size change REMOUNTS this reader (the shell keys on it).
     }, [musicXmlUrl, baseUnits]);
+
+    /**
+     * Re-slice when the user EDITS the page turns.
+     *
+     * Gated on `appliedBreakKeyRef` (set by the first slice) so it can never race the load, and it
+     * compares KEYS not object identity because an edit hands a fresh overrides object. Reuses the
+     * pinned OSMD/parse — only the per-page sizes and their slice-renders change; the natural base
+     * is untouched. Its own cancel token supersedes an in-flight re-slice if the user edits again.
+     */
+    const breakKey = breakKeyOf(overrides);
+    useEffect(() => {
+      if (appliedBreakKeyRef.current === null || appliedBreakKeyRef.current === breakKey) return;
+      if (!parsedRef.current || !captureOsmdRef.current) return;
+      let cancelled = false;
+      void (async () => {
+        try {
+          await sliceIntoPages(overridesRef.current, () => cancelled);
+          if (cancelled) return;
+          appliedBreakKeyRef.current = breakKey;
+        } catch (err) {
+          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [breakKey, sliceIntoPages]);
 
     // After the pages land: fit them, report the count + the first render, before paint.
     useLayoutEffect(() => {
@@ -695,6 +849,26 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             <span className="spinner" />
             <div style={{ fontWeight: 700 }}>Rendering pages…</div>
           </div>
+        )}
+
+        {/* The SAME page-turns editor the immersive reader uses, opened by the shell's ⤵ button. An
+            edit persists + re-slices live (the effect above). No `locked` — this reader has no ink
+            yet. The panel is `position:absolute` anchored to this `.score-viewer`, over the pages;
+            it stops click propagation so editing never toggles the shell's chrome. Renders only once
+            `breakContext` is known, so its provenance story is never shown before the layout is. */}
+        {showBreaks && breakContext && (
+          <BreakEditor
+            context={breakContext}
+            overrides={overrides}
+            onChange={(next) => {
+              // Persist first, then set state: the write is synchronous, so a piece re-opened after
+              // a crash between the two still has the edit the user just saw. The state change is
+              // what triggers the re-slice.
+              saveOverrides(musicXmlUrl, next);
+              setOverrides(next);
+            }}
+            onClose={() => setShowBreaks(false)}
+          />
         )}
       </div>
     );

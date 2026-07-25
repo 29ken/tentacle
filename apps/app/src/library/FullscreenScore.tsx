@@ -155,9 +155,11 @@ export function FullscreenScore({
    * BETA: the parallel per-page reader (each page rendered at its own note size so every page fills
    * itself). Off by default — flipping it mounts `PerPageScoreView` INSTEAD of `ScoreView`, so the
    * device-proven single-engraving reader is completely untouched when off. Phase 1 is reading only
-   * (no ink / cursor / seek), so marking-mode and page-turn editing are hidden while it is on. The
+   * (no ink / cursor / seek), so marking-mode stays hidden while it is on — but PAGE-TURN EDITING is
+   * available (the ⤵ button opens the same `BreakEditor`, and an edit re-slices the pages live). The
    * filmstrip, page counter and transport keep working (page SVGs are reachable the same way, and
-   * onPageInfo is reused); `perPageRef` gives that chrome its scroll-to-page / double-tap-zoom.
+   * onPageInfo is reused); `perPageRef` gives that chrome its scroll-to-page / double-tap-zoom /
+   * open-page-turns.
    */
   const [perPage, setPerPage] = useState(false);
   const perPageRef = useRef<PerPageScoreHandle>(null);
@@ -847,15 +849,16 @@ export function FullscreenScore({
         >
           ⤓
         </a>
-        {/* Page-turn editing + mark-up are ScoreView's; the beta per-page reader has neither yet
-            (Phase 1 reads only), so both are hidden while it is on rather than left as dead controls
-            pointed at an unmounted reader. */}
-        {saved && !perPage && (
+        {/* Page turns work in BOTH readers now — whichever is mounted gets the tap (an edit in the
+            per-page reader re-slices its pages live). Mark-up is still ScoreView-only: the beta
+            per-page reader has no ink yet (Phase 1 reads only), so ✎ is hidden while it is on rather
+            than left as a dead control pointed at an unmounted annotation layer. */}
+        {saved && (
           <button
             aria-label="Page turns"
             title="Page turns"
             style={barBtnStyle(false)}
-            onClick={() => scoreRef.current?.openPageTurns()}
+            onClick={() => (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns()}
           >
             ⤵
           </button>
