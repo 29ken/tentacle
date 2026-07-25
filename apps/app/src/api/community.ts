@@ -147,10 +147,15 @@ export interface Assignment {
   id: number;
   title: string;
   body: string;
-  /** Display name of the attached piece (also set from `piece.title`), or null. */
+  /** Display name of the FIRST attached piece (also set from `piece.title`), or null. */
   piece_title: string | null;
-  /** The attached Library piece — tap to open its sheet music. null when the
-   *  assignment has no piece, or carries only a legacy free-text `piece_title`. */
+  /** Every attached Library piece, in the order the teacher attached them — tap
+   *  one to open its sheet music. Empty when the assignment has no piece, or
+   *  carries only a legacy free-text `piece_title`. Absent (undefined) from a
+   *  server that predates multi-piece — read it through `assignmentPieces`. */
+  pieces?: AssignmentPiece[];
+  /** The first attached piece. Kept for the pre-multi-piece shape; prefer
+   *  `assignmentPieces(assignment)`, which handles both. */
   piece: AssignmentPiece | null;
   /** Optional due date "YYYY-MM-DD", or null. */
   due_at: string | null;
@@ -169,6 +174,33 @@ export interface Assignment {
   best_score: number | null;
   /** How many members have a graded run (the teacher's verified count). */
   verified_count: number;
+  /** `"source:ext_id"` of each attached piece YOU have a graded run of, so a
+   *  multi-piece assignment ticks off one piece at a time. Absent from a server
+   *  that predates multi-piece — read it through `playedPieceKeys`. */
+  played_pieces?: string[];
+}
+
+/** The Library identity of an attached piece — the key runs are matched on. */
+export function pieceKey(piece: AssignmentPiece): string {
+  return `${piece.source}:${piece.ext_id}`;
+}
+
+/** Every piece attached to an assignment. Falls back to the single-piece field a
+ *  server that predates multi-piece sends, so callers only handle one shape. */
+export function assignmentPieces(assignment: Assignment): AssignmentPiece[] {
+  if (assignment.pieces) return assignment.pieces;
+  return assignment.piece ? [assignment.piece] : [];
+}
+
+/** Which of an assignment's pieces you've already played (as `pieceKey`s). An
+ *  older server sends no per-piece detail, so a verified single-piece assignment
+ *  counts its one piece. */
+export function playedPieceKeys(assignment: Assignment): Set<string> {
+  if (assignment.played_pieces) return new Set(assignment.played_pieces);
+  const pieces = assignmentPieces(assignment);
+  return assignment.verified && pieces.length === 1
+    ? new Set([pieceKey(pieces[0])])
+    : new Set();
 }
 
 /** One student's standing on an assignment (a row of the teacher's progress roster). */
@@ -180,12 +212,22 @@ export interface AssignmentProgressRow {
   attempts: number;
   best_score: number | null;
   last_played_at: string | null;
+  /** How many of the assignment's pieces they've played (of `pieces_total`). */
+  pieces_played?: number;
 }
 
 /** The teacher's per-student view of one assignment: verified players first
  *  (best score high to low), honor-system ticks next, untouched students last. */
 export interface AssignmentProgress {
-  assignment: { id: number; title: string; piece_title: string | null; due_at: string | null };
+  assignment: {
+    id: number;
+    title: string;
+    piece_title: string | null;
+    /** Titles of every attached piece; absent from a pre-multi-piece server. */
+    piece_titles?: string[];
+    pieces_total?: number;
+    due_at: string | null;
+  };
   students: AssignmentProgressRow[];
   counts: { students: number; verified: number; done: number };
 }
@@ -211,8 +253,9 @@ export interface ClassroomDetail {
 export interface NewAssignment {
   title: string;
   body?: string;
-  /** A Library piece to attach (its title becomes the assignment's piece_title). */
-  piece?: AssignmentPiece | null;
+  /** The Library pieces to attach — the first one's title becomes the
+   *  assignment's piece_title. */
+  pieces?: AssignmentPiece[];
   /** Legacy free-text piece name; ignored by newer composers in favour of `piece`. */
   piece_title?: string | null;
   due_at?: string | null;
@@ -785,7 +828,11 @@ export const community = {
       body: {
         title: a.title,
         body: a.body ?? "",
-        piece: a.piece ?? null,
+        pieces: a.pieces ?? [],
+        // Also sent singly so a server that predates multi-piece still attaches
+        // the first piece rather than posting bare homework. A current server
+        // reads `pieces` and ignores this.
+        piece: a.pieces?.[0] ?? null,
         piece_title: a.piece_title ?? null,
         due_at: a.due_at ?? null,
       },
@@ -815,14 +862,22 @@ export const community = {
     );
   },
 
-  /** Report a finished graded play-through of the assignment's attached piece —
-   *  the verified turn-in. The server also ticks the assignment done, so a run
-   *  never leaves the checkbox behind. */
+  /** Report a finished graded play-through of one of the assignment's attached
+   *  pieces (named by `piece_source`/`piece_ext_id`) — the verified turn-in. The
+   *  server also ticks the assignment done, so a run never leaves the checkbox
+   *  behind. */
   submitAssignmentRun(
     token: string,
     id: number,
     assignmentId: number,
-    run: { score: number; notes_hit?: number; notes_total?: number; duration_s?: number },
+    run: {
+      score: number;
+      notes_hit?: number;
+      notes_total?: number;
+      duration_s?: number;
+      piece_source?: string;
+      piece_ext_id?: string;
+    },
   ): Promise<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }> {
     return request<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }>(
       `/community/classrooms/${id}/assignments/${assignmentId}/runs`,

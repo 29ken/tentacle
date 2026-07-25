@@ -10,7 +10,7 @@
  * is open (App.tsx renders pushed views instead of the tab shell), so no
  * classroom component survives to listen — but this module does.
  */
-import { community, type Assignment } from "../api/community.ts";
+import { community, pieceKey, type Assignment, type AssignmentPiece } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
 
@@ -24,8 +24,12 @@ interface ArmedHomework {
   classId: number;
   assignmentId: number;
   /** PracticeRun.key of a full-piece run of the attached piece. Bar-range and
-   *  alternate-part runs get suffixed keys, so only whole-piece runs match. */
+   *  alternate-part runs get suffixed keys, so only whole-piece runs match.
+   *  Also names the piece to the server — an assignment can set several, and
+   *  this is the one the student opened. */
   key: string;
+  source: string;
+  extId: string;
   /** Runs recorded before arming never count. */
   sinceMs: number;
   expiresMs: number;
@@ -36,16 +40,22 @@ let armed: ArmedHomework | null = null;
 const reported = new Set<string>();
 let subscribed = false;
 
-/** Call right before opening an assignment's piece in the graded live view.
- *  Re-arming — another tap, another assignment — just replaces the claim. */
-export function armHomework(classId: number, assignment: Assignment): void {
-  const piece = assignment.piece;
+/** Call right before opening one of an assignment's pieces in the graded live
+ *  view. Re-arming — another piece of the same assignment, another assignment —
+ *  just replaces the claim, so the run is filed against whatever is open now. */
+export function armHomework(
+  classId: number,
+  assignment: Assignment,
+  piece: AssignmentPiece | null = assignment.piece,
+): void {
   if (!piece) return;
   const now = Date.now();
   armed = {
     classId,
     assignmentId: assignment.id,
-    key: `${piece.source}:${piece.ext_id}`,
+    key: pieceKey(piece),
+    source: piece.source,
+    extId: piece.ext_id,
     sinceMs: now,
     expiresMs: now + ARM_TTL_MS,
   };
@@ -73,6 +83,8 @@ function reportNewRuns(): void {
         score: Math.min(100, Math.max(0, run.overall)),
         notes_hit: g ? g.green : undefined,
         notes_total: g ? g.green + g.yellow + g.red + g.missing : undefined,
+        piece_source: claim.source,
+        piece_ext_id: claim.extId,
       })
       .catch(() => {
         reported.delete(run.id); // offline / flaky — retry on the next history change
