@@ -24,7 +24,7 @@ export interface StudioViewProps {
   onOpenScales: () => void;
   onOpenBowcheck: () => void;
   onOpenPracticeSet: () => void;
-  /** Browse the library for a piece to play along to. */
+  /** Browse the library for a piece to play along to (stays inside the studio flow). */
   onFindMusic: () => void;
   /** Open the Lessons tool (record → transcribe → summarize). */
   onOpenLessons: () => void;
@@ -43,7 +43,7 @@ const TOOLS: Tool[] = [
   { label: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink", onOpen: "onOpenScales" },
   { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
   { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
-  { label: "Find a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
+  { label: "Play a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
   { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
 ];
 
