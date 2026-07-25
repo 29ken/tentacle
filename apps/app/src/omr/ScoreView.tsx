@@ -420,7 +420,9 @@ const MAX_DERIVE_ITERS = 3;
  */
 const xmlCache = new Map<string, Promise<string>>();
 const XML_CACHE_MAX = 20;
-function loadMusicXml(url: string): Promise<string> {
+// Exported so the parallel per-page reader (`PerPageScoreView`) shares one XML cache + durable
+// tier with this one — a piece opened in either reader is fetched, persisted and pinned once.
+export function loadMusicXml(url: string): Promise<string> {
   let pending = xmlCache.get(url);
   if (pending) {
     // Refresh recency (Map preserves insertion order — oldest is first).
@@ -2354,8 +2356,12 @@ const previewHintStyle: CSSProperties = {
  * layout passed that judgement. Neither is on for the FIRST render: that render is what measures
  * page capacity for the heuristic, and honouring a stripped file's stray break there would
  * measure a one-measure page and poison the estimate. See `applyPageBreaks`.
+ *
+ * Exported so `PerPageScoreView` puts its capture-instance into the identical frozen-page mode
+ * (same pinned unit, same A4 format, same margins) before it slice-renders — the two readers must
+ * engrave a page the same way or a page's ink/anchors would not survive switching between them.
  */
-function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
+export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   try {
     const rules = (osmd as unknown as { EngravingRules?: Record<string, unknown> }).EngravingRules;
     // Everything in frozenLayout.ts is sized against OSMD's 10px unit; if a version ever
