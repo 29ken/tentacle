@@ -398,6 +398,7 @@ const DICT: Record<string, string> = {
  "Play & score (live)": "Suona e valuta (dal vivo)",
  "Play a graded take (karaoke, a piece, or a scale) to start your skill map.": "Suona una take valutata (karaoke, un brano o una scala) per iniziare la tua mappa delle abilità.",
  "Play a note…": "Suona una nota…",
+ "Play a piece": "Suona un brano",
  "Play against a pro": "Suona contro un professionista",
  "Play against the sustained drone and tune the interval until it stops beating — the meter shows your distance from the pure (just) interval, not equal temperament. Headphones give the cleanest reading; without them, play louder than the drone.": "Suona insieme al bordone sostenuto e accorda l'intervallo finché non smette di battere — il misuratore mostra la distanza dall'intervallo puro (giusto), non dal temperamento equabile. Le cuffie danno la lettura più pulita; senza, suona più forte del bordone.",
  "Play along (live)": "Suona insieme (dal vivo)",

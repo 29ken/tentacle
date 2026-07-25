@@ -398,6 +398,7 @@ const DICT: Record<string, string> = {
  "Play & score (live)": "演奏并评分（实时）",
  "Play a graded take (karaoke, a piece, or a scale) to start your skill map.": "演奏一次评分录音（卡拉OK、一首曲子或一个音阶）即可开启你的技能图谱。",
  "Play a note…": "演奏一个音……",
+ "Play a piece": "演奏曲目",
  "Play against a pro": "与专业演奏者比拼",
  "Play against the sustained drone and tune the interval until it stops beating — the meter shows your distance from the pure (just) interval, not equal temperament. Headphones give the cleanest reading; without them, play louder than the drone.": "在持续的持续音（drone）上演奏并调整音程，直到拍音消失 —— 仪表显示的是你与纯律（just）音程的偏差，而非十二平均律。使用耳机读数最准确；不用耳机时，请演奏得比持续音更响。",
  "Play along (live)": "跟奏（实时）",

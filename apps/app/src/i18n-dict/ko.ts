@@ -398,6 +398,7 @@ const DICT: Record<string, string> = {
  "Play & score (live)": "연주 및 채점(실시간)",
  "Play a graded take (karaoke, a piece, or a scale) to start your skill map.": "채점되는 테이크(가라오케, 곡, 또는 스케일)를 연주하면 스킬 맵이 시작됩니다.",
  "Play a note…": "음을 연주하세요…",
+ "Play a piece": "곡 연주하기",
  "Play against a pro": "프로와 겨루기",
  "Play against the sustained drone and tune the interval until it stops beating — the meter shows your distance from the pure (just) interval, not equal temperament. Headphones give the cleanest reading; without them, play louder than the drone.": "지속되는 드론 음에 맞춰 연주하며 맥놀이가 멈출 때까지 음정을 조율하세요 — 미터는 평균율이 아닌 순정율(저스트 인터벌) 대비 편차를 보여줍니다. 헤드폰을 사용하면 가장 정확하게 측정되며, 헤드폰이 없다면 드론보다 크게 연주하세요.",
  "Play along (live)": "함께 연주(실시간)",

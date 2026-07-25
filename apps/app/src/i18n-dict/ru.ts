@@ -398,6 +398,7 @@ const DICT: Record<string, string> = {
  "Play & score (live)": "Играть и оценивать (в реальном времени)",
  "Play a graded take (karaoke, a piece, or a scale) to start your skill map.": "Сыграйте оцениваемый дубль (караоке, произведение или гамму), чтобы начать карту навыков.",
  "Play a note…": "Сыграйте ноту…",
+ "Play a piece": "Сыграть произведение",
  "Play against a pro": "Сыграйте против профессионала",
  "Play against the sustained drone and tune the interval until it stops beating — the meter shows your distance from the pure (just) interval, not equal temperament. Headphones give the cleanest reading; without them, play louder than the drone.": "Играйте на фоне тянущегося бурдона и настраивайте интервал, пока биения не прекратятся — индикатор показывает отклонение от чистого интервала, а не от равномерной темперации. Наушники дают самое чёткое считывание; без них играйте громче бурдона.",
  "Play along (live)": "Играть вместе (в реальном времени)",

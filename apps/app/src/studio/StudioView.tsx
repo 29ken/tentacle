@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import {
   MetronomeIcon,
   MicIcon,
+  PauseIcon,
   ScoreIcon,
   SearchIcon,
   TargetIcon,
@@ -23,7 +24,7 @@ export interface StudioViewProps {
   onOpenScales: () => void;
   onOpenBowcheck: () => void;
   onOpenPracticeSet: () => void;
-  /** Browse the library for a piece to play along to. */
+  /** Browse the library for a piece to play along to (stays inside the studio flow). */
   onFindMusic: () => void;
   /** Open the Lessons tool (record → transcribe → summarize). */
   onOpenLessons: () => void;
@@ -42,7 +43,7 @@ const TOOLS: Tool[] = [
   { label: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink", onOpen: "onOpenScales" },
   { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
   { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
-  { label: "Find a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
+  { label: "Play a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
   { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
 ];
 
@@ -64,6 +65,7 @@ export function StudioView(props: StudioViewProps) {
   const onBreak = useStudioSession((s) => s.onBreak);
   const totals = useStudioSession((s) => s.totals);
   const leave = useStudioSession((s) => s.leave);
+  const startBreak = useStudioSession((s) => s.startBreak);
   const setActiveTool = useStudioSession((s) => s.setActiveTool);
   const room = useStudioRoom((s) => s.room);
   const token = useCommunityAuth((s) => s.token);
@@ -117,14 +119,23 @@ export function StudioView(props: StudioViewProps) {
           </span>
         </div>
         {onBreak ? (
+          /* Normally unseen — BreakScreen covers the lobby while the clock is
+             paused; kept so the header still reads right for that instant. */
           <p className="studio-break" role="status">
-            On a break — start playing to resume the clock.
+            On a break — the practice clock is paused.
           </p>
         ) : (
-          <p className="studio-live" role="status">
-            <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
-            practice
-          </p>
+          <>
+            <p className="studio-live" role="status">
+              <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
+              practice
+            </p>
+            {/* Step away on purpose, rather than waiting out the idle detector. */}
+            <button className="studio-break-btn" onClick={startBreak}>
+              <PauseIcon />
+              Take a break
+            </button>
+          </>
         )}
       </header>
 
