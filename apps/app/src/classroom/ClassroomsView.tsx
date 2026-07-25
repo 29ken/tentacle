@@ -76,14 +76,14 @@ function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; ur
   );
 }
 
-/** One roster row: avatar left, names beside it, role chip hard right. The names
- *  block has to grow — `.row` is space-between, so without it the names get
- *  pushed against the chip, and all the way right when there is no chip. */
+/** One roster row: avatar left, names in the middle, role chip hard right.
+ *  The chip is always rendered — `.row` is space-between, so dropping it for
+ *  students left only two children and shoved their names to the far right. */
 function UserRow({ user, role }: { user: CommunityUser; role: ClassRole }) {
   return (
     <div className="row" style={{ gap: 10, alignItems: "center" }}>
       <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
-      <span className="post-names" style={{ flex: 1 }}>
+      <span className="post-names">
         <span className="post-display">{user.display_name}</span>
         <span className="post-handle mono">@{user.username}</span>
       </span>
