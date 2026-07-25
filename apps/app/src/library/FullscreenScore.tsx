@@ -58,9 +58,12 @@ import type { StampSymbol } from "./annot/types.ts";
  * `ScoreView` stops the propagation of a line-drag's trailing click so dropping the line never
  * doubles as a chrome toggle.
  *
- * BEATS vs SECONDS: the score cursor tracks NOTES (a beat — jumps back on a repeat, from
- * `onBeat`) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds, monotonic, from
- * `onTime`). They are deliberately two different quantities from two different callbacks.
+ * BEATS vs SECONDS: the score cursor tracks the WRITTEN PAGE (a notation beat — jumps back on
+ * a repeat, from `onBeat`) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds,
+ * monotonic, from `onTime`). They are deliberately two different quantities from two different
+ * callbacks. Both now tick continuously: the cursor beat used to step note by note, which left
+ * the line parked on the first half of a tie for the whole sustain instead of moving onto the
+ * notehead it is tied to.
  */
 
 /** Same auto-hide the PDF reader uses — one habit, both readers. */
@@ -229,10 +232,10 @@ export function FullscreenScore({
    */
   const [scrubbing, setScrubbing] = useState(false);
   /**
-   * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`)
-   * while sounding, and by dragging the line on the score (`onSeekBeat`) while stopped. Never set
-   * to null — the line stays put as a place-marker when playback stops, which is also the handle
-   * you grab to seek.
+   * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`,
+   * ~30×/s — a position in the music, not a note index) while sounding, and by dragging the line
+   * on the score (`onSeekBeat`) while stopped. Never set to null — the line stays put as a
+   * place-marker when playback stops, which is also the handle you grab to seek.
    */
   const [beat, setBeat] = useState<number>(0);
 
