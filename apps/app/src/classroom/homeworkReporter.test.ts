@@ -11,18 +11,12 @@ import { runId, type PracticeRun } from "../state/history.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
 
-const submitAssignmentRun = vi.fn(async () => ({}));
-const submitAssignmentTake = vi.fn(async () => ({ submission_id: 7 }));
+const submitAssignmentRun = vi.fn(async (..._args: unknown[]) => ({}));
+const submitAssignmentTake = vi.fn(async (..._args: unknown[]) => ({ submission_id: 7 }));
 
 vi.mock("../api/community.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../api/community.ts")>();
-  return {
-    ...real,
-    community: {
-      submitAssignmentRun: (...a: unknown[]) => submitAssignmentRun(...(a as [])),
-      submitAssignmentTake: (...a: unknown[]) => submitAssignmentTake(...(a as [])),
-    },
-  };
+  return { ...real, community: { submitAssignmentRun, submitAssignmentTake } };
 });
 
 const {
@@ -104,7 +98,7 @@ describe("homework turn-in", () => {
 
     await turnInTake("blob:take");
     expect(submitAssignmentTake).toHaveBeenCalledTimes(1);
-    const [, classId, assignmentId, body] = submitAssignmentTake.mock.calls[0] as [
+    const [, classId, assignmentId, body] = submitAssignmentTake.mock.calls[0] as unknown as [
       string,
       number,
       number,
