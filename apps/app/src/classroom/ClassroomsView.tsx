@@ -12,6 +12,7 @@ import {
   type Assignment,
   type AssignmentPiece,
   type AssignmentProgress,
+  type ClassRole,
   type ClassroomDetail,
   type ClassroomSummary,
   type CommunityUser,
@@ -75,15 +76,18 @@ function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; ur
   );
 }
 
-function UserRow({ user, role }: { user: CommunityUser; role: string }) {
+/** One roster row: avatar left, names beside it, role chip hard right. The names
+ *  block has to grow — `.row` is space-between, so without it the names get
+ *  pushed against the chip, and all the way right when there is no chip. */
+function UserRow({ user, role }: { user: CommunityUser; role: ClassRole }) {
   return (
     <div className="row" style={{ gap: 10, alignItems: "center" }}>
       <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
-      <span className="post-names">
+      <span className="post-names" style={{ flex: 1 }}>
         <span className="post-display">{user.display_name}</span>
         <span className="post-handle mono">@{user.username}</span>
       </span>
-      {role === "teacher" && <span className="chip">Teacher</span>}
+      <span className="chip">{role === "teacher" ? "Teacher" : "Student"}</span>
     </div>
   );
 }
