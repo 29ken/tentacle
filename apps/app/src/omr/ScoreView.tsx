@@ -1901,7 +1901,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           prog.cancel();
           progressiveRef.current = null;
           captureRawCapacity(early); // page 0 is final (a second origin proves it)
-          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml);
+          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml, immersive);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
@@ -1922,7 +1922,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           // Now page 0's capacity is final (the whole score is laid out) and still un-injected —
           // capture it before applyPageBreaks pins page 0 with the user's own breaks.
           captureRawCapacity(frozenRef.current);
-          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml);
+          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml, immersive);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
@@ -1993,6 +1993,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         frozenRef.current,
         overridesRef.current,
         loadedXmlRef.current ?? xml,
+        immersive,
       );
       if (cancelled) return;
       appliedBreaksRef.current = breakKey;
@@ -2383,6 +2384,13 @@ async function applyPageBreaks(
    * the renderer showing something other than what the user has now asked for?
    */
   currentXml: string,
+  /**
+   * Ignore the engraver's page layout entirely — the fullscreen reader's rule (Ken): SIZE first,
+   * then pages are computed to fill at that size, and the user tweaks from there. The publisher's
+   * printed breaks are never a starting point here, so there is no "Publisher" turn to reason
+   * about. (The inline surfaces keep publisher provenance; only this reader opts out.)
+   */
+  ignorePublisher: boolean,
 ): Promise<PaginationResult> {
   try {
     if (!frozen || frozen.measuresOnFirstPage <= 0) return NO_PAGINATION;
@@ -2396,7 +2404,7 @@ async function applyPageBreaks(
     // `pageBreaks`. Derive them here; `pageBreaks.test.ts` pins that this equals
     // `publisherBreaks` so the shortcut can't drift.
     const analysis = analysePublisherLayout(xml);
-    let publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
+    let publisher = !ignorePublisher && analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
     // A publisher's page breaks are sized for PRINT density, and the frozen engraving is
     // deliberately ~1.4× print (see FROZEN_PAGE_WIDTH_UNITS) — so an edition's pages can
     // simply not FIT our A4. Honouring them anyway makes OSMD overflow each publisher page

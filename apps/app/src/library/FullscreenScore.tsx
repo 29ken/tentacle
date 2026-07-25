@@ -275,9 +275,8 @@ export function FullscreenScore({
   /**
    * The reader's reported note-size state. `auto` is on when the user has custom page turns, so the
    * note size is DERIVED to fit their fullest page (`ScoreView.deriveUnits`) rather than set by the
-   * preset — the size button then reads "Fit" and, instead of cycling presets blindly, a tap CLEARS
-   * the custom turns to hand the size back to the preset (last action wins). Null until the first
-   * render settles.
+   * preset — the size button then reads "Fit", and a tap to rescale WARNS first (rescaling discards
+   * their turns) before moving to the next preset. Null until the first render settles.
    */
   const [derived, setDerived] = useState<DerivedSizeInfo | null>(null);
   const isAutoSize = !!derived?.auto;
@@ -334,14 +333,15 @@ export function FullscreenScore({
       // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
       // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.
     } else if (isAutoSize) {
-      // AUTO: the note size is currently fitted to the user's custom page turns. A preset tap means
-      // "let size drive the turns again", so CLEAR the overrides — the reader reflows to this
-      // preset's own computed turns and snaps the size off "auto". The tap does NOT also cycle: its
-      // whole meaning is "leave auto"; the size returns to the current preset. Last action wins.
-      // (Only reachable when NOT sizeLocked — pixel ink locks the turns, so there is nothing to
-      // clear that wouldn't move the ink; the branch above owns that case.)
+      // AUTO: the note size is fitted to the page turns THE USER SET. Rescaling recomputes turns
+      // from scratch at the new size, so it will discard theirs — Ken's required heads-up. Confirm
+      // → clear their overrides and fall through to the next preset (which reflows to that size's
+      // own computed turns, off "auto"). Decline → nothing changes. (Not reachable while pixel ink
+      // locks the turns; the branch above owns that case.)
+      if (!window.confirm("Changing the note size will reset the page turns you set. Continue?")) {
+        return;
+      }
       scoreRef.current?.clearBreakOverrides();
-      return;
     }
     const next = nextEngravingSize(size);
     saveScoreSize(scoreId, next); // this score keeps its size…
