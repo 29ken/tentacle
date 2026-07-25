@@ -6,8 +6,12 @@
  * Every second, while a session is open and the app is foregrounded, it:
  *   • reads how long since the player last produced a tone (audio/playingSignal,
  *     fed by usePitch from any grading tool);
- *   • if that idle time exceeds BREAK_AFTER_MS → enters break mode (clock pauses);
+ *   • if that idle time exceeds BREAK_AFTER_MS → enters break mode (clock pauses,
+ *     and the full-screen BreakScreen takes over until Resume / playing again);
  *   • otherwise accrues the real elapsed time into today's practice bucket.
+ *
+ * A break the player *chose* (studio store `breakManual`) is not the detector's
+ * to end — the tick just holds the clock until resume().
  *
  * Background time is never counted; totals are flushed to disk on backgrounding.
  */
@@ -42,6 +46,9 @@ export function useStudioTicker(): void {
       // forces a localStorage write past the 10s throttle, and the visibilitychange
       // listener below already flushes once on hide — so this just wrote every tick.
       if (typeof document !== "undefined" && document.hidden) return;
+      // A break the player chose holds until they tap Resume — no accrual, and
+      // playing again does not end it behind the break screen.
+      if (store.breakManual) return;
       if (msSincePlaying(now) > BREAK_AFTER_MS) {
         store.setBreak(true);
         return;

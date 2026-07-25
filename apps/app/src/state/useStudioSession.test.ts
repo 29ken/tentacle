@@ -13,6 +13,8 @@ beforeEach(() => {
   useStudioSession.setState({
     session: null,
     onBreak: false,
+    breakManual: false,
+    breakSince: null,
     activeTool: "",
     sessionMs: 0,
     sessionTools: [],
@@ -83,6 +85,52 @@ describe("useStudioSession — per-session tracking", () => {
   });
 });
 
+describe("useStudioSession — break mode", () => {
+  it("stamps when a break began and clears it on resume", () => {
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().breakSince).toBeNull();
+
+    useStudioSession.getState().setBreak(true);
+    const s = useStudioSession.getState();
+    expect(s.onBreak).toBe(true);
+    expect(s.breakManual).toBe(false); // the idle detector's doing
+    expect(s.breakSince).toBeGreaterThan(0);
+
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: false, breakSince: null });
+  });
+
+  it("holds a chosen break against the idle detector until resume", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().startBreak();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: true, breakManual: true });
+
+    // The ticker sees the player make a sound and tries to restart the clock.
+    useStudioSession.getState().setBreak(false);
+    expect(useStudioSession.getState().onBreak).toBe(true);
+
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: false, breakManual: false });
+  });
+
+  it("taking over an idle break keeps its start time and adds no second event", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBreak(true);
+    const since = useStudioSession.getState().breakSince;
+    useStudioSession.getState().startBreak();
+
+    const s = useStudioSession.getState();
+    expect(s.breakManual).toBe(true);
+    expect(s.breakSince).toBe(since); // away since the detector tripped, not since the tap
+    expect(s.sessionEvents.map((e) => e.kind)).toEqual(["break_start"]);
+  });
+
+  it("ignores a chosen break outside a session", () => {
+    useStudioSession.getState().startBreak();
+    expect(useStudioSession.getState().onBreak).toBe(false);
+  });
+});
+
 describe("useStudioSession — passive session journal", () => {
   it("records tool changes and break transitions stamped with the active clock", () => {
     useStudioSession.getState().enter();
@@ -109,6 +157,17 @@ describe("useStudioSession — passive session journal", () => {
     expect(useStudioSession.getState().sessionEvents).toHaveLength(1);
     useStudioSession.getState().enter();
     expect(useStudioSession.getState().sessionEvents).toEqual([]);
+  });
+
+  it("journals a chosen break as manual, and resume ends it", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(300_000);
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().resume();
+
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events.map((e) => e.kind)).toEqual(["break_start", "break_end"]);
+    expect(events[0]).toMatchObject({ detail: "manual", active_ms: 300_000 });
   });
 
   it("caps the journal at 500 events, keeping the newest", () => {

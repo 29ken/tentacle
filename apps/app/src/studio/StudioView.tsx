@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import {
   MetronomeIcon,
   MicIcon,
+  PauseIcon,
   ScoreIcon,
   SearchIcon,
   TargetIcon,
@@ -64,6 +65,7 @@ export function StudioView(props: StudioViewProps) {
   const onBreak = useStudioSession((s) => s.onBreak);
   const totals = useStudioSession((s) => s.totals);
   const leave = useStudioSession((s) => s.leave);
+  const startBreak = useStudioSession((s) => s.startBreak);
   const setActiveTool = useStudioSession((s) => s.setActiveTool);
   const room = useStudioRoom((s) => s.room);
   const token = useCommunityAuth((s) => s.token);
@@ -117,14 +119,23 @@ export function StudioView(props: StudioViewProps) {
           </span>
         </div>
         {onBreak ? (
+          /* Normally unseen — BreakScreen covers the lobby while the clock is
+             paused; kept so the header still reads right for that instant. */
           <p className="studio-break" role="status">
-            On a break — start playing to resume the clock.
+            On a break — the practice clock is paused.
           </p>
         ) : (
-          <p className="studio-live" role="status">
-            <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
-            practice
-          </p>
+          <>
+            <p className="studio-live" role="status">
+              <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
+              practice
+            </p>
+            {/* Step away on purpose, rather than waiting out the idle detector. */}
+            <button className="studio-break-btn" onClick={startBreak}>
+              <PauseIcon />
+              Take a break
+            </button>
+          </>
         )}
       </header>
 

@@ -17,6 +17,7 @@
  */
 import { create } from "zustand";
 import { recordStudioSession, type StudioTimelineEvent } from "../api/student.ts";
+import { markPlaying } from "../audio/playingSignal.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -95,8 +96,17 @@ const MAX_TIMELINE_EVENTS = 500;
 
 interface StudioState {
   session: StudioSession | null;
-  /** True while the practice clock is paused for inactivity (see useStudioTicker). */
+  /** True while the practice clock is paused — either the idle detector tripped
+   *  (see useStudioTicker) or the player took a break themselves. Whenever this
+   *  is set the full-screen BreakScreen is up. */
   onBreak: boolean;
+  /** The break was the player's choice, not the idle detector's. A manual break
+   *  outranks the detector: it holds until resume(), so playing a stray note
+   *  doesn't silently restart the clock behind the break screen. */
+  breakManual: boolean;
+  /** Date.now() when the current break began — the break screen counts up from
+   *  here. Null whenever the clock is running. */
+  breakSince: number | null;
   totals: StudioTotals;
   /** What the player is practising right now ("" in the lobby) — reported to
    *  anyone watching a public/friends studio (see useStudioPresence). */
@@ -119,7 +129,12 @@ interface StudioState {
   /** Close the studio; flushes totals to disk. */
   leave: () => void;
   setVisibility: (v: StudioVisibility) => void;
+  /** Idle detector only (useStudioTicker) — starts/ends an *automatic* break. */
   setBreak: (b: boolean) => void;
+  /** The player stepped away on purpose; the clock holds until resume(). */
+  startBreak: () => void;
+  /** End the break and start counting again (the break screen's button). */
+  resume: () => void;
   /** Add practiced time to today's bucket + lifetime (throttled persist). */
   accrue: (ms: number) => void;
   /** Force-write totals to disk now (e.g. on app background). */
@@ -147,6 +162,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
   return {
     session: null,
     onBreak: false,
+    breakManual: false,
+    breakSince: null,
     totals: loadTotals(),
     activeTool: "",
     sessionMs: 0,
@@ -158,6 +175,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
       set({
         session: { startedAt: new Date().toISOString(), visibility },
         onBreak: false,
+        breakManual: false,
+        breakSince: null,
         activeTool: "",
         sessionMs: 0,
         sessionTools: [],
@@ -199,6 +218,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
       set({
         session: null,
         onBreak: false,
+        breakManual: false,
+        breakSince: null,
         activeTool: "",
         sessionMs: 0,
         sessionTools: [],
@@ -212,8 +233,45 @@ export const useStudioSession = create<StudioState>((set, get) => {
     setBreak: (onBreak) =>
       set((s) => {
         if (s.onBreak === onBreak) return s;
-        return { onBreak, sessionEvents: journal(s, onBreak ? "break_start" : "break_end") };
+        // A chosen break outranks the detector — only resume() ends one, so a
+        // note played while the break screen is up can't restart the clock.
+        if (!onBreak && s.breakManual) return s;
+        return {
+          onBreak,
+          breakManual: false,
+          breakSince: onBreak ? Date.now() : null,
+          sessionEvents: journal(s, onBreak ? "break_start" : "break_end"),
+        };
       }),
+
+    startBreak: () =>
+      set((s) => {
+        if (!s.session || (s.onBreak && s.breakManual)) return s;
+        // Taking over an idle break keeps its clock: the player has been away
+        // since the detector tripped, not since they pressed the button.
+        return {
+          onBreak: true,
+          breakManual: true,
+          breakSince: s.onBreak ? s.breakSince : Date.now(),
+          sessionEvents: s.onBreak ? s.sessionEvents : journal(s, "break_start", "manual"),
+        };
+      }),
+
+    resume: () => {
+      // Re-seed the activity signal first: the ticker breaks on silence past
+      // BREAK_AFTER_MS, so without this the next tick would immediately re-break
+      // (nothing has fed the signal — the lobby mic monitor is released on break).
+      markPlaying();
+      set((s) => {
+        if (!s.onBreak) return s;
+        return {
+          onBreak: false,
+          breakManual: false,
+          breakSince: null,
+          sessionEvents: journal(s, "break_end"),
+        };
+      });
+    },
 
     accrue: (ms) => {
       if (!(ms > 0)) return;

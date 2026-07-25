@@ -61,6 +61,7 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
+import { BreakScreen } from "./studio/BreakScreen.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
 import { LockPrompt } from "./ui/LockPrompt.tsx";
@@ -609,6 +610,9 @@ export function App() {
         {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
+      {/* Full-screen while the practice clock is paused — at the root, so it
+          covers the studio lobby and any tool the session opened into. */}
+      <BreakScreen />
       {welcomeOpen && <Welcome onClose={closeWelcome} />}
       {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
