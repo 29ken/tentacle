@@ -612,6 +612,48 @@ export function prefetchScoreViewers(delayMs = 1500): () => void {
 }
 
 /**
+ * Every position the cursor can stand on, in quarter-note beats, ascending: one per
+ * vertical staff-entry container, i.e. per distinct onset written in the score (across
+ * staves). Read off the SOURCE sheet rather than by walking the cursor's iterator —
+ * walking it would drag the live cursor along, and its timestamps jump backwards at a
+ * repeat, which a floor lookup cannot use. Cached per sheet: a score is walked once,
+ * not once per frame.
+ */
+function cursorEntryBeats(osmd: OpenSheetMusicDisplay): number[] {
+  const any = osmd as any;
+  const sheet = any.Sheet;
+  if (!sheet) return [];
+  const cached = any.__tentacleEntries;
+  if (cached && cached.sheet === sheet) return cached.beats as number[];
+  const beats: number[] = [];
+  for (const measure of sheet.SourceMeasures ?? []) {
+    for (const container of measure?.VerticalSourceStaffEntryContainers ?? []) {
+      const real = container?.getAbsoluteTimestamp?.()?.RealValue;
+      if (typeof real === "number") beats.push(real * 4);
+    }
+  }
+  any.__tentacleEntries = { sheet, beats };
+  return beats;
+}
+
+/** The last entry at or before `beat` — the one that is SOUNDING there. */
+function entryAtOrBefore(beats: number[], beat: number): number | undefined {
+  let lo = 0;
+  let hi = beats.length - 1;
+  let found: number | undefined;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (beats[mid] <= beat + 1e-3) {
+      found = beats[mid];
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found;
+}
+
+/**
  * Position OSMD's playback cursor (the vertical line) at a beat — quarter notes
  * from the top, the unit the scoring timeline uses. OSMD's iterator timestamps
  * are in whole notes, so beat = RealValue * 4. Best-effort across OSMD versions.
@@ -619,6 +661,21 @@ export function prefetchScoreViewers(delayMs = 1500): () => void {
  * Shared by ScoreView (live-play follow + seek) and AnnotatedScore (recording-
  * playback follow). It continues forward from the last placement so advancing
  * the cursor per frame stays O(notes) overall, rewinding only on a backward seek.
+ *
+ * The beat may advance CONTINUOUSLY (playback ticks ~30×/sec) and lands on the entry
+ * the score has AT OR BEFORE it — which is what finally puts the line on the far side
+ * of a tie. A tie is one sustained sound written as two noteheads, and the timeline the
+ * players drive this from has already merged the pair into a single long note (the
+ * server's `stripTies`), so a caller feeding note onsets can only ever name the FIRST
+ * of them and the line parks there for the whole sustain. The score itself still has
+ * the continuation as an entry of its own, so a beat that simply keeps counting walks
+ * onto it and the line moves with the sound.
+ *
+ * The floor is what makes a continuous beat usable: the iterator can only be advanced
+ * to the first entry at or AFTER a timestamp, so feeding it a beat that has left the
+ * note it is on would run the line ahead of the music, jumping to the next note the
+ * instant the current one started. Callers passing exact note onsets are unaffected —
+ * flooring an onset returns the onset.
  */
 export function placeCursorAtBeat(
   osmd: OpenSheetMusicDisplay,
@@ -628,19 +685,41 @@ export function placeCursorAtBeat(
   try {
     const cursor = (osmd as any).cursor;
     if (!cursor) return;
+    // Where the line belongs: the score entry this beat is sounding. Falls back to the raw
+    // beat before the first entry, or when the sheet cannot be read (an OSMD build without
+    // source measures) — which is exactly the old behaviour.
+    const target = entryAtOrBefore(cursorEntryBeats(osmd), beat) ?? beat;
     const lastBeat: number | undefined = cursor.__tentacleBeat;
     const it0 = cursor.Iterator ?? cursor.iterator;
-    if (lastBeat === undefined || beat < lastBeat || !it0 || it0.EndReached) {
+    if (lastBeat === undefined || target < lastBeat || !it0 || it0.EndReached) {
       cursor.reset();
     }
     const it = cursor.Iterator ?? cursor.iterator;
-    while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < beat - 1e-3) {
+    while (it && !it.EndReached && (it.currentTimeStamp?.RealValue ?? 0) * 4 < target - 1e-3) {
       it.moveToNext();
     }
-    cursor.__tentacleBeat = beat;
+    cursor.__tentacleBeat = target;
+    // Redraw only when the line actually has somewhere new to be. The cursor sits on an
+    // ENTRY, not on the raw beat, so between two entries there is nothing to move: a beat
+    // ticking 30×/sec then costs one timestamp comparison and no DOM at all, and the
+    // follow-scroll fires once per entry rather than every frame. Anything that could have
+    // invalidated the drawing — a `render()` rebuilding the element, a detach, a `hide()` —
+    // is caught by re-checking the element we drew last, so a re-place after a re-render
+    // still repaints even when the beat has not moved.
+    const entry = it ? (it.currentTimeStamp?.RealValue ?? 0) * 4 : undefined;
+    const drawn: HTMLElement | undefined = cursor.__tentacleEl;
+    const placed =
+      entry !== undefined &&
+      entry === cursor.__tentacleEntry &&
+      !!drawn &&
+      drawn === cursor.cursorElement &&
+      drawn.isConnected !== false;
+    if (placed) return;
+    cursor.__tentacleEntry = entry;
     cursor.update();
     cursor.show();
     const el: HTMLElement | undefined = cursor.cursorElement;
+    cursor.__tentacleEl = el;
     if (el) {
       el.style.touchAction = "none";
       el.style.cursor = "ew-resize";
@@ -656,7 +735,13 @@ export function hideCursor(osmd: OpenSheetMusicDisplay): void {
   try {
     const cursor = (osmd as any).cursor;
     cursor?.hide();
-    if (cursor) cursor.__tentacleBeat = undefined;
+    if (cursor) {
+      cursor.__tentacleBeat = undefined;
+      // A hidden line is no longer drawn where the memo says it is — clear it, or the next
+      // placement at the same entry would take itself for done and never `show()` again.
+      cursor.__tentacleEntry = undefined;
+      cursor.__tentacleEl = undefined;
+    }
   } catch {
     /* decorative — ignore */
   }
