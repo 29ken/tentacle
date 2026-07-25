@@ -79,6 +79,7 @@ import {
   clampView,
   fitPageContain,
   fitPageScale,
+  fitSpreadContain,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   scrollForZoom,
@@ -90,6 +91,14 @@ import {
   turnHalfPageActive,
   turnSnapActive,
 } from "./layout/pageSnap.ts";
+import {
+  columnOfPage,
+  columnPageTops,
+  leftPageOfRow,
+  rowOfPage,
+  spreadRowCount,
+  spreadRowTops,
+} from "./layout/spreadRows.ts";
 import { releaseVelocity, sampleIsFresh } from "./fingerTurn.ts";
 
 /** A captured page: its slice-render SVG plus the static scale that normalizes it to `PAGE_W`. */
@@ -150,9 +159,13 @@ interface PerPageScoreViewProps {
    */
   engravingUnits?: number;
   /**
-   * Accepted for API parity with `ScoreView`'s immersive reader. Phase 1 lays the pages in a single
-   * column in every orientation; the two-page landscape SPREAD is deferred with the other later-phase
-   * features, so this is not yet honored (documented, not silently dropped).
+   * In landscape, lay the captured per-page boxes TWO-UP — an open book, two pages per row, rows
+   * stacked down the page, a flick advancing one ROW. Off (or in portrait) keeps the single column.
+   *
+   * Purely a REARRANGEMENT of the already-captured page SVGs plus a new fit — nothing re-renders
+   * OSMD (the pages are identical whichever way they sit), so flipping this on rotation or via the
+   * shell's ⧉ toggle is free. Mirrors `ScoreView.spreadInLandscape`; the user's toggle lives on
+   * `useSheetPrefs.landscapeSpread`, which the shell threads through to both readers.
    */
   spreadInLandscape?: boolean;
   /** Page count + the page under the viewport — the shell's counter + filmstrip highlight. Deduped. */
@@ -186,14 +199,15 @@ const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.remo
  */
 export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewProps>(
   function PerPageScoreView(
-    { musicXmlUrl, engravingUnits = FROZEN_PAGE_WIDTH_UNITS, spreadInLandscape: _spread, onPageInfo, onRendered },
+    { musicXmlUrl, engravingUnits = FROZEN_PAGE_WIDTH_UNITS, spreadInLandscape = false, onPageInfo, onRendered },
     ref,
   ) {
     const baseUnits = engravingUnits;
     // The uniform on-screen page box, in canonical px (the size EVERY page presents at).
     const PAGE_W = frozenPageWidthPx(baseUnits);
     const PAGE_H = PAGE_W * FROZEN_PAGE_ASPECT;
-    /** Canonical distance between one page's top and the next — the uniform page pitch. */
+    /** Canonical distance between one page's top and the next — the uniform page pitch. In the
+     *  spread this is ALSO the row pitch: a row is exactly one page box tall. */
     const pagePitch = PAGE_H + GAP_PX;
 
     const wrapRef = useRef<HTMLDivElement>(null);
@@ -211,6 +225,37 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const [pages, setPages] = useState<RenderedPage[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+
+    // ---- two-page landscape spread (mirrors `ScoreView`) ---------------------------------
+    /**
+     * Is the device in landscape? Tracked off `matchMedia("(orientation: landscape)")` — the same
+     * signal `FullscreenScore` reads — rather than off the container's aspect, so a rotation flips
+     * the spread deterministically (the resize that follows only re-measures the box). Seeded at
+     * mount and updated on the media query's `change`.
+     */
+    const [landscape, setLandscape] = useState(
+      () => window.matchMedia?.("(orientation: landscape)").matches ?? false,
+    );
+    useEffect(() => {
+      const mq = window.matchMedia?.("(orientation: landscape)");
+      if (!mq) return;
+      const onChange = (e: MediaQueryListEvent) => setLandscape(e.matches);
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }, []);
+    /**
+     * The open-book arrangement is live: the user's toggle is on, we are landscape, and there is
+     * more than one page to face. A derived value (cheap, and it must change with `landscape`, the
+     * prop, and `pages`), mirrored into a ref for the fit/report/turn paths that run outside React's
+     * render (they read the ref; the JSX reads the value).
+     */
+    const spreadActive = spreadInLandscape && landscape && pages.length > 1;
+    const spreadActiveRef = useRef(spreadActive);
+    spreadActiveRef.current = spreadActive;
+    /** Page count, as a ref the count/report paths read — in a spread `originsYRef` holds ROW tops,
+     *  so its length is the row count, not the page count the shell's counter shows. */
+    const pageCountRef = useRef(0);
+    pageCountRef.current = pages.length;
 
     // ---- page turns (the SAME editor the immersive reader uses) --------------------------
     /**
@@ -244,7 +289,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const fitRef = useRef(1);
     /** The user's zoom as a MULTIPLE of page-fit, so a rotation/resize keeps their chosen zoom. */
     const userFactorRef = useRef(1);
-    /** Canonical page-top offsets (pre-scale), one per page — the flick snap grid. */
+    /**
+     * The flick snap grid, canonical (pre-scale) tops: one per PAGE in the single column, one per
+     * ROW in the spread (the two pages of a row share a top, so a flick turns a whole open book).
+     * Recomputed by `relayoutOrigins` whenever the pages land or the arrangement flips.
+     */
     const originsYRef = useRef<number[]>([]);
     /** Scroll to apply AFTER React re-sizes the scaled layer (a pinch changes scale + scroll together). */
     const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
@@ -262,6 +311,19 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       setView(v);
     }, []);
 
+    /**
+     * Rebuild the flick snap grid for the CURRENT arrangement — row tops in the spread, page tops in
+     * the single column. Reads the refs (not the render values) so it can run from the imperative
+     * fit/report paths as well as the layout effect. `pagePitch` is constant per mount (a size change
+     * remounts), so this callback is stable.
+     */
+    const relayoutOrigins = useCallback(() => {
+      originsYRef.current = spreadActiveRef.current
+        ? spreadRowTops(pageCountRef.current, pagePitch)
+        : columnPageTops(pageCountRef.current, pagePitch);
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- pagePitch derives from baseUnits, constant per mount
+    }, []);
+
     /** Recompute the reading fit for the current viewport and re-derive the view from it. */
     const refit = useCallback(() => {
       const wrap = wrapRef.current;
@@ -271,13 +333,21 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
       const availH =
         wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
-      // Portrait / narrow: contain ONE whole page. Landscape: fill the width (page taller than the
-      // screen → the half-page turn regime), matching the immersive `ScoreView`'s reading fits. The
-      // two-page spread is deferred (Phase 1), so landscape is always the half-page fill here.
+      // The reading fit, three ways — matching the immersive `ScoreView`:
+      //  - SPREAD on (landscape + toggle + >1 page): contain one whole ROW (two page-widths wide),
+      //    so the open book fills the glass and a flick turns a row;
+      //  - landscape, spread off: fill the WIDTH (page taller than the screen → half-page turns);
+      //  - portrait / narrow: contain ONE whole page.
+      // The spread decision is `spreadActiveRef` (matchMedia landscape), kept in lock-step with the
+      // JSX arrangement; the portrait/landscape split for the non-spread fit still reads the measured
+      // box, so a split-screen window fits to its real shape.
       const landscape = availW > availH;
       const readFit =
-        (landscape ? fitPageScale(availW, baseUnits) : fitPageContain(availW, availH, baseUnits)) ??
-        fitPageScale(availW, baseUnits);
+        (spreadActiveRef.current
+          ? fitSpreadContain(availW, availH, baseUnits)
+          : landscape
+            ? fitPageScale(availW, baseUnits)
+            : fitPageContain(availW, availH, baseUnits)) ?? fitPageScale(availW, baseUnits);
       if (readFit == null) return;
       fitRef.current = readFit;
       applyView(readFit * userFactorRef.current);
@@ -287,20 +357,24 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const reportPageInfo = useCallback(() => {
       const cb = onPageInfoRef.current;
       const wrap = wrapRef.current;
-      const origins = originsYRef.current;
-      const count = origins.length;
-      if (!cb || !wrap || count === 0) return;
+      const origins = originsYRef.current; // ROW tops in a spread, PAGE tops in the single column
+      const count = pageCountRef.current; // always the PAGE count — what the shell's "x of N" shows
+      if (!cb || !wrap || origins.length === 0 || count === 0) return;
       const scale = viewRef.current;
       if (!(scale > 0)) return;
-      let current = 0;
+      // Nearest stop to the viewport top — a ROW index in the spread, a PAGE index otherwise.
+      let nearest = 0;
       let best = Infinity;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < origins.length; i++) {
         const d = Math.abs(origins[i] * scale - wrap.scrollTop);
         if (d < best - 1e-6) {
           best = d;
-          current = i;
+          nearest = i;
         }
       }
+      // The counter/filmstrip count in PAGES, so a spread's row reports its LEFT leaf as current;
+      // the single column's stop already IS the page.
+      const current = spreadActiveRef.current ? leftPageOfRow(nearest) : nearest;
       const last = lastPageInfoRef.current;
       if (last && last.count === count && last.current === current) return;
       lastPageInfoRef.current = { count, current };
@@ -314,7 +388,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const wrap = wrapRef.current;
           const origins = originsYRef.current;
           if (!wrap || origins.length === 0) return;
-          const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+          // Clamp to a real PAGE, then map to its STOP: the row it sits on in a spread (both leaves
+          // of a row scroll to the same top), the page itself in the single column.
+          const page = Math.max(0, Math.min(pageCountRef.current - 1, Math.round(index)));
+          const stop = spreadActiveRef.current ? rowOfPage(page) : page;
+          const i = Math.max(0, Math.min(origins.length - 1, stop));
           wrap.scrollTo({ top: origins[i] * viewRef.current, behavior: "smooth" });
         },
         toggleZoomAt(clientX: number, clientY: number) {
@@ -423,9 +501,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (isCancelled()) return;
 
         // Swap the whole page set at once (a re-slice keeps the OLD pages on screen — under the open
-        // editor — until the new ones are ready, so an edit never flashes to blank). Origins + the
-        // count/first-render report follow off `pages` in the layout effect below.
-        originsYRef.current = captured.map((_, i) => i * pagePitch);
+        // editor — until the new ones are ready, so an edit never flashes to blank). A provisional
+        // single-column grid so nothing reads empty origins before commit; the geometry effect below
+        // recomputes it for the LIVE arrangement (rows vs column) once `pages`/`pageCountRef` land.
+        originsYRef.current = columnPageTops(captured.length, pagePitch);
         setPages(captured);
         setLoading(false);
       },
@@ -572,13 +651,25 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
     }, [breakKey, sliceIntoPages]);
 
-    // After the pages land: fit them, report the count + the first render, before paint.
+    // Geometry pass: after the pages land OR the spread arrangement flips (the ⧉ toggle / a
+    // rotation / going from one page to many) — rebuild the snap grid for the live arrangement,
+    // re-fit to it, and re-report. A LAYOUT effect so it runs after React commits the new box
+    // positions and before paint. No re-slice: the captured SVGs are identical in either
+    // arrangement, only their tops and the fit scale change.
     useLayoutEffect(() => {
       if (pages.length === 0) return;
+      relayoutOrigins();
       refit();
       reportPageInfo();
+    }, [pages, spreadActive, relayoutOrigins, refit, reportPageInfo]);
+
+    // Thumbnails pass: only a NEW page set (a load or a re-slice) changes the SVGs, so only that
+    // rebuilds the shell's filmstrip. A spread flip must NOT fire this — the SVGs are unchanged, and
+    // re-serializing them on every rotation would thrash the filmstrip for nothing.
+    useLayoutEffect(() => {
+      if (pages.length === 0) return;
       onRenderedRef.current?.();
-    }, [pages, refit, reportPageInfo]);
+    }, [pages]);
 
     // Fit before the FIRST paint so the layer never flashes at scale 1 (a 2000px page in a 390px
     // container) for a frame.
@@ -794,8 +885,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
     }, []);
 
-    const naturalW = PAGE_W;
-    const naturalH = pages.length > 0 ? pages.length * PAGE_H + (pages.length - 1) * GAP_PX : 0;
+    // The scaled stack's canonical footprint. In the spread the surface is TWO pages wide (a row)
+    // and as many rows tall as the pages fill; the single column is one page wide, one row per page.
+    const rowsShown = spreadActive ? spreadRowCount(pages.length) : pages.length;
+    const naturalW = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
+    const naturalH = rowsShown > 0 ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX : 0;
 
     return (
       <div
@@ -816,21 +910,29 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           <div style={{ position: "relative", width: naturalW * view, height: naturalH * view, margin: "0 auto" }}>
             {/* The scaled layer — one transform over every page, so pinch costs nothing per page. */}
             <div style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${view})`, transformOrigin: "0 0" }}>
-              {pages.map((pg, i) => (
-                // Class `score-host` so the shell's filmstrip finds these SVGs exactly as it finds
-                // the single-engraving reader's (`.score-host svg`). One uniform A4 box per page.
-                <div
-                  key={i}
-                  className="score-host"
-                  style={{ position: "absolute", left: 0, top: i * pagePitch, width: PAGE_W, height: PAGE_H, overflow: "hidden", background: "#fff" }}
-                >
-                  {/* Normalize this page's own-size SVG up/down to the uniform box (baseUnits/units). */}
+              {pages.map((pg, i) => {
+                // Where this page's uniform box sits. Single column: stacked at `i·pagePitch`,
+                // left-aligned. Spread: row `⌊i/2⌋` down, column `i mod 2` across — the right leaf
+                // shifted one page-width + gap, a lone final page left-aligned in its own row. Same
+                // captured SVG either way; only its box moves (the whole point of the beta reader).
+                const left = spreadActive ? columnOfPage(i) * (PAGE_W + GAP_PX) : 0;
+                const top = spreadActive ? rowOfPage(i) * pagePitch : i * pagePitch;
+                return (
+                  // Class `score-host` so the shell's filmstrip finds these SVGs exactly as it finds
+                  // the single-engraving reader's (`.score-host svg`). One uniform A4 box per page.
                   <div
-                    style={{ position: "absolute", left: 0, top: 0, width: frozenPageWidthPx(pg.units), transform: `scale(${pg.innerScale})`, transformOrigin: "0 0" }}
-                    dangerouslySetInnerHTML={{ __html: pg.svgHtml }}
-                  />
-                </div>
-              ))}
+                    key={i}
+                    className="score-host"
+                    style={{ position: "absolute", left, top, width: PAGE_W, height: PAGE_H, overflow: "hidden", background: "#fff" }}
+                  >
+                    {/* Normalize this page's own-size SVG up/down to the uniform box (baseUnits/units). */}
+                    <div
+                      style={{ position: "absolute", left: 0, top: 0, width: frozenPageWidthPx(pg.units), transform: `scale(${pg.innerScale})`, transformOrigin: "0 0" }}
+                      dangerouslySetInnerHTML={{ __html: pg.svgHtml }}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
