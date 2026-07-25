@@ -8,7 +8,7 @@ import { StudioView } from "../studio/StudioView.tsx";
 interface KaraokeViewProps {
   /** Leave the full-screen studio flow (back arrow → previous tab). */
   onExit: () => void;
-  /** "Find a piece" → the Library tab (used inside the Studio). */
+  /** "Play a piece" → the Library, opened studio-style (no bottom nav). */
   onFindMusic: () => void;
   /** Open strings & bow control warm-up (used inside the Studio). */
   onWarmup: () => void;

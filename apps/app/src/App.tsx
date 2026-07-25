@@ -166,6 +166,9 @@ export function App() {
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
+  // The Library tab was opened from inside the studio ("Play a piece") rather than
+  // from the nav — it then belongs to the studio flow and hides the tab bar.
+  const [libraryFromStudio, setLibraryFromStudio] = useState(false);
   // One-time sheet-music setup (size + page direction) — shown once per device (new
   // account, or the same account on a new device: screen sizes differ so it's per-device).
   const [showSheetPrompt, setShowSheetPrompt] = useState(() => {
@@ -252,8 +255,19 @@ export function App() {
     setPushAnim("");
     // Community always lands on Feed unless opened via openOwnProfile.
     if (t === "community") setCommunityTab("feed");
+    // Any ordinary tab switch leaves the studio's sheet-music detour behind.
+    setLibraryFromStudio(false);
     setTab(t);
     window.scrollTo(0, 0);
+  };
+
+  // Studio → "Play a piece": the Library opens as part of the studio flow, so it
+  // keeps the studio's distraction-free chrome (no bottom nav — the "in the
+  // studio" mini-bar is the way back). Set after selectTab, which clears it.
+  const openLibraryFromStudio = () => {
+    if (busy.current) return;
+    selectTab("library");
+    setLibraryFromStudio(true);
   };
 
   // Account header → your public Community profile (the followers/badges view).
@@ -565,7 +579,7 @@ export function App() {
         return (
           <KaraokeView
             onExit={() => selectTab("home")}
-            onFindMusic={() => selectTab("library")}
+            onFindMusic={openLibraryFromStudio}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
             onOpenTuner={() => push("tuner")}
@@ -589,10 +603,17 @@ export function App() {
   })();
 
   const wideTab = tab === "library";
+  // The Library reached from the studio's "Play a piece" is part of that
+  // distraction-free flow, so the tab bar stays away there too — the studio
+  // mini-bar pins to the bottom in its place (see .app-shell.no-nav) and is the
+  // way back. Guarded on a live session: if the studio ends while you're
+  // browsing, the nav returns rather than leaving you with no chrome at all.
+  const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
+  const hideNav = tab === "karaoke" || studioLibrary;
   return (
     <>
       {veil}
-      <div className="app-shell">
+      <div className={["app-shell", studioLibrary ? "no-nav" : ""].join(" ")}>
         <OfflineBar />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
@@ -606,8 +627,9 @@ export function App() {
         )}
         {/* Karaoke is a full-screen, isolated studio flow — both the setup door
             and an open session hide the nav (each carries its own back / leave
-            control), so practice stays distraction-free. */}
-        {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
+            control), so practice stays distraction-free. The studio's own trip to
+            the Library (see studioLibrary) is the same flow, so it hides it too. */}
+        {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
       {/* Full-screen while the practice clock is paused — at the root, so it
