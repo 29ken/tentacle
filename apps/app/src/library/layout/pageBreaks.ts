@@ -390,8 +390,17 @@ export function publisherBreaks(xml: string): number[] {
 /* ──────────────────────────── 2. the heuristic ──────────────────────────── */
 
 export interface MeasureInfo {
-  /** Printed measure number. */
+  /**
+   * OSMD's RUNNING measure number (unique, 1 per source-measure). Kept as the per-page reader's
+   * slice key because it never repeats; the page-turn editor speaks `printed` instead.
+   */
   number: number;
+  /**
+   * The number ENGRAVED above this bar (`printedNumber.ts`) — what the editor displays and what
+   * `injectBreaks` matches against the file's `<measure number>`. Optional/back-compat: absent →
+   * consumers fall back to `number`, the identity for editions where the two numberings agree.
+   */
+  printed?: number;
   /** Duration in beats. */
   beats: number;
   /** Trailing rest in the PLAYED part, in beats — the turn opportunity. */

@@ -80,6 +80,7 @@ import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
 import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakOverrides.ts";
 import { BreakEditor } from "./layout/BreakEditor.tsx";
 import { perPageSizes, type PageSize } from "./layout/perPageSizing.ts";
+import { runningForPrinted } from "./layout/printedNumber.ts";
 import {
   CANONICAL_SCALE,
   FROZEN_PAGE_ASPECT,
@@ -141,20 +142,35 @@ export interface PerPageScoreHandle {
 /** The parsed score + the facts a re-slice reuses, so an override edit never re-parses (see the
  *  split load path). Pinned in a ref once, on the first natural render; stable for the mount. */
 interface ParsedScore {
-  /** Every printed measure number, document order — `perPageSizes`' measure list + `posOf`'s map. */
+  /**
+   * OSMD's RUNNING measure number, document order — the UNIQUE slice key `perPageSizes`' measure
+   * list + `posOf`'s positional map need (printed numbers repeat across split bars). The natural
+   * base slices in this basis directly; only the user's printed OVERRIDES are converted in via
+   * `runningForPrinted`.
+   */
   numbers: number[];
+  /** The ENGRAVED number of each measure, same order as `numbers` — the printed↔running map. */
+  printedNumbers: number[];
   /**
    * OSMD's OWN page turns at this size, read ONCE from the un-sliced whole-score render — the base
-   * the user's edits resolve against. Kept in a ref, not recomputed per edit: re-reading it off an
-   * already-sliced render (which only holds ONE page's measures) would fold the last slice into the
-   * "base" and make the same overrides resolve to a different layout each edit — `ScoreView`'s rule.
+   * the user's edits resolve against, in TWO projections of the same page starts. Kept in a ref,
+   * not recomputed per edit: re-reading it off an already-sliced render (which only holds ONE page's
+   * measures) would fold the last slice into the "base" and make the same overrides resolve to a
+   * different layout each edit — `ScoreView`'s rule.
+   *
+   * `naturalBasePrinted` is the editor's provenance list (PRINTED). `naturalBaseRunning` is the
+   * SAME page starts as unique RUNNING numbers, resolved/sliced directly — never via
+   * `runningForPrinted`, which would mis-map a page OSMD starts at a repeated printed number.
    */
-  naturalBase: number[];
+  naturalBasePrinted: number[];
+  naturalBaseRunning: number[];
   /** Measures OSMD fitted on natural page 0 at `baseUnits` — `perPageSizes`' fill anchor. */
   baseCapacity: number;
-  /** First / last printed measure numbers — the `BreakContext` range and `resolveBreaks`' first. */
+  /** First / last PRINTED measure numbers — the `BreakContext` range shown in the editor. */
   first: number;
   last: number;
+  /** First RUNNING measure number — the slice pipeline's `resolveBreaks` first. */
+  firstRunning: number;
   /** Pickup adjustment for the positional slice range (see where it is measured). */
   adj: number;
 }
@@ -525,29 +541,41 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         const host = captureHostRef.current;
         const parsed = parsedRef.current;
         if (!osmd || !host || !parsed) return;
-        const { numbers, naturalBase, baseCapacity, first, adj } = parsed;
+        const { numbers, printedNumbers, naturalBaseRunning, baseCapacity, firstRunning, adj } = parsed;
 
-        // The user's exact page turns, resolved over OSMD's STABLE natural base (from `parsedRef`,
-        // never re-read from a sliced render) — the same source + precedence the immersive
-        // `ScoreView` uses (publisher ignored; natural is the base).
-        const breaks = resolveBreaks({ publisher: [], heuristic: naturalBase, overrides: ov, firstMeasure: first });
+        // Slice in the UNIQUE RUNNING basis: the natural base is already running (never round-tripped
+        // through printed, which would mis-map a page OSMD starts at a repeated printed number). The
+        // stored overrides are the editor's PRINTED numbers, so convert JUST those back to the running
+        // number of the first bar carrying each (`runningForPrinted`) before folding them in — a break
+        // naming no real bar drops out, exactly as the resolver already drops it. `perPageSizes`/`posOf`
+        // then key on the running list. (Same source + precedence the immersive `ScoreView` uses:
+        // publisher ignored, natural is the base.)
+        const toRunning = (xs: readonly number[]): number[] =>
+          xs.map((p) => runningForPrinted(p, numbers, printedNumbers)).filter((n): n is number => n !== undefined);
+        const breaks = resolveBreaks({
+          publisher: [],
+          heuristic: naturalBaseRunning,
+          overrides: { added: toRunning(ov.added), removed: toRunning(ov.removed) },
+          firstMeasure: firstRunning,
+        });
         const sizes = perPageSizes({ breaks, measures: numbers, baseUnits, baseCapacity });
         if (sizes.length === 0) throw new Error("no pages to render");
         dbg({ pp: { n: sizes.length, base: baseUnits, cap: baseCapacity, u: sizes.map((s) => Math.round(s.units)) } });
 
-        // Printed measure number → 1-based POSITIONAL index — `drawFrom/UpToMeasureNumber` are
-        // positional (they map to Min/MaxMeasureToDrawIndex), NOT printed numbers, so a pickup bar
-        // or a numbering gap would slice the wrong measures without this.
-        const posOf = (printed: number, fallbackFromEnd: boolean): number => {
-          const exact = numbers.indexOf(printed);
+        // RUNNING measure number → 1-based POSITIONAL index — `drawFrom/UpToMeasureNumber` are
+        // positional (they map to Min/MaxMeasureToDrawIndex), NOT measure numbers, so a pickup bar
+        // or a numbering gap would slice the wrong measures without this. (`perPageSizes` already
+        // handed us running numbers, converted from the editor's printed breaks above.)
+        const posOf = (running: number, fallbackFromEnd: boolean): number => {
+          const exact = numbers.indexOf(running);
           if (exact >= 0) return exact + 1;
           // No exact match (a break number that names no present measure): take the nearest real
           // measure on the correct side so the slice never runs empty.
           if (fallbackFromEnd) {
-            for (let i = numbers.length - 1; i >= 0; i--) if (numbers[i] <= printed) return i + 1;
+            for (let i = numbers.length - 1; i >= 0; i--) if (numbers[i] <= running) return i + 1;
             return 1;
           }
-          for (let i = 0; i < numbers.length; i++) if (numbers[i] >= printed) return i + 1;
+          for (let i = 0; i < numbers.length; i++) if (numbers[i] >= running) return i + 1;
           return numbers.length;
         };
 
@@ -676,7 +704,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           if (cancelled) return;
 
           const facts = readSheetFacts((osmd as unknown as { Sheet?: unknown }).Sheet);
+          // Two parallel lists in document order. `numbers` is OSMD's RUNNING count — unique, so it
+          // stays the slice key `posOf`/`perPageSizes` use. `printedNumbers` is what OSMD engraves
+          // (`printedNumber.ts`): the editor's currency and the basis `naturalBasePrinted` is in.
+          // They differ only for editions with a pickup/offset/split-bar numbering.
           const numbers = facts.measures.map((m) => m.number);
+          const printedNumbers = facts.measures.map((m) => m.printed ?? m.number);
           if (numbers.length === 0) throw new Error("no measures to render");
           const built = buildSnapshot({
             graphic:
@@ -688,9 +721,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           });
           // OSMD's own page turns, read HERE, from the un-sliced render — the stable base every
           // later edit resolves against (pinned in `parsedRef`, never re-read from a sliced render).
-          const naturalBase = naturalPageBreaks(built.snapshot.measures);
-          const first = numbers[0];
-          const last = numbers[numbers.length - 1];
+          // TWO projections of the SAME page starts: PRINTED for the editor's provenance, RUNNING
+          // for slicing. Slicing must NOT come from the printed base mapped back through
+          // `runningForPrinted` — that first-match round-trip collapses a page that OSMD starts at a
+          // LATER occurrence of a repeated printed number (split bars, a two-movement part numbered
+          // 1..30 twice) onto the earlier bar. The running page starts are already unique here.
+          const naturalBasePrinted = naturalPageBreaks(built.snapshot.measures);
+          const naturalBaseRunning = naturalPageBreaks(built.snapshot.measures, (m) => m.measure);
+          // Range shown/typed in the editor → PRINTED, matching `naturalBasePrinted` and the
+          // engraving; the slice pipeline resolves against the RUNNING first.
+          const first = printedNumbers[0];
+          const firstRunning = numbers[0];
+          const last = printedNumbers[printedNumbers.length - 1];
           const baseCapacity = built.measuresOnFirstPage;
           // OSMD normally maps `drawFrom/UpToMeasureNumber` to index = number − 1, which `posOf`'s
           // +1 cancels. BUT when the first bar is a pickup (`ImplicitMeasure`), OSMD's render drops
@@ -701,10 +743,20 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             (osmd as unknown as { Sheet?: { SourceMeasures?: Array<{ ImplicitMeasure?: boolean }> } })
               .Sheet?.SourceMeasures?.[0]?.ImplicitMeasure,
           );
-          parsedRef.current = { numbers, naturalBase, baseCapacity, first, last, adj: implicit ? 1 : 0 };
+          parsedRef.current = {
+            numbers,
+            printedNumbers,
+            naturalBasePrinted,
+            naturalBaseRunning,
+            baseCapacity,
+            first,
+            firstRunning,
+            last,
+            adj: implicit ? 1 : 0,
+          };
           // The editor's provenance context — publisher `[]` (this reader ignores engraver turns),
-          // computed = the stable natural base. Stable across edits, so set once here.
-          setBreakContext({ publisher: [], computed: naturalBase, first, last });
+          // computed = the stable natural base, in PRINTED numbers. Stable across edits, set once.
+          setBreakContext({ publisher: [], computed: naturalBasePrinted, first, last });
 
           // First slice, at the seeded turns. `appliedBreakKeyRef` records it so the re-slice effect
           // fires only on a genuine LATER change, never for this initial set (see its gate).

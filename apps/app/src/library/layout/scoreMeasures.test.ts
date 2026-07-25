@@ -29,6 +29,22 @@ describe("readSheetFacts", () => {
     expect(measures[0]!.beats).toBe(4);
   });
 
+  it("carries the ENGRAVED (XML) number as `printed`, keeping `number` as the running count", () => {
+    const facts = readSheetFacts({
+      SourceMeasures: [
+        { ...bar(4), MeasureNumberXML: 1 }, // running 4, engraved 1 (a −3 edition offset)
+        { ...bar(5), MeasureNumberXML: 2 },
+      ],
+    });
+    expect(facts.measures.map((m) => m.number)).toEqual([4, 5]);
+    expect(facts.measures.map((m) => m.printed)).toEqual([1, 2]);
+  });
+
+  it("prints the running number when the file names no XML number", () => {
+    const facts = readSheetFacts({ SourceMeasures: [bar(1), bar(2)] });
+    expect(facts.measures.map((m) => m.printed)).toEqual([1, 2]);
+  });
+
   it("counts only the rest that runs to the barline — a turn needs a free hand at the end", () => {
     const sheet = {
       SourceMeasures: [

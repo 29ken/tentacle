@@ -47,7 +47,17 @@ export interface NoteBox {
 /** One engraved measure. Carries `page` because notes do not — page assignment is a
  *  property of where the system landed in the re-flow, not of the note. */
 export interface MeasureBox {
+  /**
+   * OSMD's RUNNING measure number (unique, 1 per source-measure) — the key anchors and per-page
+   * slicing are expressed in. Kept unique on purpose: printed numbers repeat across split bars.
+   */
   measure: number;
+  /**
+   * The number ENGRAVED above this bar (`printedNumber.ts`) — what a musician reads and what the
+   * page-turn editor displays. Optional/back-compat: absent on hand-built boxes, and every
+   * consumer falls back to `measure`, so it is the identity for editions where the two agree.
+   */
+  printed?: number;
   staff: number;
   page: number;
   x: number;

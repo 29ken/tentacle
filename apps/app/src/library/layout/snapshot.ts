@@ -30,6 +30,7 @@
 import type { LayoutSnapshot, MeasureBox, NoteBox } from "../annot/anchors.ts";
 import type { Box } from "./frozenLayout.ts";
 import { STAFF_SPACES_PER_OSMD_UNIT } from "./frozenLayout.ts";
+import { printedMeasureNumber } from "./printedNumber.ts";
 
 /* ───────────────────────────── defensive accessors ───────────────────────────── */
 
@@ -127,12 +128,26 @@ function staffOf(measure: Dict | null, fallbackIndex: number): number {
   return id ?? fallbackIndex;
 }
 
-/** The printed measure number — the unit every `Anchor` and every page break is expressed in. */
+/**
+ * OSMD's RUNNING measure number — the unique per-source-measure counter every `Anchor` is
+ * expressed in (NOT the printed number OSMD engraves; see `printedNumberOf` / `printedNumber.ts`).
+ */
 function measureNumberOf(measure: Dict | null): number | null {
   const direct = num(pick(measure, "MeasureNumber", "measureNumber"));
   if (direct !== null) return direct;
   const source = dict(pick(measure, "parentSourceMeasure", "ParentSourceMeasure"));
   return num(pick(source, "MeasureNumber", "measureNumber"));
+}
+
+/**
+ * The number ENGRAVED above this bar — `MeasureNumberXML` when the file names it, else the running
+ * number, matching OSMD's `getPrintedMeasureNumber()`. This is what the page-turn editor shows; the
+ * page break set (`naturalPageBreaks`) is read in this basis while anchors keep `measureNumberOf`.
+ */
+function printedNumberOf(measure: Dict | null, running: number): number {
+  const src = dict(pick(measure, "parentSourceMeasure", "ParentSourceMeasure")) ?? measure;
+  const xml = num(pick(src, "MeasureNumberXML", "measureNumberXML"));
+  return printedMeasureNumber(running, xml);
 }
 
 /**
@@ -168,10 +183,14 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
           const number = measureNumberOf(m);
           const mBox = boxOf(gm);
           if (number === null || !mBox) continue;
+          const printed = printedNumberOf(m, number);
           const staff = staffOf(m, staffLineIdx);
           const px = scaleBox(mBox, k);
-          measures.push({ measure: number, staff, page: pageIdx, ...px });
+          measures.push({ measure: number, printed, staff, page: pageIdx, ...px });
 
+          // `firstMeasureNumber` stays the RUNNING minimum: it feeds the inline reader's break
+          // pipeline, whose basis this change deliberately leaves untouched. The immersive/per-page
+          // readers derive their printed `first` from the source facts instead.
           if (firstMeasureNumber === null || number < firstMeasureNumber) {
             firstMeasureNumber = number;
           }

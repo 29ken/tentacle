@@ -2425,8 +2425,13 @@ async function applyPageBreaks(
     if (facts.measures.length === 0) return NO_PAGINATION;
     if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
 
-    const first = frozen.firstMeasureNumber ?? facts.measures[0].number;
-    const last = facts.measures[facts.measures.length - 1].number;
+    // The inline reader's break pipeline (below) keeps OSMD's RUNNING numbers; the immersive reader
+    // speaks the PRINTED numbers the player reads and the editor shows, so its range is the printed
+    // first/last (identical for editions where the two numberings agree). `naturalBase` already
+    // arrives printed (`naturalPageBreaks` reads `MeasureBox.printed`).
+    const lastFact = facts.measures[facts.measures.length - 1];
+    const printedFirst = facts.measures[0].printed ?? facts.measures[0].number;
+    const printedLast = lastFact.printed ?? lastFact.number;
 
     // IMMERSIVE READER: OSMD's own pagination already fills every page at the chosen size, so the
     // natural page turns ARE the default — no publisher, no constant-count heuristic. With no user
@@ -2434,13 +2439,18 @@ async function applyPageBreaks(
     // edits, inject the user's turns over the natural base and reflow (the note size then fits
     // them, `deriveUnits`). This is the whole of pagination for this reader.
     if (ignorePublisher) {
-      const context: BreakContext = { publisher: [], computed: naturalBase, first, last };
+      const context: BreakContext = {
+        publisher: [],
+        computed: naturalBase,
+        first: printedFirst,
+        last: printedLast,
+      };
       if (isEmptyOverrides(overrides)) return { reflowed: false, context, loaded: null };
       const breaks = resolveBreaks({
         publisher: [],
         heuristic: naturalBase,
         overrides,
-        firstMeasure: frozen.firstMeasureNumber ?? undefined,
+        firstMeasure: printedFirst,
       });
       const injected = injectBreaks(xml, breaks);
       if (injected === currentXml && breaks.length === 0) return { reflowed: false, context, loaded: null };
