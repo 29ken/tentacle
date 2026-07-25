@@ -41,9 +41,11 @@ interface ListenButtonProps {
   disabled?: boolean;
   /** Fires with the sounding note's timeline index (-1 when stopped) — for a moving highlight. */
   onIndex?: (index: number) => void;
-  /** Fires with the sounding note's beat position (null when stopped) — drives a score cursor.
-   *  This JUMPS BACK on a repeat (the cursor belongs at the repeated bar); for elapsed time,
-   *  which must not go back, use `onTime`. */
+  /** Fires ~30×/s with the NOTATION beat now sounding (null when stopped) — drives a score
+   *  cursor. Continuous rather than per note, so the cursor keeps moving THROUGH a long note
+   *  onto whatever the score writes next — the far side of a tie above all. This JUMPS BACK
+   *  on a repeat (the cursor belongs at the repeated bar); for elapsed time, which must not
+   *  go back, use `onTime`. */
   onBeat?: (beat: number | null) => void;
   /** Fires ~30×/s with elapsed seconds on the performance clock (repeats expanded) — drives
    *  a transport's elapsed time / scrubber. Monotonic and smooth (read off the audio clock). */
@@ -226,8 +228,11 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       startSec: from.sec,
       onIndex: (i) => {
         onIndexRef.current?.(i);
-        onBeatRef.current?.(fixed.notes[i].beatStart);
       },
+      // The cursor rides the CLOCK, not the note list: a note can span more than one written
+      // position (a tie is two noteheads sounding as one merged note), and the note it came
+      // from can only name the first. See MelodyOptions.onBeat.
+      onBeat: onBeatRef.current ? (b) => onBeatRef.current?.(b) : undefined,
       onTime: onTimeRef.current ? (sec) => onTimeRef.current?.(sec) : undefined,
       onEnd: () => {
         handleRef.current = null;

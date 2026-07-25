@@ -118,17 +118,20 @@ const repeated: PlayTimeline = {
   ],
 };
 
-/** Play it through, sampling the clock; returns every reported time and note index. */
+/** Play it through, sampling the clock; returns every reported time, note index and
+ *  cursor beat. */
 function playThrough(startSec?: number) {
   const ctx = new FakeCtx() as unknown as AudioContext;
   const times: number[] = [];
   const indices: number[] = [];
+  const beats: number[] = [];
   playMelody(repeated, {
     ctx,
     a4: 440,
     startSec,
     onTime: (s) => times.push(s),
     onIndex: (i) => indices.push(i),
+    onBeat: (b) => beats.push(b),
   });
   // Advance the audio clock and the timers together, pumping animation frames as we go.
   for (let ms = 0; ms <= 9500; ms += 50) {
@@ -137,7 +140,7 @@ function playThrough(startSec?: number) {
     vi.advanceTimersByTime(50);
   }
   pumpFrames();
-  return { times, indices };
+  return { times, indices, beats };
 }
 
 describe("playback clock through a repeat", () => {
@@ -171,6 +174,33 @@ describe("playback clock through a repeat", () => {
     const { indices } = playThrough();
     // The clock moves on; the score cursor is what rewinds (index 0 sounds twice).
     expect(indices).toEqual([0, 1, 2, 3, 0, 1, 2, 3]);
+  });
+
+  it("moves the cursor beat THROUGH a note, not just at its onsets", () => {
+    // What a tie hangs on. Two written noteheads sound as ONE merged note (the score
+    // pipeline strips ties before this ever sees them), so a beat reported per note can
+    // only ever name the first head and the cursor parks there for the whole sustain. A
+    // beat that keeps counting between onsets is what lets the viewer walk it onto the
+    // second head, which the score still has an entry for.
+    const { beats } = playThrough();
+    const distinct = new Set(beats.map((b) => b.toFixed(2)));
+    expect(distinct.size).toBeGreaterThan(30); // not the 8 values the note list can offer
+    expect(beats.filter((b) => b > 0.05 && b < 0.95).length).toBeGreaterThan(5); // mid-note
+  });
+
+  it("rewinds the cursor beat at the repeat while the clock runs on", () => {
+    const { times, beats } = playThrough();
+    // The cursor beat is a NOTATION beat: it never leaves the written 4 bars…
+    expect(Math.max(...beats)).toBeLessThan(4.2);
+    // …and drops back when the repeat starts again, where the elapsed time cannot.
+    expect(beats.some((b, i) => i > 0 && b < beats[i - 1] - 0.5)).toBe(true);
+    expect(Math.max(...times)).toBeCloseTo(8, 1);
+  });
+
+  it("reports the cursor inside the REPEATED bars after a seek into the second pass", () => {
+    const { beats } = playThrough(5); // 1 s into the repeat
+    expect(beats[0]).toBeCloseTo(1, 1); // the written beat 1, not performance beat 5
+    expect(Math.max(...beats)).toBeLessThan(4.2);
   });
 
   it("seeks by time INTO the second pass, not back to the first", () => {
