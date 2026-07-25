@@ -61,6 +61,18 @@ export interface LayoutSnapshot {
   /** Pixels per staff-line gap AT THE RENDERED SCALE. Zoom multiplies this along with
    *  every box coordinate, which is what makes staff-space offsets scale-free. */
   staffSpacePx: number;
+  /**
+   * Per-PAGE pixels-per-staff-space, indexed by page — the per-page reader's addition, ABSENT on
+   * the single-engraving reader.
+   *
+   * `ScoreView` is one frozen engraving zoomed by one transform, so a staff space is the SAME
+   * `staffSpacePx` on every page and this stays undefined (the scalar is the whole answer — the
+   * behaviour every existing caller depends on). `PerPageScoreView` renders each page at its OWN
+   * note size, so a staff space is a different number of on-screen pixels per page; it supplies one
+   * entry per page (already folded through that page's normalising scale, and its boxes are remapped
+   * to match), and every conversion below reads THIS page's value via `staffSpacePxAt` instead of the
+   * single global one. Absent, or a page with no/degenerate entry, falls back to `staffSpacePx`. */
+  staffSpacePxByPage?: readonly number[];
   notes: NoteBox[];
   measures: MeasureBox[];
   pages: number;
@@ -156,6 +168,28 @@ export function indexLayout(l: LayoutSnapshot): LayoutIndex {
 const usableScale = (l: LayoutSnapshot): boolean =>
   Number.isFinite(l.staffSpacePx) && l.staffSpacePx > 0;
 
+/**
+ * The pixels-per-staff-space for one PAGE — the single hook the per-page reader needs.
+ *
+ * Structural, not typed to `LayoutSnapshot`, so `markRender`'s `RenderGeometry` (which carries the
+ * same two fields) shares this one implementation and the two cannot drift. On the single-engraving
+ * reader `staffSpacePxByPage` is undefined and this is exactly `src.staffSpacePx` — so every scalar
+ * call site is byte-for-byte unchanged. On the per-page reader it is the entry for `page`, the number
+ * of host pixels a staff space spans on that page after its own note-size normalisation; a page out
+ * of range or with a non-positive entry degrades to the scalar rather than producing Infinity
+ * coordinates. */
+export function staffSpacePxAt(
+  src: { staffSpacePx: number; staffSpacePxByPage?: readonly number[] },
+  page: number,
+): number {
+  const per = src.staffSpacePxByPage;
+  if (per && Number.isFinite(page) && page >= 0 && page < per.length) {
+    const v = per[page];
+    if (Number.isFinite(v) && v > 0) return v;
+  }
+  return src.staffSpacePx;
+}
+
 /** The notehead's centre — the origin every note anchor's offset is measured from.
  *  Centre rather than a corner because the offset's meaning ("above the head", "left of
  *  the head") is about the head itself, and the centre is the one point that does not move
@@ -199,12 +233,14 @@ function anchorToPointIndexed(a: Anchor, l: LayoutSnapshot, idx: LayoutIndex): S
   }
 
   if (!usableScale(l)) return null;
-  const ss = l.staffSpacePx;
   const mk = measureKey(a.measure, a.staff);
 
   if (a.kind === "region") {
     const m = idx.measures.get(mk);
     if (!m) return null;
+    // The scale is THIS measure's page — one value on the single-engraving reader, per-page on the
+    // per-page one (where the box is remapped to match, so origin + offset·ss stays consistent).
+    const ss = staffSpacePxAt(l, m.page);
     const o = measureOrigin(m);
     return { page: m.page, x: o.x + a.dx * ss, y: o.y + a.dy * ss, unit: "px" };
   }
@@ -217,6 +253,7 @@ function anchorToPointIndexed(a: Anchor, l: LayoutSnapshot, idx: LayoutIndex): S
   // would be a guess, so it is null.
   const page = idx.pageOf.get(mk) ?? (l.pages === 1 ? 0 : null);
   if (page === null) return null;
+  const ss = staffSpacePxAt(l, page);
   const o = noteOrigin(n);
   return { page, x: o.x + a.dx * ss, y: o.y + a.dy * ss, unit: "px" };
 }
@@ -298,7 +335,9 @@ export function pointToAnchor(
   }
 
   if (!usableScale(l)) return null;
-  const ss = l.staffSpacePx;
+  // The scale of the page the point landed ON — `p.page`. `nearestNote`/`nearestMeasure` restrict
+  // to that same page, so the box found and this scale always agree; scalar on the normal reader.
+  const ss = staffSpacePxAt(l, p.page);
 
   if (prefer === "note") {
     const n = nearestNote(p, l, NOTE_ATTACH_STAFF_SPACES * ss);

@@ -69,3 +69,36 @@ export function columnPageTops(pageCount: number, pagePitch: number): number[] {
   for (let i = 0; i < Math.max(0, pageCount); i++) tops.push(i * pagePitch);
   return tops;
 }
+
+/**
+ * The canonical (pre-view-scale) TOP-LEFT of every page box — a full `{x, y}` per page, not just a
+ * row top. This is where the reader ACTUALLY positions each uniform box, so the marks layer reads
+ * its `pageOrigins` from the SAME closed form the JSX lays the boxes out with — the two cannot drift
+ * and a mark on page k lands exactly on box k in either arrangement.
+ *
+ *   - single column (spread off): box k at `{0, k·pagePitch}` — one page per row, left-aligned.
+ *   - spread (open book): box k at `{col·(pageWidth + gap), row·pagePitch}` where `col = k mod 2`,
+ *     `row = ⌊k/2⌋` — left leaf flush left, right leaf shifted one page-width plus the inter-leaf
+ *     gap, a lone final page left-aligned in its own row.
+ *
+ * `pagePitch` is the page-box height plus the inter-row gap (a row is exactly one box tall);
+ * `pageWidth`/`gap` set the horizontal spread. Pure, so the placement the eraser and every anchor
+ * depend on is pinned by a test rather than by eyeballing a spread on an iPad.
+ */
+export function pageBoxOrigins(
+  pageCount: number,
+  spread: boolean,
+  pageWidth: number,
+  gap: number,
+  pagePitch: number,
+): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < Math.max(0, pageCount); i++) {
+    out.push(
+      spread
+        ? { x: columnOfPage(i) * (pageWidth + gap), y: rowOfPage(i) * pagePitch }
+        : { x: 0, y: i * pagePitch },
+    );
+  }
+  return out;
+}

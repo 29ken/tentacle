@@ -56,15 +56,24 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { loadMusicXml, prepareFrozen } from "../omr/ScoreView.tsx";
+import { loadMusicXml, prepareFrozen, type AnnotationProps } from "../omr/ScoreView.tsx";
 import { applyPageMargins, nextFrame } from "../ui/osmdView.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { buildSnapshot } from "./layout/snapshot.ts";
+import { MarkOverlay } from "./layout/MarkOverlay.tsx";
+import { StampPalette } from "./annot/StampPalette.tsx";
+import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnapshot.ts";
+import type { RenderGeometry } from "./layout/markRender.ts";
+import type { LayoutSnapshot } from "./annot/anchors.ts";
+import { usePenPresence } from "./layout/penPresence.ts";
+import { isPenPointer, WRITER_DEFAULT_TOOL } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
 import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
@@ -92,9 +101,9 @@ import {
   turnSnapActive,
 } from "./layout/pageSnap.ts";
 import {
-  columnOfPage,
   columnPageTops,
   leftPageOfRow,
+  pageBoxOrigins,
   rowOfPage,
   spreadRowCount,
   spreadRowTops,
@@ -172,6 +181,18 @@ interface PerPageScoreViewProps {
   onPageInfo?: (info: { count: number; current: number }) => void;
   /** All page SVGs have landed (or a resize re-measured) — the shell (re)builds thumbnails on this. */
   onRendered?: () => void;
+  /**
+   * Turn the stacked pages into an annotation surface — the SAME `AnnotationProps` the immersive
+   * `ScoreView` takes, so the shell hands ONE annotation object to whichever reader is mounted.
+   *
+   * Absent = a plain reader (Phase-1 reading / a preview): no `MarkOverlay`, no palette, and the
+   * touch handlers behave EXACTLY as they did before ink existed (a Pencil still turns pages, native
+   * scroll still pans a zoomed page). Present = ink/stamps/eraser anchored PER PAGE at each page's
+   * own note size (`perPageSnapshot`), page-frame pixel ink like the immersive reader, and a Pencil
+   * that arms a writer on first contact. Page-frame ink LOCKS page-turn edits (the shell also hard-
+   * locks the note-size button); a cross-size migrate is deferred to a later phase.
+   */
+  annotation?: AnnotationProps;
 }
 
 /** Whole-page turns above this stay snap-per-flick; a page taller than the screen scrolls freely
@@ -199,7 +220,14 @@ const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.remo
  */
 export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewProps>(
   function PerPageScoreView(
-    { musicXmlUrl, engravingUnits = FROZEN_PAGE_WIDTH_UNITS, spreadInLandscape = false, onPageInfo, onRendered },
+    {
+      musicXmlUrl,
+      engravingUnits = FROZEN_PAGE_WIDTH_UNITS,
+      spreadInLandscape = false,
+      onPageInfo,
+      onRendered,
+      annotation,
+    },
     ref,
   ) {
     const baseUnits = engravingUnits;
@@ -225,6 +253,39 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const [pages, setPages] = useState<RenderedPage[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    /**
+     * The MERGED per-page snapshot the marks layer resolves + places against — one page per slice,
+     * each tagged with its OWN staff space and its boxes remapped into the uniform box
+     * (`perPageSnapshot`). Swapped ATOMICALLY with `pages` at the end of a slice pass, so a re-slice
+     * never shows marks against a half-built layout. Null before the first slice / when nothing
+     * engraved; `MarkOverlay` mounts only once it (and an `annotation`) exist.
+     */
+    const [snapshot, setSnapshot] = useState<LayoutSnapshot | null>(null);
+
+    // ---- annotation: the pen/finger wiring, mirroring the immersive `ScoreView` ------------
+    const penSeen = usePenPresence((s) => s.seen);
+    const penMode = usePenPresence((s) => s.penMode);
+    const setPenMode = usePenPresence((s) => s.setPenMode);
+    /** Latch the Pencil and, if parked in read mode, arm a writer so the pen draws at once — the
+     *  parent owns `tool`, so this is a request through `onToolChange`, a bar tap's twin. */
+    const notePenSeen = (): void => {
+      usePenPresence.getState().note();
+      if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
+    };
+    /** Is a FINGER the navigator right now — a tool armed AND the Pencil is the writer (`penMode`) —
+     *  so the finger pans/turns while the pen draws on the (touch-action:none) overlay. A ref: the
+     *  once-registered touch listeners must read the latest value without re-subscribing. */
+    const navByFingerRef = useRef(false);
+    navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
+    /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
+     *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
+     *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
+    const penStrokeActiveRef = useRef(false);
+    /** Is this an annotation surface at all? Gates the stylus filtering + pen guards in the touch
+     *  handlers so a plain reader (no `annotation`) behaves byte-for-byte as before ink existed —
+     *  a Pencil still turns pages, native scroll still pans a zoomed page. */
+    const annotatedRef = useRef(false);
+    annotatedRef.current = !!annotation;
 
     // ---- two-page landscape spread (mirrors `ScoreView`) ---------------------------------
     /**
@@ -256,6 +317,33 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  so its length is the row count, not the page count the shell's counter shows. */
     const pageCountRef = useRef(0);
     pageCountRef.current = pages.length;
+
+    /**
+     * Per-page box TOP-LEFTS for the CURRENT arrangement — the SAME closed form the JSX lays the
+     * boxes out with (`pageBoxOrigins`), so the marks layer's `pageOrigins` can never drift from
+     * where the pages actually sit. Recomputed when the pages land or the spread flips; the boxes'
+     * SIZE is uniform (`PAGE_W×PAGE_H`) either way, only their origins move.
+     */
+    const pageOrigins = useMemo(
+      // PAGE_W / pagePitch derive from baseUnits (constant per mount, the shell keys on it).
+      () => pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [pages.length, spreadActive, PAGE_W, pagePitch],
+    );
+    /**
+     * What `MarkOverlay` resolves + places against: the merged snapshot's per-page scales, the
+     * arrangement's origins, and the UNIFORM page box (pixel anchors normalise against it, so page-
+     * frame ink is independent of the single-vs-spread arrangement). Null until the first slice.
+     */
+    const geometry: RenderGeometry | null = useMemo(() => {
+      if (!snapshot) return null;
+      return {
+        staffSpacePx: snapshot.staffSpacePx,
+        staffSpacePxByPage: snapshot.staffSpacePxByPage,
+        pageOrigins,
+        pageSizePx: { width: PAGE_W, height: PAGE_H },
+      };
+    }, [snapshot, pageOrigins, PAGE_W, PAGE_H]);
 
     // ---- page turns (the SAME editor the immersive reader uses) --------------------------
     /**
@@ -465,6 +553,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
 
         // One slice-render per page, at that page's unit-width, into the uniform box.
         const captured: RenderedPage[] = [];
+        // Each page's engraved boxes, captured from THAT slice's graphic (the marks layer's per-page
+        // geometry — `perPageSnapshot`). Built per slice because each is a separate render at its own
+        // note size; merged into one snapshot after the loop.
+        const sliceBoxes: PageSliceBoxes[] = [];
         for (let i = 0; i < sizes.length; i++) {
           if (isCancelled()) return;
           const pg: PageSize = sizes[i];
@@ -488,23 +580,42 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             units = Math.min(MAX_ENGRAVING_UNITS, units * 1.15);
           }
           const svg = host.querySelector("svg");
-          captured.push({
-            units,
-            // Linear in units, so this is exact: scale a units-wide page up to the base-wide box.
-            innerScale: units > 0 ? baseUnits / units : 1,
-            svgHtml: svg ? svg.outerHTML : "",
+          // Linear in units, so this is exact: scale a units-wide page up to the base-wide box. The
+          // SAME factor tags this page's staff space + remaps its boxes in the merge below.
+          const innerScale = units > 0 ? baseUnits / units : 1;
+          captured.push({ units, innerScale, svgHtml: svg ? svg.outerHTML : "" });
+          // Read this slice's engraved geometry straight off the graphic THIS render just produced,
+          // before the next page overwrites it. `frozenStaffSpacePx()` is the slice's own (base)
+          // px-per-unit; `mergePerPageSnapshot` folds in `innerScale`. `pageOrigins` here is
+          // page-local ([0,0]) — the real on-screen origins are the uniform-box grid, applied later.
+          const built = buildSnapshot({
+            graphic:
+              (osmd as unknown as { GraphicSheet?: unknown }).GraphicSheet ??
+              (osmd as unknown as { graphic?: unknown }).graphic,
+            pxPerUnit: frozenStaffSpacePx(),
+            pageOrigins: [{ x: 0, y: 0 }],
+            pageSizePx: { width: PAGE_W, height: PAGE_H },
           });
+          sliceBoxes.push({ notes: built.snapshot.notes, measures: built.snapshot.measures, innerScale });
           // Yield between renders so N slice-renders stay chunked + cancellable rather than one
           // long blocking burst on a many-page score.
           await nextFrame();
         }
         if (isCancelled()) return;
 
+        // The single merged snapshot the marks layer speaks — per-page staff spaces + remapped boxes.
+        const merged = mergePerPageSnapshot(sliceBoxes, frozenStaffSpacePx(), {
+          width: PAGE_W,
+          height: PAGE_H,
+        });
+
         // Swap the whole page set at once (a re-slice keeps the OLD pages on screen — under the open
         // editor — until the new ones are ready, so an edit never flashes to blank). A provisional
         // single-column grid so nothing reads empty origins before commit; the geometry effect below
         // recomputes it for the LIVE arrangement (rows vs column) once `pages`/`pageCountRef` land.
+        // Snapshot goes in the SAME commit so a mark is never resolved against a stale/half layout.
         originsYRef.current = columnPageTops(captured.length, pagePitch);
+        setSnapshot(merged);
         setPages(captured);
         setLoading(false);
       },
@@ -523,6 +634,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       setLoading(true);
       setError(null);
       setPages([]);
+      setSnapshot(null);
       originsYRef.current = [];
       lastPageInfoRef.current = null;
       parsedRef.current = null;
@@ -729,9 +841,28 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       let settleClear = 0;
       let raf = 0;
       let latestDist = 0;
+      // One-finger hand-driven PAN state — live only while `navByFingerRef` is true (a Pencil owns
+      // drawing, so the finger navigates the zoomed page the browser can no longer scroll for us).
+      let panning = false;
+      let panStart = { x: 0, y: 0, left: 0, top: 0 };
 
       const dist = (a: Touch, b: Touch) =>
         Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      /**
+       * The touches that count as FINGERS — dropping the Apple Pencil (`touchType: "stylus"`), so a
+       * pen drawing a line does not read as a one-finger turn and a pen-plus-palm does not read as a
+       * pinch. Filtered ONLY on an annotation surface (`annotatedRef`): a plain reader keeps every
+       * touch, so a Pencil still turns pages exactly as it did before ink existed.
+       */
+      const fingers = (list: TouchList): Touch[] => {
+        const filter = annotatedRef.current;
+        const out: Touch[] = [];
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          if (!filter || (t as unknown as { touchType?: string }).touchType !== "stylus") out.push(t);
+        }
+        return out;
+      };
       /** Measured page-top snap stops at the CURRENT scale — recomputed per gesture so a resize
        *  reflow can never leave the turn on stale offsets. */
       const turnStops = (): number[] => snapStops(originsYRef.current, viewRef.current);
@@ -753,23 +884,28 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
 
       const onTouchStart = (e: TouchEvent) => {
-        if (e.touches.length === 2) {
-          const d = dist(e.touches[0], e.touches[1]);
+        // A stroke is under the pen/finger — do not let a concurrent finger/palm start a pan, pinch
+        // or turn, any of which scrolls the sheet and cancels the line. Cleared the instant it ends.
+        if (penStrokeActiveRef.current) return;
+        const f = fingers(e.touches);
+        if (f.length === 2) {
+          const d = dist(f[0], f[1]);
           if (d <= 0) return;
-          turning = false; // a second finger promotes a nascent turn into a pinch
+          turning = false; // a second finger promotes a nascent turn into a pinch…
+          panning = false; // …and a hand-driven pan too
           startDist = d;
           startView = viewRef.current;
           latestDist = d;
           pinchActiveRef.current = true;
           const r = wrap.getBoundingClientRect();
           focal = {
-            x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
-            y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
+            x: (f[0].clientX + f[1].clientX) / 2 - r.left,
+            y: (f[0].clientY + f[1].clientY) / 2 - r.top,
           };
           wrap.style.touchAction = "none";
           return;
         }
-        if (e.touches.length !== 1) return;
+        if (f.length !== 1) return;
         const gateArgs = {
           view: viewRef.current,
           fit: fitRef.current,
@@ -790,8 +926,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           },
         });
         // At the reading fit a one-finger swipe TURNS pages (hand-driven, so a native flick's
-        // momentum can't fight the settle). Zoomed in, neither regime engages and the touch falls
-        // through to native scroll (panning the magnified page).
+        // momentum can't fight the settle) — whether or not a Pencil owns drawing, the finger
+        // navigates while the pen writes on the overlay. Checked BEFORE the pen-mode pan.
         if (paged || half) {
           turnHalf = half;
           if (settleTarget != null) {
@@ -799,17 +935,36 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             settleTarget = null;
           }
           turning = true;
-          turnStart = { y: e.touches[0].clientY, top: wrap.scrollTop, moved: false };
+          turnStart = { y: f[0].clientY, top: wrap.scrollTop, moved: false };
           turnSamples = { prev: null, last: { pos: wrap.scrollTop, t: performance.now() } };
+          wrap.style.touchAction = "none";
+          return;
+        }
+        // One finger, zoomed in, and the Pencil has taken over drawing: pan the magnified page BY
+        // HAND, since the overlay above is `touch-action: none` and native scroll is off. In every
+        // other state (read mode, or a finger-draw session) leave the touch alone — native scroll
+        // and finger drawing behave exactly as before annotation existed.
+        if (navByFingerRef.current) {
+          panning = true;
+          pinchActiveRef.current = false;
+          panStart = { x: f[0].clientX, y: f[0].clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
           wrap.style.touchAction = "none";
         }
       };
 
       const onTouchMove = (e: TouchEvent) => {
+        const f = fingers(e.touches);
         if (turning) {
-          if (e.touches.length !== 1) return;
+          // A stroke took over under the pen (a resting palm reached here first) — stand the turn
+          // down so its lift does not slide the sheet out from under the line.
+          if (penStrokeActiveRef.current) {
+            turning = false;
+            wrap.style.touchAction = "";
+            return;
+          }
+          if (f.length !== 1) return;
           e.preventDefault(); // keep native scroll (and its momentum) out of the gesture
-          const dy = e.touches[0].clientY - turnStart.y;
+          const dy = f[0].clientY - turnStart.y;
           if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
           const next = turnStart.top - dy;
           wrap.scrollTop = next;
@@ -817,23 +972,32 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           turnSamples.last = { pos: next, t: performance.now() };
           return;
         }
-        if (!pinchActiveRef.current || e.touches.length !== 2) return;
+        if (panning) {
+          if (f.length !== 1) return;
+          e.preventDefault();
+          wrap.scrollLeft = panStart.left - (f[0].clientX - panStart.x);
+          wrap.scrollTop = panStart.top - (f[0].clientY - panStart.y);
+          return;
+        }
+        if (!pinchActiveRef.current || f.length !== 2) return;
         e.preventDefault();
-        latestDist = dist(e.touches[0], e.touches[1]);
+        latestDist = dist(f[0], f[1]);
         if (!raf) raf = requestAnimationFrame(applyPinch);
       };
 
       const onTouchEnd = (e: TouchEvent) => {
+        const f = fingers(e.touches);
         if (turning) {
-          if (e.touches.length >= 1) return; // a finger remains — keep driving the turn
+          if (f.length >= 1) return; // a finger (or a stylus lifting) remains — keep the turn
           turning = false;
           wrap.style.touchAction = "";
           const samples = turnSamples;
           turnSamples = { prev: null, last: null };
           const cancelledTouch = e.type === "touchcancel";
           // A TAP (never moved past slop) is the shell's chrome toggle — no settle, so the click
-          // that follows arrives with the sheet exactly where it was.
-          if (!turnStart.moved && !cancelledTouch) return;
+          // that follows arrives with the sheet exactly where it was. A stroke that took over
+          // mid-drag gets the same stand-down.
+          if ((!turnStart.moved && !cancelledTouch) || penStrokeActiveRef.current) return;
           const velocity =
             !cancelledTouch && sampleIsFresh(samples.last, performance.now())
               ? releaseVelocity(samples.prev, samples.last)
@@ -858,8 +1022,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           wrap.scrollTo({ top: target, behavior: "smooth" });
           return;
         }
+        if (panning) {
+          if (f.length === 1) return; // still one finger down — keep panning
+          panning = false;
+          wrap.style.touchAction = "";
+          return;
+        }
         if (!pinchActiveRef.current) return;
-        if (e.touches.length >= 2) return; // one lifted but two remain — keep pinching
+        if (f.length >= 2) return; // one lifted but two remain — keep pinching
         if (raf) {
           cancelAnimationFrame(raf);
           raf = 0;
@@ -891,6 +1061,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const naturalW = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
     const naturalH = rowsShown > 0 ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX : 0;
 
+    // The palette shows only when its stamp/colour callbacks are present — the SAME gate `ScoreView`
+    // uses, so the shell toggles the tool bar by passing them only while marking. `onToolChange` is
+    // always present (a Pencil can arm a writer from read mode), which is why it is not part of this.
+    const paletteControls =
+      annotation?.onToolChange && annotation.onStampChange && annotation.onInkColorChange
+        ? {
+            onToolChange: annotation.onToolChange,
+            onStampChange: annotation.onStampChange,
+            onInkColorChange: annotation.onInkColorChange,
+          }
+        : null;
+
     return (
       <div
         className="score-viewer"
@@ -900,6 +1082,16 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           className="score-wrap"
           ref={wrapRef}
           onScroll={reportPageInfo}
+          // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the
+          // overlay takes no events when the tool is `select`, so first pen contact lands on the
+          // sheet. Latch it so read mode auto-arms a writer and the bar drops its ✋, exactly as the
+          // immersive `ScoreView` does. A hovering pen fires moves before contact — latch on that too.
+          onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
+            if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
+          }}
+          onPointerMove={(e: ReactPointerEvent<HTMLDivElement>) => {
+            if (annotation && !penSeen && isPenPointer(e.pointerType)) notePenSeen();
+          }}
           style={{ flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }}
         >
           {loading && <NotationSkeleton />}
@@ -911,19 +1103,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             {/* The scaled layer — one transform over every page, so pinch costs nothing per page. */}
             <div style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${view})`, transformOrigin: "0 0" }}>
               {pages.map((pg, i) => {
-                // Where this page's uniform box sits. Single column: stacked at `i·pagePitch`,
-                // left-aligned. Spread: row `⌊i/2⌋` down, column `i mod 2` across — the right leaf
-                // shifted one page-width + gap, a lone final page left-aligned in its own row. Same
-                // captured SVG either way; only its box moves (the whole point of the beta reader).
-                const left = spreadActive ? columnOfPage(i) * (PAGE_W + GAP_PX) : 0;
-                const top = spreadActive ? rowOfPage(i) * pagePitch : i * pagePitch;
+                // Where this page's uniform box sits — read from the SAME `pageBoxOrigins` closed form
+                // the marks layer's `pageOrigins` uses, so a mark on page k lands exactly on box k.
+                // Single column: stacked, left-aligned. Spread: left/right leaves of a row, a lone
+                // final page in its own row. Same captured SVG either way; only its box moves.
+                const o = pageOrigins[i] ?? { x: 0, y: 0 };
                 return (
                   // Class `score-host` so the shell's filmstrip finds these SVGs exactly as it finds
                   // the single-engraving reader's (`.score-host svg`). One uniform A4 box per page.
                   <div
                     key={i}
                     className="score-host"
-                    style={{ position: "absolute", left, top, width: PAGE_W, height: PAGE_H, overflow: "hidden", background: "#fff" }}
+                    style={{ position: "absolute", left: o.x, top: o.y, width: PAGE_W, height: PAGE_H, overflow: "hidden", background: "#fff" }}
                   >
                     {/* Normalize this page's own-size SVG up/down to the uniform box (baseUnits/units). */}
                     <div
@@ -933,6 +1124,33 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   </div>
                 );
               })}
+              {/* The marks layer — a sibling of the pages INSIDE the scaled layer, covering the whole
+                  uniform stack, so it rides the one pinch transform and its coordinates ARE the stack's
+                  own pixels (the same relationship the single-engraving reader's overlay has to its
+                  host). `framePages`: these frozen slice pages never reflow on zoom, so freehand ink is
+                  page-anchored (never clipped to one measure), exactly as the immersive reader. */}
+              {annotation && snapshot && geometry && (
+                <MarkOverlay
+                  marks={annotation.marks}
+                  snapshot={snapshot}
+                  geometry={geometry}
+                  hostSize={{ width: naturalW, height: naturalH }}
+                  viewScale={view}
+                  framePages
+                  tool={annotation.tool}
+                  stampSymbol={annotation.stampSymbol}
+                  inkColor={annotation.inkColor}
+                  layer={annotation.layer ?? "student"}
+                  onAdd={annotation.onAdd}
+                  onErase={annotation.onErase}
+                  onSkipped={annotation.onSkippedChange}
+                  penSeen={penMode}
+                  onPenSeen={notePenSeen}
+                  onStrokeActiveChange={(a) => {
+                    penStrokeActiveRef.current = a;
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -953,15 +1171,45 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           </div>
         )}
 
+        {/* The shared violin tool bar — the SAME `StampPalette` the immersive reader renders, shown
+            only while marking (the stamp/colour callbacks are present). Text is not offered: an
+            engraved page has no stable pixel raster to type onto (`PdfReader` is the text surface). */}
+        {annotation && paletteControls && (
+          <StampPalette
+            tool={annotation.tool}
+            onToolChange={(t) => {
+              if (t !== "text") paletteControls.onToolChange(t);
+            }}
+            stampSymbol={annotation.stampSymbol}
+            onStampChange={paletteControls.onStampChange}
+            inkColor={annotation.inkColor}
+            onInkColorChange={paletteControls.onInkColorChange}
+            canUndo={annotation.canUndo ?? false}
+            canRedo={annotation.canRedo ?? false}
+            onUndo={annotation.onUndo ?? (() => {})}
+            onRedo={annotation.onRedo ?? (() => {})}
+            penMode={penMode}
+            onPenModeChange={setPenMode}
+            topInset={annotation.paletteTopInset ?? 0}
+            bottomInset={annotation.paletteBottomInset ?? 0}
+          />
+        )}
+
         {/* The SAME page-turns editor the immersive reader uses, opened by the shell's ⤵ button. An
-            edit persists + re-slices live (the effect above). No `locked` — this reader has no ink
-            yet. The panel is `position:absolute` anchored to this `.score-viewer`, over the pages;
-            it stops click propagation so editing never toggles the shell's chrome. Renders only once
-            `breakContext` is known, so its provenance story is never shown before the layout is. */}
+            edit persists + re-slices live (the effect above). LOCKED once page-frame (pixel) ink
+            exists: an edit re-slices, re-sizing every page and sliding the music out from under ink
+            that is pinned to fixed page fractions — the exact counterpart of the immersive reader's
+            lock (note/stamp marks ride their measure through a re-slice, so they lock nothing). The
+            note-SIZE button is hard-locked by the shell for the same reason (no cross-size migrate in
+            this phase). The panel is `position:absolute` anchored to this `.score-viewer`, over the
+            pages; it stops click propagation so editing never toggles the shell's chrome. Renders
+            only once `breakContext` is known, so its provenance story is never shown before layout. */}
         {showBreaks && breakContext && (
           <BreakEditor
             context={breakContext}
             overrides={overrides}
+            locked={!!annotation && annotation.marks.some((m) => m.anchor.kind === "pixel")}
+            lockedReason="Page turns are locked because you’ve drawn on this score. Erase your drawings to change them."
             onChange={(next) => {
               // Persist first, then set state: the write is synchronous, so a piece re-opened after
               // a crash between the two still has the edit the user just saw. The state change is

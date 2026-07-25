@@ -16,6 +16,7 @@ import {
   nearestNote,
   placeAnchored,
   indexLayout,
+  staffSpacePxAt,
   NOTE_ATTACH_STAFF_SPACES,
   REGION_ATTACH_STAFF_SPACES,
   type LayoutSnapshot,
@@ -347,5 +348,71 @@ describe("indexLayout", () => {
     // But on a multi-page layout the page is unknowable, so the mark is skipped.
     expect(anchorToPoint({ kind: "note", measure: 1, staff: 1, noteIndex: 0, dx: 0, dy: 0 }, { ...noMeasures, pages: 3 }))
       .toBeNull();
+  });
+});
+
+// The per-page reader gives each page its OWN staff space (`staffSpacePxByPage`); the scalar path
+// (single-engraving reader) is `staffSpacePxByPage` absent and must be byte-for-byte unchanged.
+describe("staffSpacePxAt", () => {
+  it("returns the scalar when there is no per-page array (the normal reader)", () => {
+    expect(staffSpacePxAt({ staffSpacePx: 20 }, 0)).toBe(20);
+    expect(staffSpacePxAt({ staffSpacePx: 20 }, 5)).toBe(20);
+  });
+
+  it("returns the page's own value when present", () => {
+    const src = { staffSpacePx: 20, staffSpacePxByPage: [20, 40, 60] };
+    expect(staffSpacePxAt(src, 0)).toBe(20);
+    expect(staffSpacePxAt(src, 2)).toBe(60);
+  });
+
+  it("falls back to the scalar for an out-of-range or degenerate page", () => {
+    const src = { staffSpacePx: 20, staffSpacePxByPage: [40, 0, NaN] };
+    expect(staffSpacePxAt(src, 5)).toBe(20); // out of range
+    expect(staffSpacePxAt(src, 1)).toBe(20); // zero entry
+    expect(staffSpacePxAt(src, 2)).toBe(20); // non-finite entry
+    expect(staffSpacePxAt(src, -1)).toBe(20);
+  });
+});
+
+describe("per-page anchor resolution (staffSpacePxByPage)", () => {
+  // Two pages, DIFFERENT staff spaces per page, boxes already remapped to match (as the per-page
+  // merge produces). Page 1's staff space is double page 0's.
+  const perPage: LayoutSnapshot = {
+    staffSpacePx: 20,
+    staffSpacePxByPage: [20, 40],
+    pages: 2,
+    pageSize: { width: 1000, height: 1400 },
+    measures: [
+      { measure: 1, staff: 0, page: 0, x: 100, y: 100, width: 200, height: 40 },
+      { measure: 2, staff: 0, page: 1, x: 100, y: 100, width: 400, height: 80 },
+    ],
+    notes: [
+      { measure: 1, staff: 0, noteIndex: 0, x: 120, y: 110, width: 12, height: 10 },
+      { measure: 2, staff: 0, noteIndex: 0, x: 200, y: 140, width: 24, height: 20 },
+    ],
+  };
+
+  it("multiplies a note offset by the note's own page staff space", () => {
+    // Page-1 note centre (200 + 12, 140 + 10) = (212, 150); page-1 ss = 40.
+    const p = anchorToPoint({ kind: "note", measure: 2, staff: 0, noteIndex: 0, dx: 1, dy: -2 }, perPage)!;
+    expect(p.page).toBe(1);
+    expect(p.x).toBeCloseTo(212 + 1 * 40, 6);
+    expect(p.y).toBeCloseTo(150 - 2 * 40, 6);
+  });
+
+  it("multiplies a region offset by the measure's own page staff space", () => {
+    // Page-1 measure origin (top-left) is (100, 100); page-1 ss = 40.
+    const p = anchorToPoint({ kind: "region", measure: 2, staff: 0, dx: 2, dy: 1 }, perPage)!;
+    expect(p.page).toBe(1);
+    expect(p.x).toBeCloseTo(100 + 2 * 40, 6);
+    expect(p.y).toBeCloseTo(100 + 1 * 40, 6);
+  });
+
+  it("creates a note anchor whose offset divides by the tapped page's staff space", () => {
+    // A tap 40px (= 1 page-1 space) right of page-1's note centre (212, 150), on page 1.
+    const a = pointToAnchor({ page: 1, x: 252, y: 150 }, perPage, "note");
+    expect(a).toMatchObject({ kind: "note", measure: 2, staff: 0, noteIndex: 0 });
+    if (a?.kind !== "note") throw new Error("expected note");
+    expect(a.dx).toBeCloseTo(1, 6); // 40 px / 40 px-per-space
   });
 });

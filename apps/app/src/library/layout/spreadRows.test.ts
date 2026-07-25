@@ -4,6 +4,7 @@ import {
   columnOfPage,
   columnPageTops,
   leftPageOfRow,
+  pageBoxOrigins,
   rowOfPage,
   spreadRowCount,
   spreadRowTops,
@@ -85,5 +86,42 @@ describe("columnPageTops", () => {
 
   it("is empty for no pages", () => {
     expect(columnPageTops(0, 100)).toEqual([]);
+  });
+});
+
+describe("pageBoxOrigins", () => {
+  // A page box 1000 wide, gap 20, pagePitch 1500 (box height 1480 + gap 20).
+  const W = 1000;
+  const GAP = 20;
+  const PITCH = 1500;
+
+  it("stacks the single column left-aligned, one box per pagePitch", () => {
+    expect(pageBoxOrigins(3, false, W, GAP, PITCH)).toEqual([
+      { x: 0, y: 0 },
+      { x: 0, y: 1500 },
+      { x: 0, y: 3000 },
+    ]);
+  });
+
+  it("lays the spread two-up: left leaf flush, right leaf one page-width + gap over, rows down", () => {
+    // pages 0..3 → rows [0,1][2,3]; page 4 a lone left-aligned leaf in its own row.
+    expect(pageBoxOrigins(5, true, W, GAP, PITCH)).toEqual([
+      { x: 0, y: 0 }, // p0 row 0 left
+      { x: 1020, y: 0 }, // p1 row 0 right (1000 + 20)
+      { x: 0, y: 1500 }, // p2 row 1 left
+      { x: 1020, y: 1500 }, // p3 row 1 right
+      { x: 0, y: 3000 }, // p4 row 2 left (lone)
+    ]);
+  });
+
+  it("matches the row/page grids it is built from — the origins can't drift from the JSX", () => {
+    // Every box's y is its row top (spread) or page top (column), so a mark on page k lands on box k.
+    const spread = pageBoxOrigins(4, true, W, GAP, PITCH);
+    expect(spread.map((o) => o.y)).toEqual(spreadRowTops(4, PITCH).flatMap((t) => [t, t]));
+    expect(pageBoxOrigins(3, false, W, GAP, PITCH).map((o) => o.y)).toEqual(columnPageTops(3, PITCH));
+  });
+
+  it("is empty for no pages", () => {
+    expect(pageBoxOrigins(0, true, W, GAP, PITCH)).toEqual([]);
   });
 });

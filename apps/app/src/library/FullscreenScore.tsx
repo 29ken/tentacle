@@ -308,9 +308,19 @@ export function FullscreenScore({
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
-    // The lock/unlock and auto-turn ceremonies below drive `scoreRef` (the immersive ScoreView),
-    // which is UNMOUNTED in the beta per-page reader — so in PP mode they'd be a silent no-op.
-    // PP has no ink and its own per-page sizing, so a size tap there is just a plain preset cycle.
+    if (sizeLocked && perPage) {
+      // BETA per-page reader: a size change re-slices EVERY page at a new base size, sliding the
+      // music out from under page-frame (pixel) ink that is pinned to fixed page fractions — and
+      // there is no cross-size migrate in this phase (see the reader). So hard-lock the size rather
+      // than silently misplace the drawings; erasing the ink releases both this and the page-turn
+      // lock. `getMigrationContext`/`migratePixelMarks` are ScoreView-only and stay untouched.
+      window.alert(
+        "Size is locked because you’ve drawn on this piece. Erase your drawings to change the note size.",
+      );
+      return;
+    }
+    // The unlock/auto-turn ceremonies below drive `scoreRef` (the immersive ScoreView), UNMOUNTED in
+    // the beta reader — so they are gated `!perPage`; the PP lock is handled above.
     if (!perPage && sizeLocked) {
       /**
        * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
@@ -381,8 +391,14 @@ export function FullscreenScore({
     if (sizeLocked) return true; // already locked — there is nothing new to consent to
     // Truthful about the ceremony: the size is no longer unchangeable — changing it later
     // migrates the ink onto the music, which is approximate. The consent names that cost.
+    // The beta per-page reader has no cross-size migrate yet, so there the size HARD-locks
+    // (cycleSize above: "erase your drawings to change the note size"). The consent must
+    // promise what actually happens, so it says that instead of the migrate line — else a
+    // PP user consents to a migration they will never get.
     const ok = window.confirm(
-      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
+      perPage
+        ? `Marking up locks this piece at size ${size} — you'll need to erase your drawings to change the note size later. Continue?`
+        : `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
     );
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
@@ -659,9 +675,10 @@ export function FullscreenScore({
         }}
       >
         {perPage ? (
-          // BETA per-page reader — mounted INSTEAD of ScoreView (annotation/cursor/seek props are
-          // simply not passed; Phase 1 is reading only). Keyed on size so a preset change remounts
-          // it, same as ScoreView. Reuses onPageInfo/onRendered so the counter + filmstrip work.
+          // BETA per-page reader — mounted INSTEAD of ScoreView. Now takes the SAME `annotation`
+          // object (ink/stamps/eraser anchored PER PAGE at each page's own note size); the cursor +
+          // tap-a-note seek stay ScoreView-only for this phase. Keyed on size so a preset change
+          // remounts it. Reuses onPageInfo/onRendered so the counter + filmstrip work.
           <PerPageScoreView
             key={`pp-${size}`}
             ref={perPageRef}
@@ -670,6 +687,8 @@ export function FullscreenScore({
             spreadInLandscape={landscapeSpread}
             onPageInfo={setPageInfo}
             onRendered={() => setRenderTick((t) => t + 1)}
+            // A preview mounts no annotation layer (same as ScoreView) — see the `saved` prop.
+            annotation={saved ? annotation : undefined}
           />
         ) : (
           <ScoreView
@@ -799,8 +818,10 @@ export function FullscreenScore({
           </button>
         )}
         {/* BETA per-page reader toggle. Deliberately loud (an amber "PP" pill, not a quiet glyph)
-            so it reads as experimental. On = mount PerPageScoreView instead of ScoreView; leaving
-            marking mode first, since Phase 1 has no ink. Off leaves the proven reader untouched. */}
+            so it reads as experimental. On = mount PerPageScoreView instead of ScoreView. Both
+            readers now mark up (per-page ink), so switching keeps marking mode — the marks store is
+            shared by scoreId, so the strokes are the same in either. Off leaves the proven reader
+            untouched. */}
         <button
           aria-label="Per-page sizing (beta)"
           aria-pressed={perPage}
@@ -811,10 +832,7 @@ export function FullscreenScore({
             fontSize: 12,
             ...(perPage ? { background: "#f59e0b", color: "#111" } : { color: "#f59e0b" }),
           }}
-          onClick={() => {
-            if (!perPage && annotating) exitAnnotating(); // no marking surface in the beta reader
-            setPerPage((v) => !v);
-          }}
+          onClick={() => setPerPage((v) => !v)}
         >
           PP
         </button>
@@ -852,10 +870,9 @@ export function FullscreenScore({
         >
           ⤓
         </a>
-        {/* Page turns work in BOTH readers now — whichever is mounted gets the tap (an edit in the
-            per-page reader re-slices its pages live). Mark-up is still ScoreView-only: the beta
-            per-page reader has no ink yet (Phase 1 reads only), so ✎ is hidden while it is on rather
-            than left as a dead control pointed at an unmounted annotation layer. */}
+        {/* Page turns and mark-up now work in BOTH readers — whichever is mounted gets the tap. In
+            the per-page reader a turn edit re-slices its pages live, and ✎ marks up with per-page
+            ink (locked to the layout it was drawn on, exactly as the immersive reader). */}
         {saved && (
           <button
             aria-label="Page turns"
@@ -866,7 +883,7 @@ export function FullscreenScore({
             ⤵
           </button>
         )}
-        {saved && !perPage && (
+        {saved && (
           <button
             aria-label={annotating ? "Finish marking up" : "Mark up"}
             aria-pressed={annotating}
