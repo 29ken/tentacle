@@ -374,6 +374,23 @@ def init_db(conn: db_pg.Conn) -> None:
         -- Databases created before multi-piece get the run's piece columns in place.
         ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS piece_source TEXT;
         ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS piece_ext_id TEXT;
+        -- Set when the student TURNS THE RUN IN — a run the teacher is meant to
+        -- hear, as opposed to the practice attempts that are logged automatically.
+        -- A submitted run always has a row in assignment_recordings.
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS submitted_at TEXT;
+        -- The audio of a turned-in run. Its own table, not a column on
+        -- assignment_runs, so no query over the run log ever drags megabytes of
+        -- audio along with it — the bytes are read only by the playback route.
+        -- Dropped with its run (cascade), and only the newest MAX_SUBMISSIONS_KEPT
+        -- per (assignment, student) are retained; the run row of a pruned
+        -- submission survives, so its score stays in the attempt history.
+        CREATE TABLE IF NOT EXISTS assignment_recordings (
+            run_id     INTEGER PRIMARY KEY REFERENCES assignment_runs(id) ON DELETE CASCADE,
+            audio      BYTEA NOT NULL,
+            mime       TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

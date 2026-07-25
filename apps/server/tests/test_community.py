@@ -1965,10 +1965,10 @@ def _piece_assignment(client, auth_t, cid, title="Play the Gavotte"):
     return posted.json()["assignments"][0]["id"]
 
 
-def test_graded_run_verifies_and_ticks_assignment(client):
-    """Finishing a graded run of the attached piece is the VERIFIED turn-in: it
-    records attempts/best score and ticks the checkbox by itself — and un-ticking
-    later doesn't erase the evidence that the piece was actually played."""
+def test_graded_run_logs_practice_without_turning_it_in(client):
+    """A graded run of the attached piece is PRACTICE, not a turn-in: it records
+    attempts and best score, and deliberately does NOT tick the assignment done.
+    Nothing here is evidence the teacher can listen to — that takes a submission."""
     auth_t, _ = register(client, "teacher", role="teacher")
     auth_s, _ = register(client, "student", role="student")
     cls = _make_class(client, auth_t)
@@ -1984,12 +1984,13 @@ def test_graded_run_verifies_and_ticks_assignment(client):
     )
     assert first.status_code == 200, first.text
     body = first.json()
-    assert body["verified"] is True and body["done"] is True
+    assert body["verified"] is True and body["done"] is False
     assert body["attempts"] == 1 and body["best_score"] == 71.5
 
-    # The student's class view now shows a verified, auto-ticked assignment.
+    # The student's class view shows the piece as played, still not turned in.
     s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
-    assert s_view["done"] is True and s_view["verified"] is True
+    assert s_view["done"] is False and s_view["submitted"] is False
+    assert s_view["verified"] is True
     assert s_view["attempts"] == 1 and s_view["best_score"] == 71.5
     assert s_view["verified_count"] == 1
 
@@ -2005,15 +2006,190 @@ def test_graded_run_verifies_and_ticks_assignment(client):
     assert third["attempts"] == 3 and third["best_score"] == 88.0
 
     # The teacher's own flags stay theirs (they never played it), while the
-    # class-wide counters reflect the student's verified turn-in.
+    # class-wide counters reflect the student's practice — nobody has turned in.
     t_view = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["assignments"][0]
     assert t_view["done"] is False and t_view["verified"] is False and t_view["attempts"] == 0
-    assert t_view["done_count"] == 1 and t_view["verified_count"] == 1
+    assert t_view["done_count"] == 0 and t_view["verified_count"] == 1
+    assert t_view["submitted_count"] == 0
 
-    # Un-ticking the checkbox leaves the graded runs (verified evidence) intact.
-    client.delete(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s)
-    s_after = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
-    assert s_after["done"] is False and s_after["verified"] is True and s_after["attempts"] == 3
+
+def _take(client, cid, aid, auth, score=82.0, audio=b"fake-take-bytes", mime="audio/webm", **form):
+    """Turn in a take: the recording and its grade in one multipart request."""
+    return client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions",
+        data={"score": str(score), **{k: str(v) for k, v in form.items()}},
+        files={"audio": ("take.webm", audio, mime)},
+        headers=auth,
+    )
+
+
+def test_turning_in_a_take_stores_recording_with_its_grade(client):
+    """The turn-in: one request carries the recording AND the score it earned, so
+    the teacher's roster names who got what and can play back the take itself."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    r = _take(client, cid, aid, auth_s, score=82.0, audio=b"RIFFviolin", notes_hit=44,
+              notes_total=56, duration_s=91.5)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["submitted"] is True and body["done"] is True and body["score"] == 82.0
+    run_id = body["submission_id"]
+
+    # The student's own view flips to turned in.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["submitted"] is True and s_view["done"] is True
+    assert s_view["submitted_best"] == 82.0 and s_view["requires_recording"] is True
+
+    # The teacher's roster carries the grade and the id to play the take back.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["counts"]["submitted"] == 1
+    row = prog["students"][0]
+    assert row["submitted"] is True and row["submitted_best"] == 82.0
+    take = row["submissions"][0]
+    assert take["id"] == run_id and take["score"] == 82.0 and take["has_audio"] is True
+    assert take["piece_title"] == "Gavotte en Rondeau" and take["duration_s"] == 91.5
+
+    # …and the audio really plays back, bytes intact.
+    audio = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio",
+        headers=auth_t,
+    )
+    assert audio.status_code == 200, audio.text
+    assert audio.content == b"RIFFviolin"
+    assert audio.headers["content-type"].startswith("audio/webm")
+
+
+def test_only_the_teacher_and_the_owner_can_hear_a_take(client):
+    """A submitted recording is a student's playing: their teacher can hear it,
+    they can hear their own, and a classmate cannot."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_a, _ = register(client, "anna", role="student")
+    auth_b, _ = register(client, "ben", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    for auth, name in ((auth_a, "anna"), (auth_b, "ben")):
+        _join(client, auth, cls["code"])
+        _approve(client, auth_t, cid, name)
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_a, audio=b"annas-take").json()["submission_id"]
+
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+    assert client.get(url, headers=auth_a).content == b"annas-take"  # her own
+    assert client.get(url, headers=auth_t).status_code == 200  # her teacher
+    assert client.get(url, headers=auth_b).status_code == 403  # a classmate
+    assert client.get(url, headers=auth_x).status_code == 403  # not in the class
+    assert client.get(url).status_code == 401  # signed out
+    # A take id that isn't on this assignment 404s rather than leaking across.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/99999/audio", headers=auth_t
+    ).status_code == 404
+
+
+def test_students_cannot_tick_off_an_assignment_with_a_piece(client):
+    """The honour-system checkbox is gone where there's something to grade: an
+    assignment with a piece is turned in by submitting a take, and the server
+    refuses the tick so a stale client can't mark its own homework complete. A
+    text-only assignment has nothing to play, so it still ticks."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+
+    with_piece = _piece_assignment(client, auth_t, cid)
+    ticked = client.post(
+        f"/community/classrooms/{cid}/assignments/{with_piece}/done", headers=auth_s
+    )
+    assert ticked.status_code == 400 and "turn in" in ticked.json()["detail"]
+
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Practise scales 20 minutes"},
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/done", headers=auth_s
+    ).status_code == 200
+    views = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"]
+    }
+    assert views[plain]["done"] is True and views[plain]["requires_recording"] is False
+    assert views[with_piece]["done"] is False and views[with_piece]["requires_recording"] is True
+
+
+def test_submission_rejects_junk_uploads(client):
+    """The upload is bounded and typed: no audio, a non-audio file, an empty file
+    or an oversize take never lands in the table."""
+    from app.community import _shared as capi
+
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    assert _take(client, cid, aid, auth_s, mime="application/zip").status_code == 400
+    assert _take(client, cid, aid, auth_s, audio=b"").status_code == 400
+    assert _take(
+        client, cid, aid, auth_s, audio=b"x" * (capi.MAX_SUBMISSION_BYTES + 1)
+    ).status_code == 413
+    # No file at all is a malformed request, not a silent score-only turn-in.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions",
+        data={"score": "80"},
+        headers=auth_s,
+    ).status_code == 422
+    # A piece-less assignment has nothing to play, so nothing to turn in.
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    assert _take(client, cid, plain, auth_s).status_code == 400
+    # Codec parameters on the mime are normal (MediaRecorder always sends them).
+    assert _take(client, cid, aid, auth_s, mime="audio/webm;codecs=opus").status_code == 200
+
+
+def test_only_the_newest_takes_keep_their_audio(client):
+    """Submissions are bounded: the newest MAX_SUBMISSIONS_KEPT keep their bytes,
+    older ones keep their score in the history and lose the recording."""
+    from app.community import _shared as capi
+
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    ids = [
+        _take(client, cid, aid, auth_s, score=50.0 + i).json()["submission_id"]
+        for i in range(capi.MAX_SUBMISSIONS_KEPT + 2)
+    ]
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    takes = {t["id"]: t for t in prog["students"][0]["submissions"]}
+    assert len(takes) == len(ids)  # every score is still on the record
+    kept = ids[-capi.MAX_SUBMISSIONS_KEPT:]
+    assert all(takes[i]["has_audio"] for i in kept)
+    assert not any(takes[i]["has_audio"] for i in ids[: -capi.MAX_SUBMISSIONS_KEPT])
+    # The pruned one plays back as gone, not as someone else's audio.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{ids[0]}/audio", headers=auth_t
+    ).status_code == 404
 
 
 def test_multi_piece_runs_tick_off_one_piece_at_a_time(client):
@@ -2157,10 +2333,11 @@ def test_run_rejected_without_piece_membership_or_sane_score(client):
         ).status_code == 422
 
 
-def test_teacher_progress_roster_orders_verified_then_ticked(client):
-    """The progress roster is the teacher's per-student view: verified players
-    first (best score high to low), honor-system ticks next, untouched last —
-    with the teacher absent from their own roster. Students can't pull it."""
+def test_teacher_progress_roster_orders_submitted_then_practising(client):
+    """The progress roster is the teacher's per-student view: students who turned
+    in a take first (best submitted score high to low), those who have only been
+    practising next, untouched last — with the teacher absent from their own
+    roster. Students can't pull it."""
     auth_t, _ = register(client, "teacher", role="teacher")
     auth_a, _ = register(client, "anna", role="student")
     auth_b, _ = register(client, "ben", role="student")
@@ -2172,14 +2349,17 @@ def test_teacher_progress_roster_orders_verified_then_ticked(client):
         _approve(client, auth_t, cid, name)
     aid = _piece_assignment(client, auth_t, cid)
 
-    # anna plays it twice (verified), ben just ticks the box, cora does nothing.
+    # anna practises twice then turns a take in, ben only practises, cora does nothing.
     client.post(
         f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 55}, headers=auth_a
     )
     client.post(
         f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 82}, headers=auth_a
     )
-    client.post(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_b)
+    _take(client, cid, aid, auth_a, score=79.0)
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 91}, headers=auth_b
+    )
 
     assert client.get(
         f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_a
@@ -2191,13 +2371,16 @@ def test_teacher_progress_roster_orders_verified_then_ticked(client):
     assert prog.status_code == 200, prog.text
     body = prog.json()
     assert body["assignment"]["id"] == aid
-    assert body["counts"] == {"students": 3, "verified": 1, "done": 2}
+    assert body["counts"] == {"students": 3, "verified": 2, "done": 1, "submitted": 1}
+    # anna leads on having TURNED IN, even though ben's practice score is higher.
     names = [r["user"]["username"] for r in body["students"]]
     assert names == ["anna", "ben", "cora"]
     anna, ben, cora = body["students"]
-    assert anna["verified"] is True and anna["attempts"] == 2 and anna["best_score"] == 82
+    assert anna["submitted"] is True and anna["submitted_best"] == 79.0
+    assert anna["verified"] is True and anna["attempts"] == 3 and anna["best_score"] == 82
     assert anna["done"] is True and anna["last_played_at"]
-    assert ben["verified"] is False and ben["done"] is True and ben["best_score"] is None
+    assert ben["submitted"] is False and ben["submissions"] == []
+    assert ben["verified"] is True and ben["done"] is False and ben["best_score"] == 91
     assert cora["verified"] is False and cora["done"] is False and cora["attempts"] == 0
     # Progress of an assignment that isn't in this class 404s.
     assert client.get(

@@ -18,7 +18,18 @@ from contextlib import closing
 from typing import Iterator
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel, Field, field_validator
 
 from .. import db_pg
@@ -213,6 +224,35 @@ MAX_ASSIGN_PIECES = 12
 # Newest graded runs kept per (assignment, student) — enough to show attempts and
 # best score without letting a replay-happy student grow the table unbounded.
 MAX_RUNS_KEPT = 100
+# A turned-in take's audio, which lives in the database. A few minutes of mono
+# mic audio in any container MediaRecorder produces is a small fraction of this;
+# the cap is what stops one upload from filling the disk.
+MAX_SUBMISSION_BYTES = 12_000_000
+# How many of a student's turned-in takes keep their AUDIO, per assignment. Older
+# submissions keep their score in the run log; only the bytes are dropped.
+MAX_SUBMISSIONS_KEPT = 3
+# Containers MediaRecorder actually produces (iOS Safari: mp4/aac; Chrome and
+# Android: webm/opus), plus what an import might carry. Parameters are stripped
+# before the check ("audio/webm;codecs=opus" -> "audio/webm"). Anything else is
+# refused rather than stored and later served back to a teacher's browser.
+SUBMISSION_MIMES = {
+    "audio/mp4",
+    "audio/m4a",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/webm",
+    "audio/ogg",
+    "audio/mpeg",
+    "audio/wav",
+    "audio/x-wav",
+}
+
+
+def normalize_audio_mime(raw: str | None) -> str | None:
+    """The bare type of an upload's Content-Type, or None if it isn't audio we
+    accept. Strips codec parameters, which every MediaRecorder mime carries."""
+    bare = (raw or "").split(";", 1)[0].strip().lower()
+    return bare if bare in SUBMISSION_MIMES else None
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -1124,6 +1164,30 @@ def _assignments_payload(
             (class_id, user_id),
         )
     }
+    # Turned in = a run the student actually SUBMITTED (its recording travels with
+    # its grade), which is the real turn-in on an assignment with a piece. Playing
+    # the piece alone only logs an attempt.
+    submitted_counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(DISTINCT ar.user_id) AS n "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.submitted_at IS NOT NULL "
+            "GROUP BY ar.assignment_id",
+            (class_id,),
+        )
+    }
+    my_submissions = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(*) AS n, MAX(ar.score) AS best, "
+            "MAX(ar.submitted_at) AS last_at "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.user_id = ? AND ar.submitted_at IS NOT NULL "
+            "GROUP BY ar.assignment_id",
+            (class_id, user_id),
+        )
+    }
     # Every attached piece for the whole class in one read, grouped per assignment
     # in the teacher's chosen order (one query, not one per assignment).
     attached: dict[int, list[dict]] = {}
@@ -1185,6 +1249,18 @@ def _assignments_payload(
             # "source:ext_id" of each attached piece YOU have a graded run of —
             # the per-piece tick on a multi-piece assignment.
             "played_pieces": sorted(my_played.get(r["id"], ())),
+            # An assignment with a piece is turned in by SUBMITTING a graded take
+            # (recording + score together), not by ticking a box — the client
+            # shows the checkbox only when this is false.
+            "requires_recording": bool(attached.get(r["id"])),
+            "submitted": r["id"] in my_submissions,
+            "submitted_count": submitted_counts.get(r["id"], 0),
+            "submitted_best": (
+                my_submissions[r["id"]]["best"] if r["id"] in my_submissions else None
+            ),
+            "submitted_at": (
+                my_submissions[r["id"]]["last_at"] if r["id"] in my_submissions else None
+            ),
         }
         for r in rows
     ]
