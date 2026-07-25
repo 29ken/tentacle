@@ -85,12 +85,14 @@ function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; ur
 
 /** One roster row: avatar left, names in the middle, role chip hard right.
  *  The chip is always rendered — `.row` is space-between, so dropping it for
- *  students left only two children and shoved their names to the far right. */
+ *  students left only two children and shoved their names to the far right.
+ *  `flex:1` makes the names claim the whole middle rather than being centred in
+ *  it, so every row's first letter starts at the same x down the list. */
 function UserRow({ user, role }: { user: CommunityUser; role: ClassRole }) {
   return (
     <div className="row" style={{ gap: 10, alignItems: "center" }}>
       <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
-      <span className="post-names">
+      <span className="post-names" style={{ flex: 1, textAlign: "left" }}>
         <span className="post-display">{user.display_name}</span>
         <span className="post-handle mono">@{user.username}</span>
       </span>
