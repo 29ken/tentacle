@@ -1221,7 +1221,9 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
     return {
         "id": classroom["id"],
         "name": classroom["name"],
-        "code": classroom["code"],
+        # The join code is the teacher's to hand out — a student never sees it (the
+        # field stays present, just empty, like `pending` above).
+        "code": classroom["code"] if is_teacher else "",
         "created_at": classroom["created_at"],
         "owner": _mini_user(owner),
         "role": role,
@@ -1248,7 +1250,8 @@ def _classroom_summary(
     summary = {
         "id": classroom["id"],
         "name": classroom["name"],
-        "code": classroom["code"],
+        # Teacher-only, as in _classroom_detail: a student's card carries no code.
+        "code": classroom["code"] if role == "teacher" else "",
         "role": role,
         # Your OWN membership status in this class ('active', or 'pending' while you
         # wait for the teacher to approve your join request).

@@ -419,7 +419,8 @@ export function ClassroomScreen({
           </button>
           <strong>{cls.name}</strong>
         </div>
-        <CodeShare code={cls.code} />
+        {/* The code is the teacher's to hand out — students never see it. */}
+        {isTeacher && cls.code && <CodeShare code={cls.code} />}
         <p className="hint" style={{ margin: 0 }}>
           {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
           {cls.member_count} {cls.member_count === 1 ? "member" : "members"}

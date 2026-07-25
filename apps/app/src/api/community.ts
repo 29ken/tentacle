@@ -102,7 +102,7 @@ export type MembershipStatus = "active" | "pending";
 export interface ClassroomSummary {
   id: number;
   name: string;
-  /** The shareable join code (visible to every member). */
+  /** The shareable join code — teacher-only; "" for a student. */
   code: string;
   /** Your role in this class. */
   role: ClassRole;
@@ -236,6 +236,7 @@ export interface AssignmentProgress {
 export interface ClassroomDetail {
   id: number;
   name: string;
+  /** The shareable join code — teacher-only; "" for a student. */
   code: string;
   created_at: string;
   owner: CommunityUser;

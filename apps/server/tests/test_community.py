@@ -1523,6 +1523,26 @@ def test_create_class_makes_you_teacher_with_code(client):
     assert not (set(cls["code"]) & set("01OIL"))
 
 
+def test_class_code_is_teacher_only(client):
+    # The join code is the teacher's to hand out: it's on the teacher's card and
+    # class detail, and blank everywhere a student looks.
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    code = cls["code"]
+
+    # A pending request echoes no code back — not even the one they just typed.
+    assert _join(client, auth_s, code).json()["code"] == ""
+    _approve(client, auth_t, cid, "student")
+
+    assert _classes(client, auth_s)[0]["code"] == ""
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["code"] == ""
+    # The teacher still has it on both surfaces.
+    assert _classes(client, auth_t)[0]["code"] == code
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == code
+
+
 def test_student_account_cannot_create_class(client):
     # Only teacher accounts may open a class; a student (the sign-up default) is 403.
     auth_s, _ = register(client, "pupil", role="student")
