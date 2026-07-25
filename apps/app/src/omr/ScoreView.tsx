@@ -87,6 +87,7 @@ import {
 } from "../library/layout/frozenLayout.ts";
 import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
+import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
@@ -663,6 +664,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    * it, and it is a property of the score at the preset units, so it survives every re-derive.
    */
   const rawCapRef = useRef<{ units: number; capacity: number } | null>(null);
+  /**
+   * OSMD's natural page turns at this size — captured ONCE from the un-injected first render (the
+   * immersive reader's default layout and the stable base the user's own edits resolve against).
+   * A ref, not derived per pass: re-reading it from a later, already-injected render would fold the
+   * user's own breaks into the "base" and make the same overrides resolve differently each edit.
+   */
+  const naturalBreaksRef = useRef<number[]>([]);
   /** Re-renders charged to the current break edit (see `MAX_DERIVE_ITERS`); reset when they change. */
   const deriveIterRef = useRef(0);
   /** Last size reported to `onDerivedSize`, so a settled derive fires it once, not per render. */
@@ -1894,14 +1902,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           }
         };
         let pagination: PaginationResult;
-        if ((early?.pageOrigins.length ?? 0) >= 2) {
-          // Fast path: stop the background finish BEFORE it renders (cancel() also restores
-          // draw-everything, so the one render below is not clipped to the phase-1 window),
-          // then paginate and render once.
+        if (!immersive && (early?.pageOrigins.length ?? 0) >= 2) {
+          // Fast path (NON-immersive only): stop the background finish BEFORE it renders (cancel()
+          // also restores draw-everything, so the one render below is not clipped to the phase-1
+          // window), then paginate and render once. The immersive reader takes the fallback so its
+          // whole-score NATURAL pagination completes and can be read back (`naturalBreaksRef`) —
+          // there is no throwaway render to skip there, since the default never re-paginates.
           prog.cancel();
           progressiveRef.current = null;
           captureRawCapacity(early); // page 0 is final (a second origin proves it)
-          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml, immersive);
+          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml, immersive, naturalBreaksRef.current);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
@@ -1922,7 +1932,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           // Now page 0's capacity is final (the whole score is laid out) and still un-injected —
           // capture it before applyPageBreaks pins page 0 with the user's own breaks.
           captureRawCapacity(frozenRef.current);
-          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml, immersive);
+          // Read OSMD's OWN page turns off this natural, un-injected render — the immersive default
+          // and the stable base for the user's edits. Captured here, before any inject.
+          naturalBreaksRef.current = naturalPageBreaks(frozenRef.current?.snapshot.measures ?? []);
+          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml, immersive, naturalBreaksRef.current);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
@@ -1994,6 +2007,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         overridesRef.current,
         loadedXmlRef.current ?? xml,
         immersive,
+        naturalBreaksRef.current, // the natural base captured on the first render, stable per size
       );
       if (cancelled) return;
       appliedBreaksRef.current = breakKey;
@@ -2386,11 +2400,18 @@ async function applyPageBreaks(
   currentXml: string,
   /**
    * Ignore the engraver's page layout entirely — the fullscreen reader's rule (Ken): SIZE first,
-   * then pages are computed to fill at that size, and the user tweaks from there. The publisher's
-   * printed breaks are never a starting point here, so there is no "Publisher" turn to reason
-   * about. (The inline surfaces keep publisher provenance; only this reader opts out.)
+   * then pages fill at that size and the user tweaks from there. Publisher's printed breaks are
+   * never a starting point here, and neither is the constant-measure-count heuristic (which
+   * half-blanked the sparser pages); the default is OSMD's OWN pagination via `naturalBase`.
+   * (The inline surfaces keep publisher provenance + the heuristic; only this reader opts out.)
    */
   ignorePublisher: boolean,
+  /**
+   * OSMD's natural page-turn measures at this size (`naturalPageBreaks` of the un-injected
+   * render) — the immersive reader's default page layout, and the stable base the user's own
+   * turn edits (`overrides`) are resolved against. Ignored unless `ignorePublisher`.
+   */
+  naturalBase: number[],
 ): Promise<PaginationResult> {
   try {
     if (!frozen || frozen.measuresOnFirstPage <= 0) return NO_PAGINATION;
@@ -2398,13 +2419,42 @@ async function applyPageBreaks(
     if (facts.measures.length === 0) return NO_PAGINATION;
     if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
 
+    const first = frozen.firstMeasureNumber ?? facts.measures[0].number;
+    const last = facts.measures[facts.measures.length - 1].number;
+
+    // IMMERSIVE READER: OSMD's own pagination already fills every page at the chosen size, so the
+    // natural page turns ARE the default — no publisher, no constant-count heuristic. With no user
+    // edits, do NOT repaginate (the natural layout stands, and half-blank bottoms with it); with
+    // edits, inject the user's turns over the natural base and reflow (the note size then fits
+    // them, `deriveUnits`). This is the whole of pagination for this reader.
+    if (ignorePublisher) {
+      const context: BreakContext = { publisher: [], computed: naturalBase, first, last };
+      if (isEmptyOverrides(overrides)) return { reflowed: false, context, loaded: null };
+      const breaks = resolveBreaks({
+        publisher: [],
+        heuristic: naturalBase,
+        overrides,
+        firstMeasure: frozen.firstMeasureNumber ?? undefined,
+      });
+      const injected = injectBreaks(xml, breaks);
+      if (injected === currentXml && breaks.length === 0) return { reflowed: false, context, loaded: null };
+      osmd.setOptions({ newPageFromXML: true, newSystemFromXML: false });
+      applyPageMargins(osmd); // setOptions re-runs the compact preset, which zeroes these
+      applyCursorStyle(osmd);
+      if (injected === currentXml) return { reflowed: true, context, loaded: null };
+      await osmd.load(injected);
+      return { reflowed: true, context, loaded: injected };
+    }
+
     // ONE scan of the (possibly multi-MB) XML, not two. `publisherBreaks(xml)` internally
     // re-runs `analysePublisherLayout(xml)`, so calling both walked the whole document twice
     // on every open — pure waste, since the trusted breaks are just this analysis's own
     // `pageBreaks`. Derive them here; `pageBreaks.test.ts` pins that this equals
     // `publisherBreaks` so the shortcut can't drift.
+    // Below here is the NON-immersive path only (the immersive reader returned above): the inline
+    // preview and live stage keep publisher provenance and the turn-quality heuristic.
     const analysis = analysePublisherLayout(xml);
-    let publisher = !ignorePublisher && analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
+    let publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
     // A publisher's page breaks are sized for PRINT density, and the frozen engraving is
     // deliberately ~1.4× print (see FROZEN_PAGE_WIDTH_UNITS) — so an edition's pages can
     // simply not FIT our A4. Honouring them anyway makes OSMD overflow each publisher page
