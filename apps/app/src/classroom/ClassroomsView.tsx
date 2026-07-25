@@ -283,6 +283,7 @@ function JoinOrCreate({
       {effectiveMode === "join" ? (
         <>
           <input
+            type="text"
             value={code}
             onChange={(e) => {
               setCode(e.target.value.toUpperCase());
@@ -309,6 +310,7 @@ function JoinOrCreate({
       ) : (
         <>
           <input
+            type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Class name (e.g. Tuesday Violin Studio)"
@@ -647,6 +649,7 @@ function AssignmentComposer({
       <label className="composer-field">
         <span className="composer-label">Title</span>
         <input
+          type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="e.g. Practise the Minuet"

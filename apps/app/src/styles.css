@@ -7706,6 +7706,35 @@ html.dark {
   width: 100%;
   margin: 0;
 }
+/* The global form rule (§7) only reaches text/search/email/number inputs, so the
+   composer's textarea and date field would keep the raw UA look. Give them the
+   same tonal box as every other textbox in the app. */
+.composer-field textarea,
+.composer-field input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  padding: 9px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
+}
+.composer-field textarea {
+  resize: vertical;
+}
+/* WebKit top-aligns the date text inside a padded box — flex centres it. */
+.composer-field input[type="date"] {
+  display: inline-flex;
+  align-items: center;
+}
+.composer-field textarea:focus,
+.composer-field input[type="date"]:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
 .composer-field-due input {
   width: auto;
   min-width: 11rem;
