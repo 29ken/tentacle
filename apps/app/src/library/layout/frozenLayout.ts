@@ -109,6 +109,63 @@ export function nextEngravingSize(key: EngravingSizeKey): EngravingSizeKey {
 }
 
 /**
+ * The legibility band a DERIVED size may land in, in engraving units (page width).
+ *
+ * These only bind the auto-fit path (`unitsToFit`), where a user's hand-edited page turns pick
+ * the size instead of a preset — a preset is by construction already legible. Both are stated as
+ * units so they read on the same scale as `ENGRAVING_SIZES` (S=100 … XL=58): FEWER units = a
+ * BIGGER staff, MORE units = a smaller, denser one.
+ *
+ * MIN (48) is a hair below XL (58), the largest-note preset: past this the page holds only a
+ * measure or two and a single bar fills the glass, which stops reading as a page. It is the
+ * ceiling on note SIZE, the floor on units — so a piece whose fullest hand-set page is nearly
+ * empty gets big notes, but never grotesque ones.
+ *
+ * MAX (150) is ~1.5× S (100), the densest preset: past this the staff is smaller than a printed
+ * part read at arm's length on a stand (see `FROZEN_PAGE_WIDTH_UNITS` — the frozen page is sized
+ * ~1.4× print precisely because print is too small here), so it is the floor on note size. A
+ * user page too crammed to fit even at 150 units simply overflows a hair rather than becoming
+ * unreadable — the honest failure, and the one the epsilon guard in `ScoreView` settles on.
+ */
+export const MIN_ENGRAVING_UNITS = 48;
+export const MAX_ENGRAVING_UNITS = 150;
+
+/** Hold a derived page width inside the legibility band above. */
+export const clampEngravingUnits = (units: number): number =>
+  Math.min(MAX_ENGRAVING_UNITS, Math.max(MIN_ENGRAVING_UNITS, units));
+
+/**
+ * The page width in units at which `targetMeasures` would fill a page, given that `currentUnits`
+ * currently fits `currentCapacityMeasures` — the arithmetic behind "one size that fits the user's
+ * fullest hand-edited page".
+ *
+ * THE MODEL is that a page's measure CAPACITY scales as units². The units knob is the page width:
+ * widening it by a factor k both widens every system (so ~k more measures land on a line) AND —
+ * because the whole page is then fitted to the same viewport — shrinks the staff by ~1/k, so ~k
+ * more lines fit the page height. Two independent ~k gains multiply to ~k² more measures on the
+ * page. So to move capacity from `C` to a wanted `M`, scale units by sqrt(M/C). MORE target
+ * measures ⇒ more units ⇒ a smaller staff; FEWER ⇒ bigger — which is exactly "dense pages get
+ * smaller notes, sparse pages get bigger ones".
+ *
+ * PURE and total: any non-finite or non-positive input (a capacity of zero, a score that measured
+ * nothing) has no defensible answer, so the current size is returned untouched — only ever clamped
+ * into the legibility band, so a corrupt input can never widen the page off the readable scale.
+ * `target === capacity` returns the current units (times the clamp), the identity every caller
+ * relies on to detect "already fits".
+ */
+export function unitsToFit(
+  currentUnits: number,
+  currentCapacityMeasures: number,
+  targetMeasures: number,
+): number {
+  const ok = (n: number): boolean => Number.isFinite(n) && n > 0;
+  if (!ok(currentUnits) || !ok(currentCapacityMeasures) || !ok(targetMeasures)) {
+    return clampEngravingUnits(ok(currentUnits) ? currentUnits : FROZEN_PAGE_WIDTH_UNITS);
+  }
+  return clampEngravingUnits(currentUnits * Math.sqrt(targetMeasures / currentCapacityMeasures));
+}
+
+/**
  * The page shape handed to `osmd.setPageFormat`.
  *
  * OSMD derives page HEIGHT as `pageWidth / aspectRatio` and only paginates at all when the

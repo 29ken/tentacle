@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   ScoreView,
   type AnnotationProps,
+  type DerivedSizeInfo,
   type ScoreViewHandle,
 } from "../omr/ScoreView.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
@@ -272,6 +273,15 @@ export function FullscreenScore({
   );
   const setEngravingSize = useSheetPrefs((s) => s.setEngravingSize);
   /**
+   * The reader's reported note-size state. `auto` is on when the user has custom page turns, so the
+   * note size is DERIVED to fit their fullest page (`ScoreView.deriveUnits`) rather than set by the
+   * preset — the size button then reads "Fit" and, instead of cycling presets blindly, a tap CLEARS
+   * the custom turns to hand the size back to the preset (last action wins). Null until the first
+   * render settles.
+   */
+  const [derived, setDerived] = useState<DerivedSizeInfo | null>(null);
+  const isAutoSize = !!derived?.auto;
+  /**
    * Pixel-anchored ink is exact against ONE frozen layout, so its existence locks the size.
    * (Note/region marks follow their measure through a re-flow and lock nothing — the same rule
    * the page-turn editor applies.) The lock is no longer a wall: a tap on the locked button
@@ -323,6 +333,15 @@ export function FullscreenScore({
       }
       // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
       // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.
+    } else if (isAutoSize) {
+      // AUTO: the note size is currently fitted to the user's custom page turns. A preset tap means
+      // "let size drive the turns again", so CLEAR the overrides — the reader reflows to this
+      // preset's own computed turns and snaps the size off "auto". The tap does NOT also cycle: its
+      // whole meaning is "leave auto"; the size returns to the current preset. Last action wins.
+      // (Only reachable when NOT sizeLocked — pixel ink locks the turns, so there is nothing to
+      // clear that wouldn't move the ink; the branch above owns that case.)
+      scoreRef.current?.clearBreakOverrides();
+      return;
     }
     const next = nextEngravingSize(size);
     saveScoreSize(scoreId, next); // this score keeps its size…
@@ -635,6 +654,7 @@ export function FullscreenScore({
           spreadInLandscape={landscapeSpread}
           onPageInfo={setPageInfo}
           onRendered={() => setRenderTick((t) => t + 1)}
+          onDerivedSize={setDerived}
         />
       </div>
 
@@ -684,7 +704,10 @@ export function FullscreenScore({
           wordBreak: "break-all",
         }}
       >
-        {`size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""} `}
+        {`size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
+        {derived?.auto
+          ? ` FIT eu=${Math.round(derived.units)} M=${derived.densest} C=${Math.round(derived.capacity)} `
+          : " "}
         {dbgText}
       </div>
 
@@ -706,9 +729,16 @@ export function FullscreenScore({
             tap then runs the unlock ceremony (warn → migrate the marks onto the music →
             change anyway) instead of cycling silently. Not aria-disabled: the button still
             does something — the dim is a "this will ask first" cue, not a dead control. */}
+        {/* "Fit" while the size is auto-derived from custom page turns — a tap then clears them
+            (size drives turns again) rather than cycling. Otherwise the preset letter, cycling
+            S→M→L→XL. Dimmed once pixel ink locks the layout (a tap runs the unlock ceremony). */}
         <button
-          aria-label="Note size"
-          title="Note size"
+          aria-label={isAutoSize ? "Note size (fitted to your page turns)" : "Note size"}
+          title={
+            isAutoSize
+              ? "Size is fitted to your page turns — tap to let size set the turns again"
+              : "Note size"
+          }
           style={{
             ...barBtnStyle(false),
             fontWeight: 700,
@@ -716,7 +746,7 @@ export function FullscreenScore({
           }}
           onClick={cycleSize}
         >
-          {size}
+          {isAutoSize ? "Fit" : size}
         </button>
         {/* Landscape view toggle — the Newzik fork: two-page spread ⇄ half-page width-fill.
             Only shown when it means anything (the device is sideways). */}
