@@ -1723,6 +1723,95 @@ def test_assignment_with_attached_library_piece(client):
     assert s_view["piece"]["musicxml_url"] == "/library/pdmx/abc123/musicxml"
 
 
+def _lib_piece(ext_id, title, **extra):
+    """A Library reference the teacher can attach to an assignment."""
+    return {
+        "source": "pdmx",
+        "ext_id": ext_id,
+        "title": title,
+        "kind": "musicxml",
+        "musicxml_url": f"/library/pdmx/{ext_id}/musicxml",
+        **extra,
+    }
+
+
+def test_assignment_with_several_pieces(client):
+    """One assignment can set several pieces — a scale, an etude, the repertoire.
+    They come back in the teacher's order, and the single-piece `piece` field
+    still carries the first so a client that predates multi-piece keeps working."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "This week",
+            "pieces": [
+                _lib_piece("scale1", "D major scale"),
+                _lib_piece("abc123", "Gavotte en Rondeau", composer="J.S. Bach"),
+                # A crafted URL must be ignored the same way for every piece.
+                _lib_piece("etude7", "Kreutzer No. 2") | {"musicxml_url": "@evil.example/x"},
+            ],
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    a = posted.json()["assignments"][0]
+    assert [p["title"] for p in a["pieces"]] == [
+        "D major scale",
+        "Gavotte en Rondeau",
+        "Kreutzer No. 2",
+    ]
+    # Every URL is rebuilt server-side from the catalog id, never trusted.
+    assert [p["musicxml_url"] for p in a["pieces"]] == [
+        "/library/pdmx/scale1/musicxml",
+        "/library/pdmx/abc123/musicxml",
+        "/library/pdmx/etude7/musicxml",
+    ]
+    # Legacy shape: the first piece, and its title as the assignment's piece_title.
+    assert a["piece"] == a["pieces"][0]
+    assert a["piece_title"] == "D major scale"
+
+    # The student sees the same list, in the same order.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert [p["ext_id"] for p in s_view["pieces"]] == ["scale1", "abc123", "etude7"]
+    assert s_view["played_pieces"] == []
+
+
+def test_same_piece_attached_twice_is_collapsed(client):
+    """Tapping one score twice sets one job, not two."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    a = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Gavotte",
+            "pieces": [_lib_piece("abc123", "Gavotte"), _lib_piece("abc123", "Gavotte again")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]
+    assert [p["title"] for p in a["pieces"]] == ["Gavotte"]
+
+
+def test_too_many_pieces_is_refused(client):
+    """The per-assignment cap keeps one post from setting a whole syllabus."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    too_many = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Everything",
+            "pieces": [_lib_piece(f"e{i}", f"Etude {i}") for i in range(13)],
+        },
+        headers=auth_t,
+    )
+    assert too_many.status_code == 400, too_many.text
+
+
 def test_attached_piece_needs_a_title(client):
     """A whitespace-only piece title is rejected, preserving the non-null contract
     of the returned piece.title."""
@@ -1905,6 +1994,110 @@ def test_graded_run_verifies_and_ticks_assignment(client):
     client.delete(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s)
     s_after = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
     assert s_after["done"] is False and s_after["verified"] is True and s_after["attempts"] == 3
+
+
+def test_multi_piece_runs_tick_off_one_piece_at_a_time(client):
+    """On an assignment that sets several pieces, each graded run marks off the
+    piece it was of — so the student sees what's left and the teacher sees how far
+    through the set everyone is (not just "played something")."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "This week",
+            "pieces": [_lib_piece("scale1", "D major scale"), _lib_piece("abc123", "Gavotte")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 71.5, "piece_source": "pdmx", "piece_ext_id": "scale1"},
+        headers=auth_s,
+    ).json()
+    assert first["pieces_played"] == 1 and first["pieces_total"] == 2
+
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["verified"] is True
+    assert s_view["played_pieces"] == ["pdmx:scale1"]
+
+    # The teacher's roster shows 1 of the 2 pieces done.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["assignment"]["pieces_total"] == 2
+    assert prog["assignment"]["piece_titles"] == ["D major scale", "Gavotte"]
+    assert prog["students"][0]["pieces_played"] == 1
+
+    # Replaying the SAME piece doesn't move the count; the other one does.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 80.0, "piece_source": "pdmx", "piece_ext_id": "scale1"},
+        headers=auth_s,
+    )
+    again = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert again["played_pieces"] == ["pdmx:scale1"] and again["attempts"] == 2
+
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 64.0, "piece_source": "pdmx", "piece_ext_id": "abc123"},
+        headers=auth_s,
+    )
+    done = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert done["played_pieces"] == ["pdmx:abc123", "pdmx:scale1"]
+    prog2 = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog2["students"][0]["pieces_played"] == 2
+
+
+def test_run_piece_must_be_one_the_assignment_set(client):
+    """A run naming a piece that isn't on the assignment still counts as played —
+    the grade is real — but the client's claim about WHICH piece is dropped rather
+    than trusted. A single-piece assignment infers its one piece when the client
+    (an older one) names none."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    multi = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Two pieces",
+            "pieces": [_lib_piece("scale1", "Scale"), _lib_piece("abc123", "Gavotte")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+
+    off_list = client.post(
+        f"/community/classrooms/{cid}/assignments/{multi}/runs",
+        json={"score": 90.0, "piece_source": "pdmx", "piece_ext_id": "not-assigned"},
+        headers=auth_s,
+    ).json()
+    assert off_list["verified"] is True and off_list["pieces_played"] == 0
+    view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert view["played_pieces"] == []
+
+    # One piece set + a run that names none: that run can only be of that piece.
+    single = _piece_assignment(client, auth_t, cid, title="Just the Gavotte")
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{single}/runs",
+        json={"score": 77.0},
+        headers=auth_s,
+    )
+    single_view = next(
+        a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"]
+        if a["id"] == single
+    )
+    assert single_view["played_pieces"] == ["pdmx:abc123"]
 
 
 def test_run_rejected_without_piece_membership_or_sane_score(client):

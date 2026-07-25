@@ -206,6 +206,10 @@ MAX_ASSIGN_TITLE = 120
 MAX_ASSIGN_BODY = 2000
 MAX_CLASSROOMS_OWNED = 50
 MAX_ASSIGNMENTS = 500
+# Pieces one assignment may attach. A week's homework is a handful of pieces, not
+# a syllabus — the cap keeps a single assignment's payload (and the student's
+# to-play list) sane.
+MAX_ASSIGN_PIECES = 12
 # Newest graded runs kept per (assignment, student) — enough to show attempts and
 # best score without letting a replay-happy student grow the table unbounded.
 MAX_RUNS_KEPT = 100
@@ -464,13 +468,22 @@ class AssignmentRunIn(BaseModel):
     notes_hit: int | None = Field(default=None, ge=0, le=100_000)
     notes_total: int | None = Field(default=None, ge=0, le=100_000)
     duration_s: float | None = Field(default=None, ge=0, le=36_000)
+    # WHICH of the assignment's pieces was played — an assignment can set several.
+    # Checked against the attached list server-side and dropped if it isn't one of
+    # them; omitted by older clients (a single-piece assignment then infers it).
+    piece_source: str | None = Field(default=None, max_length=40)
+    piece_ext_id: str | None = Field(default=None, max_length=200)
 
 
 class AssignmentNew(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_ASSIGN_TITLE)
     body: str = Field(default="", max_length=MAX_ASSIGN_BODY)
-    # A piece to practise, attached from the Library — students tap it to open the
-    # sheet music. When set, its title becomes the assignment's piece_title.
+    # The pieces to practise, attached from the Library — students tap one to open
+    # its sheet music. One lesson often sets several (scale + etude + repertoire);
+    # the first one's title becomes the assignment's piece_title.
+    pieces: list[AssignmentPieceIn] | None = None
+    # The single-piece form older clients send; folded into `pieces` when that is
+    # absent, so both shapes post the same assignment.
     piece: AssignmentPieceIn | None = None
     # Legacy free-text piece name (a piece title, an etude number, whatever the
     # teacher writes). Kept for older clients; `piece` supersedes it when present.
@@ -1111,28 +1124,52 @@ def _assignments_payload(
             (class_id, user_id),
         )
     }
+    # Every attached piece for the whole class in one read, grouped per assignment
+    # in the teacher's chosen order (one query, not one per assignment).
+    attached: dict[int, list[dict]] = {}
+    for r in conn.execute(
+        "SELECT p.assignment_id, p.title, p.source, p.ext_id, p.composer, "
+        "p.instrument, p.kind, p.musicxml_url FROM assignment_pieces p "
+        "JOIN assignments a ON a.id = p.assignment_id "
+        "WHERE a.classroom_id = ? ORDER BY p.position ASC, p.id ASC",
+        (class_id,),
+    ):
+        attached.setdefault(r["assignment_id"], []).append(
+            {
+                "source": r["source"],
+                "ext_id": r["ext_id"],
+                "title": r["title"],
+                "composer": r["composer"],
+                "instrument": r["instrument"],
+                "kind": r["kind"],
+                "musicxml_url": r["musicxml_url"],
+            }
+        )
+    # Which of those pieces the VIEWER has a graded run of, so a multi-piece
+    # assignment can tick them off one by one instead of all-or-nothing.
+    my_played: dict[int, set[str]] = {}
+    for r in conn.execute(
+        "SELECT DISTINCT ar.assignment_id, ar.piece_source, ar.piece_ext_id "
+        "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+        "WHERE a.classroom_id = ? AND ar.user_id = ? AND ar.piece_ext_id IS NOT NULL",
+        (class_id, user_id),
+    ):
+        my_played.setdefault(r["assignment_id"], set()).add(
+            f"{r['piece_source']}:{r['piece_ext_id']}"
+        )
     return [
         {
             "id": r["id"],
             "title": r["title"],
             "body": r["body"],
             "piece_title": r["piece_title"],
-            # The attached Library piece (null unless one was attached) — students
-            # tap it to open the sheet music. musicxml_url is the marker of a real
-            # reference; legacy free-text assignments only carry piece_title.
-            "piece": (
-                {
-                    "source": r["piece_source"],
-                    "ext_id": r["piece_ext_id"],
-                    "title": r["piece_title"],
-                    "composer": r["piece_composer"],
-                    "instrument": r["piece_instrument"],
-                    "kind": r["piece_kind"],
-                    "musicxml_url": r["piece_musicxml_url"],
-                }
-                if r["piece_musicxml_url"]
-                else None
-            ),
+            # Every attached Library piece, in the teacher's order — students tap
+            # one to open its sheet music. Empty for a legacy free-text assignment,
+            # which only carries piece_title.
+            "pieces": attached.get(r["id"], []),
+            # The first attached piece, kept for clients that predate multi-piece
+            # (they render exactly one). New clients read `pieces`.
+            "piece": (attached.get(r["id"]) or [None])[0],
             "due_at": r["due_at"],
             "created_at": r["created_at"],
             "author": _mini_user(r),
@@ -1145,6 +1182,9 @@ def _assignments_payload(
             "attempts": my_runs[r["id"]]["attempts"] if r["id"] in my_runs else 0,
             "best_score": my_runs[r["id"]]["best"] if r["id"] in my_runs else None,
             "verified_count": verified_counts.get(r["id"], 0),
+            # "source:ext_id" of each attached piece YOU have a graded run of —
+            # the per-piece tick on a multi-piece assignment.
+            "played_pieces": sorted(my_played.get(r["id"], ())),
         }
         for r in rows
     ]

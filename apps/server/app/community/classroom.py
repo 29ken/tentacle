@@ -201,39 +201,59 @@ def add_assignment(
     ).fetchone()[0]
     if count >= MAX_ASSIGNMENTS:
         raise HTTPException(status_code=400, detail="this class has too many assignments")
-    # An attached Library piece wins: its title is the piece_title and its reference
-    # is stored so students can open the sheet music. Otherwise fall back to any
-    # legacy free-text piece name.
-    if body.piece is not None:
-        p = body.piece
+    # Attached Library pieces win: the first one's title is the piece_title and all
+    # of them are stored so students can open each score. `pieces` is what the
+    # current client sends; `piece` is the single-piece field older ones use.
+    # Otherwise fall back to any legacy free-text piece name.
+    incoming = list(
+        body.pieces if body.pieces is not None else ([body.piece] if body.piece else [])
+    )
+    if len(incoming) > MAX_ASSIGN_PIECES:
+        raise HTTPException(
+            status_code=400, detail=f"attach at most {MAX_ASSIGN_PIECES} pieces to one assignment"
+        )
+    attached: list[tuple] = []
+    seen: set[tuple[str, str]] = set()
+    for p in incoming:
         piece_title = p.title.strip() or None
         src = p.source.strip()
         ext = p.ext_id.strip()
         if piece_title is None or not src or not ext:
             raise HTTPException(status_code=400, detail="the attached piece is incomplete")
+        if (src, ext) in seen:  # the same score twice is a mis-tap, not two jobs
+            continue
+        seen.add((src, ext))
         # Rebuild the sheet-music URL from the catalog identity rather than trusting
         # the client's string: this value is fetched by *other* members' browsers,
         # so a crafted URL would otherwise let a teacher point students elsewhere.
         # Mirrors library/api.py:_to_score so it matches what the Library serves.
         built_url = f"/library/{quote(src, safe='')}/{quote(ext, safe='')}/musicxml"
-        piece_ref = (
-            src,
-            ext,
-            (p.composer or "").strip() or None,
-            (p.instrument or "").strip() or None,
-            (p.kind or "").strip() or None,
-            built_url,
+        attached.append(
+            (
+                piece_title,
+                src,
+                ext,
+                (p.composer or "").strip() or None,
+                (p.instrument or "").strip() or None,
+                (p.kind or "").strip() or None,
+                built_url,
+            )
         )
+    if attached:
+        # The assignments row keeps the FIRST piece so a client that predates
+        # multi-piece still sees one; the full list lives in assignment_pieces.
+        first_title, *first_ref = attached[0]
+        piece_title, piece_ref = first_title, tuple(first_ref)
     else:
         piece_title = (body.piece_title or "").strip() or None
         piece_ref = (None, None, None, None, None, None)
     due = (body.due_at or "").strip() or None
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO assignments "
         "(classroom_id, author_id, title, body, piece_title, "
         "piece_source, piece_ext_id, piece_composer, piece_instrument, "
         "piece_kind, piece_musicxml_url, due_at, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             class_id,
             user["id"],
@@ -245,6 +265,15 @@ def add_assignment(
             cdb.utcnow_iso(),
         ),
     )
+    assignment_id = cur.fetchone()["id"]
+    for position, (p_title, src, ext, composer, instrument, kind, url) in enumerate(attached):
+        conn.execute(
+            "INSERT INTO assignment_pieces "
+            "(assignment_id, position, title, source, ext_id, "
+            "composer, instrument, kind, musicxml_url) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (assignment_id, position, p_title, src, ext, composer, instrument, kind, url),
+        )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
 
@@ -303,6 +332,27 @@ def unmark_assignment_done(
     return {"ok": True, "done": False}
 
 
+def _attached_pieces(
+    conn: sqlite3.Connection, assignment: sqlite3.Row
+) -> dict[tuple[str, str], str]:
+    """The assignment's attached pieces as {(source, ext_id): title}, in the
+    teacher's order. Falls back to the single piece on the assignment row for a
+    database that predates assignment_pieces (the backfill hasn't reached a row
+    written by an older process, say) — so callers never have to special-case it."""
+    rows = conn.execute(
+        "SELECT source, ext_id, title FROM assignment_pieces "
+        "WHERE assignment_id = ? ORDER BY position ASC, id ASC",
+        (assignment["id"],),
+    ).fetchall()
+    if rows:
+        return {(r["source"], r["ext_id"]): r["title"] for r in rows}
+    if assignment["piece_musicxml_url"] and assignment["piece_source"]:
+        return {
+            (assignment["piece_source"], assignment["piece_ext_id"]): assignment["piece_title"]
+        }
+    return {}
+
+
 def _assignment_in_class_or_404(
     conn: sqlite3.Connection, class_id: int, assignment_id: int
 ) -> sqlite3.Row:
@@ -323,19 +373,33 @@ def submit_assignment_run(
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Record a graded play-through of the assignment's attached piece — this is
-    what makes the turn-in *verified* rather than an honor-system tick. Playing
-    also ticks the assignment done, so finishing a run never leaves the checkbox
-    behind. An assignment with no attached piece has nothing to grade (400)."""
+    """Record a graded play-through of one of the assignment's attached pieces —
+    this is what makes the turn-in *verified* rather than an honor-system tick.
+    Playing also ticks the assignment done, so finishing a run never leaves the
+    checkbox behind. An assignment with no attached piece has nothing to grade
+    (400)."""
     _require_member(conn, class_id, user)
     assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
-    if not assignment["piece_musicxml_url"]:
+    attached = _attached_pieces(conn, assignment)
+    if not attached:
         raise HTTPException(status_code=400, detail="this assignment has no piece to play")
+    # Which of the attached pieces this was. Anything not on the assignment's list
+    # is dropped rather than trusted — the client could name any score. A run with
+    # no piece named is the only piece when there's just one (that's what older
+    # clients report), otherwise it stays unknown.
+    named = ((body.piece_source or "").strip(), (body.piece_ext_id or "").strip())
+    if named in attached:
+        piece_source, piece_ext_id = named
+    elif len(attached) == 1:
+        piece_source, piece_ext_id = next(iter(attached))
+    else:
+        piece_source, piece_ext_id = None, None
     now = cdb.utcnow_iso()
     conn.execute(
         "INSERT INTO assignment_runs "
-        "(assignment_id, user_id, score, notes_hit, notes_total, duration_s, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "(assignment_id, user_id, score, notes_hit, notes_total, duration_s, "
+        "piece_source, piece_ext_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             assignment_id,
             user["id"],
@@ -343,6 +407,8 @@ def submit_assignment_run(
             body.notes_hit,
             body.notes_total,
             body.duration_s,
+            piece_source,
+            piece_ext_id,
             now,
         ),
     )
@@ -360,7 +426,12 @@ def submit_assignment_run(
         (assignment_id, user["id"], now),
     )
     stats = conn.execute(
-        "SELECT COUNT(*) AS attempts, MAX(score) AS best FROM assignment_runs "
+        # Distinct on the full identity, and NULL-safe: concatenating a run whose
+        # piece is unknown yields NULL, which COUNT skips — so it never inflates
+        # how many of the set pieces are actually behind them.
+        "SELECT COUNT(*) AS attempts, MAX(score) AS best, "
+        "COUNT(DISTINCT piece_source || ':' || piece_ext_id) AS pieces "
+        "FROM assignment_runs "
         "WHERE assignment_id = ? AND user_id = ?",
         (assignment_id, user["id"]),
     ).fetchone()
@@ -370,6 +441,9 @@ def submit_assignment_run(
         "verified": True,
         "attempts": stats["attempts"],
         "best_score": stats["best"],
+        # How far through a multi-piece assignment this student now is.
+        "pieces_played": stats["pieces"],
+        "pieces_total": len(attached),
     }
 
 
@@ -404,11 +478,14 @@ def assignment_progress(
         r["user_id"]: r
         for r in conn.execute(
             "SELECT user_id, COUNT(*) AS attempts, MAX(score) AS best, "
-            "MAX(created_at) AS last_at FROM assignment_runs "
-            "WHERE assignment_id = ? GROUP BY user_id",
+            "MAX(created_at) AS last_at, "
+            # NULL-safe distinct identity — see submit_assignment_run.
+            "COUNT(DISTINCT piece_source || ':' || piece_ext_id) AS pieces "
+            "FROM assignment_runs WHERE assignment_id = ? GROUP BY user_id",
             (assignment_id,),
         )
     }
+    attached = _attached_pieces(conn, assignment)
     rows = []
     for s in students:
         uid = s["user_id"]
@@ -422,11 +499,17 @@ def assignment_progress(
                 "attempts": run["attempts"] if run is not None else 0,
                 "best_score": run["best"] if run is not None else None,
                 "last_played_at": run["last_at"] if run is not None else None,
+                # How many of the assignment's pieces they've played (of
+                # pieces_total below) — 0/1 for a single-piece assignment.
+                "pieces_played": run["pieces"] if run is not None else 0,
             }
         )
+    # Furthest through the pieces first, then best score — on a single-piece
+    # assignment that collapses to the old verified-then-score order.
     rows.sort(
         key=lambda r: (
             0 if r["verified"] else (1 if r["done"] else 2),
+            -r["pieces_played"],
             -(r["best_score"] or 0),
             r["user"]["username"],
         )
@@ -436,6 +519,8 @@ def assignment_progress(
             "id": assignment["id"],
             "title": assignment["title"],
             "piece_title": assignment["piece_title"],
+            "piece_titles": list(attached.values()),
+            "pieces_total": len(attached),
             "due_at": assignment["due_at"],
         },
         "students": rows,
