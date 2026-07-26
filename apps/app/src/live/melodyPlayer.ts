@@ -25,6 +25,7 @@ import {
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
 import {
   buildPlayPlan,
+  makeNotationBeat,
   makePerfClock,
   makePerfSeek,
   performanceBeats,
@@ -70,6 +71,20 @@ export interface MelodyOptions {
    *  off the audio clock. Monotonic: it keeps climbing through a repeat even as the
    *  cursor jumps back. Drives the transport's elapsed time and scrubber. */
   onTime?: (sec: number) => void;
+  /**
+   * Called continuously (~30 Hz, on the same tick as `onTime`) with the NOTATION beat now
+   * sounding — where the score cursor belongs. Jumps back on a repeat, where `onTime` does
+   * not.
+   *
+   * Continuous rather than once per note ON PURPOSE: a note can cover more than one written
+   * position. A tie is the plain case — two noteheads, one sustained sound, merged into a
+   * single long note before it ever reaches here — and a per-note beat can only ever name
+   * the first of them, leaving the cursor parked on the tie's head while the sound runs on
+   * under the second. A beat that keeps counting walks the cursor onto it. The viewer snaps
+   * whatever beat it gets to the score's own entries, so this need not be precise, only
+   * honest about where the music is.
+   */
+  onBeat?: (notationBeat: number) => void;
   /** Called once when the whole melody has finished. */
   onEnd?: () => void;
   /**
@@ -599,7 +614,13 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     // belongs at the repeated bar, but the elapsed time does not go back. This is monotonic
     // and continuous, on the performance clock, and self-correcting (it reads the audio clock
     // every frame rather than accumulating, so a stalled tab can't drift it).
-    if (opts.onTime) {
+    if (opts.onTime || opts.onBeat) {
+      // Seconds → where that lands on the written page, for the score cursor. Two hops
+      // because a repeat makes them different journeys: seconds resolve to a beat on the
+      // performance clock (which pass through the bar we are in), and that maps back to the
+      // notation beat being played (which pass it is, is not something the page knows).
+      const perfSeek = makePerfSeek(timeline, map);
+      const toNotation = makeNotationBeat(timeline);
       const TICK = 0.03; // ~30 Hz — smooth for a moving thumb, half the renders of every frame
       let sent = -1;
       const tick = () => {
@@ -607,7 +628,8 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
         const sec = Math.min(originSec + Math.max(0, ctx.currentTime - t0), totalSec);
         if (Math.abs(sec - sent) >= TICK) {
           sent = sec;
-          opts.onTime!(sec);
+          opts.onTime?.(sec);
+          opts.onBeat?.(toNotation(perfSeek(sec)));
         }
         raf = requestAnimationFrame(tick);
       };

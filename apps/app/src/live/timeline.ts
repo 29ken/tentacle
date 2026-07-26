@@ -299,6 +299,33 @@ export function makePerfSeek(tl: PlayTimeline, map: TempoChange[]): (sec: number
   };
 }
 
+/**
+ * A PERFORMANCE-clock beat → the NOTATION beat sounding at it: where on the written page
+ * the music is right now, which is where the score cursor belongs.
+ *
+ * Undoes the expansion `buildPlayPlan` performs. Inside one span the two clocks advance
+ * together, offset by where the span began; at a repeat the performance beat keeps counting
+ * while the notation beat jumps back to the repeated bar. Without `segments` a piece plays
+ * as written and the two are the same number.
+ *
+ * Beats only — no tempo needed, which is what separates this from `makePerfClock`.
+ */
+export function makeNotationBeat(tl: PlayTimeline): (perfBeat: number) => number {
+  const segs = tl.segments && tl.segments.length ? tl.segments : null;
+  if (!segs) return (perfBeat) => perfBeat;
+  const perfStarts: number[] = [];
+  let perf = 0;
+  for (const [from, to] of segs) {
+    perfStarts.push(perf);
+    perf += to - from;
+  }
+  return (perfBeat) => {
+    let k = 0;
+    while (k + 1 < segs.length && perfStarts[k + 1] <= perfBeat + 1e-6) k++;
+    return segs[k][0] + (perfBeat - perfStarts[k]);
+  };
+}
+
 /** One sounded note in performance order — the unit the melody player schedules. */
 export interface PlayEvent {
   /** Index into `PlayTimeline.notes` (for hz lookup + the UI highlight). */

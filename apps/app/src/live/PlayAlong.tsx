@@ -3,6 +3,7 @@ import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport, type Score
 import { recordAnalyzedTake } from "../api/student.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
+import HomeworkTurnIn from "../classroom/HomeworkTurnIn.tsx";
 import { liveNoteResults } from "./liveReport.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
@@ -664,6 +665,10 @@ export function PlayAlong({
           {live.phase === "done" && live.recordingUrl && !fullReport && (
             <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={title} />
           )}
+          {/* Class homework is turned in from here: this take's recording goes to
+              the teacher together with the score it just earned. Renders nothing
+              unless the student opened this piece from an assignment. */}
+          {live.phase === "done" && <HomeworkTurnIn recordingUrl={live.recordingUrl} />}
           {/* The deep report (tendency, vibrato, weakest bars, annotated sheet) is
               available for any finished take — including one stopped early via
               "Stop & analyze". A partial full-piece take grades only the notes
