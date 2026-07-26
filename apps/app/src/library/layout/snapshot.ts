@@ -116,6 +116,13 @@ export interface FrozenSnapshot {
   measuresOnFirstPage: number;
   /** Printed measure number of the first measure, for `resolveBreaks({ firstMeasure })`. */
   firstMeasureNumber: number | null;
+  /**
+   * The vertical band of page 0 holding the FIRST SYSTEM — one line of music — in HOST pixels.
+   * What an inline PREVIEW clips to: a taste of the piece at a readable size, rather than a
+   * whole A4 page shrunk into a 42vh box, which is legible to nobody. See `bandOfFirstSystem`
+   * for where the cut falls. null when nothing was drawn.
+   */
+  firstSystemBand: { top: number; bottom: number } | null;
 }
 
 /**
@@ -192,6 +199,8 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
   const notes: NoteBox[] = [];
   const measures: MeasureBox[] = [];
   const firstPageBoxes: Box[] = [];
+  /** One union box per system on page 0, in layout order — the preview band's raw material. */
+  const firstPageSystems: Box[] = [];
   let measuresOnFirstPage = 0;
   let firstMeasureNumber: number | null = null;
 
@@ -202,6 +211,8 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
     const seenOnPage = new Set<number>();
 
     for (const system of list(pick(dict(page), "MusicSystems", "musicSystems"))) {
+      // Everything this system draws on page 0, in host pixels — unioned once the system ends.
+      const systemBoxes: Box[] = [];
       const staffLines = list(pick(dict(system), "StaffLines", "staffLines"));
       staffLines.forEach((staffLine, staffLineIdx) => {
         for (const gm of list(pick(dict(staffLine), "Measures", "measures"))) {
@@ -221,7 +232,9 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
             firstMeasureNumber = number;
           }
           if (pageIdx === 0) {
-            firstPageBoxes.push({ x: px.x + origin.x, y: px.y + origin.y, width: px.width, height: px.height });
+            const hostBox = { x: px.x + origin.x, y: px.y + origin.y, width: px.width, height: px.height };
+            firstPageBoxes.push(hostBox);
+            systemBoxes.push(hostBox);
             if (!seenOnPage.has(number)) {
               seenOnPage.add(number);
               measuresOnFirstPage++;
@@ -244,12 +257,18 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
               notes.push({ measure: number, staff, noteIndex, beat, ...npx });
               noteIndex++;
               if (pageIdx === 0) {
-                firstPageBoxes.push({ x: npx.x + origin.x, y: npx.y + origin.y, width: npx.width, height: npx.height });
+                const hostBox = { x: npx.x + origin.x, y: npx.y + origin.y, width: npx.width, height: npx.height };
+                firstPageBoxes.push(hostBox);
+                systemBoxes.push(hostBox);
               }
             }
           }
         }
       });
+      if (pageIdx === 0) {
+        const box = mergeBoxesOrNull(systemBoxes);
+        if (box) firstPageSystems.push(box);
+      }
     }
   });
 
@@ -273,7 +292,42 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
     firstPageContent: mergeBoxesOrNull(firstPageBoxes),
     measuresOnFirstPage,
     firstMeasureNumber,
+    firstSystemBand: bandOfFirstSystem(firstPageSystems, pxPerUnit * BAND_PAD_SPACES),
   };
+}
+
+/** Air left above and below a one-line preview, in staff spaces. */
+const BAND_PAD_SPACES = 2;
+
+/**
+ * The band a one-line preview clips to: the first system, plus a little air.
+ *
+ * The cut falls at the MIDPOINT of the gap to the second system, not at either edge of it.
+ * Clipping at the first system's own bottom shaves whatever hangs below the staff — a low
+ * ledger note, a dynamic, the tail of a slur — and clipping at the second system's top leaves
+ * a sliver of the next line's ink showing, which is exactly the "it's not one line" look this
+ * is here to avoid. With no second system (a very short piece, or a preview that only drew one
+ * line) there is no gap to halve, so pad instead.
+ *
+ * "First" is the TOP-MOST system by measured y, not `MusicSystems[0]` — the same refusal to
+ * trust OSMD's model shape that the rest of this file is built on, for one sort of two or
+ * three items.
+ */
+function bandOfFirstSystem(
+  unordered: readonly Box[],
+  padPx: number,
+): { top: number; bottom: number } | null {
+  const systems = [...unordered].sort((a, b) => a.y - b.y);
+  const first = systems[0];
+  if (!first) return null;
+  const firstBottom = first.y + first.height;
+  const second = systems[1];
+  // max(): a degenerate layout whose second system overlaps the first must never produce a
+  // band that ends above where the first line does.
+  const bottom = second
+    ? Math.max(firstBottom + padPx / 2, (firstBottom + second.y) / 2)
+    : firstBottom + padPx;
+  return { top: Math.max(0, first.y - padPx), bottom };
 }
 
 function mergeBoxes(boxes: readonly Box[]): Box {

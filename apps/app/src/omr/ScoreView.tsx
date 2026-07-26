@@ -802,6 +802,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       applyView(liveStageScale(pageFit, content));
       return;
     }
+    // A PREVIEW fits the WIDTH and is clipped to its first line (see `firstSystemBand`). The
+    // reading fit below would contain a whole A4 page in an inline box a third of a screen
+    // tall — the entire first page at a size nobody can read, which is not a preview of the
+    // music but a thumbnail of the paper.
+    if (previewOnly) {
+      fitRef.current = pageFit;
+      setFit(pageFit);
+      applyView(pageFit * userFactorRef.current);
+      return;
+    }
     // The spread decision lives here because this is where the viewport is measured. Flipping
     // it re-arranges the page WRAPPERS (CSS only — the engraving never re-renders); the layout
     // effect below applies the new arrangement, re-measures, and calls back — so hand over.
@@ -815,7 +825,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       return;
     }
     // Reading fit, three ways:
-    //  - portrait (and every inline surface): ONE WHOLE PAGE — the "1.5 pages" fix;
+    //  - portrait (and every inline surface bar the preview above): ONE WHOLE PAGE — the
+    //    "1.5 pages" fix;
     //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
     //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
     //    scaling carried over (the Newzik-style alternative the toggle offers).
@@ -828,7 +839,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView, immersive, effectiveUnits]);
+  }, [applyView, immersive, previewOnly, effectiveUnits]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
@@ -2065,6 +2076,22 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
   const percent = viewPercent(view, fit);
 
+  /**
+   * The preview's one-line window onto the sheet, in SCREEN pixels at the current view scale.
+   *
+   * `top` is scrolled off by a negative margin on the sizer rather than by `scrollTop`: the
+   * container is `overflow: hidden` (a preview does not scroll) and a programmatic scroll on a
+   * hidden container is not something to rely on in WKWebView. Null until the first render has
+   * been measured — the box falls back to its old height cap for that one frame.
+   */
+  const previewWindow = useMemo(() => {
+    const band = previewOnly ? frozen?.firstSystemBand : null;
+    if (!band || !(view > 0)) return null;
+    const height = (band.bottom - band.top) * view;
+    if (!(height > 0)) return null;
+    return { top: band.top * view, height };
+  }, [previewOnly, frozen, view]);
+
   const paletteControls =
     annotation?.onToolChange && annotation.onStampChange && annotation.onInkColorChange
       ? {
@@ -2135,9 +2162,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         onScroll={reportPageInfo}
         style={{
           ...(onSeekBeat ? { cursor: "pointer" } : {}),
-          // Preview: clip to the first screen and don't scroll — reading the whole
-          // (possibly huge) piece happens in full screen, which won't freeze browsing.
-          ...(previewOnly ? { overflow: "hidden", maxHeight: "42vh" } : {}),
+          // Preview: clip to the FIRST LINE and don't scroll — a taste of the piece at reading
+          // size. Reading the rest happens in full screen, which won't freeze browsing. The
+          // hint band overlays the bottom of the box, so the line gets its own room above it.
+          ...(previewOnly
+            ? previewWindow
+              ? {
+                  overflow: "hidden",
+                  height: previewWindow.height + PREVIEW_CHROME_PX,
+                  maxHeight: "42vh",
+                }
+              : // Pre-measure (and if the walk found no system at all): the old screenful cap.
+                { overflow: "hidden", maxHeight: "42vh" }
+            : {}),
           // Immersive: fill the shell (drop the inline 60vh cap) and go edge-to-edge.
           ...(immersive
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
@@ -2163,7 +2200,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             position: "relative",
             width: natural.width * view,
             height: natural.height * view,
-            margin: "0 auto",
+            // Pull the page's top margin (and, on a preview that drew more than one line,
+            // everything below the first) out of the clipped box.
+            margin: previewWindow ? `${-previewWindow.top}px auto 0` : "0 auto",
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
@@ -2323,6 +2362,13 @@ const renderCoverStyle: CSSProperties = {
   gap: 12,
   padding: 24,
 };
+
+/**
+ * Vertical room the preview box adds around its one line: the wrap's own top padding plus the
+ * hint band that overlays the bottom edge. Only the band's TEXT needs clear room — its upper
+ * half is a transparent gradient, which is allowed to fade over the last of the staff.
+ */
+const PREVIEW_CHROME_PX = 46;
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",
