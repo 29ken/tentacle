@@ -28,6 +28,7 @@
  */
 import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
+import { staffSpacePxAt } from "../annot/anchors.ts";
 import { hitTest, toPath } from "../annot/inkGeom.ts";
 
 /**
@@ -174,6 +175,13 @@ export type DrawnMark = DrawnStamp | DrawnInk | DrawnText;
 
 export interface RenderGeometry {
   staffSpacePx: number;
+  /**
+   * Per-PAGE pixels-per-staff-space — the per-page reader's addition, ABSENT on the single-engraving
+   * reader (where one transform means one scale everywhere and the scalar above is the whole answer,
+   * so every existing call site is unchanged). When present, `staffSpacePxAt(g, point.page)` is used
+   * for engraved (`px`) marks so a page rendered at its own note size scales its marks by ITS own
+   * staff space. Mirrors `LayoutSnapshot.staffSpacePxByPage`; the pair are built together. */
+  staffSpacePxByPage?: readonly number[];
   /** Each page's top-left inside the host, in host pixels. */
   pageOrigins: readonly { x: number; y: number }[];
   /** The frozen page box in host pixels — what `pageFraction` points multiply by. */
@@ -206,8 +214,12 @@ function place(point: ScreenPoint, g: RenderGeometry): Placed | null {
       scaleY: g.pageSizePx.height,
     };
   }
-  if (!(g.staffSpacePx > 0)) return null;
-  return { x: origin.x + point.x, y: origin.y + point.y, scaleX: g.staffSpacePx, scaleY: g.staffSpacePx };
+  // A staff space is this PAGE's staff space: the scalar on the single-engraving reader, the page's
+  // own value on the per-page reader (whose boxes are remapped to the same scale). Engraved marks
+  // are isotropic (staff spaces are square), so one value drives both axes.
+  const ss = staffSpacePxAt(g, point.page);
+  if (!(ss > 0)) return null;
+  return { x: origin.x + point.x, y: origin.y + point.y, scaleX: ss, scaleY: ss };
 }
 
 /**
@@ -260,7 +272,10 @@ export function drawMarks(
         x: p.x,
         y: p.y,
         glyph: STAMP_GLYPHS[item.symbol] ?? "?",
-        fontPx: STAMP_SIZE_STAFF_SPACES * g.staffSpacePx,
+        // `p.scaleX` IS this page's staff space for an engraved (`px`) anchor — which every stamp
+        // has (`pointToAnchor(..., "note")` never returns a pixel anchor) — so this is the scalar
+        // `staffSpacePx` on the normal reader and the page's own value on the per-page one.
+        fontPx: STAMP_SIZE_STAFF_SPACES * p.scaleX,
       });
     } else if (item.kind === "text") {
       out.push({
@@ -323,7 +338,9 @@ export function toMarkUnits(
   // because that is the space the staff-space ceiling is expressed in.
   const v = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
   const wantedHostPx = ERASE_RADIUS_CLIENT_PX / v;
-  const maxHostPx = ERASE_MAX_STAFF_SPACES * g.staffSpacePx;
+  // The staff-space cap is this mark's PAGE's staff space (scalar on the normal reader), so the
+  // ceiling is the same fraction of the music on a big-note and a small-note page alike.
+  const maxHostPx = ERASE_MAX_STAFF_SPACES * staffSpacePxAt(g, anchorPoint.page);
   const hostPx = maxHostPx > 0 ? Math.min(wantedHostPx, maxHostPx) : wantedHostPx;
   return {
     point: { x: (hostPoint.x - p.x) / p.scaleX, y: (hostPoint.y - p.y) / p.scaleY },

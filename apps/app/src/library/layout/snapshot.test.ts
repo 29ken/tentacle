@@ -95,6 +95,58 @@ describe("buildSnapshot", () => {
     expect(build().firstMeasureNumber).toBe(1);
   });
 
+  it("bands the first system, cutting halfway to the second — the one-line preview", () => {
+    // Two systems on page 0: measures span y 0..80px (4 units at 20px), the second sits at
+    // y 200px. The band starts 2 staff spaces above the first line and ends midway down the
+    // gap, so nothing hanging off line 1 is shaved and none of line 2 shows.
+    const systemAt = (y: number, number: number) => ({
+      StaffLines: [
+        {
+          Measures: [
+            {
+              ...shape(0, y, 10, 4),
+              MeasureNumber: number,
+              ParentStaff: { idInMusicSheet: 0 },
+              staffEntries: [{ graphicalVoiceEntries: [{ notes: [note(1, y + 2)] }] }],
+            },
+          ],
+        },
+      ],
+    });
+    const twoSystems = { MusicPages: [{ MusicSystems: [systemAt(0, 1), systemAt(10, 2)] }] };
+    const { firstSystemBand } = buildSnapshot({
+      graphic: twoSystems,
+      pxPerUnit: PX_PER_UNIT,
+      pageOrigins: [{ x: 0, y: 0 }],
+      pageSizePx: PAGE_SIZE,
+    });
+    expect(firstSystemBand).not.toBeNull();
+    expect(firstSystemBand!.top).toBe(0); // clamped: 2 spaces above y=0 is off the page
+    expect(firstSystemBand!.bottom).toBe(140); // midpoint of 80 (line 1 bottom) and 200 (line 2 top)
+  });
+
+  it("pads the band when the piece is a single line, so nothing below the staff is shaved", () => {
+    const { firstSystemBand } = buildSnapshot({
+      graphic: { MusicPages: [page([measure(1, 0, [[1]])])] },
+      pxPerUnit: PX_PER_UNIT,
+      pageOrigins: [{ x: 0, y: 0 }],
+      pageSizePx: PAGE_SIZE,
+    });
+    // The lone system's boxes end at y=80px; the band clears it by two staff spaces.
+    expect(firstSystemBand!.bottom).toBe(120);
+  });
+
+  it("has no band when nothing was drawn", () => {
+    expect(
+      buildSnapshot({
+        graphic: { MusicPages: [] },
+        pxPerUnit: PX_PER_UNIT,
+        pageOrigins: [],
+        pageSizePx: PAGE_SIZE,
+      }).firstSystemBand,
+    ).toBeNull();
+  });
+
   it("survives a graphic model it does not recognise instead of throwing", () => {
     // A version bump that renames a field must degrade to an empty snapshot (marks are then
     // SKIPPED and counted, which is visible) rather than take the render down.

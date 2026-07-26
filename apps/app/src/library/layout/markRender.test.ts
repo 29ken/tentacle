@@ -333,6 +333,59 @@ describe("splitStrokeToPixelInk", () => {
   });
 });
 
+// The per-page reader supplies `staffSpacePxByPage` so a page rendered at its own note size scales
+// its marks by ITS staff space. Absent (the single-engraving reader), everything above uses the
+// scalar unchanged; present, every engraved conversion dispatches on the mark's page.
+describe("per-page staffSpacePx (staffSpacePxByPage)", () => {
+  const G2: RenderGeometry = {
+    staffSpacePx: 20,
+    staffSpacePxByPage: [20, 40], // page 1's notes are twice the size of page 0's
+    pageOrigins: [
+      { x: 0, y: 0 },
+      { x: 0, y: 1000 },
+    ],
+    pageSizePx: { width: 800, height: 1000 },
+  };
+
+  it("sizes a stamp glyph by its own page's staff space", () => {
+    const [p0] = drawMarks([{ item: stamp(), point: at(0, 100, 50) }], G2).drawn;
+    const [p1] = drawMarks([{ item: stamp(), point: at(1, 100, 50) }], G2).drawn;
+    if (p0.kind !== "stamp" || p1.kind !== "stamp") throw new Error("expected stamps");
+    expect(p0.fontPx).toBeCloseTo(2.2 * 20, 6); // STAMP_SIZE_STAFF_SPACES × page-0 ss
+    expect(p1.fontPx).toBeCloseTo(2.2 * 40, 6); // …× page-1 ss (the doubled page)
+  });
+
+  it("scales engraved ink stroke + width by the page it is on", () => {
+    const mark = ink([
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+    ]);
+    const [d] = drawMarks([{ item: mark, point: at(1, 100, 200) }], G2).drawn;
+    if (d.kind !== "ink") throw new Error("expected ink");
+    // Page 1 origin y = 1000; 2 staff spaces at 40px each = 80px along.
+    expect(d.d).toContain("M 100 1200");
+    expect(d.d).toContain("180 1200");
+    expect(d.widthPx).toBeCloseTo(0.25 * 40, 6); // width in page-1 staff spaces
+  });
+
+  it("caps and scales the eraser reach by the mark's own page's staff space", () => {
+    const local = toMarkUnits({ x: 180, y: 1050 }, at(1, 100, 50), G2, 1)!;
+    // Host offset (80, 0) at page-1 ss 40 → (2, 0) mark units.
+    expect(local.point).toEqual({ x: 2, y: 0 });
+    // 36 client px at scale 1, in page-1's 40px staff spaces (half the page-0 radius).
+    expect(local.radius).toBeCloseTo(36 / 40, 6);
+  });
+
+  it("still uses the scalar for a page with no per-page entry", () => {
+    const [d] = drawMarks([{ item: stamp(), point: at(5, 10, 10) }], {
+      ...G2,
+      pageOrigins: [...G2.pageOrigins, ...Array(6).fill({ x: 0, y: 0 })],
+    }).drawn;
+    if (d.kind !== "stamp") throw new Error("expected stamp");
+    expect(d.fontPx).toBeCloseTo(2.2 * 20, 6); // out-of-range page → scalar staffSpacePx
+  });
+});
+
 describe("mixed documents", () => {
   it("places every kind of mark in one pass", () => {
     const marks: { item: Mark; point: ScreenPoint }[] = [

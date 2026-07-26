@@ -17,13 +17,24 @@ import type { MeasureBox } from "../annot/anchors.ts";
  * top-left measure = that page's first measure; the same number repeated across the staves of a
  * grand staff, or on a page already recorded, is ignored.
  */
-export function naturalPageBreaks(measures: readonly MeasureBox[]): number[] {
+/**
+ * `select` picks which number each page-start box contributes. The default is the PRINTED number
+ * (the editor's currency — what OSMD engraves and the player reads; falls back to the running
+ * `measure` on hand-built boxes / editions where the two agree). The per-page reader also asks for
+ * the RUNNING projection (`(m) => m.measure`) to slice on: printed numbers repeat across split bars
+ * and multi-movement parts, so mapping a page start back from printed is lossy, but the running
+ * number of each page start is already unique and known here.
+ */
+export function naturalPageBreaks(
+  measures: readonly MeasureBox[],
+  select: (m: MeasureBox) => number = (m) => m.printed ?? m.measure,
+): number[] {
   const breaks: number[] = [];
   const recorded = new Set<number>(); // page indices we've already taken a start measure for
   for (const m of measures) {
     if (m.page <= 0 || recorded.has(m.page)) continue;
     recorded.add(m.page);
-    breaks.push(m.measure);
+    breaks.push(select(m));
   }
   return breaks;
 }

@@ -6,6 +6,7 @@ import {
   type DerivedSizeInfo,
   type ScoreViewHandle,
 } from "../omr/ScoreView.tsx";
+import { PerPageScoreView, type PerPageScoreHandle } from "./PerPageScoreView.tsx";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { fetchListenTimeline } from "../live/listenParts.ts";
 import { partLabels } from "./partLabels.ts";
@@ -57,9 +58,12 @@ import type { StampSymbol } from "./annot/types.ts";
  * `ScoreView` stops the propagation of a line-drag's trailing click so dropping the line never
  * doubles as a chrome toggle.
  *
- * BEATS vs SECONDS: the score cursor tracks NOTES (a beat — jumps back on a repeat, from
- * `onBeat`) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds, monotonic, from
- * `onTime`). They are deliberately two different quantities from two different callbacks.
+ * BEATS vs SECONDS: the score cursor tracks the WRITTEN PAGE (a notation beat — jumps back on
+ * a repeat, from `onBeat`) while the transport tracks the PERFORMANCE CLOCK (elapsed seconds,
+ * monotonic, from `onTime`). They are deliberately two different quantities from two different
+ * callbacks. Both now tick continuously: the cursor beat used to step note by note, which left
+ * the line parked on the first half of a tie for the whole sustain instead of moving onto the
+ * notehead it is tied to.
  */
 
 /** Same auto-hide the PDF reader uses — one habit, both readers. */
@@ -150,6 +154,19 @@ export function FullscreenScore({
   /** The div the reader fills — also where the filmstrip finds the engraved page SVGs. */
   const fillRef = useRef<HTMLDivElement>(null);
 
+  /**
+   * BETA: the parallel per-page reader (each page rendered at its own note size so every page fills
+   * itself). Off by default — flipping it mounts `PerPageScoreView` INSTEAD of `ScoreView`, so the
+   * device-proven single-engraving reader is completely untouched when off. Phase 1 is reading only
+   * (no ink / cursor / seek), so marking-mode stays hidden while it is on — but PAGE-TURN EDITING is
+   * available (the ⤵ button opens the same `BreakEditor`, and an edit re-slices the pages live). The
+   * filmstrip, page counter and transport keep working (page SVGs are reachable the same way, and
+   * onPageInfo is reused); `perPageRef` gives that chrome its scroll-to-page / double-tap-zoom /
+   * open-page-turns.
+   */
+  const [perPage, setPerPage] = useState(false);
+  const perPageRef = useRef<PerPageScoreHandle>(null);
+
   // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
   // onto the glass; the flick + filmstrip failures reproduce only on hardware.
   const [dbgText, setDbgText] = useState("");
@@ -215,10 +232,10 @@ export function FullscreenScore({
    */
   const [scrubbing, setScrubbing] = useState(false);
   /**
-   * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`)
-   * while sounding, and by dragging the line on the score (`onSeekBeat`) while stopped. Never set
-   * to null — the line stays put as a place-marker when playback stops, which is also the handle
-   * you grab to seek.
+   * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`,
+   * ~30×/s — a position in the music, not a note index) while sounding, and by dragging the line
+   * on the score (`onSeekBeat`) while stopped. Never set to null — the line stays put as a
+   * place-marker when playback stops, which is also the handle you grab to seek.
    */
   const [beat, setBeat] = useState<number>(0);
 
@@ -291,7 +308,20 @@ export function FullscreenScore({
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
-    if (sizeLocked) {
+    if (sizeLocked && perPage) {
+      // BETA per-page reader: a size change re-slices EVERY page at a new base size, sliding the
+      // music out from under page-frame (pixel) ink that is pinned to fixed page fractions — and
+      // there is no cross-size migrate in this phase (see the reader). So hard-lock the size rather
+      // than silently misplace the drawings; erasing the ink releases both this and the page-turn
+      // lock. `getMigrationContext`/`migratePixelMarks` are ScoreView-only and stay untouched.
+      window.alert(
+        "Size is locked because you’ve drawn on this piece. Erase your drawings to change the note size.",
+      );
+      return;
+    }
+    // The unlock/auto-turn ceremonies below drive `scoreRef` (the immersive ScoreView), UNMOUNTED in
+    // the beta reader — so they are gated `!perPage`; the PP lock is handled above.
+    if (!perPage && sizeLocked) {
       /**
        * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
        * before the re-flow every pixel mark is re-anchored to its nearest measure (a `region`
@@ -332,7 +362,7 @@ export function FullscreenScore({
       }
       // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
       // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.
-    } else if (isAutoSize) {
+    } else if (!perPage && isAutoSize) {
       // AUTO: the note size is fitted to the page turns THE USER SET. Rescaling recomputes turns
       // from scratch at the new size, so it will discard theirs — Ken's required heads-up. Confirm
       // → clear their overrides and fall through to the next preset (which reflows to that size's
@@ -361,8 +391,14 @@ export function FullscreenScore({
     if (sizeLocked) return true; // already locked — there is nothing new to consent to
     // Truthful about the ceremony: the size is no longer unchangeable — changing it later
     // migrates the ink onto the music, which is approximate. The consent names that cost.
+    // The beta per-page reader has no cross-size migrate yet, so there the size HARD-locks
+    // (cycleSize above: "erase your drawings to change the note size"). The consent must
+    // promise what actually happens, so it says that instead of the migrate line — else a
+    // PP user consents to a migration they will never get.
     const ok = window.confirm(
-      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
+      perPage
+        ? `Marking up locks this piece at size ${size} — you'll need to erase your drawings to change the note size later. Continue?`
+        : `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
     );
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
@@ -629,7 +665,7 @@ export function FullscreenScore({
           if (tapTimerRef.current) {
             window.clearTimeout(tapTimerRef.current);
             tapTimerRef.current = 0;
-            scoreRef.current?.toggleZoomAt(e.clientX, e.clientY);
+            (perPage ? perPageRef.current : scoreRef.current)?.toggleZoomAt(e.clientX, e.clientY);
             return;
           }
           tapTimerRef.current = window.setTimeout(() => {
@@ -638,24 +674,44 @@ export function FullscreenScore({
           }, DOUBLE_TAP_MS);
         }}
       >
-        <ScoreView
-          // Key = size: a size change REMOUNTS the reader so the full parse→render→paginate
-          // pipeline reruns against the new page width — never a hot-swap of a live layout.
-          key={size}
-          ref={scoreRef}
-          musicXmlUrl={musicXmlUrl}
-          engravingUnits={unitsForSize(size)}
-          cursorBeat={beat}
-          onSeekBeat={onSeekBeat}
-          seekOnTap={false}
-          // A preview mounts no annotation layer at all — see the `saved` prop.
-          annotation={saved ? annotation : undefined}
-          immersive
-          spreadInLandscape={landscapeSpread}
-          onPageInfo={setPageInfo}
-          onRendered={() => setRenderTick((t) => t + 1)}
-          onDerivedSize={setDerived}
-        />
+        {perPage ? (
+          // BETA per-page reader — mounted INSTEAD of ScoreView. Takes the SAME `annotation` object
+          // (ink/stamps/eraser anchored PER PAGE at each page's own note size) and now the SAME
+          // `cursorBeat` — a computed cursor line over the merged snapshot, since it has no live OSMD
+          // engraving. Drag-to-seek is a later increment (no `onSeekBeat`/`seekOnTap` yet). Keyed on
+          // size so a preset change remounts it. Reuses onPageInfo/onRendered for counter + filmstrip.
+          <PerPageScoreView
+            key={`pp-${size}`}
+            ref={perPageRef}
+            musicXmlUrl={musicXmlUrl}
+            engravingUnits={unitsForSize(size)}
+            cursorBeat={beat}
+            spreadInLandscape={landscapeSpread}
+            onPageInfo={setPageInfo}
+            onRendered={() => setRenderTick((t) => t + 1)}
+            // A preview mounts no annotation layer (same as ScoreView) — see the `saved` prop.
+            annotation={saved ? annotation : undefined}
+          />
+        ) : (
+          <ScoreView
+            // Key = size: a size change REMOUNTS the reader so the full parse→render→paginate
+            // pipeline reruns against the new page width — never a hot-swap of a live layout.
+            key={size}
+            ref={scoreRef}
+            musicXmlUrl={musicXmlUrl}
+            engravingUnits={unitsForSize(size)}
+            cursorBeat={beat}
+            onSeekBeat={onSeekBeat}
+            seekOnTap={false}
+            // A preview mounts no annotation layer at all — see the `saved` prop.
+            annotation={saved ? annotation : undefined}
+            immersive
+            spreadInLandscape={landscapeSpread}
+            onPageInfo={setPageInfo}
+            onRendered={() => setRenderTick((t) => t + 1)}
+            onDerivedSize={setDerived}
+          />
+        )}
       </div>
 
       {/* Headless playback engine. OUTSIDE the banner so hiding chrome or entering marking mode
@@ -746,7 +802,7 @@ export function FullscreenScore({
           }}
           onClick={cycleSize}
         >
-          {isAutoSize ? "Fit" : size}
+          {isAutoSize && !perPage ? "Fit" : size}
         </button>
         {/* Landscape view toggle — the Newzik fork: two-page spread ⇄ half-page width-fill.
             Only shown when it means anything (the device is sideways). */}
@@ -763,6 +819,25 @@ export function FullscreenScore({
             ⧉
           </button>
         )}
+        {/* BETA per-page reader toggle. Deliberately loud (an amber "PP" pill, not a quiet glyph)
+            so it reads as experimental. On = mount PerPageScoreView instead of ScoreView. Both
+            readers now mark up (per-page ink), so switching keeps marking mode — the marks store is
+            shared by scoreId, so the strokes are the same in either. Off leaves the proven reader
+            untouched. */}
+        <button
+          aria-label="Per-page sizing (beta)"
+          aria-pressed={perPage}
+          title="Beta: size every page to fill itself"
+          style={{
+            ...barBtnStyle(perPage),
+            fontWeight: 800,
+            fontSize: 12,
+            ...(perPage ? { background: "#f59e0b", color: "#111" } : { color: "#f59e0b" }),
+          }}
+          onClick={() => setPerPage((v) => !v)}
+        >
+          PP
+        </button>
         {/* The preview's one CTA: save from right here, without leaving the reader. The
             parent flipping `saved` dismisses it and brings ✎ / Play along in live. */}
         {!saved && onSave && (
@@ -797,12 +872,15 @@ export function FullscreenScore({
         >
           ⤓
         </a>
+        {/* Page turns and mark-up now work in BOTH readers — whichever is mounted gets the tap. In
+            the per-page reader a turn edit re-slices its pages live, and ✎ marks up with per-page
+            ink (locked to the layout it was drawn on, exactly as the immersive reader). */}
         {saved && (
           <button
             aria-label="Page turns"
             title="Page turns"
             style={barBtnStyle(false)}
-            onClick={() => scoreRef.current?.openPageTurns()}
+            onClick={() => (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns()}
           >
             ⤵
           </button>
@@ -932,7 +1010,7 @@ export function FullscreenScore({
                     // A jump mid-playback would be yanked straight back by the cursor follow —
                     // stopping first makes the tap mean what it says. Same as grabbing the line.
                     if (playingRef.current) listenRef.current?.stop();
-                    scoreRef.current?.scrollToPage(i);
+                    (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(i);
                   }}
                 >
                   {thumbs[i] ? (

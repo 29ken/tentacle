@@ -420,7 +420,9 @@ const MAX_DERIVE_ITERS = 3;
  */
 const xmlCache = new Map<string, Promise<string>>();
 const XML_CACHE_MAX = 20;
-function loadMusicXml(url: string): Promise<string> {
+// Exported so the parallel per-page reader (`PerPageScoreView`) shares one XML cache + durable
+// tier with this one — a piece opened in either reader is fetched, persisted and pinned once.
+export function loadMusicXml(url: string): Promise<string> {
   let pending = xmlCache.get(url);
   if (pending) {
     // Refresh recency (Map preserves insertion order — oldest is first).
@@ -800,6 +802,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       applyView(liveStageScale(pageFit, content));
       return;
     }
+    // A PREVIEW fits the WIDTH and is clipped to its first line (see `firstSystemBand`). The
+    // reading fit below would contain a whole A4 page in an inline box a third of a screen
+    // tall — the entire first page at a size nobody can read, which is not a preview of the
+    // music but a thumbnail of the paper.
+    if (previewOnly) {
+      fitRef.current = pageFit;
+      setFit(pageFit);
+      applyView(pageFit * userFactorRef.current);
+      return;
+    }
     // The spread decision lives here because this is where the viewport is measured. Flipping
     // it re-arranges the page WRAPPERS (CSS only — the engraving never re-renders); the layout
     // effect below applies the new arrangement, re-measures, and calls back — so hand over.
@@ -813,7 +825,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       return;
     }
     // Reading fit, three ways:
-    //  - portrait (and every inline surface): ONE WHOLE PAGE — the "1.5 pages" fix;
+    //  - portrait (and every inline surface bar the preview above): ONE WHOLE PAGE — the
+    //    "1.5 pages" fix;
     //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
     //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
     //    scaling carried over (the Newzik-style alternative the toggle offers).
@@ -826,7 +839,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView, immersive, effectiveUnits]);
+  }, [applyView, immersive, previewOnly, effectiveUnits]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
@@ -2063,6 +2076,22 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
   const percent = viewPercent(view, fit);
 
+  /**
+   * The preview's one-line window onto the sheet, in SCREEN pixels at the current view scale.
+   *
+   * `top` is scrolled off by a negative margin on the sizer rather than by `scrollTop`: the
+   * container is `overflow: hidden` (a preview does not scroll) and a programmatic scroll on a
+   * hidden container is not something to rely on in WKWebView. Null until the first render has
+   * been measured — the box falls back to its old height cap for that one frame.
+   */
+  const previewWindow = useMemo(() => {
+    const band = previewOnly ? frozen?.firstSystemBand : null;
+    if (!band || !(view > 0)) return null;
+    const height = (band.bottom - band.top) * view;
+    if (!(height > 0)) return null;
+    return { top: band.top * view, height };
+  }, [previewOnly, frozen, view]);
+
   const paletteControls =
     annotation?.onToolChange && annotation.onStampChange && annotation.onInkColorChange
       ? {
@@ -2133,9 +2162,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         onScroll={reportPageInfo}
         style={{
           ...(onSeekBeat ? { cursor: "pointer" } : {}),
-          // Preview: clip to the first screen and don't scroll — reading the whole
-          // (possibly huge) piece happens in full screen, which won't freeze browsing.
-          ...(previewOnly ? { overflow: "hidden", maxHeight: "42vh" } : {}),
+          // Preview: clip to the FIRST LINE and don't scroll — a taste of the piece at reading
+          // size. Reading the rest happens in full screen, which won't freeze browsing. The
+          // hint band overlays the bottom of the box, so the line gets its own room above it.
+          ...(previewOnly
+            ? previewWindow
+              ? {
+                  overflow: "hidden",
+                  height: previewWindow.height + PREVIEW_CHROME_PX,
+                  maxHeight: "42vh",
+                }
+              : // Pre-measure (and if the walk found no system at all): the old screenful cap.
+                { overflow: "hidden", maxHeight: "42vh" }
+            : {}),
           // Immersive: fill the shell (drop the inline 60vh cap) and go edge-to-edge.
           ...(immersive
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
@@ -2161,7 +2200,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             position: "relative",
             width: natural.width * view,
             height: natural.height * view,
-            margin: "0 auto",
+            // Pull the page's top margin (and, on a preview that drew more than one line,
+            // everything below the first) out of the clipped box.
+            margin: previewWindow ? `${-previewWindow.top}px auto 0` : "0 auto",
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
@@ -2322,6 +2363,13 @@ const renderCoverStyle: CSSProperties = {
   padding: 24,
 };
 
+/**
+ * Vertical room the preview box adds around its one line: the wrap's own top padding plus the
+ * hint band that overlays the bottom edge. Only the band's TEXT needs clear room — its upper
+ * half is a transparent gradient, which is allowed to fade over the last of the staff.
+ */
+const PREVIEW_CHROME_PX = 46;
+
 const previewHintStyle: CSSProperties = {
   position: "absolute",
   left: 0,
@@ -2354,8 +2402,12 @@ const previewHintStyle: CSSProperties = {
  * layout passed that judgement. Neither is on for the FIRST render: that render is what measures
  * page capacity for the heuristic, and honouring a stripped file's stray break there would
  * measure a one-measure page and poison the estimate. See `applyPageBreaks`.
+ *
+ * Exported so `PerPageScoreView` puts its capture-instance into the identical frozen-page mode
+ * (same pinned unit, same A4 format, same margins) before it slice-renders — the two readers must
+ * engrave a page the same way or a page's ink/anchors would not survive switching between them.
  */
-function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
+export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   try {
     const rules = (osmd as unknown as { EngravingRules?: Record<string, unknown> }).EngravingRules;
     // Everything in frozenLayout.ts is sized against OSMD's 10px unit; if a version ever
@@ -2419,8 +2471,13 @@ async function applyPageBreaks(
     if (facts.measures.length === 0) return NO_PAGINATION;
     if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
 
-    const first = frozen.firstMeasureNumber ?? facts.measures[0].number;
-    const last = facts.measures[facts.measures.length - 1].number;
+    // The inline reader's break pipeline (below) keeps OSMD's RUNNING numbers; the immersive reader
+    // speaks the PRINTED numbers the player reads and the editor shows, so its range is the printed
+    // first/last (identical for editions where the two numberings agree). `naturalBase` already
+    // arrives printed (`naturalPageBreaks` reads `MeasureBox.printed`).
+    const lastFact = facts.measures[facts.measures.length - 1];
+    const printedFirst = facts.measures[0].printed ?? facts.measures[0].number;
+    const printedLast = lastFact.printed ?? lastFact.number;
 
     // IMMERSIVE READER: OSMD's own pagination already fills every page at the chosen size, so the
     // natural page turns ARE the default — no publisher, no constant-count heuristic. With no user
@@ -2428,13 +2485,18 @@ async function applyPageBreaks(
     // edits, inject the user's turns over the natural base and reflow (the note size then fits
     // them, `deriveUnits`). This is the whole of pagination for this reader.
     if (ignorePublisher) {
-      const context: BreakContext = { publisher: [], computed: naturalBase, first, last };
+      const context: BreakContext = {
+        publisher: [],
+        computed: naturalBase,
+        first: printedFirst,
+        last: printedLast,
+      };
       if (isEmptyOverrides(overrides)) return { reflowed: false, context, loaded: null };
       const breaks = resolveBreaks({
         publisher: [],
         heuristic: naturalBase,
         overrides,
-        firstMeasure: frozen.firstMeasureNumber ?? undefined,
+        firstMeasure: printedFirst,
       });
       const injected = injectBreaks(xml, breaks);
       if (injected === currentXml && breaks.length === 0) return { reflowed: false, context, loaded: null };
