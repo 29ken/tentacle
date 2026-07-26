@@ -1,8 +1,9 @@
 /**
- * PiecePicker — a bottom sheet for attaching a Library score to a class
- * assignment. The teacher searches the public-domain catalog and taps a result;
- * we hand back the chosen LibraryScore so the composer can attach it (and the
- * student can later open its sheet music to play along).
+ * PiecePicker — a bottom sheet for attaching Library scores to a class
+ * assignment. The teacher searches the public-domain catalog and taps results;
+ * each tap toggles that score on the assignment (a lesson usually sets a few:
+ * a scale, an etude, the repertoire), and the sheet stays open until they're
+ * done — so picking three pieces is three taps, not three trips.
  *
  * Only playable (MusicXML) scores can be attached — PDF-only (external) results
  * have nothing to open, so the search is pinned to the MusicXML format.
@@ -11,13 +12,18 @@ import { useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
 
 interface PiecePickerProps {
-  onPick: (score: LibraryScore) => void;
+  /** `uid`s of the scores already attached — those rows read as picked. */
+  attached: string[];
+  /** Attach the score, or detach it when it's already on the assignment. */
+  onToggle: (score: LibraryScore) => void;
   onClose: () => void;
+  /** Attaching more is refused past this many (the server's cap). */
+  max: number;
 }
 
 const PER_PAGE = 20;
 
-export function PiecePicker({ onPick, onClose }: PiecePickerProps) {
+export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerProps) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<LibraryScore[]>([]);
   const [loading, setLoading] = useState(false);
@@ -27,6 +33,8 @@ export function PiecePicker({ onPick, onClose }: PiecePickerProps) {
   // One in-flight search at a time: a newer query aborts the older so a slow stale
   // response can never overwrite fresher results (mirrors LibrarySearch).
   const abortRef = useRef<AbortController | null>(null);
+  const picked = new Set(attached);
+  const full = picked.size >= max;
 
   // Focus the search box on open, and browse the catalog so the sheet isn't blank.
   useEffect(() => {
@@ -65,16 +73,21 @@ export function PiecePicker({ onPick, onClose }: PiecePickerProps) {
   };
 
   return (
-    <div className="picker-scrim" role="dialog" aria-label="Attach a piece" onClick={onClose}>
+    <div className="picker-scrim" role="dialog" aria-label="Attach pieces" onClick={onClose}>
       <div className="picker-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="row">
-          <strong>Attach a piece</strong>
+          <strong>Attach pieces</strong>
+          {/* Word and count are separate nodes so the word still translates —
+              the DOM translator matches whole text nodes, not fragments. */}
           <button className="text-btn" onClick={onClose}>
-            Close
+            {picked.size > 0 ? "Done" : "Close"}
+            {picked.size > 0 && <span> ({picked.size})</span>}
           </button>
         </div>
         <p className="hint" style={{ margin: "2px 0 0" }}>
-          Search the Library and pick a piece for your students to play.
+          {full
+            ? "That's the most pieces one assignment can set. Remove one to swap it out."
+            : "Search the Library and pick the pieces for your students to play — tap as many as the assignment needs."}
         </p>
 
         <form
@@ -108,21 +121,33 @@ export function PiecePicker({ onPick, onClose }: PiecePickerProps) {
 
         {results.length > 0 && (
           <ul className="picker-list">
-            {results.map((s) => (
-              <li key={s.uid}>
-                <button className="picker-row" onClick={() => onPick(s)}>
-                  <span className="picker-row-text">
-                    <span className="picker-row-title">{s.title}</span>
-                    <span className="picker-row-sub">
-                      {[s.composer, s.instrument, s.genre, s.source]
-                        .filter(Boolean)
-                        .join(" · ")}
+            {results.map((s) => {
+              const on = picked.has(s.uid);
+              return (
+                <li key={s.uid}>
+                  <button
+                    className={`picker-row${on ? " picker-row-on" : ""}`}
+                    // A full assignment can still DETACH — only adding is blocked.
+                    disabled={full && !on}
+                    aria-pressed={on}
+                    onClick={() => onToggle(s)}
+                  >
+                    <span className="picker-row-text">
+                      <span className="picker-row-title">{s.title}</span>
+                      <span className="picker-row-sub">
+                        {[s.composer, s.instrument, s.genre, s.source]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </span>
-                  </span>
-                  <span className="picker-row-go">Attach</span>
-                </button>
-              </li>
-            ))}
+                    <span className="picker-row-go">
+                      {on && <span aria-hidden="true">✓ </span>}
+                      {on ? "Attached" : "Attach"}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

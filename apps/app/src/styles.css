@@ -7658,6 +7658,15 @@ button.chip:active {
   color: var(--md-on-surface-variant);
 }
 
+/* Already attached — the sheet stays open while the teacher picks several, so
+   picked rows have to read as picked at a glance. */
+.picker-row-on .picker-row-go {
+  color: var(--accent);
+}
+.picker-row-on .picker-row-title {
+  color: var(--accent);
+}
+
 /* "Choose your music" sheet: upload button + an "or … repertoire" divider. */
 .picker-upload {
   width: 100%;
@@ -7927,11 +7936,13 @@ html.dark {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
 }
-/* The attached piece, shown as a solid card with a remove control. */
+/* Each attached piece, shown as a solid card with a remove control. An
+   assignment can set several, so they stack — hence the gap above each. */
 .composer-attachment {
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-bottom: 8px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--md-outline-variant));
   border-radius: var(--shape-medium, 14px);
@@ -8105,6 +8116,19 @@ button.assignment-piece:active {
   font-size: 1.25rem;
   line-height: 1;
   color: var(--accent);
+}
+/* Ticks off one piece of a multi-piece assignment once it's been played here. */
+.assignment-piece-done {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-community, var(--accent));
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
 }
 .assignment-meta {
   display: flex;

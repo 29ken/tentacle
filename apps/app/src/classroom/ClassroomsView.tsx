@@ -1,17 +1,28 @@
 /**
  * Classrooms: a teacher creates a class and shares its join code; students join
- * with the code and see the assignments the teacher posts (and tick them done).
+ * with the code and see the assignments the teacher posts.
+ *
+ * An assignment that sets a piece is turned in by PLAYING it and submitting the
+ * take — the recording and the grade it earned go to the teacher together. Only
+ * an assignment with nothing to grade ("practise scales 20 minutes") still has a
+ * checkbox; the server refuses the tick on the rest.
  *
  * Lives inside the Community tab. `ClassroomsTab` is the list + create/join
  * surface; `ClassroomScreen` is the full-screen view of one class (its own back
  * control), mirroring how StudioRoomView opens over the Community tab.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  assignmentPieces,
   community,
+  pieceKey,
+  playedPieceKeys,
+  requiresRecording,
   type Assignment,
   type AssignmentPiece,
   type AssignmentProgress,
+  type AssignmentSubmission,
+  type ClassRole,
   type ClassroomDetail,
   type ClassroomSummary,
   type CommunityUser,
@@ -65,6 +76,10 @@ function scoreToPiece(score: LibraryScore): AssignmentPiece {
 
 const CLASSES_KEY = "community:classrooms";
 
+/** How many pieces one assignment may set — mirrors the server's MAX_ASSIGN_PIECES,
+ *  so the composer stops adding before a post can be refused. */
+const MAX_ASSIGNMENT_PIECES = 12;
+
 /** Initial-letter tonal circle (the class views don't need avatar images). */
 function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; url?: string }) {
   const letter = (name.trim()[0] ?? "?").toUpperCase();
@@ -75,15 +90,20 @@ function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; ur
   );
 }
 
-function UserRow({ user, role }: { user: CommunityUser; role: string }) {
+/** One roster row: avatar left, names in the middle, role chip hard right.
+ *  The chip is always rendered — `.row` is space-between, so dropping it for
+ *  students left only two children and shoved their names to the far right.
+ *  `flex:1` makes the names claim the whole middle rather than being centred in
+ *  it, so every row's first letter starts at the same x down the list. */
+function UserRow({ user, role }: { user: CommunityUser; role: ClassRole }) {
   return (
     <div className="row" style={{ gap: 10, alignItems: "center" }}>
       <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
-      <span className="post-names">
+      <span className="post-names" style={{ flex: 1, textAlign: "left" }}>
         <span className="post-display">{user.display_name}</span>
         <span className="post-handle mono">@{user.username}</span>
       </span>
-      {role === "teacher" && <span className="chip">Teacher</span>}
+      <span className="chip">{role === "teacher" ? "Teacher" : "Student"}</span>
     </div>
   );
 }
@@ -406,7 +426,8 @@ export function ClassroomScreen({
           </button>
           <strong>{cls.name}</strong>
         </div>
-        <CodeShare code={cls.code} />
+        {/* The code is the teacher's to hand out — students never see it. */}
+        {isTeacher && cls.code && <CodeShare code={cls.code} />}
         <p className="hint" style={{ margin: 0 }}>
           {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
           {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
@@ -598,8 +619,9 @@ function JoinRequests({
   );
 }
 
-/** Teacher's "post an assignment" form — a titled card with labelled fields and a
- *  Library piece you attach (not type), echoing Google Classroom's composer. */
+/** Teacher's "post an assignment" form — a titled card with labelled fields and
+ *  the Library pieces you attach (not type), echoing Google Classroom's composer.
+ *  One assignment can set several pieces: a scale, an etude, the repertoire. */
 function AssignmentComposer({
   token,
   classId,
@@ -611,11 +633,21 @@ function AssignmentComposer({
 }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [piece, setPiece] = useState<LibraryScore | null>(null);
+  const [pieces, setPieces] = useState<LibraryScore[]>([]);
   const [picking, setPicking] = useState(false);
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /** Tapping a search result adds it, or takes it back off if it's already on. */
+  const togglePiece = (score: LibraryScore) =>
+    setPieces((prev) =>
+      prev.some((p) => p.uid === score.uid)
+        ? prev.filter((p) => p.uid !== score.uid)
+        : prev.length >= MAX_ASSIGNMENT_PIECES
+          ? prev
+          : [...prev, score],
+    );
 
   const post = async () => {
     setBusy(true);
@@ -624,12 +656,12 @@ function AssignmentComposer({
       const updated = await community.addAssignment(token, classId, {
         title: title.trim(),
         body: body.trim(),
-        piece: piece ? scoreToPiece(piece) : null,
+        pieces: pieces.map(scoreToPiece),
         due_at: due || null,
       });
       setTitle("");
       setBody("");
-      setPiece(null);
+      setPieces([]);
       setDue("");
       onPosted(updated);
     } catch (e) {
@@ -669,9 +701,9 @@ function AssignmentComposer({
       </label>
 
       <div className="composer-field">
-        <span className="composer-label">Piece to practise (optional)</span>
-        {piece ? (
-          <div className="composer-attachment">
+        <span className="composer-label">Pieces to practise (optional)</span>
+        {pieces.map((piece) => (
+          <div className="composer-attachment" key={piece.uid}>
             <span className="composer-attachment-icon" aria-hidden="true">
               <NoteIcon />
             </span>
@@ -683,16 +715,21 @@ function AssignmentComposer({
             </span>
             <button
               className="composer-attachment-remove"
-              onClick={() => setPiece(null)}
-              aria-label="Remove the attached piece"
+              onClick={() => togglePiece(piece)}
+              aria-label={`Remove ${piece.title}`}
             >
               ✕
             </button>
           </div>
-        ) : (
+        ))}
+        {pieces.length < MAX_ASSIGNMENT_PIECES && (
           <button className="composer-attach" onClick={() => setPicking(true)}>
             <NoteIcon size={20} />
-            <span>Attach a piece from the Library</span>
+            <span>
+              {pieces.length === 0
+                ? "Attach a piece from the Library"
+                : "Attach another piece"}
+            </span>
           </button>
         )}
       </div>
@@ -711,10 +748,9 @@ function AssignmentComposer({
 
       {picking && (
         <PiecePicker
-          onPick={(score) => {
-            setPiece(score);
-            setPicking(false);
-          }}
+          attached={pieces.map((p) => p.uid)}
+          max={MAX_ASSIGNMENT_PIECES}
+          onToggle={togglePiece}
           onClose={() => setPicking(false)}
         />
       )}
@@ -741,6 +777,11 @@ function AssignmentCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [showProgress, setShowProgress] = useState(false);
+  const pieces = assignmentPieces(assignment);
+  const playedKeys = playedPieceKeys(assignment);
+  // With a piece set, turning in means submitting a graded take from the play
+  // view — there is no box to tick (and the server would refuse one).
+  const byRecording = requiresRecording(assignment);
 
   const toggleDone = async () => {
     if (busy) return;
@@ -770,7 +811,7 @@ function AssignmentCard({
   return (
     <div className="assignment-card">
       <div className="assignment-row">
-        {!isTeacher && (
+        {!isTeacher && !byRecording && (
           <input
             type="checkbox"
             className="assignment-check"
@@ -788,33 +829,45 @@ function AssignmentCard({
           <span className="assignment-title">{assignment.title}</span>
           {assignment.body && <p className="assignment-body">{assignment.body}</p>}
 
-          {assignment.piece ? (
-            <button
-              className="assignment-piece"
-              onClick={() => {
-                // Arm the verified-homework reporter so the graded run that's
-                // about to happen is filed against this assignment. Teachers
-                // previewing their own assignment shouldn't count as a turn-in.
-                if (!isTeacher) armHomework(classId, assignment);
-                onPlayScore(pieceToScore(assignment.piece!), "live");
-              }}
-              aria-label={`Open sheet music for ${assignment.piece.title}`}
-            >
-              <span className="assignment-piece-icon" aria-hidden="true">
-                <NoteIcon />
-              </span>
-              <span className="assignment-piece-text">
-                <span className="assignment-piece-title">{assignment.piece.title}</span>
-                <span className="assignment-piece-sub">
-                  {[assignment.piece.composer, assignment.piece.instrument]
-                    .filter(Boolean)
-                    .join(" · ") || "Tap to open & play along"}
-                </span>
-              </span>
-              <span className="assignment-piece-go" aria-hidden="true">
-                ›
-              </span>
-            </button>
+          {pieces.length > 0 ? (
+            pieces.map((piece) => {
+              const played = playedKeys.has(pieceKey(piece));
+              return (
+                <button
+                  className="assignment-piece"
+                  key={pieceKey(piece)}
+                  onClick={() => {
+                    // Arm the verified-homework reporter so the graded run that's
+                    // about to happen is filed against this assignment AND this
+                    // piece. Teachers previewing their own assignment shouldn't
+                    // count as a turn-in.
+                    if (!isTeacher) armHomework(classId, assignment, piece);
+                    onPlayScore(pieceToScore(piece), "live");
+                  }}
+                  aria-label={`Open sheet music for ${piece.title}`}
+                >
+                  <span className="assignment-piece-icon" aria-hidden="true">
+                    <NoteIcon />
+                  </span>
+                  <span className="assignment-piece-text">
+                    <span className="assignment-piece-title">{piece.title}</span>
+                    <span className="assignment-piece-sub">
+                      {[piece.composer, piece.instrument].filter(Boolean).join(" · ") ||
+                        "Tap to open & play along"}
+                    </span>
+                  </span>
+                  {/* Per piece, so a multi-piece assignment shows what's left. */}
+                  {!isTeacher && played && (
+                    <span className="assignment-piece-done" aria-label="Played">
+                      ✓
+                    </span>
+                  )}
+                  <span className="assignment-piece-go" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              );
+            })
           ) : (
             assignment.piece_title && (
               <span className="assignment-piece assignment-piece-static">
@@ -830,9 +883,20 @@ function AssignmentCard({
 
           <span className="assignment-meta hint">
             {assignment.due_at && <span className="chip">Due {assignment.due_at}</span>}
+            {/* Turned in: the take AND its grade are with the teacher. */}
+            {!isTeacher && byRecording && assignment.submitted && (
+              <span className="chip">
+                ✓ Turned in
+                {assignment.submitted_best != null &&
+                  ` · ${Math.round(assignment.submitted_best)}`}
+              </span>
+            )}
             {!isTeacher && assignment.verified && (
               <span className="chip">
-                ✓ Played
+                {/* With several pieces set, say how many are behind you. */}
+                {pieces.length > 1
+                  ? `✓ Played ${playedKeys.size}/${pieces.length}`
+                  : "✓ Played"}
                 {assignment.best_score != null && ` · best ${Math.round(assignment.best_score)}`}
               </span>
             )}
@@ -842,13 +906,24 @@ function AssignmentCard({
                 onClick={() => setShowProgress((v) => !v)}
                 aria-expanded={showProgress}
               >
-                {assignment.done_count} turned in · {assignment.verified_count ?? 0} verified{" "}
+                {byRecording
+                  ? `${assignment.submitted_count ?? 0} turned in · ${assignment.verified_count ?? 0} practising`
+                  : `${assignment.done_count} turned in`}{" "}
                 {showProgress ? "▴" : "▾"}
               </button>
             ) : (
               <span>{timeAgo(assignment.created_at)}</span>
             )}
           </span>
+          {/* Say what turning this in takes, so the missing checkbox reads as a
+              different flow rather than a broken one. */}
+          {!isTeacher && byRecording && !assignment.submitted && (
+            <span className="hint" style={{ display: "block", marginTop: 2 }}>
+              {assignment.verified
+                ? "Play it again and turn in the take to hand this in."
+                : "Open the piece, play it, then turn in the take you want graded."}
+            </span>
+          )}
 
           {isTeacher && showProgress && (
             <ProgressPanel token={token} classId={classId} assignmentId={assignment.id} />
@@ -864,9 +939,84 @@ function AssignmentCard({
   );
 }
 
-/** Teacher-only drill-down under an assignment: who actually played the piece
- *  (verified, with attempts + best score), who only ticked the box, and who
- *  hasn't started — fetched on expand so the class view stays one request. */
+/** One turned-in take in the teacher's roster: the score it earned and a player
+ *  for the recording behind it. The audio needs the auth header, so it's fetched
+ *  as a blob on demand (never on expand — a class of takes is a lot of audio)
+ *  and the object URL is revoked when the row goes away. */
+function SubmittedTake({
+  token,
+  classId,
+  assignmentId,
+  take,
+  showPiece,
+}: {
+  token: string;
+  classId: number;
+  assignmentId: number;
+  take: AssignmentSubmission;
+  showPiece: boolean;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  // Held in a ref as well so unmount can revoke it without reading state.
+  const urlRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    },
+    [],
+  );
+
+  const load = async () => {
+    if (url || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const objectUrl = await community.submissionAudio(token, classId, assignmentId, take.id);
+      urlRef.current = objectUrl;
+      setUrl(objectUrl);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ padding: "2px 0 2px 36px" }}>
+      <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="mono">{Math.round(take.score)}</span>
+        <span className="hint" style={{ margin: 0 }}>
+          {[
+            showPiece && take.piece_title,
+            take.notes_total ? `${take.notes_hit ?? 0}/${take.notes_total} notes` : null,
+            timeAgo(take.submitted_at),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+        {!take.has_audio ? (
+          <span className="hint" style={{ margin: 0 }}>
+            recording no longer stored
+          </span>
+        ) : url ? null : (
+          <button className="text-btn" onClick={() => void load()} disabled={loading}>
+            {loading ? "Loading…" : "▶ Listen"}
+          </button>
+        )}
+      </div>
+      {url && <audio controls src={url} style={{ width: "100%", marginTop: 4 }} />}
+      {error && <p className="status-bad">{error}</p>}
+    </div>
+  );
+}
+
+/** Teacher-only drill-down under an assignment: who TURNED IN a take (each one's
+ *  score, with a player for the recording that earned it), who has only been
+ *  practising, and who hasn't started — fetched on expand so the class view
+ *  stays one request. */
 function ProgressPanel({
   token,
   classId,
@@ -911,41 +1061,62 @@ function ProgressPanel({
       </p>
     );
   }
+  // Several pieces set? Then "verified" is a fraction, not a yes/no — show how
+  // far through the set each student is.
+  const total = progress.assignment.pieces_total ?? 0;
   return (
     <div style={{ marginTop: 6 }}>
-      {progress.students.map((s) => (
-        <div
-          key={s.user.username}
-          className="row"
-          style={{ gap: 8, alignItems: "center", padding: "4px 0" }}
-        >
-          <ClassAvatar name={s.user.display_name} size={28} url={s.user.avatar} />
-          <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-            <span className="post-display">{s.user.display_name}</span>
-            <span className="post-handle mono">
-              {s.verified
-                ? `Played ${s.attempts}× · best ${Math.round(s.best_score ?? 0)}`
-                : s.done
-                  ? "Marked done — not played here"
-                  : "Not started"}
-            </span>
-          </span>
-          {s.verified ? (
-            <span
-              className="chip"
-              style={{
-                background: "var(--accent-community)",
-                color: "#fff",
-                borderColor: "transparent",
-              }}
-            >
-              ✓ Verified
-            </span>
-          ) : (
-            s.done && <span className="chip">Done</span>
-          )}
-        </div>
-      ))}
+      {progress.students.map((s) => {
+        const takes = s.submissions ?? [];
+        return (
+          <div key={s.user.username}>
+            <div className="row" style={{ gap: 8, alignItems: "center", padding: "4px 0" }}>
+              <ClassAvatar name={s.user.display_name} size={28} url={s.user.avatar} />
+              <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
+                <span className="post-display">{s.user.display_name}</span>
+                <span className="post-handle mono">
+                  {takes.length > 0
+                    ? `Turned in ${takes.length} take${takes.length > 1 ? "s" : ""} · best ${Math.round(
+                        s.submitted_best ?? 0,
+                      )}`
+                    : s.verified
+                      ? `Practising — played ${s.attempts}×, best ${Math.round(s.best_score ?? 0)}`
+                      : s.done
+                        ? "Marked done"
+                        : "Not started"}
+                </span>
+              </span>
+              {takes.length > 0 ? (
+                <span
+                  className="chip"
+                  style={{
+                    background: "var(--accent-community)",
+                    color: "#fff",
+                    borderColor: "transparent",
+                  }}
+                >
+                  {total > 1 ? `✓ ${s.pieces_played ?? 0}/${total} pieces` : "✓ Turned in"}
+                </span>
+              ) : s.verified ? (
+                <span className="chip">Practising</span>
+              ) : (
+                s.done && <span className="chip">Done</span>
+              )}
+            </div>
+            {/* Each turned-in take: the grade, and the take that earned it. */}
+            {takes.map((take) => (
+              <SubmittedTake
+                key={take.id}
+                token={token}
+                classId={classId}
+                assignmentId={assignmentId}
+                take={take}
+                showPiece={total > 1}
+              />
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
