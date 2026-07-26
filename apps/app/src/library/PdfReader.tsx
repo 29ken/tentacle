@@ -272,6 +272,13 @@ const MAX_ENCODE_DEFERRALS = 8;
  */
 const PRERENDER_POLL_MS = 250;
 /**
+ * How many cached pages may be read back from disk at once (see `pumpDiskRestores`).
+ *
+ * Three: enough to keep the read-ahead ahead of a fast flick, few enough that opening a fully
+ * cached score does not put a couple of dozen multi-megabyte decodes on the same frame.
+ */
+const MAX_DISK_READS_IN_FLIGHT = 3;
+/**
  * How one page of the background walk ended.
  *
  * The distinction that matters is "failed" vs "not-now": a page that cannot be stored must
@@ -1199,7 +1206,9 @@ export function PdfReader({
           (p) => stored.has(p),
           (p) => rasterRef.current.has(p),
           () => false,
-        )) {
+        ).slice(0, MAX_DISK_READS_IN_FLIGHT)) {
+          // Nearest-first, so this takes the page the reader is on and its immediate
+          // neighbours; every completion pumps the next (see `pumpDiskRestores`).
           restoreFromDisk(n);
         }
         return stored;
@@ -1774,8 +1783,47 @@ export function PdfReader({
         diskPagesRef.current.delete(n); // unreadable — let it re-render
       } finally {
         diskPendingRef.current.delete(n);
+        // A slot just freed up — start the next page of the read-ahead rather than waiting for
+        // the reader to scroll and trigger another reconcile.
+        pumpDiskRestores();
       }
     })();
+  };
+
+  /**
+   * READ AHEAD FROM DISK, a few pages at a time.
+   *
+   * The store holds the whole document; memory holds ~64 pages of it (`RASTER_CACHE_CAP`). This
+   * is the bridge between them: pages near the reader that exist on disk but not in memory are
+   * read back BEFORE they are needed, so a flick across them meets a full-res img already in
+   * the DOM rather than waiting even the few milliseconds a read costs.
+   *
+   * BOUNDED IN FLIGHT, which is the whole reason this is a pump and not a loop. The read-ahead
+   * window is 25 pages wide, and on a device each read crosses the Capacitor bridge as a
+   * ~400KB base64 string and ends in a ~5MP JPEG decode. Issuing all 25 at once — which is
+   * exactly what opening a cached score would do — is a burst of several megabytes of transient
+   * strings and a couple of dozen simultaneous decodes, on the frame the reader is trying to
+   * paint. Three at a time keeps the pipe full without the spike; each completion pumps the
+   * next, so the window still fills promptly and in nearest-first order.
+   */
+  const pumpDiskRestores = (): void => {
+    const total = wrappersRef.current.length;
+    if (!diskRef.current || !total) return;
+    let slots = MAX_DISK_READS_IN_FLIGHT - diskPendingRef.current.size;
+    if (slots <= 0) return;
+    for (const n of diskRestoreTargets(
+      currentPage(),
+      total,
+      PLACEHOLDER_WINDOW,
+      (p) => diskPagesRef.current.has(p),
+      (p) => rasterRef.current.has(p),
+      (p) =>
+        diskPendingRef.current.has(p) || inFlightRef.current.has(p) || renderedRef.current.has(p),
+    )) {
+      if (slots <= 0) break;
+      restoreFromDisk(n);
+      slots--;
+    }
   };
 
   const renderPage = (n: number): void => {
@@ -2586,30 +2634,12 @@ export function PdfReader({
     for (const n of imgAttachTargets(rasterRef.current.keys(), paintedRef.current, inFlightRef.current)) {
       attachRasterImg(n);
     }
-    /**
-     * READ AHEAD FROM DISK. The store holds the whole document; memory holds ~64 pages of it.
-     * This is the bridge: pages near the reader that exist on disk but not in memory are read
-     * back BEFORE they are needed, so a flick across them meets a full-res img already in the
-     * DOM rather than waiting even the few milliseconds a read costs.
-     *
-     * Deliberately the same width as the placeholder window rather than the live one — a disk
-     * read is cheap enough to spend on a page the reader might reach, and cheap enough that
-     * being wrong about it costs nothing. Wider than this would only churn the memory LRU,
-     * which is what bounds how many `<img>`s the document can have on the page at once.
-     */
-    for (const n of diskRestoreTargets(
-      cur,
-      total,
-      PLACEHOLDER_WINDOW,
-      (p) => diskPagesRef.current.has(p),
-      (p) => rasterRef.current.has(p),
-      (p) =>
-        diskPendingRef.current.has(p) ||
-        inFlightRef.current.has(p) ||
-        renderedRef.current.has(p),
-    )) {
-      restoreFromDisk(n);
-    }
+    // Read ahead from the disk store, a few pages at a time (see `pumpDiskRestores`). The
+    // window is deliberately the placeholder's width, not the live one: a disk read is cheap
+    // enough to spend on a page the reader MIGHT reach, and cheap enough that being wrong costs
+    // nothing. Wider would only churn the memory LRU, which is what bounds how many `<img>`s
+    // the document can have on the page at once.
+    pumpDiskRestores();
     for (const n of want) renderPage(n);
   };
 
