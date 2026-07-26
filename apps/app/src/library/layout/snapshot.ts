@@ -94,6 +94,13 @@ export interface SnapshotInput {
   pageOrigins: readonly { x: number; y: number }[];
   /** The frozen page box in pixels — what `pixel` anchors normalise against. */
   pageSizePx: { width: number; height: number };
+  /**
+   * Capture each note's WRITTEN beat onto `NoteBox.beat` (from `sourceNote.getAbsoluteTimestamp`).
+   * OFF by default: the immersive reader's cursor rides OSMD's own cursor and never needs it, so its
+   * snapshot pays nothing. The per-page reader (which has no live engraving to place a cursor on)
+   * turns it on to drive a computed cursor overlay from the merged snapshot.
+   */
+  captureBeats?: boolean;
 }
 
 export interface FrozenSnapshot {
@@ -151,6 +158,25 @@ function printedNumberOf(measure: Dict | null, running: number): number {
 }
 
 /**
+ * A voice entry's WRITTEN beat — quarter notes from the top — read off any of its graphical notes'
+ * `sourceNote.getAbsoluteTimestamp()` (a Fraction; `RealValue` is whole notes, ×4 → quarters). This
+ * is the exact quantity `osmdGeom.beatAtPoint` returns and the immersive cursor rides, so a per-page
+ * cursor placed by it lands on the same beats. A chord shares one timestamp, so the first note that
+ * yields a finite value wins. `getAbsoluteTimestamp` is a METHOD on the live OSMD object, reached
+ * directly (not via the plain-dict `pick`); `undefined` when the shape isn't what we expect.
+ */
+function beatOfVoiceEntry(notes: readonly unknown[]): number | undefined {
+  for (const n of notes) {
+    const ts = (
+      n as { sourceNote?: { getAbsoluteTimestamp?: () => { RealValue?: number } | undefined } }
+    )?.sourceNote?.getAbsoluteTimestamp?.();
+    const rv = ts?.RealValue;
+    if (typeof rv === "number" && Number.isFinite(rv)) return rv * 4;
+  }
+  return undefined;
+}
+
+/**
  * Build the snapshot.
  *
  * Note ordering is the contract `Anchor.noteIndex` depends on: staff entries come out of OSMD
@@ -160,7 +186,7 @@ function printedNumberOf(measure: Dict | null, running: number): number {
  * whole chord rather than against whichever notehead happened to be first in the array.
  */
 export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
-  const { graphic, pxPerUnit, pageOrigins, pageSizePx } = input;
+  const { graphic, pxPerUnit, pageOrigins, pageSizePx, captureBeats } = input;
   const k = pxPerUnit;
 
   const notes: NoteBox[] = [];
@@ -205,15 +231,17 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
           let noteIndex = 0;
           for (const entry of list(pick(m, "staffEntries", "StaffEntries"))) {
             for (const gve of list(pick(dict(entry), "graphicalVoiceEntries", "GraphicalVoiceEntries"))) {
+              const gveNotes = list(pick(dict(gve), "notes", "Notes"));
               const heads: Box[] = [];
-              for (const note of list(pick(dict(gve), "notes", "Notes"))) {
+              for (const note of gveNotes) {
                 const nb = boxOf(note);
                 if (nb) heads.push(nb);
               }
               if (heads.length === 0) continue;
               const merged = mergeBoxes(heads);
               const npx = scaleBox(merged, k);
-              notes.push({ measure: number, staff, noteIndex, ...npx });
+              const beat = captureBeats ? beatOfVoiceEntry(gveNotes) : undefined;
+              notes.push({ measure: number, staff, noteIndex, beat, ...npx });
               noteIndex++;
               if (pageIdx === 0) {
                 firstPageBoxes.push({ x: npx.x + origin.x, y: npx.y + origin.y, width: npx.width, height: npx.height });

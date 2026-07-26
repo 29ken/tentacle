@@ -70,6 +70,7 @@ import { buildSnapshot } from "./layout/snapshot.ts";
 import { MarkOverlay } from "./layout/MarkOverlay.tsx";
 import { StampPalette } from "./annot/StampPalette.tsx";
 import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnapshot.ts";
+import { cursorRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
@@ -209,11 +210,22 @@ interface PerPageScoreViewProps {
    * locks the note-size button); a cross-size migrate is deferred to a later phase.
    */
   annotation?: AnnotationProps;
+  /**
+   * The playback cursor position — the WRITTEN beat (quarter notes from the top; the transport's
+   * `onBeat`), or null/undefined to hide it. Drives a computed vertical line over the note sounding
+   * at that beat (`perPageCursor`), the per-page equivalent of the immersive reader's OSMD cursor.
+   * When it crosses onto a new page the reader follows (a smooth scroll, never while drawing).
+   */
+  cursorBeat?: number | null;
 }
 
 /** Whole-page turns above this stay snap-per-flick; a page taller than the screen scrolls freely
  *  within and flicks whole pages — the same regime split `pageSnap` prices. */
 const GAP_PX = 16; // canonical px between stacked pages, so page seams read as page seams
+/** The playback cursor line — the immersive reader's blue, a thin vertical bar in frozen px (it
+ *  rides the pinch transform, so this is its width at fit; zoom scales it with the notes). */
+const CURSOR_COLOR = "#2563eb";
+const CURSOR_W = 2.5;
 /** A one-finger touch that never travels this far is a TAP (the shell's chrome toggle), not a turn
  *  drag — matches `ScoreView.TURN_TAP_SLOP_PX` so the two readers agree on what a tap is. */
 const TURN_TAP_SLOP_PX = 10;
@@ -243,6 +255,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       onPageInfo,
       onRendered,
       annotation,
+      cursorBeat,
     },
     ref,
   ) {
@@ -297,6 +310,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
     const penStrokeActiveRef = useRef(false);
+    /** The same signal as a re-rendering STATE — the cursor's page-follow reads it as a dependency so
+     *  a page the cursor crossed onto mid-stroke gets scrolled into view the moment the pen lifts (the
+     *  ref alone can't, since lifting it triggers no render). Flipped together with the ref below. */
+    const [penStrokeActive, setPenStrokeActive] = useState(false);
     /** Is this an annotation surface at all? Gates the stylus filtering + pen guards in the touch
      *  handlers so a plain reader (no `annotation`) behaves byte-for-byte as before ink existed —
      *  a Pencil still turns pages, native scroll still pans a zoomed page. */
@@ -360,6 +377,45 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         pageSizePx: { width: PAGE_W, height: PAGE_H },
       };
     }, [snapshot, pageOrigins, PAGE_W, PAGE_H]);
+
+    /**
+     * The playback cursor line, in the scaled layer's own frozen pixels (the overlay rides the same
+     * pinch transform, so no per-zoom recompute). Positioned from the merged snapshot's beat-carrying
+     * notes + the page's on-screen box origin; null when there is no cursor beat or no note to place
+     * it on. `perPageCursor` is the tested geometry; this only adds the origin offset.
+     */
+    const cursorLine = useMemo(() => {
+      if (cursorBeat == null || !snapshot) return null;
+      const r = cursorRectForBeat(snapshot.notes, snapshot.measures, cursorBeat);
+      if (!r) return null;
+      const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
+      return { left: o.x + r.x, top: o.y + r.yTop, height: Math.max(0, r.yBottom - r.yTop), page: r.page };
+    }, [cursorBeat, snapshot, pageOrigins]);
+
+    /**
+     * Follow the music across pages. When the cursor crosses onto a NEW page during playback, bring
+     * that page into view — once per page (keyed on the page index, not the beat), so a single smooth
+     * scroll fires per page of music rather than fighting the reader every beat. Never mid-stroke: a
+     * pen drawing must not be yanked out from under the hand. Uses the same page→stop→origin mapping
+     * as the imperative `scrollToPage`, so a spread scrolls the row, a column the page.
+     */
+    const cursorPageRef = useRef<number | null>(null);
+    useEffect(() => {
+      const page = cursorLine?.page ?? null;
+      // `cursorPageRef` holds the last page we actually SCROLLED to, so every skip returns WITHOUT
+      // recording it — otherwise a page first reached mid-stroke (pen active) would be marked seen
+      // and, since a pen lift changes no `cursorLine?.page`, never scrolled to. `penStrokeActive` is
+      // a dep precisely so lifting the pen re-runs this and the reader catches up to the current page.
+      if (page == null || page === cursorPageRef.current) return;
+      if (penStrokeActive) return; // don't yank a page out from under a drawing hand — retry on lift
+      const wrap = wrapRef.current;
+      const origins = originsYRef.current;
+      if (!wrap || origins.length === 0) return;
+      cursorPageRef.current = page; // commit only now that a real scroll follows
+      const stop = spreadActiveRef.current ? rowOfPage(page) : page;
+      const i = Math.max(0, Math.min(origins.length - 1, stop));
+      wrap.scrollTo({ top: origins[i] * viewRef.current, behavior: "smooth" });
+    }, [cursorLine?.page, penStrokeActive]);
 
     // ---- page turns (the SAME editor the immersive reader uses) --------------------------
     /**
@@ -623,6 +679,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             pxPerUnit: frozenStaffSpacePx(),
             pageOrigins: [{ x: 0, y: 0 }],
             pageSizePx: { width: PAGE_W, height: PAGE_H },
+            captureBeats: true, // this reader has no live engraving to place a cursor on
           });
           sliceBoxes.push({ notes: built.snapshot.notes, measures: built.snapshot.measures, innerScale });
           // Yield between renders so N slice-renders stay chunked + cancellable rather than one
@@ -1176,6 +1233,25 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   </div>
                 );
               })}
+              {/* The playback cursor — a sibling of the pages in the scaled layer (so it rides the
+                  pinch transform and shares the pages' pixel space), positioned by `perPageCursor`
+                  from the merged snapshot. Non-interactive: it only shows the play position; seeking
+                  is a later increment. Drawn under the marks layer so ink sits on top of it. */}
+              {cursorLine && (
+                <div
+                  aria-hidden
+                  style={{
+                    position: "absolute",
+                    left: cursorLine.left,
+                    top: cursorLine.top,
+                    width: CURSOR_W,
+                    height: cursorLine.height,
+                    background: CURSOR_COLOR,
+                    borderRadius: CURSOR_W,
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
               {/* The marks layer — a sibling of the pages INSIDE the scaled layer, covering the whole
                   uniform stack, so it rides the one pinch transform and its coordinates ARE the stack's
                   own pixels (the same relationship the single-engraving reader's overlay has to its
@@ -1200,6 +1276,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   onPenSeen={notePenSeen}
                   onStrokeActiveChange={(a) => {
                     penStrokeActiveRef.current = a;
+                    setPenStrokeActive(a); // the cursor-follow effect depends on this to retry on lift
                   }}
                 />
               )}

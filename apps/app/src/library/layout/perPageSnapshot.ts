@@ -89,6 +89,8 @@ export function mergePerPageSnapshot(
         measure: n.measure,
         staff: n.staff,
         noteIndex: n.noteIndex,
+        // A written beat, not a coordinate — carried straight through the `innerScale` remap.
+        beat: n.beat,
         x: n.x * s,
         y: n.y * s,
         width: n.width * s,

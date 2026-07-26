@@ -38,6 +38,14 @@ export interface NoteBox {
   measure: number;
   staff: number;
   noteIndex: number;
+  /**
+   * The note's WRITTEN beat — quarter notes from the top of the score (OSMD's
+   * `sourceNote.getAbsoluteTimestamp().RealValue × 4`), the same basis the immersive reader's
+   * playback cursor rides (repeats replay the written beat). Optional/opt-in: only populated when
+   * `buildSnapshot` is asked to `captureBeats` (the per-page reader's cursor), absent otherwise —
+   * anchors/marks never read it, so it is inert for every existing consumer.
+   */
+  beat?: number;
   x: number;
   y: number;
   width: number;
