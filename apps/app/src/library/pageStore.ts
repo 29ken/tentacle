@@ -14,11 +14,11 @@
  * rendered yet. That, plus the whole-document prerender that fills this store in the background
  * (see `PdfReader`'s prerender pass), is what makes the second visit to a score instant.
  *
- * STORAGE mirrors `useImports` exactly, for the same reasons: Capacitor Filesystem on a device
- * (durable, unmetered, never evicted under storage pressure — which a cache the reader trusts to
- * still be there tomorrow needs), Cache Storage in a browser. Everything here is BEST EFFORT: a
- * failed read or write costs one re-render and nothing else, so every path swallows its errors
- * rather than surfacing them into the reader.
+ * STORAGE follows `useImports`: Capacitor Filesystem on a device (durable, unmetered, never
+ * evicted under storage pressure — which a cache the reader trusts to still be there tomorrow
+ * needs), Cache Storage in a browser. It differs in one deliberate place, the directory — see
+ * `PAGE_DIR`. Everything here is BEST EFFORT: a failed read or write costs one re-render and
+ * nothing else, so every path swallows its errors rather than surfacing them into the reader.
  *
  * The eviction arithmetic — which layouts are stale, what to drop when the cache outgrows its
  * budget — is pure and lives in `pageStoreIndex.ts` under test.
@@ -38,6 +38,21 @@ import {
 
 const FS_FOLDER = "tentacle-pages";
 const CACHE = "tentacle-pages-v1";
+/**
+ * WHERE THESE FILES LIVE, and why it is not where the imports live.
+ *
+ * `useImports` pins the PDFs themselves in `Directory.Data`, which Capacitor maps to Documents
+ * on iOS — right for those, because an imported score is the player's own data and losing it in
+ * a restore would lose the score. These page images are the opposite: hundreds of megabytes of
+ * pixels REGENERATED from those same PDFs. Backing them up to iCloud would inflate the user's
+ * backup by the size of every score they have ever opened, to restore something the app can
+ * rebuild in a minute — which is also what Apple's storage guidelines say not to do.
+ *
+ * `LibraryNoCloud` is the honest home: excluded from backup, invisible to the user, and — the
+ * reason it beats `Directory.Cache` — NOT purgeable by the system, so the promise this cache
+ * makes ("open it tomorrow and it is instant") still holds tomorrow.
+ */
+const PAGE_DIR = Directory.LibraryNoCloud;
 /** Where the index lives. Tiny (one row per document/layout), so localStorage is the right
  *  home — it is read once per open and rewritten as pages land. */
 const INDEX_KEY = "tentacle.pagecache.index";
@@ -116,7 +131,7 @@ async function putBlob(docId: string, layoutKey: string, n: number, blob: Blob):
       await Filesystem.writeFile({
         path: fileFor(docId, layoutKey, n),
         data: base64FromBytes(bytes), // no `encoding` → Capacitor writes the base64 as raw bytes
-        directory: Directory.Data,
+        directory: PAGE_DIR,
         recursive: true,
       });
       return true;
@@ -142,7 +157,7 @@ async function getBlob(docId: string, layoutKey: string, n: number): Promise<Blo
     try {
       const r = await Filesystem.readFile({
         path: fileFor(docId, layoutKey, n),
-        directory: Directory.Data,
+        directory: PAGE_DIR,
       });
       if (typeof r.data !== "string") return null;
       const bytes = bytesFromBase64(r.data);
@@ -171,10 +186,10 @@ async function listStored(docId: string, layoutKey: string): Promise<Set<number>
     try {
       const res = await Filesystem.readdir({
         path: dirFor(docId, layoutKey),
-        directory: Directory.Data,
+        directory: PAGE_DIR,
       });
       for (const f of res.files) {
-        const m = /^(\d+)\.jpg$/.exec(typeof f === "string" ? f : f.name);
+        const m = /^(\d+)\.jpg$/.exec(f.name);
         if (m) out.add(Number(m[1]));
       }
     } catch {
@@ -204,7 +219,7 @@ async function removeLayout(docId: string, layoutKey: string): Promise<void> {
     try {
       await Filesystem.rmdir({
         path: dirFor(docId, layoutKey),
-        directory: Directory.Data,
+        directory: PAGE_DIR,
         recursive: true,
       });
     } catch {
@@ -302,7 +317,7 @@ export async function dropDocPages(docId: string): Promise<void> {
     try {
       await Filesystem.rmdir({
         path: `${FS_FOLDER}/${safeSeg(docId)}`,
-        directory: Directory.Data,
+        directory: PAGE_DIR,
         recursive: true,
       });
     } catch {
