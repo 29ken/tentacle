@@ -73,6 +73,7 @@ import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/us
 import { usePenPresence, penModeNow, notePenPointer, syncPenModeForOpen } from "./layout/penPresence.ts";
 import {
   budgetedPages,
+  diskRestoreTargets,
   imgAttachTargets,
   isNear,
   KEEP_WINDOW,
@@ -82,6 +83,7 @@ import {
   PLACEHOLDER_SCALE,
   PLACEHOLDER_WINDOW,
   placeholderPx,
+  prerenderOrder,
   RASTER_CACHE_CAP,
   renderPlan,
   stalePages,
@@ -89,6 +91,7 @@ import {
   touchRaster,
   type HostState,
 } from "./layout/readerWindow.ts";
+import { openLayout, readPage, writePage } from "./pageStore.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
@@ -260,6 +263,23 @@ const hostStateOf = (host: HTMLDivElement): HostState => {
  * an encode landing on a gesture, and losing it only costs one re-decode next visit.
  */
 const MAX_ENCODE_DEFERRALS = 8;
+/**
+ * How often the background prerender pass asks whether the reader has gone quiet.
+ *
+ * A quarter-second is short enough that a pass resumes within a page-turn of the reader
+ * settling, and long enough that waiting through a minute of continuous reading costs a few
+ * hundred no-op callbacks rather than a few thousand.
+ */
+const PRERENDER_POLL_MS = 250;
+/**
+ * How one page of the background walk ended.
+ *
+ * The distinction that matters is "failed" vs "not-now": a page that cannot be stored must
+ * leave the walk or it is retried for ever, while a page whose render was merely cancelled by a
+ * gesture must stay in it or a reader turning pages steadily would retire the document
+ * page by page without noticing.
+ */
+type PrerenderResult = "stored" | "not-now" | "failed";
 const idle = (fn: () => void): void => {
   const ric = (window as unknown as {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -420,6 +440,51 @@ export function PdfReader({
   /** Pages whose raster img is between `decode()` and its attach — so two reconcile passes
    *  can't build the same img twice. Always cleared when the decode settles, either way. */
   const imgPendingRef = useRef<Set<number>>(new Set());
+  /**
+   * THE SAME PIXELS, ON DISK — what makes reopening the app instant instead of blank.
+   *
+   * `rasterRef` is a heap map, and the heap does not survive the app going away: swipe Tentacle
+   * out of the app switcher, or let iOS discard the web content process under memory pressure,
+   * and every page has to be decoded from the PDF again from page one. So each finished page's
+   * JPEG is also written to the durable page store (`pageStore.ts`), and the next open reads it
+   * straight back.
+   *
+   * Three refs, one idea:
+   *  - `diskRef` — WHICH (document, layout) the cached page list below belongs to, or null when
+   *    nothing is addressable yet. Both halves matter, and it is re-checked on every async
+   *    completion. The layout half because a rotation mid-read means pixels read at the old
+   *    size must not be attached at the new one. The DOCUMENT half because `PdfReader` is
+   *    mounted without a React key (see `LibraryHome` / `LibraryDetail`), so `importId` can
+   *    change with no unmount — and the build effect that refreshes this only re-runs when the
+   *    page COUNT changes, so switching between two scans of equal length would otherwise leave
+   *    one score's page list pointed at the other's pixels. Nulled by the load effect, which is
+   *    the one effect keyed on `importId`, so the worst case is a cache miss, never wrong pages.
+   *  - `diskPagesRef` — which pages the store holds for that pair. Read once on open (one
+   *    directory listing), then maintained as pages are written.
+   *  - `diskPendingRef` — pages between "read requested" and "blob in hand", so two reconcile
+   *    passes can't issue the same read.
+   */
+  const diskRef = useRef<{ docId: string; key: string } | null>(null);
+  const diskPagesRef = useRef<Set<number>>(new Set());
+  const diskPendingRef = useRef<Set<number>>(new Set());
+  /**
+   * The background pass that renders the pages nobody has looked at yet, and the pages it gave
+   * up on.
+   *
+   * WHY: the reader used to rasterise a page only when it came into the live window, so opening
+   * a scan at page 1 left page 2 undrawn until you turned to it — every first turn cost a
+   * multi-hundred-millisecond pdf.js decode. The pass walks the whole document in the
+   * background (nearest page first, only while the reader is at rest) and writes each page to
+   * the disk store, so after one quiet pass every page of the score is instant, in this session
+   * and in every session after it.
+   *
+   * The token is how a rebuild/unmount stops a walk that may be sitting inside a render: the
+   * loop re-checks `stop` after every await. `prerenderFailedRef` holds pages whose pixels
+   * could not be stored (a full disk), so the loop moves on rather than retrying one page for
+   * ever — `prerenderOrder` would otherwise hand back the same uncached page every time.
+   */
+  const prerenderRef = useRef<{ stop: boolean } | null>(null);
+  const prerenderFailedRef = useRef<Set<number>>(new Set());
   // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
@@ -928,6 +993,13 @@ export function PdfReader({
   useEffect(() => {
     let cancelled = false;
     setRenderError(null);
+    // Retire the previous scan's disk bookkeeping HERE, in the one effect keyed on `importId`.
+    // The build effect that refills it re-runs on page COUNT, so two scans of equal length
+    // would otherwise share a page list — see `diskRef`.
+    diskRef.current = null;
+    diskPagesRef.current = new Set();
+    diskPendingRef.current.clear();
+    stopPrerender();
     // FAST PATH: this scan was decoded earlier this session and the store kept the doc alive
     // across the tab-bounce remount. Reuse it — no re-fetch, no JPEG2000 re-decode — and adopt
     // its surviving raster cache so every page already rendered comes back from a blob, not blank.
@@ -951,6 +1023,8 @@ export function PdfReader({
         // mount's DOM, so revoke now — a remount recreates them from the surviving blobs.
         tasksRef.current.forEach((t) => t.cancel());
         tasksRef.current.clear();
+        // The background walk holds `docRef` through its awaits — stop it before the doc goes.
+        stopPrerender();
         docRef.current = null;
         entryRef.current = null;
         renderedRef.current.clear();
@@ -1076,19 +1150,61 @@ export function PdfReader({
     // size. A same-signature remount (leaving Library and coming back) keeps every blob, so those
     // pages restore instantly instead of re-decoding. First decode has layoutKey "" so this clears
     // an already-empty map and records the signature.
+    const layoutKey = layoutSignature(hostW, hostH, horizontal, dpr);
     const entry = entryRef.current;
     if (entry) {
-      const key = layoutSignature(hostW, hostH, horizontal, dpr);
-      if (entry.layoutKey !== key) {
+      if (entry.layoutKey !== layoutKey) {
         entry.rasters.clear();
         entry.rasterOrder.length = 0;
-        entry.layoutKey = key;
+        entry.layoutKey = layoutKey;
         // The display URLs point at those stale-resolution pixels, and every img that showed
         // them went down with the old wrappers above — revoke the lot. A same-signature
         // rebuild keeps them: the attach pass re-uses them for the same blobs.
         dropAllRasterUrls();
       }
     }
+
+    /**
+     * Point the DISK store at this layout, and ask it what it already holds.
+     *
+     * Keyed one notch finer than the memory cache: `spreadMode` decides whether a landscape
+     * screen shows one page or two, which halves the slot width — and therefore the resolution
+     * a page is rendered at — without changing the host box the signature is made from. The
+     * in-memory rasters tolerate that (an `<img>` scales), but these pixels are kept for
+     * months, so they are keyed by what they actually are rather than by what happened to
+     * share a signature.
+     *
+     * Issued HERE, before the wrapper loop, so the listing overlaps the per-page size reads
+     * below and has almost always resolved by the time the first reconcile wants it.
+     */
+    const diskKey = `${layoutKey}:p${perScreen}`;
+    const diskAt = { docId: importId, key: diskKey };
+    diskRef.current = diskAt;
+    diskPagesRef.current = new Set();
+    diskPendingRef.current.clear();
+    prerenderFailedRef.current.clear();
+    const storedPages = openLayout(importId, diskKey)
+      .then((stored) => {
+        // Adopt the listing the MOMENT it lands rather than waiting for the loop below to
+        // finish measuring the document, and start pulling the pages around the reader back
+        // into memory straight away. On a remount over a big scan the aspect probe below is N
+        // awaits long, and every one of them used to be a blank screen; now the pixels are
+        // decoded and waiting by the time there is a wrapper to put them in.
+        if (cancelled || diskRef.current !== diskAt) return stored;
+        diskPagesRef.current = stored;
+        for (const n of diskRestoreTargets(
+          pageRef.current,
+          doc.numPages,
+          KEEP_WINDOW,
+          (p) => stored.has(p),
+          (p) => rasterRef.current.has(p),
+          () => false,
+        )) {
+          restoreFromDisk(n);
+        }
+        return stored;
+      })
+      .catch(() => new Set<number>());
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -1191,11 +1307,25 @@ export function PdfReader({
         return Math.max(worst, Math.min(px, MAX_CANVAS_PX));
       }, 0);
 
+      /**
+       * ADOPT THE DISK INDEX BEFORE THE FIRST RECONCILE — this is the reopen fix.
+       *
+       * Reconcile decides between "attach the pixels we have" and "start a pdf.js render", and
+       * it can only prefer the first if it knows the store holds this page. Reconciling before
+       * the listing lands would set a fresh render going for the page you are looking at,
+       * which is the several-hundred-millisecond blank this whole cache exists to remove — and
+       * the render would then win the race and make the read pointless.
+       */
+      const onDisk = await storedPages;
+      if (cancelled) return;
+      diskPagesRef.current = onDisk;
       // Publish the geometry only once every host exists, so the overlays mount together
       // with a complete set of containers rather than racing the build loop.
       setPageGeom(geom);
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
+      // Then fill in everything nobody has looked at yet, in the background.
+      startPrerender();
     })();
 
     return () => {
@@ -1220,6 +1350,10 @@ export function PdfReader({
        */
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      // The background walk renders into wrappers this teardown is about to orphan, and its
+      // pixels are keyed to a layout that is no longer the reader's. Stop it here; the rebuild
+      // starts a fresh walk against the new layout, skipping whatever the old one banked.
+      stopPrerender();
       discardCanvasesIn(host);
       paintedRef.current.clear();
     };
@@ -1587,6 +1721,61 @@ export function PdfReader({
     if (!hostShowsRasterImg(canvasHostsRef.current[n - 1])) dropRasterUrl(n);
     rasterRef.current.set(n, blob);
     bumpRaster(n);
+    // …and through to disk, so these pixels outlive the app process. Skipped when the store
+    // already holds this page — which is exactly the case when the blob CAME from the store.
+    keepOnDisk(n, blob);
+  };
+
+  /**
+   * Write a page's pixels through to the durable store.
+   *
+   * Fire-and-forget: the reader never waits on the disk, and a device that cannot store the
+   * page (full disk, no filesystem on the web tier) simply keeps the old behaviour of
+   * re-rendering it next time. `diskPagesRef` is only updated on a CONFIRMED write, so a
+   * failure can never leave the reader believing in pixels it would then fail to read back.
+   */
+  const keepOnDisk = (n: number, blob: Blob): void => {
+    const at = diskRef.current;
+    if (!at || diskPagesRef.current.has(n)) return;
+    void writePage(at.docId, at.key, n, blob).then((ok) => {
+      if (ok && diskRef.current === at) diskPagesRef.current.add(n);
+    });
+  };
+
+  /**
+   * Put a page's stored pixels back into the memory cache, and on the page.
+   *
+   * The cheap half of "never render the same page twice": a ~300KB JPEG read costs a few
+   * milliseconds against the several hundred a pdf.js decode of the same page costs, so any
+   * page the store holds is restored rather than re-rendered — whether it was rendered in an
+   * earlier session, by the background prerender pass, or dropped from memory by the LRU.
+   *
+   * Every guard here exists because the read is async and the reader may have moved on: the
+   * (document, layout) pair may have changed, a fresh render may have claimed the page, and a
+   * read that comes back empty means the file is gone — in which case the page is dropped from
+   * the index so the next pass renders it honestly instead of asking again for ever.
+   */
+  const restoreFromDisk = (n: number): void => {
+    const at = diskRef.current;
+    if (!at || diskPendingRef.current.has(n) || rasterRef.current.has(n)) return;
+    diskPendingRef.current.add(n);
+    void (async () => {
+      try {
+        const blob = await readPage(at.docId, at.key, n);
+        if (diskRef.current !== at) return; // rotated, or a different scan, while we read
+        if (!blob || blob.size === 0) {
+          diskPagesRef.current.delete(n);
+          return;
+        }
+        if (rasterRef.current.has(n)) return; // a render beat the read to it
+        putRaster(n, blob);
+        attachRasterImg(n);
+      } catch {
+        diskPagesRef.current.delete(n); // unreadable — let it re-render
+      } finally {
+        diskPendingRef.current.delete(n);
+      }
+    })();
   };
 
   const renderPage = (n: number): void => {
@@ -1612,6 +1801,7 @@ export function PdfReader({
       inFlightRef.current,
       rasterRef.current.has(n),
       hostStateOf(canvasHost),
+      diskPagesRef.current.has(n),
     );
     if (plan === "skip") return;
     if (plan === "bump-lru") {
@@ -1621,6 +1811,13 @@ export function PdfReader({
     if (plan === "attach-img") {
       attachRasterImg(n);
       bumpRaster(n);
+      return;
+    }
+    if (plan === "restore-disk") {
+      // These pixels already exist — reading them back is milliseconds against the several
+      // hundred a re-decode costs. No claim is taken: like the img path, a restored page holds
+      // no live canvas, so it must never enter the claim machinery (see `renderPlan`).
+      restoreFromDisk(n);
       return;
     }
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
@@ -1805,6 +2002,224 @@ export function PdfReader({
         inFlightRef.current.delete(n);
       }
     });
+  };
+
+  /** Stop the background walk, if one is running. Idempotent; safe to call from any teardown. */
+  const stopPrerender = (): void => {
+    if (prerenderRef.current) prerenderRef.current.stop = true;
+    prerenderRef.current = null;
+  };
+
+  /**
+   * Wait until the reader is doing nothing that a page render would spoil.
+   *
+   * The whole pass is a background nicety, so it never competes: not while a swipe is moving
+   * (a rasterisation mid-scroll is the stutter `reconcile` refuses to cause), not during a
+   * pinch, not while the live window still has a render in flight (the page under the eye is
+   * always worth more than a page nobody has reached), and not while the app is in the
+   * background — where the work would be half-done at best and is exactly the memory pressure
+   * that gets a suspended app killed.
+   */
+  const prerenderQuiet = (token: { stop: boolean }): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const tick = (): void => {
+        if (token.stop) {
+          resolve();
+          return;
+        }
+        const busy =
+          scrollingRef.current ||
+          gestureActiveRef.current ||
+          inFlightRef.current.size > 0 ||
+          document.hidden;
+        if (!busy) {
+          resolve();
+          return;
+        }
+        window.setTimeout(tick, PRERENDER_POLL_MS);
+      };
+      tick();
+    });
+
+  /**
+   * Rasterise ONE page straight to the disk store, touching neither the DOM nor the memory
+   * cache.
+   *
+   * The two omissions are the point. Nothing is attached, so the pass cannot disturb what is on
+   * screen or spend a frame of layout; and nothing enters `rasterRef`, so a 200-page walk
+   * cannot evict the pages under the reader's eye out of an LRU that only holds 64 (nor attach
+   * 200 `<img>`s, which is what "keep every page in memory" would really mean — see
+   * `imgAttachTargets`). Disk is the complete copy of the document; memory stays the hot set
+   * over it.
+   *
+   * Sized exactly like `renderPage`, including the `MAX_CANVAS_PX` back-off, so the pixels it
+   * banks are the pixels the live path would have drawn — a restored page is indistinguishable
+   * from a freshly rendered one. Goes through `queue(n, …)` and registers its task in
+   * `tasksRef`, so it can never run alongside the live render of the same page and any gesture
+   * cancels it mid-flight (`cancelRenders`).
+   */
+  const prerenderPage = (n: number, token: { stop: boolean }): Promise<PrerenderResult> =>
+    new Promise<PrerenderResult>((resolve) => {
+      queue(n, async () => {
+        const at = diskRef.current;
+        const doc = docRef.current;
+        const wrapper = wrappersRef.current[n - 1];
+        // Anything that means "not now" — the walk re-derives what is left on its next turn.
+        if (token.stop || !at || !doc || !wrapper) {
+          resolve("not-now");
+          return;
+        }
+        // Someone else owns this page's pixels: the live renderer is drawing it (its own idle
+        // encode will cache it), or it is cached already.
+        if (renderedRef.current.has(n) || inFlightRef.current.has(n)) {
+          resolve("not-now");
+          return;
+        }
+        if (rasterRef.current.has(n) || diskPagesRef.current.has(n)) {
+          resolve("stored");
+          return;
+        }
+        let canvas: HTMLCanvasElement | null = null;
+        let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
+        try {
+          const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
+          const dpr = dprRef.current;
+          pg = await doc.getPage(n);
+          if (token.stop) {
+            resolve("not-now");
+            return;
+          }
+          // Same clean-slate requirement as the live path: pdf.js's decoded image objects do
+          // not survive a previous render, and a page drawn without this comes out white.
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          let scale = (cssW / base.width) * dpr;
+          const px = base.width * scale * (base.height * scale);
+          if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+          const vp = pg.getViewport({ scale });
+          canvas = document.createElement("canvas");
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("no 2d context");
+          const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+          tasksRef.current.set(n, task);
+          await task.promise;
+          if (token.stop || diskRef.current !== at) {
+            resolve("not-now");
+            return;
+          }
+          const blob = await new Promise<Blob | null>((done) =>
+            canvas!.toBlob((b) => done(b), "image/jpeg", 0.92),
+          );
+          if (!blob) {
+            resolve("failed"); // the encoder refused these pixels; it will refuse them again
+            return;
+          }
+          if (diskRef.current !== at) {
+            resolve("not-now");
+            return;
+          }
+          const ok = await writePage(at.docId, at.key, n, blob);
+          if (ok && diskRef.current === at) diskPagesRef.current.add(n);
+          resolve(ok ? "stored" : "failed");
+        } catch (e) {
+          // A gesture cancelled this render — the ordinary way the pass is interrupted, and not
+          // a failure: the walk comes back to the page once the reader is still again. Anything
+          // else is a page that will not rasterise, and asking again would spin the walk on it.
+          resolve(e instanceof Error && e.name === "RenderingCancelledException" ? "not-now" : "failed");
+        } finally {
+          tasksRef.current.delete(n);
+          // The full-page surface is ~20MB and iOS keeps a detached canvas charged until a GC
+          // that may arrive after the jetsam killer, so hand it back NOW (see `discardCanvas`),
+          // and hand pdf.js its decoded page image (~35MB) back with it. This is what makes
+          // walking a 200-page document cost one page of memory rather than the document's.
+          // Safe here, unlike at a bare call site: this IS the page's queue slot, so no render
+          // of the same page can be in flight to be blanked by it.
+          discardCanvas(canvas);
+          try {
+            pg?.cleanup();
+          } catch {
+            /* best effort — a page we cannot reach is a page we cannot leak */
+          }
+        }
+      });
+    });
+
+  /**
+   * RENDER THE WHOLE DOCUMENT, in the background.
+   *
+   * The reader used to rasterise a page only when it entered the live window, so a scan opened
+   * at page 1 had never so much as looked at page 2: every first turn to a page cost a
+   * multi-hundred-millisecond pdf.js decode, and the pages after the one you were on simply did
+   * not exist yet. This pass walks the rest of the document while the reader sits still and
+   * banks each page in the disk store, so the FIRST turn to any page is already as fast as the
+   * second — and stays that way in every later session, because the store outlives the process.
+   *
+   * Strictly one page at a time. `queue` only serialises per PAGE, so a loop that fired every
+   * page at once would start N concurrent cold JPEG2000 decodes; sequential is also what keeps
+   * the transient cost at one canvas rather than the document's worth.
+   *
+   * The order is re-derived from the reader's CURRENT page on every turn of the loop, so the
+   * walk follows the reader: jump to page 300 and the pass starts filling in around page 300
+   * rather than plodding on from page 4.
+   */
+  const startPrerender = (): void => {
+    stopPrerender();
+    const token = { stop: false };
+    prerenderRef.current = token;
+    void (async () => {
+      while (!token.stop) {
+        const total = wrappersRef.current.length;
+        if (!total || !docRef.current || !diskRef.current) return;
+        const next = prerenderOrder(
+          currentPage(),
+          total,
+          // "Already someone's job" rather than strictly "already cached". A page the live
+          // window has CLAIMED is being drawn for the screen and caches itself on the way out
+          // (the idle encode, then `cacheRasterThenDiscard` on release) — asking the walk to
+          // render it too would rasterise the same page twice, and because the claim outlives
+          // the render, the walk would otherwise hand back that same page on every turn of the
+          // loop for as long as the reader sat on it.
+          (n) =>
+            renderedRef.current.has(n) ||
+            rasterRef.current.has(n) ||
+            diskPagesRef.current.has(n) ||
+            prerenderFailedRef.current.has(n),
+        )[0];
+        if (next === undefined) {
+          /**
+           * Nothing the walk may render RIGHT NOW — two very different situations.
+           *
+           * The document is complete: every page is cached (or was tried and could not be), so
+           * the walk is finished and ends. Or the only pages left are ones the live window is
+           * holding: those come back into reach the moment the reader turns away from them, so
+           * the walk waits rather than ending — ending would leave a document one page short
+           * for the whole session, and it is precisely the page the reader opened on.
+           */
+          const cached = (n: number): boolean =>
+            rasterRef.current.has(n) ||
+            diskPagesRef.current.has(n) ||
+            prerenderFailedRef.current.has(n);
+          let outstanding = 0;
+          for (let n = 1; n <= total; n++) if (!cached(n)) outstanding++;
+          if (outstanding === 0) return;
+          await new Promise<void>((wake) => window.setTimeout(wake, PRERENDER_POLL_MS));
+          continue;
+        }
+        await prerenderQuiet(token);
+        if (token.stop) return;
+        const outcome = await prerenderPage(next, token);
+        if (token.stop) return;
+        // Only a page that was actually TRIED and could not be kept is retired. "not-now" (a
+        // gesture cancelled the render, the live path owns the page) leaves it in the walk, and
+        // `prerenderQuiet` makes the retry wait for the reader to be still again — otherwise a
+        // reader who turns pages steadily would slowly retire the document.
+        if (outcome === "failed") prerenderFailedRef.current.add(next);
+        // Hand the main thread back between pages, always — this is background work.
+        await new Promise<void>((wake) => idle(wake));
+      }
+    })();
   };
 
   /**
@@ -2170,6 +2585,30 @@ export function PdfReader({
      */
     for (const n of imgAttachTargets(rasterRef.current.keys(), paintedRef.current, inFlightRef.current)) {
       attachRasterImg(n);
+    }
+    /**
+     * READ AHEAD FROM DISK. The store holds the whole document; memory holds ~64 pages of it.
+     * This is the bridge: pages near the reader that exist on disk but not in memory are read
+     * back BEFORE they are needed, so a flick across them meets a full-res img already in the
+     * DOM rather than waiting even the few milliseconds a read costs.
+     *
+     * Deliberately the same width as the placeholder window rather than the live one — a disk
+     * read is cheap enough to spend on a page the reader might reach, and cheap enough that
+     * being wrong about it costs nothing. Wider than this would only churn the memory LRU,
+     * which is what bounds how many `<img>`s the document can have on the page at once.
+     */
+    for (const n of diskRestoreTargets(
+      cur,
+      total,
+      PLACEHOLDER_WINDOW,
+      (p) => diskPagesRef.current.has(p),
+      (p) => rasterRef.current.has(p),
+      (p) =>
+        diskPendingRef.current.has(p) ||
+        inFlightRef.current.has(p) ||
+        renderedRef.current.has(p),
+    )) {
+      restoreFromDisk(n);
     }
     for (const n of want) renderPage(n);
   };
