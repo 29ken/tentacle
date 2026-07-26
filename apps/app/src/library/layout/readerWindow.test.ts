@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   budgetedPages,
   canvasesAffordable,
+  diskRestoreTargets,
+  prerenderOrder,
   isNear,
   KEEP_WINDOW,
   layoutSignature,
@@ -327,6 +329,84 @@ describe("renderPlan (once rendered, never rendered again)", () => {
   it("skips a claimed or in-flight page so a second concurrent render can't start", () => {
     expect(renderPlan(3, new Set([3]), none, true, "empty")).toBe("skip");
     expect(renderPlan(3, none, new Set([3]), false, "empty")).toBe("skip");
+  });
+
+  it("reads a page back off disk instead of re-decoding it", () => {
+    expect(renderPlan(3, none, none, false, "empty", true)).toBe("restore-disk");
+    expect(renderPlan(3, none, none, false, "placeholder", true)).toBe("restore-disk");
+  });
+
+  it("prefers the memory raster to the disk copy — no I/O when the pixels are already here", () => {
+    expect(renderPlan(3, none, none, true, "empty", true)).toBe("attach-img");
+    expect(renderPlan(3, none, none, true, "img", true)).toBe("bump-lru");
+  });
+
+  it("still fresh-renders a page that is in neither cache", () => {
+    expect(renderPlan(3, none, none, false, "empty", false)).toBe("fresh-render");
+  });
+
+  it("skip outranks the disk copy — a claimed page is nobody else's to touch", () => {
+    expect(renderPlan(3, new Set([3]), none, false, "empty", true)).toBe("skip");
+    expect(renderPlan(3, none, new Set([3]), false, "empty", true)).toBe("skip");
+  });
+});
+
+describe("diskRestoreTargets (the hot set over the on-disk document)", () => {
+  const no = () => false;
+  const all = () => true;
+
+  it("restores the pages around the reader, nearest first and ahead before behind", () => {
+    expect(diskRestoreTargets(5, 20, 2, all, no, no)).toEqual([5, 6, 4, 7, 3]);
+  });
+
+  it("clamps to the document at both ends", () => {
+    expect(diskRestoreTargets(1, 3, 5, all, no, no)).toEqual([1, 2, 3]);
+    expect(diskRestoreTargets(3, 3, 5, all, no, no)).toEqual([3, 2, 1]);
+  });
+
+  it("skips pages already in memory — the disk read would buy nothing", () => {
+    expect(diskRestoreTargets(5, 20, 2, all, (n) => n === 5, no)).toEqual([6, 4, 7, 3]);
+  });
+
+  it("skips pages that are rendering or already being read back", () => {
+    expect(diskRestoreTargets(5, 20, 1, all, no, (n) => n === 6)).toEqual([5, 4]);
+  });
+
+  it("is empty when nothing in the window is on disk", () => {
+    expect(diskRestoreTargets(5, 20, 3, no, no, no)).toEqual([]);
+  });
+
+  it("is empty for a document with no pages", () => {
+    expect(diskRestoreTargets(1, 0, 3, all, no, no)).toEqual([]);
+  });
+});
+
+describe("prerenderOrder (the whole document, in the background)", () => {
+  const nothingCached = () => false;
+
+  it("covers every page of the document", () => {
+    expect(prerenderOrder(1, 5, nothingCached).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("works outward from where the reader is, forward on a tie", () => {
+    expect(prerenderOrder(3, 5, nothingCached)).toEqual([3, 4, 2, 5, 1]);
+  });
+
+  it("skips what is already cached, so an interrupted pass resumes", () => {
+    expect(prerenderOrder(1, 5, (n) => n <= 3)).toEqual([4, 5]);
+  });
+
+  it("is empty once the whole document is cached", () => {
+    expect(prerenderOrder(1, 5, () => true)).toEqual([]);
+  });
+
+  it("clamps a current page outside the document", () => {
+    expect(prerenderOrder(99, 3, nothingCached)).toEqual([3, 2, 1]);
+    expect(prerenderOrder(0, 3, nothingCached)).toEqual([1, 2, 3]);
+  });
+
+  it("is empty for a document with no pages", () => {
+    expect(prerenderOrder(1, 0, nothingCached)).toEqual([]);
   });
 });
 
