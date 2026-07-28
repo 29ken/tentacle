@@ -676,16 +676,19 @@ export function FullscreenScore({
       >
         {perPage ? (
           // BETA per-page reader — mounted INSTEAD of ScoreView. Takes the SAME `annotation` object
-          // (ink/stamps/eraser anchored PER PAGE at each page's own note size) and now the SAME
-          // `cursorBeat` — a computed cursor line over the merged snapshot, since it has no live OSMD
-          // engraving. Drag-to-seek is a later increment (no `onSeekBeat`/`seekOnTap` yet). Keyed on
-          // size so a preset change remounts it. Reuses onPageInfo/onRendered for counter + filmstrip.
+          // (ink/stamps/eraser anchored PER PAGE at each page's own note size) and the SAME cursor
+          // props — a computed line over the merged snapshot (it has no live OSMD engraving) that
+          // follows playback and can be DRAGGED to seek, the immersive reader's gesture. `seekOnTap`
+          // is false in both: a tap belongs to the shell's chrome toggle. Keyed on size so a preset
+          // change remounts it. Reuses onPageInfo/onRendered for counter + filmstrip.
           <PerPageScoreView
             key={`pp-${size}`}
             ref={perPageRef}
             musicXmlUrl={musicXmlUrl}
             engravingUnits={unitsForSize(size)}
             cursorBeat={beat}
+            onSeekBeat={onSeekBeat}
+            seekOnTap={false}
             spreadInLandscape={landscapeSpread}
             onPageInfo={setPageInfo}
             onRendered={() => setRenderTick((t) => t + 1)}

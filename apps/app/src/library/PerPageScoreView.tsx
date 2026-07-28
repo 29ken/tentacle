@@ -60,6 +60,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
@@ -70,7 +71,7 @@ import { buildSnapshot } from "./layout/snapshot.ts";
 import { MarkOverlay } from "./layout/MarkOverlay.tsx";
 import { StampPalette } from "./annot/StampPalette.tsx";
 import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnapshot.ts";
-import { cursorRectForBeat } from "./layout/perPageCursor.ts";
+import { beatAtPagePoint, cursorRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
@@ -217,6 +218,19 @@ interface PerPageScoreViewProps {
    * When it crosses onto a new page the reader follows (a smooth scroll, never while drawing).
    */
   cursorBeat?: number | null;
+  /**
+   * Seek by DRAGGING the cursor line — the immersive reader's gesture, reproduced here against the
+   * computed line. A grab that lands on/near the line pins a drag (the nav touch handlers stand down
+   * for it, exactly as they do for a pen stroke); the line previews under the finger and, on release,
+   * this reports the written beat to seek to. Absent = read-only (the line only follows playback).
+   */
+  onSeekBeat?: (beat: number) => void;
+  /**
+   * Does a plain TAP on a note seek? Matches `ScoreView.seekOnTap`. The fullscreen shell passes
+   * false — taps toggle chrome there, and seeking is the line drag — so this exists only so the two
+   * readers take the same prop. A tap never seeks unless this is true.
+   */
+  seekOnTap?: boolean;
 }
 
 /** Whole-page turns above this stay snap-per-flick; a page taller than the screen scrolls freely
@@ -256,6 +270,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       onRendered,
       annotation,
       cursorBeat,
+      onSeekBeat,
+      seekOnTap = false,
     },
     ref,
   ) {
@@ -268,6 +284,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const pagePitch = PAGE_H + GAP_PX;
 
     const wrapRef = useRef<HTMLDivElement>(null);
+    /** The SCALED layer (the one carrying the pinch transform, whose pixels ARE the snapshot's
+     *  coordinates) — a seek drag measures client points against this rect, not the wrap's. */
+    const layerRef = useRef<HTMLDivElement>(null);
+    /** The drawn cursor line, so a grab can be hit-tested against its real on-screen rect (the
+     *  immersive reader hit-tests OSMD's cursor element the same way). */
+    const cursorElRef = useRef<HTMLDivElement>(null);
     /** Offscreen host OSMD engraves each slice into; its SVG is captured, never shown here. */
     const captureHostRef = useRef<HTMLDivElement>(null);
     /**
@@ -384,13 +406,20 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * notes + the page's on-screen box origin; null when there is no cursor beat or no note to place
      * it on. `perPageCursor` is the tested geometry; this only adds the origin offset.
      */
+    /**
+     * The beat the line is being DRAGGED to, or null when no seek drag is in flight. While set it
+     * OVERRIDES `cursorBeat` for display, so the line tracks the finger live and the shell's playback
+     * beat (which keeps arriving during the drag) can't fight it. Released on pointer up/cancel.
+     */
+    const [dragBeat, setDragBeat] = useState<number | null>(null);
+    const shownBeat = dragBeat ?? cursorBeat ?? null;
     const cursorLine = useMemo(() => {
-      if (cursorBeat == null || !snapshot) return null;
-      const r = cursorRectForBeat(snapshot.notes, snapshot.measures, cursorBeat);
+      if (shownBeat == null || !snapshot) return null;
+      const r = cursorRectForBeat(snapshot.notes, snapshot.measures, shownBeat);
       if (!r) return null;
       const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
       return { left: o.x + r.x, top: o.y + r.yTop, height: Math.max(0, r.yBottom - r.yTop), page: r.page };
-    }, [cursorBeat, snapshot, pageOrigins]);
+    }, [shownBeat, snapshot, pageOrigins]);
 
     /**
      * Follow the music across pages. When the cursor crosses onto a NEW page during playback, bring
@@ -408,6 +437,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // a dep precisely so lifting the pen re-runs this and the reader catches up to the current page.
       if (page == null || page === cursorPageRef.current) return;
       if (penStrokeActive) return; // don't yank a page out from under a drawing hand — retry on lift
+      if (dragBeat != null) return; // a seek drag owns the view; never scroll under the finger
       const wrap = wrapRef.current;
       const origins = originsYRef.current;
       if (!wrap || origins.length === 0) return;
@@ -415,7 +445,118 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       const stop = spreadActiveRef.current ? rowOfPage(page) : page;
       const i = Math.max(0, Math.min(origins.length - 1, stop));
       wrap.scrollTo({ top: origins[i] * viewRef.current, behavior: "smooth" });
-    }, [cursorLine?.page, penStrokeActive]);
+    }, [cursorLine?.page, penStrokeActive, dragBeat]);
+
+    // ---- seek by dragging the cursor line (the immersive reader's gesture) ----------------
+    /**
+     * The written beat under a CLIENT point, or null off the music. Mirrors `ScoreView.beatAt`: undo
+     * the pinch scale against the scaled layer's own rect, find which page BOX the point is in (both
+     * axes — in a spread the two leaves share a y-band, so a y-only test always picks the right-hand
+     * page and seeks the wrong bar), then ask the tested `beatAtPagePoint` for that page's nearest
+     * note. `snapshot` coordinates ARE the scaled layer's pixels, so no other conversion is needed.
+     */
+    const beatAtClientPoint = useCallback(
+      (clientX: number, clientY: number): number | null => {
+        const layer = layerRef.current;
+        if (!layer || !snapshot) return null;
+        const scale = viewRef.current;
+        if (!(scale > 0)) return null;
+        const r = layer.getBoundingClientRect();
+        const lx = (clientX - r.left) / scale;
+        const ly = (clientY - r.top) / scale;
+        let page = -1;
+        for (let i = 0; i < pageOrigins.length; i++) {
+          const o = pageOrigins[i];
+          if (!o) continue;
+          if (lx >= o.x && lx <= o.x + PAGE_W && ly >= o.y && ly <= o.y + PAGE_H) page = i;
+        }
+        if (page < 0) return null; // in a gap between pages/leaves — not a seek
+        const o = pageOrigins[page] ?? { x: 0, y: 0 };
+        return beatAtPagePoint(snapshot.notes, snapshot.measures, page, lx - o.x, ly - o.y);
+      },
+      [snapshot, pageOrigins, PAGE_W, PAGE_H],
+    );
+
+    /**
+     * The live drag. A ref (not state) so the once-registered touch listeners can read it without
+     * re-subscribing, and so `onTouchStart` can stand the nav gestures down for its duration exactly
+     * as it does for a pen stroke — otherwise the same finger would pan/turn the sheet while dragging.
+     */
+    const seekDragRef = useRef<{ pointerId: number; beat: number | null; x: number; y: number } | null>(
+      null,
+    );
+    /** Latched by a drag-drop so the click it generates never reaches the shell's chrome toggle. */
+    const suppressClickRef = useRef(false);
+    /** Is the pointer within grabbing distance of the drawn line? The immersive reader's ±22/±10 px
+     *  slop, in CLIENT px (the line's on-screen rect already includes the pinch scale). */
+    const nearCursorLine = (clientX: number, clientY: number): boolean => {
+      const el = cursorElRef.current;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return (
+        clientX >= r.left - 22 && clientX <= r.right + 22 && clientY >= r.top - 10 && clientY <= r.bottom + 10
+      );
+    };
+
+    const onSeekPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+      // Discharge a stale suppression first. `endSeekDrag` latches one expecting a trailing click to
+      // consume it — but iOS synthesizes NO click after a touch that actually dragged, so after every
+      // real line drag the latch survives and would eat the NEXT tap (the shell's chrome toggle). A
+      // genuine drop-click always arrives before the next pointerdown, so clearing here is safe.
+      suppressClickRef.current = false;
+      if (!onSeekBeat || loading) return;
+      if (seekDragRef.current || pinchActiveRef.current || penStrokeActiveRef.current) return;
+      // A finger is the NAVIGATOR once the Pencil is the writer — it must pan/turn, never seek.
+      if (e.pointerType === "touch" && navByFingerRef.current) return;
+      if (!nearCursorLine(e.clientX, e.clientY)) return; // grabs elsewhere still scroll the sheet
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      seekDragRef.current = { pointerId: e.pointerId, beat: null, x: e.clientX, y: e.clientY };
+      setDragBeat(shownBeat); // pin the line where it is; moves refine it
+    };
+
+    const onSeekPointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+      const drag = seekDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      // A finger never holds perfectly still, so require real movement before this counts as a drag —
+      // the same slop the turn gesture uses to tell a tap from a swipe. Below it the touch stays a
+      // TAP: no seek, no swallowed click, so the shell's chrome toggle still fires.
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= TURN_TAP_SLOP_PX) return;
+      const beat = beatAtClientPoint(e.clientX, e.clientY);
+      if (beat == null) return; // dragged off the music — hold the last good position
+      drag.beat = beat;
+      setDragBeat(beat);
+    };
+
+    /** End the drag: seek to where it was dropped, and release the display override so the line goes
+     *  back to following playback. Also the pointercancel path (iOS steals a pointer freely), which
+     *  must NOT seek — a cancelled gesture is not a choice. */
+    const endSeekDrag = (e: ReactPointerEvent<HTMLDivElement>, commit: boolean): void => {
+      const drag = seekDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      seekDragRef.current = null;
+      setDragBeat(null);
+      // The drop also fires a click. In the fullscreen shell a click TOGGLES CHROME, so dropping a
+      // dragged line would flash the bars — latch it and swallow that one click. ONLY when the drag
+      // actually moved (`drag.beat` is set by the first pointermove): a bare TAP inside the grab band
+      // pins a drag too, and latching for it would swallow a tap that neither seeks nor toggles the
+      // chrome — a dead strip down the sheet wherever the cursor happens to sit.
+      if (drag.beat != null) suppressClickRef.current = true;
+      if (commit && drag.beat != null) onSeekBeat?.(drag.beat);
+    };
+
+    const onSeekClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
+      if (suppressClickRef.current) {
+        suppressClickRef.current = false;
+        e.stopPropagation(); // the click that ends a line drag is not a tap
+        return;
+      }
+      // A plain tap seeks only when the host asks for it (the fullscreen shell does not — taps are
+      // its chrome toggle, and seeking there is the line drag above).
+      if (!seekOnTap || !onSeekBeat || loading) return;
+      const beat = beatAtClientPoint(e.clientX, e.clientY);
+      if (beat != null) onSeekBeat(beat);
+    };
 
     // ---- page turns (the SAME editor the immersive reader uses) --------------------------
     /**
@@ -1000,6 +1141,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (f.length === 2) {
           const d = dist(f[0], f[1]);
           if (d <= 0) return;
+          // A SECOND finger outranks a pinned line drag — this is a pinch, not a seek. (pointerdown
+          // precedes touchstart, and the cursor line is drawn from the first beat onward, so a pinch
+          // whose first finger happens to land near the line would otherwise arrive here already
+          // "dragging" and lose its zoom.) Clear the display override TOO: `endSeekDrag` early-returns
+          // once the ref is null, so nothing else would ever release `dragBeat` — the line would
+          // freeze and the page-follow stay disabled for the rest of the mount.
+          seekDragRef.current = null;
+          setDragBeat(null);
           turning = false; // a second finger promotes a nascent turn into a pinch…
           panning = false; // …and a hand-driven pan too
           startDist = d;
@@ -1037,7 +1186,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // At the reading fit a one-finger swipe TURNS pages (hand-driven, so a native flick's
         // momentum can't fight the settle) — whether or not a Pencil owns drawing, the finger
         // navigates while the pen writes on the overlay. Checked BEFORE the pen-mode pan.
-        if (paged || half) {
+        // A pinned line drag owns this ONE finger: turning would scroll the music out from under it
+        // and land the seek on a bar the user never aimed at. (A second finger cancels the drag
+        // above, so this only stands down the genuine one-finger drag.)
+        if (!seekDragRef.current && (paged || half)) {
           turnHalf = half;
           if (settleTarget != null) {
             wrap.scrollTop = settleTarget; // finish an in-flight settle before measuring
@@ -1053,7 +1205,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // HAND, since the overlay above is `touch-action: none` and native scroll is off. In every
         // other state (read mode, or a finger-draw session) leave the touch alone — native scroll
         // and finger drawing behave exactly as before annotation existed.
-        if (navByFingerRef.current) {
+        if (!seekDragRef.current && navByFingerRef.current) {
           panning = true;
           pinchActiveRef.current = false;
           panStart = { x: f[0].clientX, y: f[0].clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
@@ -1065,8 +1217,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         const f = fingers(e.touches);
         if (turning) {
           // A stroke took over under the pen (a resting palm reached here first) — stand the turn
-          // down so its lift does not slide the sheet out from under the line.
-          if (penStrokeActiveRef.current) {
+          // down so its lift does not slide the sheet out from under the line. A seek drag that got
+          // pinned after this turn began (the grab lands on the line mid-gesture) claims it the same
+          // way, so the sheet never scrolls while the cursor is being dragged.
+          if (penStrokeActiveRef.current || seekDragRef.current) {
             turning = false;
             wrap.style.touchAction = "";
             return;
@@ -1105,8 +1259,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const cancelledTouch = e.type === "touchcancel";
           // A TAP (never moved past slop) is the shell's chrome toggle — no settle, so the click
           // that follows arrives with the sheet exactly where it was. A stroke that took over
-          // mid-drag gets the same stand-down.
-          if ((!turnStart.moved && !cancelledTouch) || penStrokeActiveRef.current) return;
+          // mid-drag gets the same stand-down, and so does a cursor-line seek drag (the reference's
+          // `|| seekDragRef.current`): a settle would slide the music out from under the line.
+          if (
+            (!turnStart.moved && !cancelledTouch) ||
+            penStrokeActiveRef.current ||
+            seekDragRef.current
+          ) {
+            return;
+          }
           const velocity =
             !cancelledTouch && sampleIsFresh(samples.last, performance.now())
               ? releaseVelocity(samples.prev, samples.last)
@@ -1197,8 +1358,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           // immersive `ScoreView` does. A hovering pen fires moves before contact — latch on that too.
           onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
             if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
+            onSeekPointerDown(e); // a grab ON the cursor line starts a seek drag; elsewhere scrolls
           }}
+          onClick={onSeekClick}
+          onPointerUp={(e: ReactPointerEvent<HTMLDivElement>) => endSeekDrag(e, true)}
+          // A cancelled pointer (iOS steals one on a scroll/system gesture) is not a choice — drop
+          // the drag WITHOUT seeking, leaving playback where it was.
+          onPointerCancel={(e: ReactPointerEvent<HTMLDivElement>) => endSeekDrag(e, false)}
           onPointerMove={(e: ReactPointerEvent<HTMLDivElement>) => {
+            onSeekPointerMove(e);
             if (annotation && !penSeen && isPenPointer(e.pointerType)) notePenSeen();
           }}
           style={{ flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }}
@@ -1210,7 +1378,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
               centered when narrower than the viewport (auto margins collapse once wider). */}
           <div style={{ position: "relative", width: naturalW * view, height: naturalH * view, margin: "0 auto" }}>
             {/* The scaled layer — one transform over every page, so pinch costs nothing per page. */}
-            <div style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${view})`, transformOrigin: "0 0" }}>
+            <div ref={layerRef} style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${view})`, transformOrigin: "0 0" }}>
               {pages.map((pg, i) => {
                 // Where this page's uniform box sits — read from the SAME `pageBoxOrigins` closed form
                 // the marks layer's `pageOrigins` uses, so a mark on page k lands exactly on box k.
@@ -1240,6 +1408,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
               {cursorLine && (
                 <div
                   aria-hidden
+                  ref={cursorElRef}
                   style={{
                     position: "absolute",
                     left: cursorLine.left,
@@ -1248,6 +1417,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                     height: cursorLine.height,
                     background: CURSOR_COLOR,
                     borderRadius: CURSOR_W,
+                    // Never takes events itself: the GRAB is hit-tested against this element's rect by
+                    // the wrap's pointer handler, so the line stays draggable without becoming an
+                    // obstacle that swallows a pinch, a page flick or a pen stroke that crosses it.
                     pointerEvents: "none",
                   }}
                 />
