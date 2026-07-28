@@ -139,6 +139,15 @@ export interface PerPageScoreHandle {
    * natural layout is known (`breakContext` set). An edit re-slices the pages live.
    */
   openPageTurns(): void;
+  /**
+   * The CURRENT layout, for migrating page-frame (pixel) ink onto the music before a note-size
+   * change re-slices every page — `ScoreViewHandle.getMigrationContext`'s twin, so the shell runs
+   * ONE unlock ceremony whichever reader is mounted. The merged snapshot carries per-page staff
+   * spaces, and `pointToAnchor` reads them per page, so a mark migrates against the size of the page
+   * it was actually drawn on. Null until the first slice has landed (migrating blind would misplace
+   * every mark — the shell keeps the lock instead).
+   */
+  getMigrationContext(): { snapshot: LayoutSnapshot; geometry: RenderGeometry } | null;
 }
 
 /** The parsed score + the facts a re-slice reuses, so an override edit never re-parses (see the
@@ -399,6 +408,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         pageSizePx: { width: PAGE_W, height: PAGE_H },
       };
     }, [snapshot, pageOrigins, PAGE_W, PAGE_H]);
+
+    /**
+     * The live layout, mirrored into a ref for `getMigrationContext`. The imperative handle's deps
+     * are `[applyView]`, so a method closing over the `snapshot` state or the `geometry` memo would
+     * hand the shell the FIRST slice's layout forever — and migrating ink against a stale layout
+     * misplaces every mark. Written during render, exactly as `navByFingerRef` above is.
+     */
+    const migrationRef = useRef<{ snapshot: LayoutSnapshot; geometry: RenderGeometry } | null>(null);
+    migrationRef.current = snapshot && geometry ? { snapshot, geometry } : null;
 
     /**
      * The playback cursor line, in the scaled layer's own frozen pixels (the overlay rides the same
@@ -715,6 +733,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         },
         openPageTurns() {
           setShowBreaks(true);
+        },
+        getMigrationContext() {
+          return migrationRef.current;
         },
       }),
       [applyView],

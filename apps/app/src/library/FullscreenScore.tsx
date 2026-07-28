@@ -308,20 +308,7 @@ export function FullscreenScore({
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
-    if (sizeLocked && perPage) {
-      // BETA per-page reader: a size change re-slices EVERY page at a new base size, sliding the
-      // music out from under page-frame (pixel) ink that is pinned to fixed page fractions — and
-      // there is no cross-size migrate in this phase (see the reader). So hard-lock the size rather
-      // than silently misplace the drawings; erasing the ink releases both this and the page-turn
-      // lock. `getMigrationContext`/`migratePixelMarks` are ScoreView-only and stay untouched.
-      window.alert(
-        "Size is locked because you’ve drawn on this piece. Erase your drawings to change the note size.",
-      );
-      return;
-    }
-    // The unlock/auto-turn ceremonies below drive `scoreRef` (the immersive ScoreView), UNMOUNTED in
-    // the beta reader — so they are gated `!perPage`; the PP lock is handled above.
-    if (!perPage && sizeLocked) {
+    if (sizeLocked) {
       /**
        * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
        * before the re-flow every pixel mark is re-anchored to its nearest measure (a `region`
@@ -336,10 +323,11 @@ export function FullscreenScore({
       ) {
         return;
       }
-      // The migration needs the layout the marks were drawn on — the CURRENT frozen snapshot
-      // and geometry, which live inside ScoreView. Not there yet (still parsing/laying out)
-      // means migrating blind, which would misplace every mark — keep the old lock instead.
-      const ctx = scoreRef.current?.getMigrationContext();
+      // The migration needs the layout the marks were drawn on — the CURRENT snapshot and geometry,
+      // which live inside whichever reader is mounted (the per-page one merges its slices into the
+      // same shape). Not there yet (still parsing/laying out) means migrating blind, which would
+      // misplace every mark — keep the old lock instead.
+      const ctx = (perPage ? perPageRef.current : scoreRef.current)?.getMigrationContext();
       if (!ctx) {
         window.alert("Size is locked because you've marked up this piece.");
         return;
@@ -391,14 +379,10 @@ export function FullscreenScore({
     if (sizeLocked) return true; // already locked — there is nothing new to consent to
     // Truthful about the ceremony: the size is no longer unchangeable — changing it later
     // migrates the ink onto the music, which is approximate. The consent names that cost.
-    // The beta per-page reader has no cross-size migrate yet, so there the size HARD-locks
-    // (cycleSize above: "erase your drawings to change the note size"). The consent must
-    // promise what actually happens, so it says that instead of the migrate line — else a
-    // PP user consents to a migration they will never get.
+    // BOTH readers now run that migration (the per-page one merges its slices into the same
+    // snapshot shape), so there is one promise again rather than a per-reader variant.
     const ok = window.confirm(
-      perPage
-        ? `Marking up locks this piece at size ${size} — you'll need to erase your drawings to change the note size later. Continue?`
-        : `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
+      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
     );
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
