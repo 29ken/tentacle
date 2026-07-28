@@ -217,6 +217,7 @@ const DICT: Record<string, string> = {
  "First time? Turn on Settings → Accessibility → Guided Access, then set a passcode.": "第一次使用?打开“设置” → “辅助功能” → “引导式访问”,然后设置一个密码。",
  "Flute": "长笛",
  "Follow": "关注",
+ "Follow back": "回关",
  "Follow other players, share what you're practicing, and cheer each other on. Your practice history stays on this device unless you share a run.": "关注其他演奏者,分享你正在练习的内容,互相加油打气。除非你分享某次练习记录,否则你的练习历史只保存在本设备上。",
  "Following": "已关注",
  "Force streak count": "强制设置连胜天数",

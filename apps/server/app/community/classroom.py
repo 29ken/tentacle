@@ -107,6 +107,25 @@ def get_classroom(
     return _classroom_detail(conn, classroom, user)
 
 
+@router.post("/classrooms/{class_id}/code")
+def refresh_class_code(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Mint a fresh join code for the class (teacher only). The old code stops
+    working the moment this returns — that's the point: it's how a teacher retires
+    a code that travelled further than the students they meant to invite. Everyone
+    already in the class stays in, and requests already pending still stand; only
+    *future* joins need the new code."""
+    _require_teacher(conn, class_id, user)
+    conn.execute(
+        "UPDATE classrooms SET code = ?, updated_at = ? WHERE id = ?",
+        (_unique_class_code(conn), cdb.utcnow_iso(), class_id),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
 @router.delete("/classrooms/{class_id}")
 def delete_classroom(
     class_id: int,

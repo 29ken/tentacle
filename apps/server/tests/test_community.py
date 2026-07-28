@@ -851,6 +851,60 @@ def test_cannot_follow_self_or_missing(client):
     assert client.put("/community/users/nobody/follow", headers=auth).status_code == 404
 
 
+def test_follows_you_drives_follow_back_and_friends(client):
+    """Both halves of the edge, so the app can label the button Follow / Following /
+    Follow back / Friends. is_following is what YOU did; follows_you is what THEY did."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+
+    # Strangers: neither direction set -> "Follow" on both sides.
+    ben = client.get("/community/users/ben", headers=auth_a).json()
+    assert (ben["is_following"], ben["follows_you"]) == (False, False)
+
+    # anna follows ben. anna sees "Following"; ben sees "Follow back".
+    anna_sees = client.put("/community/users/ben/follow", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (True, False)
+    ben_sees = client.get("/community/users/anna", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (False, True)
+
+    # ben follows back -> mutual, so BOTH profiles read "Friends".
+    ben_sees = client.put("/community/users/anna/follow", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (True, True)
+    anna_sees = client.get("/community/users/ben", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (True, True)
+
+    # Unfollowing only drops YOUR half: anna falls back to "Follow back", not "Follow".
+    anna_sees = client.delete("/community/users/ben/follow", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (False, True)
+    ben_sees = client.get("/community/users/anna", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (True, False)
+
+    # Your own profile and signed-out reads have no relationship to report.
+    assert client.get("/community/users/anna", headers=auth_a).json()["follows_you"] is None
+    assert client.get("/community/users/anna").json()["follows_you"] is None
+
+
+def test_follows_you_in_batched_user_lists(client):
+    """The list paths batch the reverse edge into one query — same answers as the
+    single-profile path, which resolves it per user."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    register(client, "cleo")
+
+    client.put("/community/users/anna/follow", headers=auth_b)  # ben -> anna only
+
+    listed = client.get("/community/users", headers=auth_a).json()["users"]
+    found = {u["username"]: u for u in listed}
+    assert (found["ben"]["is_following"], found["ben"]["follows_you"]) == (False, True)
+    assert (found["cleo"]["is_following"], found["cleo"]["follows_you"]) == (False, False)
+    assert found["anna"]["follows_you"] is None  # that's you
+
+    followers = client.get("/community/users/anna/followers", headers=auth_a).json()["users"]
+    assert [(u["username"], u["is_following"], u["follows_you"]) for u in followers] == [
+        ("ben", False, True)
+    ]
+
+
 # --- Posts & feed ----------------------------------------------------------------
 
 def test_post_feed_visibility(client):
@@ -1541,6 +1595,43 @@ def test_class_code_is_teacher_only(client):
     # The teacher still has it on both surfaces.
     assert _classes(client, auth_t)[0]["code"] == code
     assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == code
+
+
+def test_teacher_can_refresh_the_class_code(client):
+    # Refreshing retires a code that travelled too far: a new code is minted, the
+    # old one opens nothing, and everyone already in the class stays in.
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid, old = cls["id"], cls["code"]
+    _join(client, auth_s, old)
+    _approve(client, auth_t, cid, "student")
+
+    r = client.post(f"/community/classrooms/{cid}/code", headers=auth_t)
+    assert r.status_code == 200, r.text
+    new = r.json()["code"]
+    assert new and new != old
+    assert not (set(new) & set("01OIL"))
+    # The roster survives the swap — only future joins are affected.
+    assert r.json()["member_count"] == 2
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 200
+    assert _join(client, auth_x, old).status_code == 404
+    assert _join(client, auth_x, new).status_code == 200
+
+
+def test_only_the_teacher_can_refresh_the_class_code(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    # A student in the class, and an outsider, both bounce — and the code stands.
+    assert client.post(f"/community/classrooms/{cid}/code", headers=auth_s).status_code == 403
+    assert client.post(f"/community/classrooms/{cid}/code", headers=auth_x).status_code == 403
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == cls["code"]
 
 
 def test_student_account_cannot_create_class(client):
