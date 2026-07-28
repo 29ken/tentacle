@@ -217,6 +217,7 @@ const DICT: Record<string, string> = {
  "First time? Turn on Settings → Accessibility → Guided Access, then set a passcode.": "¿Primera vez? Activa Ajustes → Accesibilidad → Acceso guiado y luego configura un código.",
  "Flute": "Flauta",
  "Follow": "Seguir",
+ "Follow back": "Seguir también",
  "Follow other players, share what you're practicing, and cheer each other on. Your practice history stays on this device unless you share a run.": "Sigue a otros músicos, comparte lo que estás practicando y anímense mutuamente. Tu historial de práctica permanece en este dispositivo a menos que compartas una sesión.",
  "Following": "Siguiendo",
  "Force streak count": "Forzar racha",

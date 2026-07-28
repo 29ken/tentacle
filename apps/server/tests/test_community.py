@@ -851,6 +851,60 @@ def test_cannot_follow_self_or_missing(client):
     assert client.put("/community/users/nobody/follow", headers=auth).status_code == 404
 
 
+def test_follows_you_drives_follow_back_and_friends(client):
+    """Both halves of the edge, so the app can label the button Follow / Following /
+    Follow back / Friends. is_following is what YOU did; follows_you is what THEY did."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+
+    # Strangers: neither direction set -> "Follow" on both sides.
+    ben = client.get("/community/users/ben", headers=auth_a).json()
+    assert (ben["is_following"], ben["follows_you"]) == (False, False)
+
+    # anna follows ben. anna sees "Following"; ben sees "Follow back".
+    anna_sees = client.put("/community/users/ben/follow", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (True, False)
+    ben_sees = client.get("/community/users/anna", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (False, True)
+
+    # ben follows back -> mutual, so BOTH profiles read "Friends".
+    ben_sees = client.put("/community/users/anna/follow", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (True, True)
+    anna_sees = client.get("/community/users/ben", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (True, True)
+
+    # Unfollowing only drops YOUR half: anna falls back to "Follow back", not "Follow".
+    anna_sees = client.delete("/community/users/ben/follow", headers=auth_a).json()
+    assert (anna_sees["is_following"], anna_sees["follows_you"]) == (False, True)
+    ben_sees = client.get("/community/users/anna", headers=auth_b).json()
+    assert (ben_sees["is_following"], ben_sees["follows_you"]) == (True, False)
+
+    # Your own profile and signed-out reads have no relationship to report.
+    assert client.get("/community/users/anna", headers=auth_a).json()["follows_you"] is None
+    assert client.get("/community/users/anna").json()["follows_you"] is None
+
+
+def test_follows_you_in_batched_user_lists(client):
+    """The list paths batch the reverse edge into one query — same answers as the
+    single-profile path, which resolves it per user."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    register(client, "cleo")
+
+    client.put("/community/users/anna/follow", headers=auth_b)  # ben -> anna only
+
+    listed = client.get("/community/users", headers=auth_a).json()["users"]
+    found = {u["username"]: u for u in listed}
+    assert (found["ben"]["is_following"], found["ben"]["follows_you"]) == (False, True)
+    assert (found["cleo"]["is_following"], found["cleo"]["follows_you"]) == (False, False)
+    assert found["anna"]["follows_you"] is None  # that's you
+
+    followers = client.get("/community/users/anna/followers", headers=auth_a).json()["users"]
+    assert [(u["username"], u["is_following"], u["follows_you"]) for u in followers] == [
+        ("ben", False, True)
+    ]
+
+
 # --- Posts & feed ----------------------------------------------------------------
 
 def test_post_feed_visibility(client):

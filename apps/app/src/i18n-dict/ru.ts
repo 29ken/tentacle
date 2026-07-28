@@ -217,6 +217,7 @@ const DICT: Record<string, string> = {
  "First time? Turn on Settings → Accessibility → Guided Access, then set a passcode.": "Впервые? Включите «Настройки» → «Универсальный доступ» → «Управляемый доступ», затем задайте код-пароль.",
  "Flute": "Флейта",
  "Follow": "Подписаться",
+ "Follow back": "Подписаться в ответ",
  "Follow other players, share what you're practicing, and cheer each other on. Your practice history stays on this device unless you share a run.": "Подписывайтесь на других музыкантов, делитесь тем, что вы разучиваете, и поддерживайте друг друга. Ваша история занятий остаётся на этом устройстве, если вы не поделитесь сессией.",
  "Following": "Подписаны",
  "Force streak count": "Задать серию принудительно",

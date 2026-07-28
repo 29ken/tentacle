@@ -594,12 +594,32 @@ def _following_ids(
     return {r["followee_id"] for r in rows}
 
 
+def _follower_ids(
+    conn: sqlite3.Connection, viewer_row: sqlite3.Row | None, user_ids: list[int]
+) -> set[int]:
+    """Which of these users follow the viewer BACK — the other half of the edge, in
+    ONE query. Drives the "Follow back" / "Friends" button states: the client can't
+    tell them apart from ``is_following`` alone, since that only reads one direction."""
+    if viewer_row is None or not user_ids:
+        return set()
+    placeholders = ",".join("?" for _ in user_ids)
+    rows = conn.execute(
+        f"SELECT follower_id FROM follows WHERE followee_id = ? AND follower_id IN ({placeholders})",  # noqa: S608,E501
+        (viewer_row["id"], *user_ids),
+    ).fetchall()
+    return {r["follower_id"] for r in rows}
+
+
 def _profiles_payload(
     conn: sqlite3.Connection, rows: list[sqlite3.Row], viewer_row: sqlite3.Row | None
 ) -> list[dict]:
     """Serialize a LIST of users. Rows must come from a SELECT carrying _USER_STATS_COLS."""
-    follows = _following_ids(conn, viewer_row, [r["id"] for r in rows])
-    return [_profile(conn, r, viewer_row, following_ids=follows) for r in rows]
+    ids = [r["id"] for r in rows]
+    follows = _following_ids(conn, viewer_row, ids)
+    followers = _follower_ids(conn, viewer_row, ids)
+    return [
+        _profile(conn, r, viewer_row, following_ids=follows, follower_ids=followers) for r in rows
+    ]
 
 
 def _profile(
@@ -607,6 +627,7 @@ def _profile(
     user: sqlite3.Row,
     viewer_row: sqlite3.Row | None,
     following_ids: set[int] | None = None,
+    follower_ids: set[int] | None = None,
 ) -> dict:
     uid = user["id"]
     keys = user.keys()
@@ -627,6 +648,7 @@ def _profile(
             "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
         ).fetchone()[0]
     is_following = None
+    follows_you = None
     if viewer_row is not None and viewer_row["id"] != uid:
         if following_ids is not None:
             is_following = uid in following_ids
@@ -635,6 +657,15 @@ def _profile(
                 conn.execute(
                     "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
                     (viewer_row["id"], uid),
+                ).fetchone()
+            )
+        if follower_ids is not None:
+            follows_you = uid in follower_ids
+        else:
+            follows_you = bool(
+                conn.execute(
+                    "SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?",
+                    (uid, viewer_row["id"]),
                 ).fetchone()
             )
     is_me = viewer_row is not None and viewer_row["id"] == uid
@@ -668,6 +699,10 @@ def _profile(
         # "create a class" surface. Older rows that predate the column read student.
         "role": user["role"] if "role" in keys else "student",
         "is_following": is_following,
+        # The reverse edge: does THIS user follow the viewer? With is_following it
+        # gives the four Instagram button states — Follow / Following / Follow back /
+        # Friends (both true). Null in the same cases as is_following (you / signed out).
+        "follows_you": follows_you,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
 

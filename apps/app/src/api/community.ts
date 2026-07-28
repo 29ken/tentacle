@@ -34,6 +34,10 @@ export interface Profile extends CommunityUser {
   total_minutes?: number;
   /** Whether the signed-in viewer follows this user (null = it's you / signed out). */
   is_following: boolean | null;
+  /** The reverse edge — whether this user follows the viewer back. Pairs with
+   *  `is_following` to pick the button label (Follow / Following / Follow back /
+   *  Friends). Optional: a server that predates it just never offers "Follow back". */
+  follows_you?: boolean | null;
   is_me: boolean;
   /** The account's email — PRIVATE, only ever returned to the owner (is_me). */
   email?: string;
