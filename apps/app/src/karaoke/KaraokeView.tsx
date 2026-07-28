@@ -25,9 +25,9 @@ interface KaraokeViewProps {
 }
 
 /**
- * Karaoke — the Studio door. A full-screen, isolated "get ready to practice"
- * screen (the bottom nav is hidden the whole time this tab is active — see
- * App.tsx). It's built in the home screen's language: a dark hero with Inky,
+ * Karaoke — the Studio door. A "get ready to practice" screen that sits on a
+ * root tab like Home or Community, so the bottom nav stays put underneath it
+ * (App.tsx). It's built in the home screen's language: a dark hero with Inky,
  * then a warm bento of "rooms". Tapping a room opens the studio in that
  * visibility, forking the whole tab into StudioView (tools + the sheet-music
  * funnel). The session lives in useStudioSession so it survives launching a

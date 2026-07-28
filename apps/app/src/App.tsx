@@ -609,7 +609,10 @@ export function App() {
   // way back. Guarded on a live session: if the studio ends while you're
   // browsing, the nav returns rather than leaving you with no chrome at all.
   const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
-  const hideNav = tab === "karaoke" || studioLibrary;
+  // That detour is the *only* thing that hides the nav. Karaoke deliberately is
+  // not: it's a root tab like Home or Community and keeps its tab bar, so you can
+  // always leave it the way you arrived.
+  const hideNav = studioLibrary;
   return (
     <>
       {veil}
@@ -625,10 +628,9 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* Karaoke is a full-screen, isolated studio flow — both the setup door
-            and an open session hide the nav (each carries its own back / leave
-            control), so practice stays distraction-free. The studio's own trip to
-            the Library (see studioLibrary) is the same flow, so it hides it too. */}
+        {/* The nav shows on every root tab, Karaoke included. The one exception is
+            the studio's own trip to the Library (see studioLibrary), where the
+            mini-bar pins to the bottom in its place as the way back. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
