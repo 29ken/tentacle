@@ -19,7 +19,7 @@
  */
 import { isDownbeat } from "./metronome.ts";
 import { playTick } from "../metronome/useMetronome.ts";
-import { buildBody, buildSampleBus, scheduleVoice, vibratoRateFor } from "./melodyPlayer.ts";
+import { buildBody, buildSampleBus, chordVoiceScale, scheduleVoice, vibratoRateFor } from "./melodyPlayer.ts";
 import { soundingHzsFor, type PlayTimeline } from "./timeline.ts";
 import {
   ACCOMPANIMENT_DEFAULT_ON,
@@ -134,8 +134,10 @@ export async function startAccompaniment(
       if (!hzs.length) continue;
       const startAt = pieceAudio0 + n.beatStart * beatSec;
       const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
-      // Quieter than the standalone preview so it sits under the player.
-      const level = 0.11 / Math.sqrt(hzs.length);
+      // Quieter than the standalone preview so it sits under the player. A chord is scaled
+      // so it doesn't sound louder than a single note (see chordVoiceScale); a single note
+      // is untouched, so the guide's overall level is unchanged.
+      const level = 0.11 * chordVoiceScale(hzs.length, dur);
       // Shared vibrato rate + inChord per note so a double stop's interval doesn't
       // wobble or beat (chord voices are pure single saws — see voiceDetunes).
       const vibrato = vibratoRateFor(hzs[0]);
@@ -179,7 +181,7 @@ export async function startAccompaniment(
         const { n, startAt } = scheduled[next];
         const hzs = soundingHzsFor(n, args.a4);
         const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
-        const level = ACCOMPANIMENT_LEVEL / Math.sqrt(hzs.length);
+        const level = ACCOMPANIMENT_LEVEL * chordVoiceScale(hzs.length, dur);
         const vibrato = vibratoRateFor(hzs[0]); // one rate per note — see scheduleVoice
         for (const hz of hzs)
           scheduleVoice(
