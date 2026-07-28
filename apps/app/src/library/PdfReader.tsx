@@ -1077,6 +1077,9 @@ export function PdfReader({
       // The display URLs are this mount's own and are revoked with it (see rasterUrlRef).
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      // As on the fast path: the background walk holds `docRef` across its awaits, so stop it
+      // before the doc is taken away rather than letting it discover the loss a poll later.
+      stopPrerender();
       docRef.current = null;
       entryRef.current = null;
       renderedRef.current.clear();
@@ -2120,6 +2123,15 @@ export function PdfReader({
         // Someone else owns this page's pixels: the live renderer is drawing it (its own idle
         // encode will cache it), or it is cached already.
         if (renderedRef.current.has(n) || inFlightRef.current.has(n)) {
+          resolve("not-now");
+          return;
+        }
+        // And nothing at all while the live window is still drawing. `prerenderQuiet` already
+        // waited for that, but a job can sit on its page's chain for a while before reaching
+        // the head, and by then the reader may have settled somewhere new and started three
+        // fresh renders. This walk's canvas is ~20MB and sits OUTSIDE `LIVE_CANVAS_BUDGET_PX`;
+        // re-checking here keeps it from stacking on top of a full live window.
+        if (inFlightRef.current.size > 0) {
           resolve("not-now");
           return;
         }
