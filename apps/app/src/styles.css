@@ -6990,6 +6990,18 @@ button.chip:active {
 .studio-minibar:active {
   transform: scale(0.99);
 }
+/* With the tab bar hidden (the studio's trip to the Library) the mini-bar *is*
+   the way back, so it takes the bar's place: pinned to the bottom edge instead
+   of trailing the page, where a long library would scroll it out of reach. */
+.app-shell.no-nav .studio-minibar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  z-index: 50;
+  width: auto;
+  margin: 0;
+}
 .studio-minibar-dot {
   width: 9px;
   height: 9px;
@@ -7033,6 +7045,149 @@ button.chip:active {
 }
 @media (prefers-reduced-motion: reduce) {
   .studio-minibar {
+    animation: none;
+  }
+}
+
+/* "Take a break" — a quiet pill on the mint studio header (StudioView.tsx). */
+.studio-break-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 7px 14px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--on-mint-container) 12%, transparent);
+  color: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), background 140ms;
+}
+.studio-break-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.studio-break-btn:active {
+  transform: scale(0.97);
+}
+@media (hover: hover) {
+  .studio-break-btn:hover {
+    background: color-mix(in srgb, var(--on-mint-container) 20%, transparent);
+  }
+}
+
+/* --- Break screen (studio/BreakScreen.tsx) -------------------------------
+   Full-screen takeover while the practice clock is paused. Opaque and above
+   the nav on purpose: the only ways out are Resume, Leave, or — on an idle
+   break — playing again, which clears it on the next tick. */
+.break-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9450; /* over the app + nav; under Welcome (9500) and the boot veil */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(40px + env(safe-area-inset-top, 0px)) 24px
+    calc(28px + env(safe-area-inset-bottom, 0px));
+  background: var(--md-surface);
+  background-image: radial-gradient(
+    130% 55% at 50% 0%,
+    var(--mint-container) 0%,
+    transparent 70%
+  );
+  color: var(--md-on-surface);
+  text-align: center;
+  animation: break-screen-in 300ms var(--emph-decel, ease-out) both;
+}
+.break-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: 420px;
+}
+.break-badge {
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.break-badge svg {
+  width: 30px;
+  height: 30px;
+}
+.break-title {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+}
+.break-sub {
+  margin: 0;
+  max-width: 30ch;
+  color: var(--md-on-surface-variant);
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+.break-clock-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 18px;
+}
+.break-clock-label {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.break-clock {
+  font-size: 3.1rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.break-today {
+  margin: 14px 0 0;
+  color: var(--md-on-surface-variant);
+  font-size: 0.9rem;
+}
+.break-today strong {
+  margin-left: 6px;
+  color: var(--md-on-surface);
+  font-variant-numeric: tabular-nums;
+}
+.break-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 420px;
+}
+.break-resume {
+  width: 100%;
+  min-height: 52px;
+  font-size: 1rem;
+}
+@keyframes break-screen-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .break-screen {
     animation: none;
   }
 }
@@ -7503,6 +7658,15 @@ button.chip:active {
   color: var(--md-on-surface-variant);
 }
 
+/* Already attached — the sheet stays open while the teacher picks several, so
+   picked rows have to read as picked at a glance. */
+.picker-row-on .picker-row-go {
+  color: var(--accent);
+}
+.picker-row-on .picker-row-title {
+  color: var(--accent);
+}
+
 /* "Choose your music" sheet: upload button + an "or … repertoire" divider. */
 .picker-upload {
   width: 100%;
@@ -7706,6 +7870,35 @@ html.dark {
   width: 100%;
   margin: 0;
 }
+/* The global form rule (§7) only reaches text/search/email/number inputs, so the
+   composer's textarea and date field would keep the raw UA look. Give them the
+   same tonal box as every other textbox in the app. */
+.composer-field textarea,
+.composer-field input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
+  padding: 9px 12px;
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: none;
+  border-radius: var(--shape-s);
+  font-size: 0.9rem;
+  transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
+}
+.composer-field textarea {
+  resize: vertical;
+}
+/* WebKit top-aligns the date text inside a padded box — flex centres it. */
+.composer-field input[type="date"] {
+  display: inline-flex;
+  align-items: center;
+}
+.composer-field textarea:focus,
+.composer-field input[type="date"]:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
 .composer-field-due input {
   width: auto;
   min-width: 11rem;
@@ -7743,11 +7936,13 @@ html.dark {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
 }
-/* The attached piece, shown as a solid card with a remove control. */
+/* Each attached piece, shown as a solid card with a remove control. An
+   assignment can set several, so they stack — hence the gap above each. */
 .composer-attachment {
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-bottom: 8px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--md-outline-variant));
   border-radius: var(--shape-medium, 14px);
@@ -7921,6 +8116,19 @@ button.assignment-piece:active {
   font-size: 1.25rem;
   line-height: 1;
   color: var(--accent);
+}
+/* Ticks off one piece of a multi-piece assignment once it's been played here. */
+.assignment-piece-done {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-community, var(--accent));
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
 }
 .assignment-meta {
   display: flex;
@@ -9288,6 +9496,17 @@ html.dark {
     max-width: 560px;
     margin-left: auto;
     margin-right: auto;
+  }
+
+  /* Pinned (no tab bar): centre it like the floating dock it stands in for. */
+  .app-shell.no-nav .studio-minibar {
+    left: 50%;
+    right: auto;
+    width: min(560px, calc(100% - 32px));
+    transform: translateX(-50%);
+  }
+  .app-shell.no-nav .studio-minibar:active {
+    transform: translateX(-50%) scale(0.99);
   }
 }
 

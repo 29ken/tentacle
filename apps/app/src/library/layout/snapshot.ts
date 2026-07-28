@@ -30,6 +30,7 @@
 import type { LayoutSnapshot, MeasureBox, NoteBox } from "../annot/anchors.ts";
 import type { Box } from "./frozenLayout.ts";
 import { STAFF_SPACES_PER_OSMD_UNIT } from "./frozenLayout.ts";
+import { printedMeasureNumber } from "./printedNumber.ts";
 
 /* ───────────────────────────── defensive accessors ───────────────────────────── */
 
@@ -93,6 +94,13 @@ export interface SnapshotInput {
   pageOrigins: readonly { x: number; y: number }[];
   /** The frozen page box in pixels — what `pixel` anchors normalise against. */
   pageSizePx: { width: number; height: number };
+  /**
+   * Capture each note's WRITTEN beat onto `NoteBox.beat` (from `sourceNote.getAbsoluteTimestamp`).
+   * OFF by default: the immersive reader's cursor rides OSMD's own cursor and never needs it, so its
+   * snapshot pays nothing. The per-page reader (which has no live engraving to place a cursor on)
+   * turns it on to drive a computed cursor overlay from the merged snapshot.
+   */
+  captureBeats?: boolean;
 }
 
 export interface FrozenSnapshot {
@@ -108,6 +116,13 @@ export interface FrozenSnapshot {
   measuresOnFirstPage: number;
   /** Printed measure number of the first measure, for `resolveBreaks({ firstMeasure })`. */
   firstMeasureNumber: number | null;
+  /**
+   * The vertical band of page 0 holding the FIRST SYSTEM — one line of music — in HOST pixels.
+   * What an inline PREVIEW clips to: a taste of the piece at a readable size, rather than a
+   * whole A4 page shrunk into a 42vh box, which is legible to nobody. See `bandOfFirstSystem`
+   * for where the cut falls. null when nothing was drawn.
+   */
+  firstSystemBand: { top: number; bottom: number } | null;
 }
 
 /**
@@ -127,12 +142,45 @@ function staffOf(measure: Dict | null, fallbackIndex: number): number {
   return id ?? fallbackIndex;
 }
 
-/** The printed measure number — the unit every `Anchor` and every page break is expressed in. */
+/**
+ * OSMD's RUNNING measure number — the unique per-source-measure counter every `Anchor` is
+ * expressed in (NOT the printed number OSMD engraves; see `printedNumberOf` / `printedNumber.ts`).
+ */
 function measureNumberOf(measure: Dict | null): number | null {
   const direct = num(pick(measure, "MeasureNumber", "measureNumber"));
   if (direct !== null) return direct;
   const source = dict(pick(measure, "parentSourceMeasure", "ParentSourceMeasure"));
   return num(pick(source, "MeasureNumber", "measureNumber"));
+}
+
+/**
+ * The number ENGRAVED above this bar — `MeasureNumberXML` when the file names it, else the running
+ * number, matching OSMD's `getPrintedMeasureNumber()`. This is what the page-turn editor shows; the
+ * page break set (`naturalPageBreaks`) is read in this basis while anchors keep `measureNumberOf`.
+ */
+function printedNumberOf(measure: Dict | null, running: number): number {
+  const src = dict(pick(measure, "parentSourceMeasure", "ParentSourceMeasure")) ?? measure;
+  const xml = num(pick(src, "MeasureNumberXML", "measureNumberXML"));
+  return printedMeasureNumber(running, xml);
+}
+
+/**
+ * A voice entry's WRITTEN beat — quarter notes from the top — read off any of its graphical notes'
+ * `sourceNote.getAbsoluteTimestamp()` (a Fraction; `RealValue` is whole notes, ×4 → quarters). This
+ * is the exact quantity `osmdGeom.beatAtPoint` returns and the immersive cursor rides, so a per-page
+ * cursor placed by it lands on the same beats. A chord shares one timestamp, so the first note that
+ * yields a finite value wins. `getAbsoluteTimestamp` is a METHOD on the live OSMD object, reached
+ * directly (not via the plain-dict `pick`); `undefined` when the shape isn't what we expect.
+ */
+function beatOfVoiceEntry(notes: readonly unknown[]): number | undefined {
+  for (const n of notes) {
+    const ts = (
+      n as { sourceNote?: { getAbsoluteTimestamp?: () => { RealValue?: number } | undefined } }
+    )?.sourceNote?.getAbsoluteTimestamp?.();
+    const rv = ts?.RealValue;
+    if (typeof rv === "number" && Number.isFinite(rv)) return rv * 4;
+  }
+  return undefined;
 }
 
 /**
@@ -145,12 +193,14 @@ function measureNumberOf(measure: Dict | null): number | null {
  * whole chord rather than against whichever notehead happened to be first in the array.
  */
 export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
-  const { graphic, pxPerUnit, pageOrigins, pageSizePx } = input;
+  const { graphic, pxPerUnit, pageOrigins, pageSizePx, captureBeats } = input;
   const k = pxPerUnit;
 
   const notes: NoteBox[] = [];
   const measures: MeasureBox[] = [];
   const firstPageBoxes: Box[] = [];
+  /** One union box per system on page 0, in layout order — the preview band's raw material. */
+  const firstPageSystems: Box[] = [];
   let measuresOnFirstPage = 0;
   let firstMeasureNumber: number | null = null;
 
@@ -161,6 +211,8 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
     const seenOnPage = new Set<number>();
 
     for (const system of list(pick(dict(page), "MusicSystems", "musicSystems"))) {
+      // Everything this system draws on page 0, in host pixels — unioned once the system ends.
+      const systemBoxes: Box[] = [];
       const staffLines = list(pick(dict(system), "StaffLines", "staffLines"));
       staffLines.forEach((staffLine, staffLineIdx) => {
         for (const gm of list(pick(dict(staffLine), "Measures", "measures"))) {
@@ -168,15 +220,21 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
           const number = measureNumberOf(m);
           const mBox = boxOf(gm);
           if (number === null || !mBox) continue;
+          const printed = printedNumberOf(m, number);
           const staff = staffOf(m, staffLineIdx);
           const px = scaleBox(mBox, k);
-          measures.push({ measure: number, staff, page: pageIdx, ...px });
+          measures.push({ measure: number, printed, staff, page: pageIdx, ...px });
 
+          // `firstMeasureNumber` stays the RUNNING minimum: it feeds the inline reader's break
+          // pipeline, whose basis this change deliberately leaves untouched. The immersive/per-page
+          // readers derive their printed `first` from the source facts instead.
           if (firstMeasureNumber === null || number < firstMeasureNumber) {
             firstMeasureNumber = number;
           }
           if (pageIdx === 0) {
-            firstPageBoxes.push({ x: px.x + origin.x, y: px.y + origin.y, width: px.width, height: px.height });
+            const hostBox = { x: px.x + origin.x, y: px.y + origin.y, width: px.width, height: px.height };
+            firstPageBoxes.push(hostBox);
+            systemBoxes.push(hostBox);
             if (!seenOnPage.has(number)) {
               seenOnPage.add(number);
               measuresOnFirstPage++;
@@ -186,23 +244,31 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
           let noteIndex = 0;
           for (const entry of list(pick(m, "staffEntries", "StaffEntries"))) {
             for (const gve of list(pick(dict(entry), "graphicalVoiceEntries", "GraphicalVoiceEntries"))) {
+              const gveNotes = list(pick(dict(gve), "notes", "Notes"));
               const heads: Box[] = [];
-              for (const note of list(pick(dict(gve), "notes", "Notes"))) {
+              for (const note of gveNotes) {
                 const nb = boxOf(note);
                 if (nb) heads.push(nb);
               }
               if (heads.length === 0) continue;
               const merged = mergeBoxes(heads);
               const npx = scaleBox(merged, k);
-              notes.push({ measure: number, staff, noteIndex, ...npx });
+              const beat = captureBeats ? beatOfVoiceEntry(gveNotes) : undefined;
+              notes.push({ measure: number, staff, noteIndex, beat, ...npx });
               noteIndex++;
               if (pageIdx === 0) {
-                firstPageBoxes.push({ x: npx.x + origin.x, y: npx.y + origin.y, width: npx.width, height: npx.height });
+                const hostBox = { x: npx.x + origin.x, y: npx.y + origin.y, width: npx.width, height: npx.height };
+                firstPageBoxes.push(hostBox);
+                systemBoxes.push(hostBox);
               }
             }
           }
         }
       });
+      if (pageIdx === 0) {
+        const box = mergeBoxesOrNull(systemBoxes);
+        if (box) firstPageSystems.push(box);
+      }
     }
   });
 
@@ -226,7 +292,42 @@ export function buildSnapshot(input: SnapshotInput): FrozenSnapshot {
     firstPageContent: mergeBoxesOrNull(firstPageBoxes),
     measuresOnFirstPage,
     firstMeasureNumber,
+    firstSystemBand: bandOfFirstSystem(firstPageSystems, pxPerUnit * BAND_PAD_SPACES),
   };
+}
+
+/** Air left above and below a one-line preview, in staff spaces. */
+const BAND_PAD_SPACES = 2;
+
+/**
+ * The band a one-line preview clips to: the first system, plus a little air.
+ *
+ * The cut falls at the MIDPOINT of the gap to the second system, not at either edge of it.
+ * Clipping at the first system's own bottom shaves whatever hangs below the staff — a low
+ * ledger note, a dynamic, the tail of a slur — and clipping at the second system's top leaves
+ * a sliver of the next line's ink showing, which is exactly the "it's not one line" look this
+ * is here to avoid. With no second system (a very short piece, or a preview that only drew one
+ * line) there is no gap to halve, so pad instead.
+ *
+ * "First" is the TOP-MOST system by measured y, not `MusicSystems[0]` — the same refusal to
+ * trust OSMD's model shape that the rest of this file is built on, for one sort of two or
+ * three items.
+ */
+function bandOfFirstSystem(
+  unordered: readonly Box[],
+  padPx: number,
+): { top: number; bottom: number } | null {
+  const systems = [...unordered].sort((a, b) => a.y - b.y);
+  const first = systems[0];
+  if (!first) return null;
+  const firstBottom = first.y + first.height;
+  const second = systems[1];
+  // max(): a degenerate layout whose second system overlaps the first must never produce a
+  // band that ends above where the first line does.
+  const bottom = second
+    ? Math.max(firstBottom + padPx / 2, (firstBottom + second.y) / 2)
+    : firstBottom + padPx;
+  return { top: Math.max(0, first.y - padPx), bottom };
 }
 
 function mergeBoxes(boxes: readonly Box[]): Box {

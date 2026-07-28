@@ -18,7 +18,18 @@ from contextlib import closing
 from typing import Iterator
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel, Field, field_validator
 
 from .. import db_pg
@@ -206,6 +217,42 @@ MAX_ASSIGN_TITLE = 120
 MAX_ASSIGN_BODY = 2000
 MAX_CLASSROOMS_OWNED = 50
 MAX_ASSIGNMENTS = 500
+# Pieces one assignment may attach. A week's homework is a handful of pieces, not
+# a syllabus — the cap keeps a single assignment's payload (and the student's
+# to-play list) sane.
+MAX_ASSIGN_PIECES = 12
+# Newest graded runs kept per (assignment, student) — enough to show attempts and
+# best score without letting a replay-happy student grow the table unbounded.
+MAX_RUNS_KEPT = 100
+# A turned-in take's audio, which lives in the database. A few minutes of mono
+# mic audio in any container MediaRecorder produces is a small fraction of this;
+# the cap is what stops one upload from filling the disk.
+MAX_SUBMISSION_BYTES = 12_000_000
+# How many of a student's turned-in takes keep their AUDIO, per assignment. Older
+# submissions keep their score in the run log; only the bytes are dropped.
+MAX_SUBMISSIONS_KEPT = 3
+# Containers MediaRecorder actually produces (iOS Safari: mp4/aac; Chrome and
+# Android: webm/opus), plus what an import might carry. Parameters are stripped
+# before the check ("audio/webm;codecs=opus" -> "audio/webm"). Anything else is
+# refused rather than stored and later served back to a teacher's browser.
+SUBMISSION_MIMES = {
+    "audio/mp4",
+    "audio/m4a",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/webm",
+    "audio/ogg",
+    "audio/mpeg",
+    "audio/wav",
+    "audio/x-wav",
+}
+
+
+def normalize_audio_mime(raw: str | None) -> str | None:
+    """The bare type of an upload's Content-Type, or None if it isn't audio we
+    accept. Strips codec parameters, which every MediaRecorder mime carries."""
+    bare = (raw or "").split(";", 1)[0].strip().lower()
+    return bare if bare in SUBMISSION_MIMES else None
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
@@ -452,11 +499,31 @@ class AssignmentPieceIn(BaseModel):
     musicxml_url: str = Field(min_length=1, max_length=500)
 
 
+class AssignmentRunIn(BaseModel):
+    """The outcome of one graded play-through of an assignment's attached piece,
+    posted by the client when the student finishes the run in the live view. Only
+    the summary numbers travel — the full per-note report stays on the device."""
+
+    score: float = Field(ge=0, le=100)
+    notes_hit: int | None = Field(default=None, ge=0, le=100_000)
+    notes_total: int | None = Field(default=None, ge=0, le=100_000)
+    duration_s: float | None = Field(default=None, ge=0, le=36_000)
+    # WHICH of the assignment's pieces was played — an assignment can set several.
+    # Checked against the attached list server-side and dropped if it isn't one of
+    # them; omitted by older clients (a single-piece assignment then infers it).
+    piece_source: str | None = Field(default=None, max_length=40)
+    piece_ext_id: str | None = Field(default=None, max_length=200)
+
+
 class AssignmentNew(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_ASSIGN_TITLE)
     body: str = Field(default="", max_length=MAX_ASSIGN_BODY)
-    # A piece to practise, attached from the Library — students tap it to open the
-    # sheet music. When set, its title becomes the assignment's piece_title.
+    # The pieces to practise, attached from the Library — students tap one to open
+    # its sheet music. One lesson often sets several (scale + etude + repertoire);
+    # the first one's title becomes the assignment's piece_title.
+    pieces: list[AssignmentPieceIn] | None = None
+    # The single-piece form older clients send; folded into `pieces` when that is
+    # absent, so both shapes post the same assignment.
     piece: AssignmentPieceIn | None = None
     # Legacy free-text piece name (a piece title, an etude number, whatever the
     # teacher writes). Kept for older clients; `piece` supersedes it when present.
@@ -1057,8 +1124,9 @@ def _assignments_payload(
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
         (class_id,),
     ).fetchall()
-    # Two aggregate reads instead of one per assignment: who-many ticked each, and
-    # which ones *you* ticked.
+    # Aggregate reads instead of one per assignment: how many ticked each, which
+    # ones *you* ticked, how many students have a graded run on each, and *your*
+    # run stats (a graded run of the attached piece = a verified turn-in).
     counts = {
         r["assignment_id"]: r["n"]
         for r in conn.execute(
@@ -1077,33 +1145,122 @@ def _assignments_payload(
             (class_id, user_id),
         )
     }
+    verified_counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(DISTINCT ar.user_id) AS n "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? GROUP BY ar.assignment_id",
+            (class_id,),
+        )
+    }
+    my_runs = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(*) AS attempts, MAX(ar.score) AS best, "
+            "MAX(ar.created_at) AS last_at "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.user_id = ? GROUP BY ar.assignment_id",
+            (class_id, user_id),
+        )
+    }
+    # Turned in = a run the student actually SUBMITTED (its recording travels with
+    # its grade), which is the real turn-in on an assignment with a piece. Playing
+    # the piece alone only logs an attempt.
+    submitted_counts = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(DISTINCT ar.user_id) AS n "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.submitted_at IS NOT NULL "
+            "GROUP BY ar.assignment_id",
+            (class_id,),
+        )
+    }
+    my_submissions = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(*) AS n, MAX(ar.score) AS best, "
+            "MAX(ar.submitted_at) AS last_at "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.user_id = ? AND ar.submitted_at IS NOT NULL "
+            "GROUP BY ar.assignment_id",
+            (class_id, user_id),
+        )
+    }
+    # Every attached piece for the whole class in one read, grouped per assignment
+    # in the teacher's chosen order (one query, not one per assignment).
+    attached: dict[int, list[dict]] = {}
+    for r in conn.execute(
+        "SELECT p.assignment_id, p.title, p.source, p.ext_id, p.composer, "
+        "p.instrument, p.kind, p.musicxml_url FROM assignment_pieces p "
+        "JOIN assignments a ON a.id = p.assignment_id "
+        "WHERE a.classroom_id = ? ORDER BY p.position ASC, p.id ASC",
+        (class_id,),
+    ):
+        attached.setdefault(r["assignment_id"], []).append(
+            {
+                "source": r["source"],
+                "ext_id": r["ext_id"],
+                "title": r["title"],
+                "composer": r["composer"],
+                "instrument": r["instrument"],
+                "kind": r["kind"],
+                "musicxml_url": r["musicxml_url"],
+            }
+        )
+    # Which of those pieces the VIEWER has a graded run of, so a multi-piece
+    # assignment can tick them off one by one instead of all-or-nothing.
+    my_played: dict[int, set[str]] = {}
+    for r in conn.execute(
+        "SELECT DISTINCT ar.assignment_id, ar.piece_source, ar.piece_ext_id "
+        "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+        "WHERE a.classroom_id = ? AND ar.user_id = ? AND ar.piece_ext_id IS NOT NULL",
+        (class_id, user_id),
+    ):
+        my_played.setdefault(r["assignment_id"], set()).add(
+            f"{r['piece_source']}:{r['piece_ext_id']}"
+        )
     return [
         {
             "id": r["id"],
             "title": r["title"],
             "body": r["body"],
             "piece_title": r["piece_title"],
-            # The attached Library piece (null unless one was attached) — students
-            # tap it to open the sheet music. musicxml_url is the marker of a real
-            # reference; legacy free-text assignments only carry piece_title.
-            "piece": (
-                {
-                    "source": r["piece_source"],
-                    "ext_id": r["piece_ext_id"],
-                    "title": r["piece_title"],
-                    "composer": r["piece_composer"],
-                    "instrument": r["piece_instrument"],
-                    "kind": r["piece_kind"],
-                    "musicxml_url": r["piece_musicxml_url"],
-                }
-                if r["piece_musicxml_url"]
-                else None
-            ),
+            # Every attached Library piece, in the teacher's order — students tap
+            # one to open its sheet music. Empty for a legacy free-text assignment,
+            # which only carries piece_title.
+            "pieces": attached.get(r["id"], []),
+            # The first attached piece, kept for clients that predate multi-piece
+            # (they render exactly one). New clients read `pieces`.
+            "piece": (attached.get(r["id"]) or [None])[0],
             "due_at": r["due_at"],
             "created_at": r["created_at"],
             "author": _mini_user(r),
             "done": r["id"] in mine,
             "done_count": counts.get(r["id"], 0),
+            # Verified = at least one graded run of the attached piece. `verified`/
+            # `attempts`/`best_score` are the VIEWER's own; verified_count is the
+            # class-wide number of students with a run.
+            "verified": r["id"] in my_runs,
+            "attempts": my_runs[r["id"]]["attempts"] if r["id"] in my_runs else 0,
+            "best_score": my_runs[r["id"]]["best"] if r["id"] in my_runs else None,
+            "verified_count": verified_counts.get(r["id"], 0),
+            # "source:ext_id" of each attached piece YOU have a graded run of —
+            # the per-piece tick on a multi-piece assignment.
+            "played_pieces": sorted(my_played.get(r["id"], ())),
+            # An assignment with a piece is turned in by SUBMITTING a graded take
+            # (recording + score together), not by ticking a box — the client
+            # shows the checkbox only when this is false.
+            "requires_recording": bool(attached.get(r["id"])),
+            "submitted": r["id"] in my_submissions,
+            "submitted_count": submitted_counts.get(r["id"], 0),
+            "submitted_best": (
+                my_submissions[r["id"]]["best"] if r["id"] in my_submissions else None
+            ),
+            "submitted_at": (
+                my_submissions[r["id"]]["last_at"] if r["id"] in my_submissions else None
+            ),
         }
         for r in rows
     ]
@@ -1140,7 +1297,9 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
     return {
         "id": classroom["id"],
         "name": classroom["name"],
-        "code": classroom["code"],
+        # The join code is the teacher's to hand out — a student never sees it (the
+        # field stays present, just empty, like `pending` above).
+        "code": classroom["code"] if is_teacher else "",
         "created_at": classroom["created_at"],
         "owner": _mini_user(owner),
         "role": role,
@@ -1167,7 +1326,8 @@ def _classroom_summary(
     summary = {
         "id": classroom["id"],
         "name": classroom["name"],
-        "code": classroom["code"],
+        # Teacher-only, as in _classroom_detail: a student's card carries no code.
+        "code": classroom["code"] if role == "teacher" else "",
         "role": role,
         # Your OWN membership status in this class ('active', or 'pending' while you
         # wait for the teacher to approve your join request).

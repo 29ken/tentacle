@@ -32,6 +32,7 @@ import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
+import { useFeedEnabled } from "./state/useFeedEnabled.ts";
 import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
@@ -60,6 +61,7 @@ import { isTourSeen } from "./tour/tour.ts";
 import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
+import { BreakScreen } from "./studio/BreakScreen.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
 import { LockPrompt } from "./ui/LockPrompt.tsx";
@@ -164,6 +166,9 @@ export function App() {
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioActive && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
+  // The Library tab was opened from inside the studio ("Play a piece") rather than
+  // from the nav — it then belongs to the studio flow and hides the tab bar.
+  const [libraryFromStudio, setLibraryFromStudio] = useState(false);
   // One-time sheet-music setup (size + page direction) — shown once per device (new
   // account, or the same account on a new device: screen sizes differ so it's per-device).
   const [showSheetPrompt, setShowSheetPrompt] = useState(() => {
@@ -250,8 +255,19 @@ export function App() {
     setPushAnim("");
     // Community always lands on Feed unless opened via openOwnProfile.
     if (t === "community") setCommunityTab("feed");
+    // Any ordinary tab switch leaves the studio's sheet-music detour behind.
+    setLibraryFromStudio(false);
     setTab(t);
     window.scrollTo(0, 0);
+  };
+
+  // Studio → "Play a piece": the Library opens as part of the studio flow, so it
+  // keeps the studio's distraction-free chrome (no bottom nav — the "in the
+  // studio" mini-bar is the way back). Set after selectTab, which clears it.
+  const openLibraryFromStudio = () => {
+    if (busy.current) return;
+    selectTab("library");
+    setLibraryFromStudio(true);
   };
 
   // Account header → your public Community profile (the followers/badges view).
@@ -281,10 +297,12 @@ export function App() {
   const sharedFile = usePendingShare((s) => s.file);
   // Lessons is deferred pre-revenue: the server decides per account whether this
   // app may see it. Re-ask on every auth change; default hidden until it answers.
+  // The feed is deferred the same way, per viewer (see state/useFeedEnabled.ts).
   const authToken = useCommunityAuth((s) => s.token);
   const lessonsOn = useLessonsEnabled((s) => s.enabled);
   useEffect(() => {
     void useLessonsEnabled.getState().refresh();
+    void useFeedEnabled.getState().refresh();
   }, [authToken]);
   useEffect(() => {
     // Only auto-open Lessons for a shared media file when the feature is on for
@@ -561,7 +579,7 @@ export function App() {
         return (
           <KaraokeView
             onExit={() => selectTab("home")}
-            onFindMusic={() => selectTab("library")}
+            onFindMusic={openLibraryFromStudio}
             onWarmup={() => push("bowcheck")}
             onScales={() => push("scales")}
             onOpenTuner={() => push("tuner")}
@@ -585,10 +603,20 @@ export function App() {
   })();
 
   const wideTab = tab === "library";
+  // The Library reached from the studio's "Play a piece" is part of that
+  // distraction-free flow, so the tab bar stays away there too — the studio
+  // mini-bar pins to the bottom in its place (see .app-shell.no-nav) and is the
+  // way back. Guarded on a live session: if the studio ends while you're
+  // browsing, the nav returns rather than leaving you with no chrome at all.
+  const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
+  // That detour is the *only* thing that hides the nav. Karaoke deliberately is
+  // not: it's a root tab like Home or Community and keeps its tab bar, so you can
+  // always leave it the way you arrived.
+  const hideNav = studioLibrary;
   return (
     <>
       {veil}
-      <div className="app-shell">
+      <div className={["app-shell", studioLibrary ? "no-nav" : ""].join(" ")}>
         <OfflineBar />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
@@ -600,11 +628,15 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* The nav shows on every root tab, Karaoke included — it's a tab like
-            Home or Community, so you can always leave it the way you arrived. */}
-        <BottomNav active={tab} onSelect={selectTab} />
+        {/* The nav shows on every root tab, Karaoke included. The one exception is
+            the studio's own trip to the Library (see studioLibrary), where the
+            mini-bar pins to the bottom in its place as the way back. */}
+        {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
+      {/* Full-screen while the practice clock is paused — at the root, so it
+          covers the studio lobby and any tool the session opened into. */}
+      <BreakScreen />
       {welcomeOpen && <Welcome onClose={closeWelcome} />}
       {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}

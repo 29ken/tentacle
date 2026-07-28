@@ -63,3 +63,71 @@ def test_no_difficulty_is_a_no_op_backward_compatible():
     assert extract_observations(_session(None))["intonation"][0] == pytest.approx(
         100.0 * (1.0 - 4.0 / 60.0), abs=0.1
     )
+
+
+# --- Server-side resolution at fold time (service.resolve_piece_difficulty) ----
+#
+# No client flow sends piece.difficulty, so the adjustment above only fires if
+# the SERVICE resolves it from the library's algorithmic grade (score_difficulty
+# sidecar, keyed by the catalog uid the client already sends as piece.key).
+
+
+def _keyed_session(key="musetrainer:123", client_difficulty=None) -> PracticeSession:
+    piece = {"key": key, "title": "X"}
+    if client_difficulty is not None:
+        piece["difficulty"] = client_difficulty
+    return PracticeSession(id="s", user_id=1, started_at=now_iso(), piece=piece)
+
+
+def test_resolver_fills_difficulty_and_leaves_the_stored_session_alone(monkeypatch):
+    from app.student import service
+
+    monkeypatch.setattr(service, "_library_difficulty",
+                        lambda uid: 80.0 if uid == "musetrainer:123" else None)
+    ses = _keyed_session()
+    out = service.resolve_piece_difficulty(ses)
+    assert out.piece["difficulty"] == 80.0
+    assert "difficulty" not in ses.piece      # raw session untouched (event log)
+    # Unknown uid -> the very same session object, no copy.
+    other = _keyed_session(key="nope:1")
+    assert service.resolve_piece_difficulty(other) is other
+
+
+def test_resolver_prefers_the_library_grade_over_a_client_value(monkeypatch):
+    from app.student import service
+
+    monkeypatch.setattr(service, "_library_difficulty", lambda uid: 80.0)
+    out = service.resolve_piece_difficulty(_keyed_session(client_difficulty=15.0))
+    assert out.piece["difficulty"] == 80.0    # recalibratable server grade wins
+
+
+def test_resolver_keeps_client_value_when_library_has_no_grade(monkeypatch):
+    from app.student import service
+
+    monkeypatch.setattr(service, "_library_difficulty", lambda uid: None)
+    ses = _keyed_session(client_difficulty=15.0)
+    assert service.resolve_piece_difficulty(ses) is ses
+    assert ses.piece["difficulty"] == 15.0
+
+
+def test_library_lookup_reads_the_sidecar_table(tmp_path, monkeypatch):
+    """_library_difficulty against a real sqlite sidecar: known uid resolves,
+    unknown uid and a missing db are honest Nones (never an exception)."""
+    from app.library import difficulty as lib_difficulty
+    from app.student import service
+
+    db = tmp_path / "library.db"
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(db))
+    import sqlite3
+
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    lib_difficulty.store(conn, "test:abc", lib_difficulty.DifficultyResult(
+        difficulty=77, grade=6, tier="Intermediate", sub_level="Late",
+        label="Late Intermediate"))
+    conn.close()
+    assert service._library_difficulty("test:abc") == 77.0
+    assert service._library_difficulty("test:missing") is None
+    assert service._library_difficulty("") is None
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(tmp_path / "absent.db"))
+    assert service._library_difficulty("test:abc") is None

@@ -24,9 +24,10 @@
  * why some obvious alternative was not built:
  *   - Targets are `TOUCH_TARGET_PX` and the bar never becomes a scrolling strip of tiny icons,
  *     because a mis-tap while holding an instrument costs an undo and a re-aim.
- *   - The bar DOCKS, and the dock can be flipped top/bottom (`DOCK_SIDES`), because a fixed
- *     bottom bar sits exactly on top of the last system of a page — which is statistically the
- *     passage being marked, since that is where a page's music runs out.
+ *   - The bar DOCKS, and can be dragged to any of the four edges (`useDockDrag` — hold the bar
+ *     to lift it, drop it where it should sit), because a fixed bottom bar sits exactly on top
+ *     of the last system of a page — which is statistically the passage being marked, since
+ *     that is where a page's music runs out.
  *   - The stamp grid opens as a PANEL over the sheet and closes on pick. A permanently visible
  *     23-symbol grid would eat a third of the screen; a nested menu would cost two taps per
  *     mark. One tap to open, one to pick, and the bar remembers the pick so a run of the same
@@ -52,6 +53,8 @@ import {
   TextIcon,
   UndoIcon,
 } from "./ToolIcons.tsx";
+import type { DockSide } from "./dockDrag.ts";
+import { useDockDrag } from "./useDockDrag.ts";
 
 /** Which nib the pen button draws with — chosen in the pen's dropdown. */
 export type PenStyle = "ball" | "fountain";
@@ -76,9 +79,8 @@ export type PaletteTool = AnnotTool | "text";
  */
 export const TOUCH_TARGET_PX = 48;
 
-/** Where the bar may sit. Ordered as the dock button cycles: round the four edges. */
-export const DOCK_SIDES = ["bottom", "top", "left", "right"] as const;
-export type DockSide = (typeof DOCK_SIDES)[number];
+/** Where the bar may sit — the geometry lives in `dockDrag`, the gesture in `useDockDrag`. */
+export { DOCK_SIDES, type DockSide } from "./dockDrag.ts";
 
 const isVertical = (side: DockSide): boolean => side === "left" || side === "right";
 
@@ -241,11 +243,15 @@ export function StampPalette({
   tapeStraight = false,
   onTapeStraightChange,
 }: StampPaletteProps) {
-  const [side, setSide] = useState<DockSide>("bottom");
   /** Which tool's dropdown is open, if any. Held rather than derived so the pen dropdown can stay
    *  open while you switch between ball and fountain inside it. Reset whenever the armed tool moves
    *  away from it, below, so it can never float over the wrong tool. */
   const [openFor, setOpenFor] = useState<PaletteTool | null>(null);
+
+  /** The bar itself is the drag handle: hold it (touch) or press-and-move (mouse/pen) to lift,
+   *  drop it at any edge. Lifting closes an open dropdown so the panel is not left floating at
+   *  the old edge while the bar travels. */
+  const { side, drag, startPress } = useDockDrag("bottom", () => setOpenFor(null));
 
   const isPen = tool === "pen" || tool === "fountain";
   const tapeOffered = onTapeColorChange != null;
@@ -460,7 +466,12 @@ export function StampPalette({
         </div>
       )}
 
-      <div style={dim(barStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
+      <div
+        style={dim(barStyle(side, bottomInset, topInset, drag))}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={startPress}
+        role="toolbar"
+      >
         {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
         {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
         {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
@@ -498,19 +509,6 @@ export function StampPalette({
         </button>
         <button type="button" aria-label="Redo" title="Redo" style={buttonStyle(false)} disabled={!canRedo} onClick={onRedo}>
           <RedoIcon size={22} />
-        </button>
-
-        <span style={dividerStyle(side)} />
-
-        <button
-          type="button"
-          aria-label={`Move tools to the ${DOCK_SIDES[(DOCK_SIDES.indexOf(side) + 1) % DOCK_SIDES.length]}`}
-          title="Move the tool bar off the music"
-          style={buttonStyle(false)}
-          onClick={() => setSide((s) => DOCK_SIDES[(DOCK_SIDES.indexOf(s) + 1) % DOCK_SIDES.length] as DockSide)}
-        >
-          {/* The arrow points where the bar will GO next: bottom→top→left→right→bottom. */}
-          {side === "bottom" ? "↑" : side === "top" ? "←" : side === "left" ? "→" : "↓"}
         </button>
 
         {extra != null && (
@@ -622,22 +620,38 @@ const barPlacement = (side: DockSide, bottomInset: number, topInset: number): CS
   }
 };
 
-const barStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => ({
-  position: "absolute",
-  ...barPlacement(side, bottomInset, topInset),
-  zIndex: 1002,
-  display: "flex",
-  flexDirection: isVertical(side) ? "column" : "row",
-  alignItems: "center",
-  gap: 4,
-  padding: isVertical(side) ? "8px 6px" : "6px 8px",
-  borderRadius: 999,
-  background: "rgba(0,0,0,.78)",
-  ...(isVertical(side)
-    ? { maxHeight: "92vh", overflowY: "auto" }
-    : { maxWidth: "96vw", overflowX: "auto" }),
-  transition: "opacity .2s, top .25s, bottom .25s",
-});
+const barStyle = (
+  side: DockSide,
+  bottomInset = 0,
+  topInset = 0,
+  drag: { dx: number; dy: number } | null = null,
+): CSSProperties => {
+  const placement = barPlacement(side, bottomInset, topInset);
+  return {
+    position: "absolute",
+    ...placement,
+    zIndex: 1002,
+    display: "flex",
+    flexDirection: isVertical(side) ? "column" : "row",
+    alignItems: "center",
+    gap: 4,
+    padding: isVertical(side) ? "8px 6px" : "6px 8px",
+    borderRadius: 999,
+    background: "rgba(0,0,0,.78)",
+    ...(isVertical(side)
+      ? { maxHeight: "92vh", overflowY: "auto" }
+      : { maxWidth: "96vw", overflowX: "auto" }),
+    transition: "opacity .2s, top .25s, bottom .25s",
+    // Lifted for a drag: ride with the finger from the docked spot, visibly raised, with the
+    // dock transition off so tracking is 1:1 rather than eased. The scale + shadow is the
+    // "you have grabbed it" cue that answers the lift haptic.
+    ...(drag && {
+      transform: `${placement.transform ?? ""} translate(${drag.dx}px, ${drag.dy}px) scale(1.03)`,
+      boxShadow: "0 8px 28px rgba(0,0,0,.5)",
+      transition: "opacity .2s",
+    }),
+  };
+};
 
 /** The panel opens on the far side of the bar from its edge, so the bar is never covered. */
 const panelStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => {

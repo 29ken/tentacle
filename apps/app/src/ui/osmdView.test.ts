@@ -3,6 +3,8 @@ import {
   applyPageMargins,
   defaultZoom,
   fitZoomFor,
+  hideCursor,
+  placeCursorAtBeat,
   renderProgressively,
   type RenderProgress,
 } from "./osmdView.ts";
@@ -229,5 +231,152 @@ describe("renderProgressively", () => {
     expect(osmd.renderCount).toBe(1);
     expect(osmd.windows[0]).toBe(8);
     expect(osmd.windows.at(-1)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+/**
+ * Minimal stand-in for OSMD's cursor, its iterator and the source sheet the entry
+ * positions are read from. The iterator steps through the score's entries and — like
+ * OSMD — can only ever be advanced to the first entry at or AFTER a timestamp, which is
+ * what the placement's floor exists to work around. Timestamps are in WHOLE notes, so a
+ * quarter-note beat is `RealValue * 4`. Counts what each placement costs in DOM work.
+ *
+ * `sheet: false` is an OSMD that will not give up its measures (an older build): the
+ * floor then has nothing to work with and placement falls back to the round-up walk.
+ */
+function fakeCursor(entryBeats: number[], { sheet = true }: { sheet?: boolean } = {}) {
+  const el = {
+    style: {} as Record<string, string>,
+    isConnected: true,
+    scrollIntoView: () => {
+      state.scrolls++;
+    },
+  };
+  const state = {
+    index: 0,
+    updates: 0,
+    shows: 0,
+    resets: 0,
+    scrolls: 0,
+    cursorElement: el as unknown as HTMLElement,
+  };
+  const cursor = {
+    get Iterator() {
+      return {
+        get EndReached() {
+          return state.index >= entryBeats.length;
+        },
+        get currentTimeStamp() {
+          return { RealValue: entryBeats[Math.min(state.index, entryBeats.length - 1)] / 4 };
+        },
+        moveToNext: () => {
+          state.index++;
+        },
+      };
+    },
+    reset: () => {
+      state.resets++;
+      state.index = 0;
+    },
+    update: () => {
+      state.updates++;
+    },
+    show: () => {
+      state.shows++;
+    },
+    hide: () => {},
+    get cursorElement() {
+      return state.cursorElement;
+    },
+  };
+  // One measure holding every entry, the way OSMD hangs vertical staff-entry containers
+  // off a source measure (each knowing its own absolute timestamp).
+  const Sheet = {
+    SourceMeasures: [
+      {
+        VerticalSourceStaffEntryContainers: entryBeats.map((b) => ({
+          getAbsoluteTimestamp: () => ({ RealValue: b / 4 }),
+        })),
+      },
+    ],
+  };
+  /** The quarter-note beat of the entry the line is standing on. */
+  const at = () => entryBeats[Math.min(state.index, entryBeats.length - 1)];
+  return { osmd: (sheet ? { cursor, Sheet } : { cursor }) as never, state, at, el };
+}
+
+describe("placeCursorAtBeat", () => {
+  /** A half note at beat 0 TIED into a quarter at beat 2, then a fresh note at 3. The
+   *  sounding note is one merged 0–3 note in the timeline, so onset-driven callers can
+   *  only ever name beat 0 — the score still has an entry at 2, and that is the tie's
+   *  far notehead the line has to reach. */
+  const TIED = [0, 2, 3];
+
+  it("walks onto the far side of a tie as the beat keeps counting", () => {
+    const { osmd, state, at } = fakeCursor(TIED);
+
+    placeCursorAtBeat(osmd, 0, false);
+    expect(at()).toBe(0);
+    placeCursorAtBeat(osmd, 1.5, false); // still inside the tie's first half
+    expect(at()).toBe(0);
+
+    placeCursorAtBeat(osmd, 2.02, false); // the tie sustains INTO its second notehead
+    expect(at()).toBe(2);
+    expect(state.updates).toBe(2); // and the line was actually re-drawn there
+
+    placeCursorAtBeat(osmd, 3.1, false);
+    expect(at()).toBe(3);
+  });
+
+  it("costs no DOM work while the beat runs between two entries", () => {
+    const { osmd, state } = fakeCursor(TIED);
+    for (let b = 0; b < 1.9; b += 0.03) placeCursorAtBeat(osmd, b, true); // ~30 Hz playback
+    expect(state.updates).toBe(1); // one entry, one draw — not one per tick
+    expect(state.scrolls).toBe(1); // …and one follow-scroll, not 60 fighting each other
+  });
+
+  it("re-draws when a re-render swapped the cursor element out from under it", () => {
+    const { osmd, state } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 1, false);
+    expect(state.updates).toBe(1);
+
+    // `render()` rebuilds the cursor element; the beat has not moved, but the drawing has
+    // to happen again or the re-laid-out score shows no line at all.
+    state.cursorElement = { style: {}, isConnected: true } as unknown as HTMLElement;
+    placeCursorAtBeat(osmd, 1, false);
+    expect(state.updates).toBe(2);
+  });
+
+  it("re-shows after a hide, even at the same beat", () => {
+    const { osmd, state } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 1, false);
+    hideCursor(osmd);
+    placeCursorAtBeat(osmd, 1, false);
+    expect(state.shows).toBe(2);
+  });
+
+  it("rewinds the iterator on a backward seek", () => {
+    const { osmd, state, at } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 3.1, false);
+    expect(at()).toBe(3);
+    placeCursorAtBeat(osmd, 0.2, false);
+    expect(state.resets).toBeGreaterThan(0);
+    expect(at()).toBe(0);
+  });
+
+  it("never runs ahead of the note that is sounding", () => {
+    // The trap the floor exists for: the iterator can only be walked to the first entry at
+    // or AFTER a timestamp, so a raw beat mid-note would land the line on the NEXT note —
+    // the whole reason callers used to snap to onsets before calling.
+    const { osmd, at } = fakeCursor([0, 2, 3]);
+    placeCursorAtBeat(osmd, 2.99, false);
+    expect(at()).toBe(2);
+  });
+
+  it("still places on a build whose source measures cannot be read", () => {
+    const { osmd, state, at } = fakeCursor(TIED, { sheet: false });
+    placeCursorAtBeat(osmd, 2, false);
+    expect(at()).toBe(2); // exact onsets (what every caller passed before) still land
+    expect(state.updates).toBe(1);
   });
 });

@@ -70,6 +70,102 @@ export const STAFF_SPACES_PER_OSMD_UNIT = 1;
 export const FROZEN_PAGE_WIDTH_UNITS = 72;
 
 /**
+ * The user-pickable engraving SIZES — each is a page width in engraving units (see
+ * `FROZEN_PAGE_WIDTH_UNITS` for what the number means; FEWER units = a BIGGER staff and fewer
+ * measures per line). "S" is the smallest notes / most measures per page; "XL" the largest.
+ *
+ * A short, fixed preset list on purpose: every size is a deterministic, testable layout — the
+ * same score re-flows to the same measures-per-page for everyone on that size — and the lock
+ * that pixel-anchored ink puts on a score ("locked at size M") names one of exactly four
+ * layouts rather than a free number. "L" (72) is the Ken-calibrated default the constant above
+ * documents; changing THAT constant re-calibrates the default and the L preset together.
+ */
+export const ENGRAVING_SIZES = [
+  { key: "S", units: 100 },
+  { key: "M", units: 85 },
+  { key: "L", units: FROZEN_PAGE_WIDTH_UNITS },
+  { key: "XL", units: 58 },
+] as const;
+export type EngravingSizeKey = "S" | "M" | "L" | "XL";
+
+/** The size every surface starts on — L, today's calibrated look. */
+export const DEFAULT_ENGRAVING_SIZE: EngravingSizeKey = "L";
+
+/**
+ * The page width in units for a size key. Falls back to L (the default engraving) for any
+ * value that is not a preset — a corrupt stored key must degrade to today's look, never to
+ * an un-engraveable page.
+ */
+export function unitsForSize(key: EngravingSizeKey | string | null | undefined): number {
+  const hit = ENGRAVING_SIZES.find((s) => s.key === key);
+  return hit ? hit.units : FROZEN_PAGE_WIDTH_UNITS;
+}
+
+/** The next size in the cycle S→M→L→XL→S — the top-bar button's tap order. */
+export function nextEngravingSize(key: EngravingSizeKey): EngravingSizeKey {
+  const i = ENGRAVING_SIZES.findIndex((s) => s.key === key);
+  // An unknown key lands on the first preset — the cycle stays total.
+  return ENGRAVING_SIZES[(i + 1) % ENGRAVING_SIZES.length].key;
+}
+
+/**
+ * The legibility band a DERIVED size may land in, in engraving units (page width).
+ *
+ * These only bind the auto-fit path (`unitsToFit`), where a user's hand-edited page turns pick
+ * the size instead of a preset — a preset is by construction already legible. Both are stated as
+ * units so they read on the same scale as `ENGRAVING_SIZES` (S=100 … XL=58): FEWER units = a
+ * BIGGER staff, MORE units = a smaller, denser one.
+ *
+ * MIN (48) is a hair below XL (58), the largest-note preset: past this the page holds only a
+ * measure or two and a single bar fills the glass, which stops reading as a page. It is the
+ * ceiling on note SIZE, the floor on units — so a piece whose fullest hand-set page is nearly
+ * empty gets big notes, but never grotesque ones.
+ *
+ * MAX (150) is ~1.5× S (100), the densest preset: past this the staff is smaller than a printed
+ * part read at arm's length on a stand (see `FROZEN_PAGE_WIDTH_UNITS` — the frozen page is sized
+ * ~1.4× print precisely because print is too small here), so it is the floor on note size. A
+ * user page too crammed to fit even at 150 units simply overflows a hair rather than becoming
+ * unreadable — the honest failure, and the one the epsilon guard in `ScoreView` settles on.
+ */
+export const MIN_ENGRAVING_UNITS = 48;
+export const MAX_ENGRAVING_UNITS = 150;
+
+/** Hold a derived page width inside the legibility band above. */
+export const clampEngravingUnits = (units: number): number =>
+  Math.min(MAX_ENGRAVING_UNITS, Math.max(MIN_ENGRAVING_UNITS, units));
+
+/**
+ * The page width in units at which `targetMeasures` would fill a page, given that `currentUnits`
+ * currently fits `currentCapacityMeasures` — the arithmetic behind "one size that fits the user's
+ * fullest hand-edited page".
+ *
+ * THE MODEL is that a page's measure CAPACITY scales as units². The units knob is the page width:
+ * widening it by a factor k both widens every system (so ~k more measures land on a line) AND —
+ * because the whole page is then fitted to the same viewport — shrinks the staff by ~1/k, so ~k
+ * more lines fit the page height. Two independent ~k gains multiply to ~k² more measures on the
+ * page. So to move capacity from `C` to a wanted `M`, scale units by sqrt(M/C). MORE target
+ * measures ⇒ more units ⇒ a smaller staff; FEWER ⇒ bigger — which is exactly "dense pages get
+ * smaller notes, sparse pages get bigger ones".
+ *
+ * PURE and total: any non-finite or non-positive input (a capacity of zero, a score that measured
+ * nothing) has no defensible answer, so the current size is returned untouched — only ever clamped
+ * into the legibility band, so a corrupt input can never widen the page off the readable scale.
+ * `target === capacity` returns the current units (times the clamp), the identity every caller
+ * relies on to detect "already fits".
+ */
+export function unitsToFit(
+  currentUnits: number,
+  currentCapacityMeasures: number,
+  targetMeasures: number,
+): number {
+  const ok = (n: number): boolean => Number.isFinite(n) && n > 0;
+  if (!ok(currentUnits) || !ok(currentCapacityMeasures) || !ok(targetMeasures)) {
+    return clampEngravingUnits(ok(currentUnits) ? currentUnits : FROZEN_PAGE_WIDTH_UNITS);
+  }
+  return clampEngravingUnits(currentUnits * Math.sqrt(targetMeasures / currentCapacityMeasures));
+}
+
+/**
  * The page shape handed to `osmd.setPageFormat`.
  *
  * OSMD derives page HEIGHT as `pageWidth / aspectRatio` and only paginates at all when the
@@ -98,11 +194,28 @@ export const FROZEN_PAGE_FORMAT = "A4_P";
  */
 export const CANONICAL_SCALE = 2;
 
-/** The frozen page width in canonical pixels — the host element's fixed width. */
-export const frozenPageWidthPx = (): number =>
-  FROZEN_PAGE_WIDTH_UNITS * OSMD_UNIT_PX * CANONICAL_SCALE;
+/**
+ * The frozen page width in canonical pixels — the host element's fixed width.
+ *
+ * Parameterized by the page width in UNITS (the size knob): a size's canonical surface is
+ * `units × 20px` wide, and the on-screen note size falls out of the viewport fit — a viewport
+ * shows the whole page either way, so fewer units across it means each unit (staff space) is
+ * bigger on the glass. The default is L, so every caller that does not choose a size renders
+ * exactly what it always did.
+ */
+export const frozenPageWidthPx = (units: number = FROZEN_PAGE_WIDTH_UNITS): number =>
+  units * OSMD_UNIT_PX * CANONICAL_SCALE;
 
-/** Pixels per staff space in the frozen rendering. The scale every anchor offset multiplies by. */
+/**
+ * Pixels per staff space in the frozen rendering. The scale every anchor offset multiplies by.
+ *
+ * Deliberately NOT a function of the engraving size: the size knob changes how many units span
+ * the PAGE, not how many pixels a unit is drawn at — OSMD renders every size at the same
+ * `CANONICAL_SCALE`, so a staff space is the same 20 canonical px on S and XL alike, and a mark
+ * offset stored in staff spaces converts identically whatever size the score is locked at. The
+ * on-screen difference between sizes comes entirely from the viewport fit over a narrower or
+ * wider page.
+ */
 export const frozenStaffSpacePx = (): number =>
   OSMD_UNIT_PX * CANONICAL_SCALE * STAFF_SPACES_PER_OSMD_UNIT;
 
@@ -165,10 +278,14 @@ export function unionBox(boxes: readonly Box[]): Box | null {
  */
 const FIT_SLACK = 0.98;
 
-/** The transform scale at which the frozen PAGE fills the available width. */
-export function fitPageScale(availWidthPx: number): number | null {
+/** The transform scale at which the frozen PAGE fills the available width. `units` picks the
+ *  engraving size (default L — the constant page every existing caller expects). */
+export function fitPageScale(
+  availWidthPx: number,
+  units: number = FROZEN_PAGE_WIDTH_UNITS,
+): number | null {
   if (!finite(availWidthPx) || availWidthPx <= 0) return null;
-  return (availWidthPx * FIT_SLACK) / frozenPageWidthPx();
+  return (availWidthPx * FIT_SLACK) / frozenPageWidthPx(units);
 }
 
 /** A4 portrait aspect (height / width), the shape of the frozen page (`FROZEN_PAGE_FORMAT`). */
@@ -187,12 +304,34 @@ export const FROZEN_PAGE_ASPECT = Math.SQRT2;
  * width term is still the smaller of the two, so phone reading — fill the width, scroll the
  * length — is unchanged, which is the behaviour `frozenLayout`'s header describes.
  */
-export function fitPageContain(availWidthPx: number, availHeightPx: number): number | null {
+export function fitPageContain(
+  availWidthPx: number,
+  availHeightPx: number,
+  units: number = FROZEN_PAGE_WIDTH_UNITS,
+): number | null {
   if (!finite(availWidthPx) || !finite(availHeightPx)) return null;
   if (availWidthPx <= 0 || availHeightPx <= 0) return null;
-  const pageW = frozenPageWidthPx();
+  const pageW = frozenPageWidthPx(units);
   const pageH = pageW * FROZEN_PAGE_ASPECT;
   return Math.min((availWidthPx * FIT_SLACK) / pageW, (availHeightPx * FIT_SLACK) / pageH);
+}
+
+/**
+ * The two-page SPREAD fit: the largest scale at which one whole ROW — two portrait pages side
+ * by side — fits the viewport. 2×A4 is aspect ~1.41 wide against a landscape iPad's ~1.33, so
+ * this fills nearly the whole screen with notes at printed-part density; the very reason the
+ * spread is the landscape default (see `useSheetPrefs.landscapeSpread`).
+ */
+export function fitSpreadContain(
+  availWidthPx: number,
+  availHeightPx: number,
+  units: number = FROZEN_PAGE_WIDTH_UNITS,
+): number | null {
+  if (!finite(availWidthPx) || !finite(availHeightPx)) return null;
+  if (availWidthPx <= 0 || availHeightPx <= 0) return null;
+  const pageW = frozenPageWidthPx(units);
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+  return Math.min((availWidthPx * FIT_SLACK) / (pageW * 2), (availHeightPx * FIT_SLACK) / pageH);
 }
 
 /**

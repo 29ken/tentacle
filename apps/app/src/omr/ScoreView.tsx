@@ -38,8 +38,10 @@
  * audience uses has already made.
  */
 import {
+  forwardRef,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -50,11 +52,16 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   applyCursorStyle,
   applyPageMargins,
+  estimateParseMs,
   hideCursor,
+  nextFrame,
   placeCursorAtBeat,
+  recordParseMs,
   renderProgressively,
   type ProgressiveRender,
+  type RenderProgress,
 } from "../ui/osmdView.ts";
+import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
@@ -62,6 +69,7 @@ import { useDownloads } from "../state/useDownloads.ts";
 import {
   CANONICAL_SCALE,
   FROZEN_PAGE_FORMAT,
+  FROZEN_PAGE_WIDTH_UNITS,
   MAX_VIEW_FACTOR,
   MIN_VIEW_FACTOR,
   OSMD_UNIT_PX,
@@ -69,13 +77,17 @@ import {
   fitContentScale,
   fitPageContain,
   fitPageScale,
+  fitSpreadContain,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
   scrollForZoom,
+  unitsToFit,
   viewPercent,
 } from "../library/layout/frozenLayout.ts";
+import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
+import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
@@ -86,17 +98,27 @@ import {
   type BreakOverrides,
 } from "../library/layout/pageBreaks.ts";
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
+import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
+import {
+  settleHalfPageScroll,
+  settleSnapScroll,
+  snapStops,
+  turnHalfPageActive,
+  turnSnapActive,
+} from "../library/layout/pageSnap.ts";
 import { isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
 import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
   EMPTY_OVERRIDES,
+  isEmptyOverrides,
   loadOverrides,
   saveOverrides,
   type BreakContext,
 } from "../library/layout/breakOverrides.ts";
 import { StampPalette } from "../library/annot/StampPalette.tsx";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
+import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Mark, StampSymbol } from "../library/annot/types.ts";
 
 interface Overlay {
@@ -134,6 +156,14 @@ export interface AnnotationProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  /**
+   * Clearance handed to the palette for a shell whose own chrome overlays the reader's edges —
+   * `StampPalette` docks on any of the four edges, and without the shell's top-bar height here a
+   * top-docked palette sits buried under that bar (see `StampPalette.topInset`, built for exactly
+   * this). Inline readers have no overlay chrome and omit these.
+   */
+  paletteTopInset?: number;
+  paletteBottomInset?: number;
 }
 
 interface ScoreViewProps {
@@ -155,6 +185,14 @@ interface ScoreViewProps {
    */
   onSeekBeat?: (beat: number) => void;
   /**
+   * Whether a plain TAP seeks (the default). The fullscreen shell turns this off so a tap can
+   * toggle its chrome instead — dragging the cursor line (and the shell's own scrubber) remain
+   * the seek gestures there, which is how every PDF/video surface this audience uses behaves.
+   * With this off, taps are left to bubble to the shell; the click that follows a line-drag is
+   * still swallowed AND stopped, so dropping the line never doubles as a chrome toggle.
+   */
+  seekOnTap?: boolean;
+  /**
    * Scale the engraving to fill the available section instead of holding the manual zoom.
    * Turned on while a piece plays live (the notation takes over the screen — `.live-stage`).
    * Now a pure transform fit over the frozen layout, computed from the DRAWN CONTENT's
@@ -172,6 +210,18 @@ interface ScoreViewProps {
   onRequestFullscreen?: () => void;
   /** User's manual page-break edits, applied over whatever source `pageBreaks` chose. */
   breakOverrides?: BreakOverrides;
+  /**
+   * The frozen page's width in engraving units — the note-SIZE knob (see
+   * `frozenLayout.ENGRAVING_SIZES`; fewer units = bigger notes, fewer measures per line).
+   * Default is L (`FROZEN_PAGE_WIDTH_UNITS`), today's calibrated look — every caller that
+   * passes nothing renders exactly what it always did.
+   *
+   * Respected AT MOUNT: a size change is a different engraving, not a different view of this
+   * one, so the shell REMOUNTS the reader (`key={size}`) and the whole parse→render→paginate
+   * pipeline reruns against the new page. There is deliberately no hot-swap path — half the
+   * state here (snapshots, page origins, break capacity) is derived from one engraving.
+   */
+  engravingUnits?: number;
   /** Turn the sheet into an annotation surface. */
   annotation?: AnnotationProps;
   /**
@@ -185,6 +235,77 @@ interface ScoreViewProps {
    * reader is where pagination is edited. Inline callers omit this and are completely unaffected.
    */
   immersive?: boolean;
+  /**
+   * In immersive landscape, lay the frozen pages TWO-UP — an open book. Purely an
+   * arrangement of the already-engraved pages (CSS + re-measure, never a re-render), so
+   * page-anchored ink stays exact in both orientations. Off = landscape keeps the
+   * half-page width-fill. The user's toggle; see `useSheetPrefs.landscapeSpread`.
+   */
+  spreadInLandscape?: boolean;
+  /**
+   * Page count + the page under the viewport, reported after each real render and as the user
+   * scrolls. What a shell's page counter and filmstrip highlight read. Deduplicated — fires only
+   * when either number actually changes.
+   */
+  onPageInfo?: (info: { count: number; current: number }) => void;
+  /**
+   * A real engraving render just landed (first layout, a pagination reflow, the blank-sheet
+   * self-heal). The signal a shell uses to (re)build page thumbnails — scroll and zoom never
+   * fire it, because the engraving is frozen and only these events change the pixels.
+   */
+  onRendered?: () => void;
+  /**
+   * The note-size state, reported whenever it settles. `auto` is on exactly when the user has
+   * CUSTOM page-turn overrides — the note size is then DERIVED to fit their fullest page rather
+   * than taken from the `engravingUnits` preset (see the derive loop), and the shell labels its
+   * size button "Fit" instead of the preset letter and stops cycling presets blindly. `units` is
+   * the size actually rendered; `densest`/`capacity` are the fullest user page and the modeled
+   * page capacity behind the decision — surfaced for the debug overlay, not required by the shell.
+   */
+  onDerivedSize?: (info: DerivedSizeInfo) => void;
+}
+
+/** What `onDerivedSize` reports — see the prop. */
+export interface DerivedSizeInfo {
+  /** The user has custom page turns, so the size is fitted to them rather than a preset. */
+  auto: boolean;
+  /** The engraving units actually in force (preset units when `auto` is false). */
+  units: number;
+  /** Measures on the fullest user page — the binding constraint when `auto`. 0 when not. */
+  densest: number;
+  /** Modeled page capacity at `units` — what `densest` is fitted against. 0 when not `auto`. */
+  capacity: number;
+}
+
+/** What a shell can ask of the reader imperatively. */
+export interface ScoreViewHandle {
+  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
+  scrollToPage(index: number): void;
+  /**
+   * Open the page-turns editor (the immersive shell has no inline toolbar to reach it).
+   * Safe to call before pagination has settled — the panel appears once the layout's
+   * publisher/computed story is known. The save flow calls this right after a save, so
+   * "where do the pages turn" is SHOWN with its defaults rather than asked as a question.
+   */
+  openPageTurns(): void;
+  /** Double-tap zoom: 2× about the given client point, or back to fit if already in. */
+  toggleZoomAt(clientX: number, clientY: number): void;
+  /**
+   * The CURRENT frozen layout, as the pair the marks machinery speaks (`placeAnchored`'s
+   * snapshot + `drawMarks`' geometry) — what a shell needs to re-anchor pixel marks before a
+   * size change re-lays the score out (`annot/markMigrate.ts`). Null before the first layout:
+   * a migration run blind against no geometry would misplace every mark, so the shell must
+   * decline the unlock instead. Read from the refs, not the memoized state, so the handle
+   * (whose deps don't include the layout) always hands back the latest measure pass.
+   */
+  getMigrationContext(): { snapshot: LayoutSnapshot; geometry: RenderGeometry } | null;
+  /**
+   * Drop the user's custom page-turn overrides — the shell's "a preset was picked, so let size
+   * drive the turns again" action. Reverts pagination to the current preset's computed turns and
+   * snaps the derived note size back to the preset (last action wins). No-op when the reader is
+   * not managing overrides (a generated scale, a preview) or when there are none.
+   */
+  clearBreakOverrides(): void;
 }
 
 // Stable defaults so callers passing nothing don't churn the load effect.
@@ -243,11 +364,49 @@ const BREAK_REFLOW_MAX_MEASURES = 400;
 // pathological-narrow-page failure this originally guarded is structurally gone.)
 const RENDER_MAX_RETRIES = 10;
 
+/** Slice of the immersive progress bar owned by the MusicXML parse (the layout owns the
+ *  rest) — roughly their relative costs on a big score. */
+const PARSE_SHARE = 0.3;
+
 // How long after the last resize to re-measure and re-fit. iOS reports the settled viewport size
 // late after a rotation, so a fit taken on the frame the resize fired can read the OLD orientation's
 // dimensions; re-fitting once the churn stops corrects it. Long enough to outlast the rotate
 // animation (~200ms) plus iOS's own settling, short enough not to be seen as lag.
 const ROTATE_SETTLE_MS = 280;
+
+/**
+ * How long a released page-turn's smooth settle owns the scroll — the old fullscreen reader's
+ * proven value. Long enough for WebKit's smooth `scrollTo` over one page-height to land, short
+ * enough that a stale settle record (or a held-off cursor-follow) cannot linger noticeably.
+ */
+const TURN_SETTLE_MS = 450;
+
+/**
+ * Travel below which a one-finger touch is still a TAP — the shell's chrome toggle, not a turn
+ * drag. Matches `PdfReader`'s 10px slop so the two readers agree on what a tap is, and sits a
+ * hair under `fingerTurn.FLICK_MIN_TRAVEL_PX` by design (see its comment): anything this
+ * surface treats as a tap can never reach the flick decision.
+ */
+const TURN_TAP_SLOP_PX = 10;
+
+/**
+ * Derived-size fit band + convergence guards — see `deriveUnits`.
+ *
+ * When the user hand-edits page turns, one note size is derived so their FULLEST page fills a
+ * screen page (`unitsToFit`). The size is left alone while the fullest page sits in the band
+ * `[capacity·FILL_BAND_LOW, capacity]` — full enough not to look half-blank, not so full it
+ * overflows. Outside it, one re-derive re-renders at the fitted size.
+ *
+ * The loop cannot run away: the units² capacity model is a fixed point, so a correct derive lands
+ * IN the band and the next pass is a no-op (see `frozenLayout.unitsToFit`'s convergence test). The
+ * two guards are belt-and-braces for model error and for the legibility clamp — `DERIVE_EPSILON`
+ * stops a re-render for a sub-unit change (and stops a page pinned at the clamp from re-deriving
+ * forever), and `MAX_DERIVE_ITERS` caps the total re-renders charged to any one break edit, reset
+ * when the overrides change. Three is comfortably more than the one a well-behaved score needs.
+ */
+const FILL_BAND_LOW = 0.85;
+const DERIVE_EPSILON = 1.5;
+const MAX_DERIVE_ITERS = 3;
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -261,7 +420,9 @@ const ROTATE_SETTLE_MS = 280;
  */
 const xmlCache = new Map<string, Promise<string>>();
 const XML_CACHE_MAX = 20;
-function loadMusicXml(url: string): Promise<string> {
+// Exported so the parallel per-page reader (`PerPageScoreView`) shares one XML cache + durable
+// tier with this one — a piece opened in either reader is fetched, persisted and pinned once.
+export function loadMusicXml(url: string): Promise<string> {
   let pending = xmlCache.get(url);
   if (pending) {
     // Refresh recency (Map preserves insertion order — oldest is first).
@@ -326,19 +487,25 @@ function cacheRender(key: string, snap: RenderSnapshot): void {
  *
  * The page renders on a white canvas regardless of app theme so notation stays legible.
  */
-export function ScoreView({
+export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function ScoreView({
   musicXmlUrl,
   musicXml,
   flaggedMeasures = NO_FLAGS,
   cursorBeat,
   onSeekBeat,
+  seekOnTap = true,
   autoFit = false,
   previewOnly = false,
   onRequestFullscreen,
   breakOverrides = NO_OVERRIDES,
+  engravingUnits = FROZEN_PAGE_WIDTH_UNITS,
   annotation,
   immersive = false,
-}: ScoreViewProps) {
+  spreadInLandscape = false,
+  onPageInfo,
+  onRendered,
+  onDerivedSize,
+}: ScoreViewProps, ref) {
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
@@ -349,6 +516,8 @@ export function ScoreView({
   const loadedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Parse+first-layout progress behind the immersive render cover (inline keeps the skeleton). */
+  const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
   /**
    * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
    * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
@@ -393,8 +562,25 @@ export function ScoreView({
    */
   const penStrokeActiveRef = useRef(false);
 
+  /**
+   * The engraving units the frozen layout is ACTUALLY rendered at — the prop is only the seed.
+   *
+   * They part company when the user has custom page turns: the size is then DERIVED to fit their
+   * fullest page (`deriveUnits` below), so every frozen-layout call site reads this state, not the
+   * `engravingUnits` prop. A preset change remounts the reader (the shell keys on size), so this
+   * re-seeds from the new prop at mount and needs no in-place reset for that case. A ref shadows it
+   * for the render path and the derive, which run outside React's state timing.
+   */
+  const [effectiveUnits, setEffectiveUnits] = useState(engravingUnits);
+  const effectiveUnitsRef = useRef(effectiveUnits);
+  effectiveUnitsRef.current = effectiveUnits;
+  // The prop, as a ref, so the derive can snap back to the preset when overrides clear without
+  // taking `engravingUnits` as a dependency everywhere.
+  const propUnitsRef = useRef(engravingUnits);
+  propUnitsRef.current = engravingUnits;
+
   // The frozen rendering's own pixel size — what the scaled layer is sized from.
-  const [natural, setNatural] = useState({ width: frozenPageWidthPx(), height: 0 });
+  const [natural, setNatural] = useState({ width: frozenPageWidthPx(effectiveUnits), height: 0 });
   // The engraved geometry, rebuilt once per real render (never per zoom — that is the point).
   const [frozen, setFrozen] = useState<FrozenSnapshot | null>(null);
   const frozenRef = useRef<FrozenSnapshot | null>(null);
@@ -412,7 +598,10 @@ export function ScoreView({
    */
   const userFactorRef = useRef(1);
   const preFitFactorRef = useRef<number | null>(null);
-  const [pageSizePx, setPageSizePx] = useState({ width: frozenPageWidthPx(), height: 0 });
+  const [pageSizePx, setPageSizePx] = useState({
+    width: frozenPageWidthPx(effectiveUnits),
+    height: 0,
+  });
   // Mirror of the frozen page size for the scroll-alignment layout effect, which runs off an
   // `alignTick` bump (not off `pageSizePx`) and must read the current value without depending on it.
   const pageSizePxRef = useRef(pageSizePx);
@@ -461,6 +650,33 @@ export function ScoreView({
   cursorBeatRef.current = cursorBeat;
   const overridesRef = useRef(effectiveOverrides);
   overridesRef.current = effectiveOverrides;
+  // The resolved layout facts (first/last measure, publisher + computed breaks), as a ref the
+  // derive reads. Mirrored every render AND set imperatively at each pagination pass (below), so a
+  // derive fired synchronously right after a render already sees the fresh context.
+  const breakContextRef = useRef(breakContext);
+  breakContextRef.current = breakContext;
+  const onDerivedSizeRef = useRef(onDerivedSize);
+  onDerivedSizeRef.current = onDerivedSize;
+  /**
+   * RAW page capacity, measured from the FIRST (pre-break) render and remembered with the units it
+   * was measured at. This is the anchor the derive scales by units² — deliberately NOT the live
+   * `frozen.measuresOnFirstPage`, which once the user's breaks are injected reports how many
+   * measures THEIR first page holds (a fixed count OSMD is forced to), never how many WOULD fit.
+   * Capturing capacity while page 0 still paginates by OSMD's own rule is the only honest read of
+   * it, and it is a property of the score at the preset units, so it survives every re-derive.
+   */
+  const rawCapRef = useRef<{ units: number; capacity: number } | null>(null);
+  /**
+   * OSMD's natural page turns at this size — captured ONCE from the un-injected first render (the
+   * immersive reader's default layout and the stable base the user's own edits resolve against).
+   * A ref, not derived per pass: re-reading it from a later, already-injected render would fold the
+   * user's own breaks into the "base" and make the same overrides resolve differently each edit.
+   */
+  const naturalBreaksRef = useRef<number[]>([]);
+  /** Re-renders charged to the current break edit (see `MAX_DERIVE_ITERS`); reset when they change. */
+  const deriveIterRef = useRef(0);
+  /** Last size reported to `onDerivedSize`, so a settled derive fires it once, not per render. */
+  const lastDerivedRef = useRef<string | null>(null);
   /** The XML this render came from, so re-paginating never re-fetches. */
   const xmlRef = useRef<string | null>(null);
   /** Which override set the current pagination reflects — see the repaginate effect. */
@@ -481,6 +697,16 @@ export function ScoreView({
   // offset together and must not have the browser clamp the offset against a stale size.
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
   const pinchActiveRef = useRef(false);
+  /**
+   * Until when (`performance.now()` ms) playback's cursor-follow must NOT scroll. The
+   * reading-fit turn gesture owns the viewport from touch-down through its settle animation,
+   * and the per-beat `scrollIntoView` would otherwise yank the sheet out from under the finger
+   * mid-flick — two animators tugging at one scroller, the exact fight `PdfReader` documents.
+   * Infinity while the finger is down; release + `TURN_SETTLE_MS` while a settle animates; 0
+   * whenever nothing user-driven is in flight. A ref because the touch handlers that write it
+   * are registered once and the cursor effect must read it without depending on it.
+   */
+  const followHoldUntilRef = useRef(0);
 
   /** Has OSMD actually drawn notation into the host — a sized SVG — as opposed to a
    * cleared/degenerate render that shows as a blank sheet? */
@@ -518,6 +744,36 @@ export function ScoreView({
     setView(v);
   }, []);
 
+  // TEMP DEBUG — remove after device verification of the flick gate + filmstrip jump.
+  // Writes the live gesture-gate inputs where the shell's overlay (FullscreenScore) can
+  // show them on the glass; the two failures reproduce only on hardware.
+  const dbg = (patch: Record<string, unknown>): void => {
+    const w = window as unknown as { __readerDbg?: Record<string, unknown> };
+    w.__readerDbg = { ...(w.__readerDbg ?? {}), ...patch, t: Date.now() };
+  };
+
+  // ---- two-page spread (immersive landscape only — see `spreadInLandscape`) ------------
+  const [spreadActive, setSpreadActive] = useState(false);
+  const spreadRef = useRef(false);
+  const spreadPrefRef = useRef(spreadInLandscape);
+  /** Side-by-side (or back to a stack) — CSS on OSMD's page wrappers, nothing re-renders. */
+  const applySpreadStyles = useCallback((on: boolean) => {
+    const host = hostRef.current;
+    if (!host) return;
+    const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
+    wraps.forEach((w) => {
+      if (on) {
+        w.style.display = "inline-block";
+        w.style.verticalAlign = "top";
+        w.style.width = `${frozenPageWidthPx(effectiveUnits)}px`;
+      } else {
+        w.style.display = "";
+        w.style.verticalAlign = "";
+        w.style.width = "";
+      }
+    });
+  }, [effectiveUnits]);
+
   /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
    *
@@ -533,7 +789,7 @@ export function ScoreView({
       wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     const availH =
       wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
-    const pageFit = fitPageScale(availW);
+    const pageFit = fitPageScale(availW, effectiveUnits);
     if (pageFit == null) return;
     if (autoFitRef.current) {
       // The live stage still fits to width and lets a long score scroll under the cursor —
@@ -546,14 +802,223 @@ export function ScoreView({
       applyView(liveStageScale(pageFit, content));
       return;
     }
-    // Reading: show ONE WHOLE PAGE, not a width-filled page whose tall bottom lets the next
-    // page peek in (the "1.5 pages" seen on an upright iPad). Falls back to the width fit if
-    // the height is somehow unmeasurable. This is now the base the pinch factor multiplies.
-    const readFit = fitPageContain(availW, availH) ?? pageFit;
+    // A PREVIEW fits the WIDTH and is clipped to its first line (see `firstSystemBand`). The
+    // reading fit below would contain a whole A4 page in an inline box a third of a screen
+    // tall — the entire first page at a size nobody can read, which is not a preview of the
+    // music but a thumbnail of the paper.
+    if (previewOnly) {
+      fitRef.current = pageFit;
+      setFit(pageFit);
+      applyView(pageFit * userFactorRef.current);
+      return;
+    }
+    // The spread decision lives here because this is where the viewport is measured. Flipping
+    // it re-arranges the page WRAPPERS (CSS only — the engraving never re-renders); the layout
+    // effect below applies the new arrangement, re-measures, and calls back — so hand over.
+    const wantSpread =
+      immersive &&
+      spreadPrefRef.current &&
+      availW > availH &&
+      (frozenRef.current?.pageOrigins.length ?? 0) > 1;
+    if (wantSpread !== spreadRef.current) {
+      setSpreadActive(wantSpread);
+      return;
+    }
+    // Reading fit, three ways:
+    //  - portrait (and every inline surface bar the preview above): ONE WHOLE PAGE — the
+    //    "1.5 pages" fix;
+    //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
+    //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
+    //    scaling carried over (the Newzik-style alternative the toggle offers).
+    const readFit =
+      (wantSpread
+        ? fitSpreadContain(availW, availH, effectiveUnits)
+        : immersive && availW > availH
+          ? pageFit
+          : fitPageContain(availW, availH, effectiveUnits)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView]);
+  }, [applyView, immersive, previewOnly, effectiveUnits]);
+
+  // ---- page info for a wrapping shell (counter + filmstrip) -------------------
+  const onPageInfoRef = useRef(onPageInfo);
+  onPageInfoRef.current = onPageInfo;
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
+  const lastPageInfoRef = useRef<{ count: number; current: number } | null>(null);
+  /** Report {count, current} when either changes. Cheap enough to be the scroll handler. */
+  const reportPageInfo = useCallback(() => {
+    const cb = onPageInfoRef.current;
+    const wrap = wrapRef.current;
+    const origins = frozenRef.current?.pageOrigins ?? [];
+    const count = origins.length;
+    if (!cb || !wrap || count === 0) return;
+    const scale = viewRef.current;
+    if (!(scale > 0)) return;
+    // Nearest measured page top — works for the stack AND the spread (where a row's two
+    // pages share a top, and the strict `<` keeps the LEFT one as "current").
+    let current = 0;
+    let best = Infinity;
+    for (let i = 0; i < count; i++) {
+      const o = origins[i];
+      if (!o) continue;
+      const d = Math.abs(o.y * scale - wrap.scrollTop);
+      if (d < best - 1e-6) {
+        best = d;
+        current = i;
+      }
+    }
+    const last = lastPageInfoRef.current;
+    if (last && last.count === count && last.current === current) return;
+    lastPageInfoRef.current = { count, current };
+    cb({ count, current });
+  }, []);
+
+  /** The shell's imperative surface — see `ScoreViewHandle`. */
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToPage(index: number) {
+        const wrap = wrapRef.current;
+        const origins = frozenRef.current?.pageOrigins;
+        if (!wrap || !origins || origins.length === 0) return;
+        const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+        // The real measured page top (origins carry inter-page gaps), scaled by the transform —
+        // the uniform-height estimate is only the fallback for a page that never measured.
+        const o = origins[i];
+        const ph = pageSizePxRef.current.height * viewRef.current;
+        const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
+        dbg({ jump: { i, top: Math.round(top), n: origins.length, st: Math.round(wrap.scrollTop) } }); // TEMP DEBUG
+        wrap.scrollTo({ top, behavior: "smooth" });
+      },
+      openPageTurns() {
+        setShowBreaks(true);
+      },
+      toggleZoomAt(clientX: number, clientY: number) {
+        // Double-tap zoom, the PDF reader's habit: zoomed out → 2× about the tapped point
+        // (the passage under the finger stays put — scrollForZoom); zoomed in → back to fit.
+        const wrap = wrapRef.current;
+        const fit = fitRef.current;
+        if (!wrap || !(fit > 0)) return;
+        const r = wrap.getBoundingClientRect();
+        const focal = { x: clientX - r.left, y: clientY - r.top };
+        const zoomedIn = viewRef.current > fit * 1.1;
+        const target = zoomedIn ? fit : clampView(fit * 2, fit);
+        pendingScrollRef.current = scrollForZoom(
+          { left: wrap.scrollLeft, top: wrap.scrollTop },
+          focal,
+          viewRef.current,
+          target,
+        );
+        userFactorRef.current = target / fit;
+        applyView(target);
+      },
+      getMigrationContext() {
+        const built = frozenRef.current;
+        if (!built) return null;
+        return {
+          snapshot: built.snapshot,
+          // The same triple the `geometry` memo assembles for the overlay, but from the refs:
+          // this handle's deps are [applyView], so closing over the memo would hand a shell
+          // the FIRST layout's geometry forever.
+          geometry: {
+            staffSpacePx: built.snapshot.staffSpacePx,
+            pageOrigins: built.pageOrigins,
+            pageSizePx: pageSizePxRef.current,
+          },
+        };
+      },
+      clearBreakOverrides() {
+        // Only the reader-managed store (a library piece) is ours to clear — a caller driving the
+        // `breakOverrides` prop owns its own set, and a generated scale has none.
+        if (!breakScoreId || isEmptyOverrides(overridesRef.current)) return;
+        // Persist then set: the repaginate effect reflows to the preset's own turns, and the
+        // derive that follows snaps the note size back off "auto" onto the preset (last action wins).
+        saveOverrides(breakScoreId, EMPTY_OVERRIDES);
+        setStoredOverrides(EMPTY_OVERRIDES);
+      },
+    }),
+    [applyView, breakScoreId],
+  );
+
+  /**
+   * Report the current note-size state to the shell (for the "Fit"/preset button) and the debug
+   * overlay — deduped, so a settled derive fires the callback once, not once per render.
+   */
+  const reportDerived = useCallback((info: DerivedSizeInfo) => {
+    dbg({ fit: { eu: Math.round(info.units), M: info.densest, C: Math.round(info.capacity), auto: info.auto } });
+    const key = `${info.auto}|${Math.round(info.units)}|${info.densest}`;
+    if (lastDerivedRef.current === key) return;
+    lastDerivedRef.current = key;
+    onDerivedSizeRef.current?.(info);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dbg + all refs are stable
+  }, []);
+
+  /**
+   * Pick ONE note size that makes the user's FULLEST hand-edited page fill a screen page — the
+   * whole feature. Runs after every settled render (from `afterRender`) and whenever the overrides
+   * change; a plain no-op when there are none, so a piece with no custom turns renders at its preset
+   * exactly as before.
+   *
+   * WHY A "MEASURE → ADJUST → RE-RENDER" LOOP AND NOT A CLOSED FORM. Size is set by re-rendering at
+   * new units, so this is shaped as one derive per render rather than solved once — but it settles in
+   * a SINGLE re-render. Raw capacity is modeled as `C = C0·(units/u0)²` from the pre-break anchor
+   * (`rawCapRef`), and `unitsToFit`'s sqrt makes that a fixed point: fit the fullest page M once and
+   * the re-measured capacity IS M, so the next pass finds M in the fill band and stops. The iteration
+   * cap and the epsilon guard (`MAX_DERIVE_ITERS`, `DERIVE_EPSILON`) are only for model error and for
+   * the legibility clamp — a page too dense to fit even at MAX units settles AT the clamp, where the
+   * epsilon guard sees no further change and stops, rather than re-deriving forever.
+   *
+   * WHY NOT `frozen.measuresOnFirstPage` AS THE CAPACITY. Once the user's breaks are injected, page 0
+   * holds exactly THEIR first page — a fixed count OSMD is forced to, not how many WOULD fit — so it
+   * cannot answer "is this page full?". The modeled raw capacity can, and (being deterministic in the
+   * overrides + anchor) it also reproduces the very same size on reopen, so page-anchored ink drawn on
+   * a derived layout lands back exactly where it was drawn.
+   */
+  const deriveUnits = useCallback(() => {
+    const prop = propUnitsRef.current;
+    const ov = overridesRef.current;
+    // No custom turns → the preset owns the size, precisely as before this feature existed. Snap the
+    // size back if an earlier edit had derived one away from the preset, and tell the shell its size
+    // button is a plain preset cycle again.
+    if (isEmptyOverrides(ov)) {
+      reportDerived({ auto: false, units: prop, densest: 0, capacity: 0 });
+      if (Math.abs(effectiveUnitsRef.current - prop) > DERIVE_EPSILON) {
+        deriveIterRef.current = 0;
+        effectiveUnitsRef.current = prop;
+        setEffectiveUnits(prop);
+      }
+      return;
+    }
+    const ctx = breakContextRef.current;
+    const anchor = rawCapRef.current;
+    if (!ctx || !anchor || !(anchor.units > 0) || !(anchor.capacity > 0)) return;
+    // The FINAL resolved breaks — publisher/heuristic base with the user's edits on top, exactly
+    // what the renderer paginates to — so the fullest page is the real one, not the raw overrides.
+    const breaks = resolveBreaks({
+      publisher: [...ctx.publisher],
+      heuristic: [...ctx.computed],
+      overrides: ov,
+      firstMeasure: ctx.first,
+    });
+    const densest = densestPageMeasures(breaks, ctx.first, ctx.last);
+    if (!(densest > 0)) return;
+    const units = effectiveUnitsRef.current;
+    // Modeled RAW capacity at the current size — see the note above for why this is NOT read off the
+    // live snapshot.
+    const capacity = anchor.capacity * (units / anchor.units) ** 2;
+    reportDerived({ auto: true, units, densest, capacity });
+    // Full enough (not half-blank) and not overflowing → the size already fits; leave it.
+    if (densest <= capacity && densest >= capacity * FILL_BAND_LOW) return;
+    if (deriveIterRef.current >= MAX_DERIVE_ITERS) return;
+    const target = unitsToFit(units, capacity, densest);
+    if (Math.abs(target - units) <= DERIVE_EPSILON) return; // sub-unit / pinned-at-clamp: not worth a render
+    deriveIterRef.current += 1;
+    effectiveUnitsRef.current = target;
+    setEffectiveUnits(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reportDerived stable; everything else is a ref
+  }, [reportDerived]);
 
   /**
    * Everything that depends on the engraved geometry, run once after each real render:
@@ -565,15 +1030,34 @@ export function ScoreView({
    * are layout values and are NOT affected by the enclosing CSS transform, which is exactly
    * what we want: the frozen rendering's own coordinates.
    */
-  const afterRender = useCallback(() => {
+  /**
+   * Measure the pages out of the DOM and rebuild the snapshot — split out of `afterRender`
+   * because a SPREAD flip re-arranges the pages without any render, and everything anchored
+   * to the engraving must follow the measured origins either way.
+   */
+  const measurePages = useCallback(() => {
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host) return;
+    // A fresh render rebuilds OSMD's page divs unstyled, so the arrangement is re-asserted
+    // before every measure — idempotent and cheap.
+    applySpreadStyles(spreadRef.current);
     const svgs = Array.from(host.querySelectorAll("svg")) as unknown as HTMLElement[];
-    const pageOrigins = svgs.map((el) => ({ x: el.offsetLeft ?? 0, y: el.offsetTop ?? 0 }));
+    // RECTS, NOT offsetTop — the WKWebView trap `readerGeometry.ts` documents: OSMD's page
+    // wrappers are positioned elements on device, so each svg's offsetParent is its OWN
+    // wrapper and offsetTop reports ~0 for EVERY page. All origins collapsing to zero is
+    // exactly "the flick never engages, the filmstrip jumps to the top, the counter sticks
+    // at page 1". Client rects measure where the pages truly sit; the deltas come back in
+    // screen px (the layer is CSS-scaled), so divide by the view scale into frozen px.
+    const hostRect = host.getBoundingClientRect();
+    const scale = viewRef.current > 0 ? viewRef.current : 1;
+    const pageOrigins = svgs.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: (r.left - hostRect.left) / scale, y: (r.top - hostRect.top) / scale };
+    });
     const first = svgs[0];
     const pageBox = {
-      width: frozenPageWidthPx(),
+      width: frozenPageWidthPx(effectiveUnits),
       height: first?.offsetHeight ?? host.offsetHeight,
     };
     const built = buildSnapshot({
@@ -587,10 +1071,43 @@ export function ScoreView({
     frozenRef.current = built;
     setFrozen(built);
     setPageSizePx(pageBox);
-    setNatural({ width: frozenPageWidthPx(), height: host.offsetHeight });
+    // Mirror the refs the page-info report reads — the setState above lands later.
+    pageSizePxRef.current = pageBox;
+    // The host's own measured box, not one page's: a spread is two pages wide.
+    setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+  }, [applySpreadStyles, effectiveUnits]);
+
+  const afterRender = useCallback(() => {
+    const osmd = osmdRef.current;
+    if (!osmd || !hostRef.current) return;
+    measurePages();
     refit();
+    reportPageInfo();
+    onRenderedRef.current?.();
     if (cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
-  }, [refit]);
+    // Fit the note size to the user's page turns (no-op without custom ones). Last, so it reads the
+    // capacity this render just measured; a size change it makes re-renders through the effect below.
+    deriveUnits();
+  }, [measurePages, refit, reportPageInfo, deriveUnits]);
+
+  /**
+   * Apply a spread flip. A LAYOUT effect, after React commits the host's new width — two
+   * inline-block pages can only sit side by side once their container is two pages wide —
+   * and before paint, so the user never sees the intermediate arrangement.
+   */
+  useLayoutEffect(() => {
+    spreadRef.current = spreadActive;
+    if (!loadedRef.current) return;
+    measurePages();
+    refit();
+    reportPageInfo();
+  }, [spreadActive, measurePages, refit, reportPageInfo]);
+
+  // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
+  useEffect(() => {
+    spreadPrefRef.current = spreadInLandscape;
+    refit();
+  }, [spreadInLandscape, refit]);
 
   /**
    * The single OSMD render path. Renders ONCE at the canonical scale into the fixed-width
@@ -619,6 +1136,21 @@ export function ScoreView({
   }, [afterRender, hasRenderedContent, scheduleRetry, clearRetry]);
 
   relayoutRef.current = renderFrozen;
+
+  // Re-render the frozen engraving when the DERIVED size changes (a custom-page-turn fit — see
+  // `deriveUnits`). A LAYOUT effect: React has already committed the host's new width by the time it
+  // runs, so `osmd.render()` reads the new page width and re-paginates at it. The loaded (breaks-
+  // injected) document is unchanged, so the user's page turns hold — only the note size, and how
+  // systems fill each page, changes. `afterRender` inside re-measures and calls `deriveUnits` again,
+  // which finds the fitted size in the fill band and stops. A PRESET change instead remounts the
+  // reader (the shell keys on size), so this never fires for that path — only for an in-mount derive.
+  const prevEffUnitsRef = useRef(effectiveUnits);
+  useLayoutEffect(() => {
+    if (prevEffUnitsRef.current === effectiveUnits) return;
+    prevEffUnitsRef.current = effectiveUnits;
+    if (!loadedRef.current || loading) return; // never mid-load; the load path renders its own
+    renderFrozen();
+  }, [effectiveUnits, loading, renderFrozen]);
 
   // Land a real fit scale BEFORE the first paint. Without this the layer sits at scale 1 for
   // a frame, which on a phone means a 2000px-wide page briefly overflowing a 390px container —
@@ -786,7 +1318,10 @@ export function ScoreView({
       hideCursor(osmd);
       return;
     }
-    placeCursorAtBeat(osmd, cursorBeat, true);
+    // Follow only while the user is not driving the scroll: a per-beat scrollIntoView landing
+    // mid-turn (or mid-settle) would fight the gesture for the scroller. The hold is written by
+    // the wrap's turn handlers; the first beat after it expires resumes the follow.
+    placeCursorAtBeat(osmd, cursorBeat, performance.now() >= followHoldUntilRef.current);
   }, [cursorBeat, frozen, loading]);
 
   const geometry: RenderGeometry | null = useMemo(() => {
@@ -822,7 +1357,18 @@ export function ScoreView({
       let page = 0;
       for (let i = 0; i < g.pageOrigins.length; i++) {
         const o = g.pageOrigins[i];
-        if (o && hostY >= o.y && hostY <= o.y + g.pageSizePx.height) page = i;
+        // Both axes: in a two-page spread the left and right page share a y-band, and a
+        // y-only test always resolved to the RIGHT page — seeking the wrong bar for every
+        // tap on the left one.
+        if (
+          o &&
+          hostX >= o.x &&
+          hostX <= o.x + g.pageSizePx.width &&
+          hostY >= o.y &&
+          hostY <= o.y + g.pageSizePx.height
+        ) {
+          page = i;
+        }
       }
       const origin = g.pageOrigins[page] ?? { x: 0, y: 0 };
       // Feed de-scaled, page-local coordinates back through the same host rect the helper
@@ -833,6 +1379,12 @@ export function ScoreView({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Discharge a stale post-drag click suppression. `handlePointerUp` latches it expecting a
+    // trailing click to consume it — but iOS synthesizes NO click after a touch that actually
+    // dragged, so after every real line-drag the latch survives and would eat the NEXT tap
+    // (the seek here; the chrome toggle in the fullscreen shell). A genuine drag-drop click is
+    // always dispatched before the next pointerdown, so clearing here never un-swallows one.
+    suppressClickRef.current = false;
     // The Pencil reaches THIS handler (not the marks overlay) while the reader is in read mode:
     // the overlay takes no events when the tool is `select`, so the sheet itself is where the
     // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
@@ -885,8 +1437,12 @@ export function ScoreView({
     if (!onSeekBeat || loading || !loadedRef.current || pinchActiveRef.current) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
+      // The click that follows dropping the dragged line is not a tap — and must not reach a
+      // shell whose taps toggle its chrome (see `seekOnTap`).
+      e.stopPropagation();
       return;
     }
+    if (!seekOnTap) return; // the tap belongs to the shell; the line drag above still seeks
     const beat = beatAt(e.clientX, e.clientY);
     if (beat != null) onSeekBeat(beat);
   };
@@ -930,6 +1486,36 @@ export function ScoreView({
     // finger navigates the sheet the browser can no longer scroll for us).
     let panning = false;
     let panStart = { x: 0, y: 0, left: 0, top: 0 };
+    // One-finger PAGE-TURN state — immersive reading fit only (see `pageSnap.turnSnapActive`).
+    // The swipe is driven BY HAND even where native scroll is alive: a native flick carries its
+    // own momentum past the settle target and the two animations fight (the reason PdfReader
+    // hand-drives its overlay turns), and the snap children here sit inside a transformed layer
+    // where native scroll-snap cannot be trusted anyway (see `pageSnap.ts`). On release the
+    // page settles by the same flick-or-distance physics the PDF reader uses.
+    let turning = false;
+    let turnStart = { y: 0, top: 0, moved: false };
+    let turnSamples: {
+      prev: { pos: number; t: number } | null;
+      last: { pos: number; t: number } | null;
+    } = { prev: null, last: null };
+    // Where the last release's smooth settle is heading while it still animates, so a second
+    // flick can finish it INSTANTLY before measuring — consecutive flicks then compose into
+    // consecutive turns instead of re-targeting the page being left (mid-animation the scroll
+    // offset is a fraction of a page, which rounds back to the start page — the old fullscreen
+    // reader's proven fix). Expired after TURN_SETTLE_MS: a record that outlives its animation
+    // outlives its layout (a filmstrip jump, a rotation both move the page afterwards), and
+    // applying it then would fling the sheet to an offset that no longer names a page.
+    let settleTarget: number | null = null;
+    let settleClear = 0;
+    /** The measured PAGE-TOP snap stops at the CURRENT view scale — one per page (row) —
+     *  recomputed per gesture, so a rotation or pagination reflow mid-session can never leave
+     *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
+     *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
+    const turnStops = (): number[] =>
+      snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
+    /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
+     *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
+    let turnHalf = false;
     // Coalesce touchmoves to one setView per animation frame: a ProMotion iPad fires touchmove
     // faster than it paints, so applying the scale on every event queues redundant React renders
     // (and MarkOverlay with them) that the compositor collapses into a single frame anyway. We
@@ -983,6 +1569,8 @@ export function ScoreView({
         const d = dist(f[0], f[1]);
         if (d <= 0) return;
         panning = false; // a second finger promotes a pan into a pinch
+        turning = false; // …and a turn drag too — a pinch must never end in a page settle
+        followHoldUntilRef.current = 0; // the promoted turn's cursor hold must not outlive it
         startDist = d;
         startView = viewRef.current;
         latestDist = d;
@@ -996,11 +1584,63 @@ export function ScoreView({
         wrap.style.touchAction = "none";
         return;
       }
+      if (f.length !== 1) return;
+      const gateArgs = {
+        view: viewRef.current,
+        fit: fitRef.current,
+        stops: turnStops(),
+        viewportPx: wrap.clientHeight,
+      };
+      const paged = turnSnapActive(gateArgs);
+      const half = turnHalfPageActive(gateArgs);
+      // TEMP DEBUG — every one-finger touchstart records what the turn gate saw.
+      if (immersive) {
+        const s = gateArgs.stops;
+        dbg({
+          gate: {
+            u: effectiveUnitsRef.current, // active engraving size, in page-width units (derived or preset)
+            v: +viewRef.current.toFixed(4),
+            f: +fitRef.current.toFixed(4),
+            n: s.length,
+            pitch: s.length > 1 ? Math.round(s[1] - s[0]) : -1,
+            vh: wrap.clientHeight,
+            auto: autoFitRef.current,
+            seek: !!seekDragRef.current,
+            paged,
+            half,
+          },
+        });
+      }
+      // The reading-fit PAGE TURN (immersive only). Checked BEFORE the pen-mode pan so the two
+      // navigation styles agree with PdfReader's split: at fit a finger TURNS pages — whether
+      // or not a Pencil owns drawing — and only zoomed in does it pan. `seekDragRef` is set by
+      // the pointerdown that precedes this touchstart (the ordering the pinch branch's
+      // `seekDragRef.current = null` already relies on), so a grab of the playback line stands
+      // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
+      // cursor and must never settle. Either regime (whole-page snap OR half-page free-scroll)
+      // owns the touch; `turnHalf` records which so the release settles the right way.
+      if (immersive && !autoFitRef.current && !seekDragRef.current && (paged || half)) {
+        turnHalf = half;
+        // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
+        // real page boundary and consecutive flicks compose — see `settleTarget`.
+        if (settleTarget != null) {
+          wrap.scrollTop = settleTarget;
+          settleTarget = null;
+        }
+        turning = true;
+        turnStart = { y: f[0].clientY, top: wrap.scrollTop, moved: false };
+        turnSamples = { prev: null, last: { pos: wrap.scrollTop, t: performance.now() } };
+        // Playback's cursor-follow scrolls per beat; while the finger owns the sheet it must
+        // not — held until the release (and its settle) has finished. See the cursor effect.
+        followHoldUntilRef.current = Infinity;
+        wrap.style.touchAction = "none";
+        return;
+      }
       // One finger, and the Pencil has taken over drawing: pan the sheet by hand, since its
       // native scroll is now off (the overlay above is touch-action:none). In every other state
       // (read mode, or a finger-only draw session) we leave the touch alone — native scroll and
       // finger drawing must behave exactly as they did before annotation existed.
-      if (f.length === 1 && navByFingerRef.current) {
+      if (navByFingerRef.current) {
         panning = true;
         pinchActiveRef.current = false;
         seekDragRef.current = null;
@@ -1011,6 +1651,31 @@ export function ScoreView({
 
     const onTouchMove = (e: TouchEvent) => {
       const f = fingers(e.touches);
+      if (turning) {
+        // Stand down mid-drag for the two owners that outrank a turn: a stroke that started
+        // under the pen (the resting palm reached here first — settling on its lift would slide
+        // the sheet out from under the line), and a grab of the playback line (belt for the
+        // touchstart ordering check — the pointer path owns that gesture).
+        if (penStrokeActiveRef.current || seekDragRef.current) {
+          turning = false;
+          wrap.style.touchAction = "";
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
+        // preventDefault from the FIRST move: this is what keeps the browser's own scroll (and
+        // the momentum it would carry past the settle target) out of the gesture entirely.
+        e.preventDefault();
+        const dy = f[0].clientY - turnStart.y;
+        if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
+        const next = turnStart.top - dy;
+        wrap.scrollTop = next;
+        // Keep the last two samples so the release can tell a flick from a slow drag — sampled
+        // from the WANTED offset, not read back from the scroller (a layout read per move).
+        turnSamples.prev = turnSamples.last;
+        turnSamples.last = { pos: next, t: performance.now() };
+        return;
+      }
       if (panning) {
         if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
         e.preventDefault();
@@ -1026,6 +1691,54 @@ export function ScoreView({
 
     const onTouchEnd = (e: TouchEvent) => {
       const f = fingers(e.touches);
+      if (turning) {
+        if (f.length >= 1) return; // a stylus lifted mid-turn — the finger still owns the drag
+        turning = false;
+        wrap.style.touchAction = "";
+        const samples = turnSamples;
+        turnSamples = { prev: null, last: null };
+        // A TAP (never moved past slop) is the shell's chrome toggle — the click that follows
+        // must arrive with the sheet exactly where it was, so no settle. A pen stroke or a line
+        // grab that took over mid-drag gets the same stand-down as the move handler.
+        const cancelled = e.type === "touchcancel";
+        if ((!turnStart.moved && !cancelled) || penStrokeActiveRef.current || seekDragRef.current) {
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        // A CANCEL (the system took the touch — a notification, Control Centre) still settles,
+        // but by DISTANCE only: unlike PdfReader there is no native snap underneath to put a
+        // half-turned page right, so resting mid-seam would strand the reader between pages —
+        // while honouring a velocity the user never released would turn a page they didn't ask for.
+        const velocity =
+          !cancelled && sampleIsFresh(samples.last, performance.now())
+            ? releaseVelocity(samples.prev, samples.last)
+            : 0;
+        // Half-page: a flick turns a whole page, a drag rests freely inside the tall page.
+        // Whole-page: always snaps to a page (flick one on, or nearest for a slow scrub).
+        const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
+        const target = settle({
+          stops: turnStops(),
+          startScroll: turnStart.top,
+          pos: wrap.scrollTop,
+          velocity,
+          maxScroll: wrap.scrollHeight - wrap.clientHeight,
+        });
+        if (target === wrap.scrollTop) {
+          // Already resting on the target (a spring-back that never left): nothing animates, so
+          // release the cursor-follow hold now rather than after a phantom settle window.
+          settleTarget = null;
+          followHoldUntilRef.current = 0;
+          return;
+        }
+        settleTarget = target;
+        window.clearTimeout(settleClear);
+        settleClear = window.setTimeout(() => {
+          settleTarget = null;
+        }, TURN_SETTLE_MS);
+        followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+        wrap.scrollTo({ top: target, behavior: "smooth" });
+        return;
+      }
       if (panning) {
         if (f.length === 1) return; // still one finger down — keep panning
         panning = false;
@@ -1054,10 +1767,15 @@ export function ScoreView({
       wrap.removeEventListener("touchend", onTouchEnd);
       wrap.removeEventListener("touchcancel", onTouchEnd);
       if (raf) cancelAnimationFrame(raf);
+      window.clearTimeout(settleClear);
       pinchActiveRef.current = false;
+      followHoldUntilRef.current = 0; // a torn-down gesture must not keep muting cursor-follow
       wrap.style.touchAction = "";
     };
-  }, []);
+    // `immersive` is the one prop the turn gesture READS; the active size feeds only the debug
+    // readout and is read from `effectiveUnitsRef` so a derive never has to re-register these
+    // listeners. `immersive` is constant for any real mount, so this deps list never churns.
+  }, [immersive]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1069,11 +1787,22 @@ export function ScoreView({
     setFrozen(null);
     frozenRef.current = null;
     loadedRef.current = false;
+    // A fresh engraving: drop the derived-size state so the new score starts from its preset and
+    // re-measures its own raw capacity. Belt for the unsupported in-place prop change (the shell
+    // remounts on a preset change), where a size derived for the OLD engraving must not carry over.
+    rawCapRef.current = null;
+    deriveIterRef.current = 0;
+    lastDerivedRef.current = null;
+    setEffectiveUnits(engravingUnits);
+    effectiveUnitsRef.current = engravingUnits;
 
     // Instant reopen: if we've rendered this exact score before, paint the cached SVG
     // now (a non-interactive overlay) so there's no blank redraw wait. OSMD still loads
     // below to restore interactivity, then we drop the snapshot.
-    const snapKey = musicXmlUrl ?? null;
+    // Keyed by URL AND size: each engraving size is a different layout, and repainting the
+    // old size's snapshot after a size change would flash wrong-size notation (with every
+    // anchored mark measured against it) until the real render lands.
+    const snapKey = musicXmlUrl ? `${musicXmlUrl}#u${engravingUnits}` : null;
     if (snapKey && snapshotRef.current) {
       const snap = renderCache.get(snapKey);
       snapshotRef.current.innerHTML = snap?.html ?? "";
@@ -1107,14 +1836,37 @@ export function ScoreView({
         loadedXmlRef.current = xml;
 
         prepareFrozen(osmd);
+        if (immersive) {
+          // Let the cover + bar PAINT before the synchronous parse seizes the thread —
+          // without this yield the bar starts life already frozen.
+          setProgress({ value: 0, next: PARSE_SHARE, etaMs: estimateParseMs(xml) });
+          await nextFrame();
+          if (cancelled) return;
+        }
+        const parseT0 = performance.now();
         await osmd.load(xml);
+        recordParseMs(xml, performance.now() - parseT0); // calibrate the next score's estimate
         if (cancelled) return;
         loadedRef.current = true;
         osmd.zoom = CANONICAL_SCALE;
+        if (immersive) setProgress({ value: PARSE_SHARE });
 
         // Content first: draw enough to fill the viewport, drop the spinner and let the user
         // read/scroll, then finish the rest of the score in the background.
-        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, previewOnly });
+        const prog = renderProgressively(osmd, {
+          viewportEl: wrapRef.current,
+          previewOnly,
+          // The layout drives the rest of the bar, above the parse's slice. Harmless after
+          // the cover lifts — the state just stops being rendered.
+          onProgress: immersive
+            ? (p) =>
+                setProgress({
+                  value: PARSE_SHARE + p.value * (1 - PARSE_SHARE),
+                  next: p.next == null ? undefined : PARSE_SHARE + p.next * (1 - PARSE_SHARE),
+                  etaMs: p.etaMs,
+                })
+            : undefined,
+        });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;
@@ -1153,16 +1905,29 @@ export function ScoreView({
         // for any real multi-page score; the fallback below covers the rare case (a very short
         // viewport, or a single-page score) where it does not, keeping the original order there.
         const early = frozenRef.current;
+        // Capture RAW page capacity before any break injection can pin page 0 — the anchor the
+        // size derive scales by units² (see `rawCapRef`), measured at the current (preset) units.
+        // A helper so the fast path (page 0 already final) and the fallback (page 0 measured after
+        // the background finish) capture the same honest number at the same moment: pre-injection.
+        const captureRawCapacity = (snap: FrozenSnapshot | null): void => {
+          if (snap && snap.measuresOnFirstPage > 0) {
+            rawCapRef.current = { units: effectiveUnitsRef.current, capacity: snap.measuresOnFirstPage };
+          }
+        };
         let pagination: PaginationResult;
-        if ((early?.pageOrigins.length ?? 0) >= 2) {
-          // Fast path: stop the background finish BEFORE it renders (cancel() also restores
-          // draw-everything, so the one render below is not clipped to the phase-1 window),
-          // then paginate and render once.
+        if (!immersive && (early?.pageOrigins.length ?? 0) >= 2) {
+          // Fast path (NON-immersive only): stop the background finish BEFORE it renders (cancel()
+          // also restores draw-everything, so the one render below is not clipped to the phase-1
+          // window), then paginate and render once. The immersive reader takes the fallback so its
+          // whole-score NATURAL pagination completes and can be read back (`naturalBreaksRef`) —
+          // there is no throwaway render to skip there, since the default never re-paginates.
           prog.cancel();
           progressiveRef.current = null;
-          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml);
+          captureRawCapacity(early); // page 0 is final (a second origin proves it)
+          pagination = await applyPageBreaks(osmd, xml, early, overridesRef.current, xml, immersive, naturalBreaksRef.current);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           osmd.zoom = CANONICAL_SCALE;
@@ -1177,22 +1942,34 @@ export function ScoreView({
           progressiveRef.current = null;
           if (!hasRenderedContent()) scheduleRetry();
           else afterRender();
-          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml);
+          // Now page 0's capacity is final (the whole score is laid out) and still un-injected —
+          // capture it before applyPageBreaks pins page 0 with the user's own breaks.
+          captureRawCapacity(frozenRef.current);
+          // Read OSMD's OWN page turns off this natural, un-injected render — the immersive default
+          // and the stable base for the user's edits. Captured here, before any inject.
+          naturalBreaksRef.current = naturalPageBreaks(frozenRef.current?.snapshot.measures ?? []);
+          pagination = await applyPageBreaks(osmd, xml, frozenRef.current, overridesRef.current, xml, immersive, naturalBreaksRef.current);
           if (cancelled) return;
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
+          breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           if (pagination.reflowed) {
             osmd.zoom = CANONICAL_SCALE;
             osmd.render();
             afterRender();
+          } else {
+            // No reflow means no afterRender above, so the derive would never run for a score
+            // whose file already breaks where we want (a trusted publisher edition) yet still has
+            // custom overrides — run it explicitly against the freshly measured layout.
+            deriveUnits();
           }
         }
 
         if (snapKey && hostRef.current) {
           cacheRender(snapKey, {
             html: hostRef.current.innerHTML,
-            width: frozenPageWidthPx(),
+            width: frozenPageWidthPx(engravingUnits),
             height: hostRef.current.offsetHeight,
           });
         }
@@ -1211,8 +1988,11 @@ export function ScoreView({
     };
     // view/zoom intentionally excluded — zoom is a transform and never reloads.
     // flaggedKey (content) instead of the array identity avoids reload-per-frame.
+    // engravingUnits included as a safety: the supported path is a REMOUNT (the shell keys on
+    // size), but if a caller ever flips the prop in place, rerunning the whole load is the
+    // only correct response — every downstream layout fact belongs to one engraving.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicXmlUrl, musicXml, flaggedKey]);
+  }, [musicXmlUrl, musicXml, flaggedKey, engravingUnits]);
 
   /**
    * Re-paginate when the user edits the page turns.
@@ -1229,6 +2009,8 @@ export function ScoreView({
     const xml = xmlRef.current;
     if (!osmd || !xml || !loadedRef.current || loading || previewOnly) return;
     if (appliedBreaksRef.current === null || appliedBreaksRef.current === breakKey) return;
+    // A new break edit gets a fresh re-render budget for the size derive (see `MAX_DERIVE_ITERS`).
+    deriveIterRef.current = 0;
     let cancelled = false;
     void (async () => {
       const pagination = await applyPageBreaks(
@@ -1237,20 +2019,31 @@ export function ScoreView({
         frozenRef.current,
         overridesRef.current,
         loadedXmlRef.current ?? xml,
+        immersive,
+        naturalBreaksRef.current, // the natural base captured on the first render, stable per size
       );
       if (cancelled) return;
       appliedBreaksRef.current = breakKey;
-      if (pagination.context) setBreakContext(pagination.context);
+      if (pagination.context) {
+        breakContextRef.current = pagination.context; // freshest context for the derive
+        setBreakContext(pagination.context);
+      }
       if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
-      if (!pagination.reflowed) return;
-      osmd.zoom = CANONICAL_SCALE;
-      osmd.render();
-      afterRender();
+      if (pagination.reflowed) {
+        osmd.zoom = CANONICAL_SCALE;
+        osmd.render();
+        afterRender(); // re-measures capacity, then derives the fitted size
+      } else {
+        // Nothing to re-render (the file already breaks where we want), but the overrides changed:
+        // re-fit the size against the layout in hand — this is also the path that snaps back off
+        // "auto" when the user's edit was a CLEAR that happens to match the preset's own turns.
+        deriveUnits();
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [breakKey, loading, previewOnly, afterRender]);
+  }, [breakKey, loading, previewOnly, afterRender, deriveUnits]);
 
   /**
    * Flagged-measure highlights, read straight off the snapshot.
@@ -1282,6 +2075,22 @@ export function ScoreView({
   }, [flaggedKey, frozen, geometry]);
 
   const percent = viewPercent(view, fit);
+
+  /**
+   * The preview's one-line window onto the sheet, in SCREEN pixels at the current view scale.
+   *
+   * `top` is scrolled off by a negative margin on the sizer rather than by `scrollTop`: the
+   * container is `overflow: hidden` (a preview does not scroll) and a programmatic scroll on a
+   * hidden container is not something to rely on in WKWebView. Null until the first render has
+   * been measured — the box falls back to its old height cap for that one frame.
+   */
+  const previewWindow = useMemo(() => {
+    const band = previewOnly ? frozen?.firstSystemBand : null;
+    if (!band || !(view > 0)) return null;
+    const height = (band.bottom - band.top) * view;
+    if (!(height > 0)) return null;
+    return { top: band.top * view, height };
+  }, [previewOnly, frozen, view]);
 
   const paletteControls =
     annotation?.onToolChange && annotation.onStampChange && annotation.onInkColorChange
@@ -1350,29 +2159,50 @@ export function ScoreView({
         onPointerUp={handlePointerUp}
         onPointerCancel={() => (seekDragRef.current = null)}
         onClick={handleClick}
+        onScroll={reportPageInfo}
         style={{
           ...(onSeekBeat ? { cursor: "pointer" } : {}),
-          // Preview: clip to the first screen and don't scroll — reading the whole
-          // (possibly huge) piece happens in full screen, which won't freeze browsing.
-          ...(previewOnly ? { overflow: "hidden", maxHeight: "42vh" } : {}),
+          // Preview: clip to the FIRST LINE and don't scroll — a taste of the piece at reading
+          // size. Reading the rest happens in full screen, which won't freeze browsing. The
+          // hint band overlays the bottom of the box, so the line gets its own room above it.
+          ...(previewOnly
+            ? previewWindow
+              ? {
+                  overflow: "hidden",
+                  height: previewWindow.height + PREVIEW_CHROME_PX,
+                  maxHeight: "42vh",
+                }
+              : // Pre-measure (and if the walk found no system at all): the old screenful cap.
+                { overflow: "hidden", maxHeight: "42vh" }
+            : {}),
           // Immersive: fill the shell (drop the inline 60vh cap) and go edge-to-edge.
           ...(immersive
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
             : {}),
         }}
-        title={onSeekBeat ? "Tap a note to listen from there; drag the line to seek" : undefined}
+        title={
+          onSeekBeat && seekOnTap
+            ? "Tap a note to listen from there; drag the line to seek"
+            : undefined
+        }
       >
         {loading && <NotationSkeleton />}
         {error && <p className="status-bad mono">Could not render score: {error}</p>}
 
         {/* The SIZER carries the scaled layout's footprint, so the scroll container scrolls
             the right distance — a CSS transform does not change layout size, so without this
-            a zoomed-in page would simply overflow with nothing to scroll to. */}
+            a zoomed-in page would simply overflow with nothing to scroll to. Centered when
+            narrower than the container (`auto` margins collapse to 0 once it's wider): a
+            contained portrait page on a landscape screen otherwise pins to the LEFT and the
+            right half of the reader sits blank. */}
         <div
           style={{
             position: "relative",
             width: natural.width * view,
             height: natural.height * view,
+            // Pull the page's top margin (and, on a preview that drew more than one line,
+            // everything below the first) out of the clipped box.
+            margin: previewWindow ? `${-previewWindow.top}px auto 0` : "0 auto",
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
@@ -1394,8 +2224,13 @@ export function ScoreView({
               ref={hostRef}
               // The explicit width is what freezes the engraving: OSMD reads the container's
               // width and divides by zoom to get its page width in units, so pinning it here
-              // pins the layout. Never make this a percentage.
-              style={{ width: frozenPageWidthPx() }}
+              // pins the layout. Never make this a percentage. Two pages wide in a spread —
+              // the pages themselves are engraved identically; only their arrangement moves.
+              style={{
+                width: spreadActive
+                  ? frozenPageWidthPx(effectiveUnits) * 2
+                  : frozenPageWidthPx(effectiveUnits),
+              }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass
                 through to the real sheet; the live render replaces it as soon as it lands. */}
@@ -1453,6 +2288,17 @@ export function ScoreView({
         )}
       </div>
 
+      {/* The immersive render cover: parse + first layout behind a real progress bar (the
+          fullscreen wait on a big score), lifting the moment the first screen is readable —
+          the progressive render's whole point. Inline surfaces keep the lightweight skeleton. */}
+      {immersive && loading && !error && (
+        <div style={renderCoverStyle}>
+          <span className="spinner" />
+          <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>Rendering…</div>
+          <SmoothBar {...progress} />
+        </div>
+      )}
+
       {/* The shared violin tool bar. Text marks are not offered here: an engraved score has no
           stable pixel page to type onto, so `PdfReader` is the only surface that allows one. */}
       {annotation && paletteControls && !previewOnly && (
@@ -1473,6 +2319,8 @@ export function ScoreView({
           onRedo={annotation.onRedo ?? (() => {})}
           penMode={penMode}
           onPenModeChange={setPenMode}
+          topInset={annotation.paletteTopInset ?? 0}
+          bottomInset={annotation.paletteBottomInset ?? 0}
         />
       )}
 
@@ -1497,7 +2345,30 @@ export function ScoreView({
       )}
     </div>
   );
-}
+});
+
+/** Opaque over the whole reader while the immersive first render lands — the bar IS the
+ *  readout (a React-rendered % can't tick while the parse blocks the thread). */
+const renderCoverStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 6,
+  background: "#fff",
+  color: "#111",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 12,
+  padding: 24,
+};
+
+/**
+ * Vertical room the preview box adds around its one line: the wrap's own top padding plus the
+ * hint band that overlays the bottom edge. Only the band's TEXT needs clear room — its upper
+ * half is a transparent gradient, which is allowed to fade over the last of the staff.
+ */
+const PREVIEW_CHROME_PX = 46;
 
 const previewHintStyle: CSSProperties = {
   position: "absolute",
@@ -1531,8 +2402,12 @@ const previewHintStyle: CSSProperties = {
  * layout passed that judgement. Neither is on for the FIRST render: that render is what measures
  * page capacity for the heuristic, and honouring a stripped file's stray break there would
  * measure a one-measure page and poison the estimate. See `applyPageBreaks`.
+ *
+ * Exported so `PerPageScoreView` puts its capture-instance into the identical frozen-page mode
+ * (same pinned unit, same A4 format, same margins) before it slice-renders — the two readers must
+ * engrave a page the same way or a page's ink/anchors would not survive switching between them.
  */
-function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
+export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   try {
     const rules = (osmd as unknown as { EngravingRules?: Record<string, unknown> }).EngravingRules;
     // Everything in frozenLayout.ts is sized against OSMD's 10px unit; if a version ever
@@ -1575,6 +2450,20 @@ async function applyPageBreaks(
    * the renderer showing something other than what the user has now asked for?
    */
   currentXml: string,
+  /**
+   * Ignore the engraver's page layout entirely — the fullscreen reader's rule (Ken): SIZE first,
+   * then pages fill at that size and the user tweaks from there. Publisher's printed breaks are
+   * never a starting point here, and neither is the constant-measure-count heuristic (which
+   * half-blanked the sparser pages); the default is OSMD's OWN pagination via `naturalBase`.
+   * (The inline surfaces keep publisher provenance + the heuristic; only this reader opts out.)
+   */
+  ignorePublisher: boolean,
+  /**
+   * OSMD's natural page-turn measures at this size (`naturalPageBreaks` of the un-injected
+   * render) — the immersive reader's default page layout, and the stable base the user's own
+   * turn edits (`overrides`) are resolved against. Ignored unless `ignorePublisher`.
+   */
+  naturalBase: number[],
 ): Promise<PaginationResult> {
   try {
     if (!frozen || frozen.measuresOnFirstPage <= 0) return NO_PAGINATION;
@@ -1582,26 +2471,89 @@ async function applyPageBreaks(
     if (facts.measures.length === 0) return NO_PAGINATION;
     if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
 
+    // The inline reader's break pipeline (below) keeps OSMD's RUNNING numbers; the immersive reader
+    // speaks the PRINTED numbers the player reads and the editor shows, so its range is the printed
+    // first/last (identical for editions where the two numberings agree). `naturalBase` already
+    // arrives printed (`naturalPageBreaks` reads `MeasureBox.printed`).
+    const lastFact = facts.measures[facts.measures.length - 1];
+    const printedFirst = facts.measures[0].printed ?? facts.measures[0].number;
+    const printedLast = lastFact.printed ?? lastFact.number;
+
+    // IMMERSIVE READER: OSMD's own pagination already fills every page at the chosen size, so the
+    // natural page turns ARE the default — no publisher, no constant-count heuristic. With no user
+    // edits, do NOT repaginate (the natural layout stands, and half-blank bottoms with it); with
+    // edits, inject the user's turns over the natural base and reflow (the note size then fits
+    // them, `deriveUnits`). This is the whole of pagination for this reader.
+    if (ignorePublisher) {
+      const context: BreakContext = {
+        publisher: [],
+        computed: naturalBase,
+        first: printedFirst,
+        last: printedLast,
+      };
+      if (isEmptyOverrides(overrides)) return { reflowed: false, context, loaded: null };
+      const breaks = resolveBreaks({
+        publisher: [],
+        heuristic: naturalBase,
+        overrides,
+        firstMeasure: printedFirst,
+      });
+      const injected = injectBreaks(xml, breaks);
+      if (injected === currentXml && breaks.length === 0) return { reflowed: false, context, loaded: null };
+      osmd.setOptions({ newPageFromXML: true, newSystemFromXML: false });
+      applyPageMargins(osmd); // setOptions re-runs the compact preset, which zeroes these
+      applyCursorStyle(osmd);
+      if (injected === currentXml) return { reflowed: true, context, loaded: null };
+      await osmd.load(injected);
+      return { reflowed: true, context, loaded: injected };
+    }
+
     // ONE scan of the (possibly multi-MB) XML, not two. `publisherBreaks(xml)` internally
     // re-runs `analysePublisherLayout(xml)`, so calling both walked the whole document twice
     // on every open — pure waste, since the trusted breaks are just this analysis's own
     // `pageBreaks`. Derive them here; `pageBreaks.test.ts` pins that this equals
     // `publisherBreaks` so the shortcut can't drift.
+    // Below here is the NON-immersive path only (the immersive reader returned above): the inline
+    // preview and live stage keep publisher provenance and the turn-quality heuristic.
     const analysis = analysePublisherLayout(xml);
-    const publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
-    const heuristic =
-      publisher.length > 0
-        ? []
-        : heuristicBreaks({
-            measures: facts.measures,
-            capacityMeasures: frozen.measuresOnFirstPage,
-            tempoBpm: facts.tempoBpm,
-            // A file whose SYSTEM breaks survived but whose page breaks did not is the single
-            // most likely thing we are handed. Restricting our page breaks to lines the
-            // engraver already broke means we never split one of their systems.
-            restrictTo:
-              analysis.sufficiency === "systems-only" ? analysis.systemBreaks : undefined,
-          });
+    let publisher = analysis.sufficiency === "trusted" ? analysis.pageBreaks : [];
+    // A publisher's page breaks are sized for PRINT density, and the frozen engraving is
+    // deliberately ~1.4× print (see FROZEN_PAGE_WIDTH_UNITS) — so an edition's pages can
+    // simply not FIT our A4. Honouring them anyway makes OSMD overflow each publisher page
+    // onto a capacity-broken continuation: "page turn at m.22" then spans TWO real screens
+    // and every turn lands mid-thought. So the publisher is trusted only when their widest
+    // page fits the capacity this exact engraving measured (×1.25 slack — a slightly full
+    // page compresses fine; a 2× page never does). Demoted, their SYSTEM breaks still
+    // restrict the heuristic below, so we never split a line the engraver set.
+    // SIZE FIRST, THEN FILL (Ken's rule). Capacity was just measured at the user's CHOSEN size,
+    // so the engraver's page layout is only worth keeping when it still fills THAT page — no
+    // blank bottoms, no overflow. Trust the publisher's breaks only when every page lands in a
+    // sensible band of the measured capacity; the natural short LAST page is exempt (a piece just
+    // ends). Otherwise drop them and recompute to fill.
+    if (publisher.length > 0 && frozen.measuresOnFirstPage > 0) {
+      const cap = frozen.measuresOnFirstPage;
+      const firstNum = frozen.firstMeasureNumber ?? facts.measures[0].number;
+      const lastNum = facts.measures[facts.measures.length - 1].number;
+      const bounds = [firstNum, ...publisher, lastNum + 1];
+      const spans: number[] = [];
+      for (let i = 1; i < bounds.length; i++) spans.push(bounds[i] - bounds[i - 1]);
+      const overflows = Math.max(...spans) > cap * 1.25; // a page too full → OSMD doubles it
+      const underfills = spans.slice(0, -1).some((s) => s < cap * 0.7); // a non-final page half-empty
+      if (overflows || underfills) publisher = [];
+    }
+    // Kept only when it fills at this size; otherwise every path recomputes below.
+    const keepPublisher = publisher.length > 0;
+    const heuristic = keepPublisher
+      ? []
+      : heuristicBreaks({
+          measures: facts.measures,
+          capacityMeasures: frozen.measuresOnFirstPage,
+          tempoBpm: facts.tempoBpm,
+          // No `restrictTo`. At the user's chosen size the engraver's system breaks rarely fall
+          // where OUR page fills, so pinning our page breaks to them stranded the last legal
+          // break well short of full — the half-blank bottoms. We let OSMD re-flow systems freely
+          // (`newSystemFromXML` off below) and break wherever the page actually fills.
+        });
     // The same three inputs the editor shows provenance from, reported whatever happens below:
     // a score that needs no reflow still has a layout the user is entitled to see and edit.
     const context: BreakContext = {
@@ -1636,7 +2588,10 @@ async function applyPageBreaks(
 
     osmd.setOptions({
       newPageFromXML: true,
-      newSystemFromXML: analysis.sufficiency !== "insufficient",
+      // Keep the engraver's system breaks ONLY when we are reproducing their (well-filling) page
+      // layout. Any recomputed layout re-flows systems freely so it can fill the chosen size —
+      // holding sparse engraver systems is exactly what forced the half-blank pages.
+      newSystemFromXML: keepPublisher,
     });
     // setOptions re-runs the compact preset, which silently resets BOTH of these. Margins were
     // being missed: compact mode reads PageTopMarginNarrow and the preset zeroes it, so every

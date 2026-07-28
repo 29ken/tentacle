@@ -29,7 +29,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { LayoutSnapshot } from "../annot/anchors.ts";
-import { anchorToPoint, placeAnchored, pointToAnchor } from "../annot/anchors.ts";
+import { anchorToPoint, placeAnchored, pointToAnchor, staffSpacePxAt } from "../annot/anchors.ts";
 import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import { INK_SIMPLIFY_TOLERANCE, simplify, toPath } from "../annot/inkGeom.ts";
 import {
@@ -301,6 +301,20 @@ export function MarkOverlay({
     // duration (see `onStrokeActiveChange`). A stamp is a tap, not a drag, and never reaches here.
     freezeRaisedRef.current = true;
     onStrokeActiveChange?.(true);
+    // The live preview's weight is the STARTING page's staff space — set imperatively (like `d`) so
+    // it costs no re-render. On the single-engraving reader every page shares one staff space, so
+    // this writes the SAME value the JSX `previewWidth` prop already holds (no behaviour change); on
+    // the per-page reader it makes the preview match the page under the pen, whose notes are bigger
+    // or smaller than the base. The committed segment(s) then take each own page's exact weight.
+    const startPage = pageAtPoint(host, geometry);
+    const startSs = startPage != null ? staffSpacePxAt(geometry, startPage) : geometry.staffSpacePx;
+    livePathRef.current?.setAttribute(
+      "stroke-width",
+      String(
+        (tool === "highlighter" ? INK_WIDTH_STAFF_SPACES.highlighter : INK_WIDTH_STAFF_SPACES.pen) *
+          startSs,
+      ),
+    );
     paintPreview(toPath([host])); // imperative: the dot shows without a re-render
   };
 
@@ -360,13 +374,17 @@ export function MarkOverlay({
     if (framePages) {
       const segments = splitStrokeToPixelInk(stroke.points, geometry);
       if (segments.length > 0) {
-        // Same visible weight as the region path — a staff-space width expressed as a fraction of
-        // the page, which `drawMarks` multiplies back by the page width to the same pixels.
-        const widthFraction =
-          (INK_WIDTH_STAFF_SPACES[tool] * geometry.staffSpacePx) / geometry.pageSizePx.width;
         for (const seg of segments) {
           const points = simplify(seg.points, PIXEL_INK_SIMPLIFY_TOLERANCE);
           if (points.length === 0) continue;
+          // Same visible weight as the region path — a staff-space width expressed as a fraction of
+          // the page, which `drawMarks` multiplies back by the page width to the same pixels. Per
+          // SEGMENT (its own `seg.page`), so on the per-page reader a run that crossed onto a
+          // bigger-note page is stored a shade heavier to match that page — the scalar staff space
+          // on the single-engraving reader makes every segment identical, exactly as before.
+          const widthFraction =
+            (INK_WIDTH_STAFF_SPACES[tool] * staffSpacePxAt(geometry, seg.page)) /
+            geometry.pageSizePx.width;
           onAdd({
             kind: "ink",
             id: newId(),

@@ -25,9 +25,26 @@
  * 95% of the time, and per-test pass/fail hides that. Cases we still fail are listed in
  * `KNOWN_FAILURES` and asserted to fail, so the count is honest and a fix flips the test.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPageQuad } from "./detectPage.ts";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
+
+/**
+ * Raised off the 5s default for the whole file, deliberately rather than per test.
+ *
+ * Nothing here asserts a wall time except the one budget test below, which measures its
+ * own subject explicitly. Everything else spends its time SYNTHESISING fixtures — up to
+ * 12.2M pixels apiece, and the resolution sweep builds several — which is memory-bound
+ * work whose duration is a function of how busy the machine is, not of anything the
+ * detector does. On the self-hosted runner, sharing a box with the rest of the suite, two
+ * of these tests came within a second of the default and one blew it; the failure they
+ * report is "the CI box was busy", which is not a fact about this module.
+ *
+ * A generous timeout is the right instrument because the cost is bounded and known: a real
+ * hang still fails, just slower. `inkGeom.test.ts` raises its stack-safety test for the
+ * same reason, and every heavy test in `refineQuad.test.ts` already carries 120s.
+ */
+vi.setConfig({ testTimeout: 120_000 });
 
 // --- fixture construction ---------------------------------------------------
 
@@ -591,8 +608,26 @@ describe("detectPageQuad contract", () => {
   it("stays within a frame's budget on a 12MP photo", () => {
     // The edge strategy enumerates 4-line combinations, which is O(lines⁴) — cheap at the
     // sizes we allow, but the kind of cost that grows silently if someone raises the peak
-    // quota. Measured ~60ms for this input; the bound is loose enough not to flake on a
-    // loaded CI box and tight enough to catch an order-of-magnitude regression.
+    // quota. Measured ~100ms for this input: coarse search on the 256px working copy plus
+    // the full-resolution refinement, which the ~60ms in the original version of this
+    // comment predates.
+    //
+    // Two things about the SHAPE of this test, both learned from it failing CI for a reason
+    // that had nothing to do with the detector:
+    //
+    //   - MEASURING costs ~100ms but SYNTHESISING the frame to measure on costs several
+    //     times that, and vitest's timeout covers the whole body — so under the 5s default
+    //     the runner killed this test while it was still building the fixture, before the
+    //     detector had been asked to do anything. The file-level timeout at the top is what
+    //     stops a busy box from failing a test it never got around to running.
+    //   - The measurement is the BEST of a few runs, not one run. A single sample on a
+    //     loaded box measures the scheduler as much as the detector: 100ms idle here, 197ms
+    //     under a full local suite. The minimum recovers most of that (184ms under the same
+    //     load), which is what lets the bound stay tight instead of being inflated to
+    //     absorb contention.
+    //
+    // Hence 1500ms: ~15x the idle cost, ~8x the loaded-suite cost, and still well under
+    // where a 10x detector regression lands even on a runner slower than any of those.
     const img = scene({
       width: 4032,
       height: 3024,
@@ -603,11 +638,15 @@ describe("detectPageQuad contract", () => {
       staffMargin: 300,
       texture: 14,
     });
-    const t0 = performance.now();
-    const q = detectPageQuad(img);
-    const elapsed = performance.now() - t0;
+    let q: Quad | null = null;
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      q = detectPageQuad(img);
+      best = Math.min(best, performance.now() - t0);
+    }
     expect(q).not.toBeNull();
-    expect(elapsed).toBeLessThan(1000);
+    expect(best, `12MP detect ${best.toFixed(1)}ms`).toBeLessThan(1500);
   });
 
   it("declines a maximally cluttered frame rather than finding a page in noise", () => {

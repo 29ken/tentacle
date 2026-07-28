@@ -102,7 +102,7 @@ export type MembershipStatus = "active" | "pending";
 export interface ClassroomSummary {
   id: number;
   name: string;
-  /** The shareable join code (visible to every member). */
+  /** The shareable join code — teacher-only; "" for a student. */
   code: string;
   /** Your role in this class. */
   role: ClassRole;
@@ -147,25 +147,141 @@ export interface Assignment {
   id: number;
   title: string;
   body: string;
-  /** Display name of the attached piece (also set from `piece.title`), or null. */
+  /** Display name of the FIRST attached piece (also set from `piece.title`), or null. */
   piece_title: string | null;
-  /** The attached Library piece — tap to open its sheet music. null when the
-   *  assignment has no piece, or carries only a legacy free-text `piece_title`. */
+  /** Every attached Library piece, in the order the teacher attached them — tap
+   *  one to open its sheet music. Empty when the assignment has no piece, or
+   *  carries only a legacy free-text `piece_title`. Absent (undefined) from a
+   *  server that predates multi-piece — read it through `assignmentPieces`. */
+  pieces?: AssignmentPiece[];
+  /** The first attached piece. Kept for the pre-multi-piece shape; prefer
+   *  `assignmentPieces(assignment)`, which handles both. */
   piece: AssignmentPiece | null;
   /** Optional due date "YYYY-MM-DD", or null. */
   due_at: string | null;
   created_at: string;
   author: CommunityUser;
-  /** Whether you (the viewer) have ticked this done. */
+  /** Whether you (the viewer) have turned this in. */
   done: boolean;
-  /** How many members have ticked it done (the teacher's turn-in count). */
+  /** How many members have turned it in (the teacher's turn-in count). */
   done_count: number;
+  /** Whether YOU have at least one graded play-through of the attached piece.
+   *  That's PRACTICE, not a turn-in — see `submitted`. */
+  verified: boolean;
+  /** How many graded play-throughs you've recorded on it. */
+  attempts: number;
+  /** Your best graded score (0–100) across those runs, or null before any. */
+  best_score: number | null;
+  /** How many members have a graded run (the teacher's verified count). */
+  verified_count: number;
+  /** `"source:ext_id"` of each attached piece YOU have a graded run of, so a
+   *  multi-piece assignment ticks off one piece at a time. Absent from a server
+   *  that predates multi-piece — read it through `playedPieceKeys`. */
+  played_pieces?: string[];
+  /** True when this assignment sets a piece, which means it's turned in by
+   *  submitting a graded take — there's no checkbox to tick. Absent from a server
+   *  that predates submissions; read it through `requiresRecording`. */
+  requires_recording?: boolean;
+  /** Whether YOU have turned in a take (recording + grade) on this. */
+  submitted?: boolean;
+  /** How many students have turned in a take (the teacher's count). */
+  submitted_count?: number;
+  /** Your best score across the takes you turned in, or null before any. */
+  submitted_best?: number | null;
+  /** When you last turned one in (ISO), or null. */
+  submitted_at?: string | null;
+}
+
+/** The Library identity of an attached piece — the key runs are matched on. */
+export function pieceKey(piece: AssignmentPiece): string {
+  return `${piece.source}:${piece.ext_id}`;
+}
+
+/** Every piece attached to an assignment. Falls back to the single-piece field a
+ *  server that predates multi-piece sends, so callers only handle one shape. */
+export function assignmentPieces(assignment: Assignment): AssignmentPiece[] {
+  if (assignment.pieces) return assignment.pieces;
+  return assignment.piece ? [assignment.piece] : [];
+}
+
+/** Which of an assignment's pieces you've already played (as `pieceKey`s). An
+ *  older server sends no per-piece detail, so a verified single-piece assignment
+ *  counts its one piece. */
+export function playedPieceKeys(assignment: Assignment): Set<string> {
+  if (assignment.played_pieces) return new Set(assignment.played_pieces);
+  const pieces = assignmentPieces(assignment);
+  return assignment.verified && pieces.length === 1
+    ? new Set([pieceKey(pieces[0])])
+    : new Set();
+}
+
+/** Whether this assignment is turned in by submitting a graded take rather than
+ *  by ticking a box — true whenever the teacher attached something to play. A
+ *  server that predates submissions doesn't say, so infer it from the pieces. */
+export function requiresRecording(assignment: Assignment): boolean {
+  return assignment.requires_recording ?? assignmentPieces(assignment).length > 0;
+}
+
+/** One take a student turned in: the grade, and the id to play the recording
+ *  back with `submissionAudio`. */
+export interface AssignmentSubmission {
+  id: number;
+  score: number;
+  notes_hit: number | null;
+  notes_total: number | null;
+  duration_s: number | null;
+  submitted_at: string;
+  /** Which of the assignment's pieces it was, when the run named one. */
+  piece_title: string | null;
+  /** False once the recording has aged out; the score stays on the record. */
+  has_audio: boolean;
+  mime: string | null;
+  size_bytes: number | null;
+}
+
+/** One student's standing on an assignment (a row of the teacher's progress roster). */
+export interface AssignmentProgressRow {
+  user: CommunityUser;
+  done: boolean;
+  done_at: string | null;
+  verified: boolean;
+  attempts: number;
+  best_score: number | null;
+  last_played_at: string | null;
+  /** How many of the assignment's pieces they've played (of `pieces_total`). */
+  pieces_played?: number;
+  /** Whether they've turned in a take. */
+  submitted?: boolean;
+  /** The takes they turned in, newest first. Absent from an older server. */
+  submissions?: AssignmentSubmission[];
+  /** Best score across those takes. */
+  submitted_best?: number | null;
+  submitted_at?: string | null;
+}
+
+/** The teacher's per-student view of one assignment: students who turned in a
+ *  take first (best score high to low), then those only practising it, then
+ *  everyone who hasn't started. */
+export interface AssignmentProgress {
+  assignment: {
+    id: number;
+    title: string;
+    piece_title: string | null;
+    /** Titles of every attached piece; absent from a pre-multi-piece server. */
+    piece_titles?: string[];
+    pieces_total?: number;
+    due_at: string | null;
+    requires_recording?: boolean;
+  };
+  students: AssignmentProgressRow[];
+  counts: { students: number; verified: number; done: number; submitted?: number };
 }
 
 /** The full view of a class — roster + assignments (create/join/get all return this). */
 export interface ClassroomDetail {
   id: number;
   name: string;
+  /** The shareable join code — teacher-only; "" for a student. */
   code: string;
   created_at: string;
   owner: CommunityUser;
@@ -183,8 +299,9 @@ export interface ClassroomDetail {
 export interface NewAssignment {
   title: string;
   body?: string;
-  /** A Library piece to attach (its title becomes the assignment's piece_title). */
-  piece?: AssignmentPiece | null;
+  /** The Library pieces to attach — the first one's title becomes the
+   *  assignment's piece_title. */
+  pieces?: AssignmentPiece[];
   /** Legacy free-text piece name; ignored by newer composers in favour of `piece`. */
   piece_title?: string | null;
   due_at?: string | null;
@@ -757,7 +874,11 @@ export const community = {
       body: {
         title: a.title,
         body: a.body ?? "",
-        piece: a.piece ?? null,
+        pieces: a.pieces ?? [],
+        // Also sent singly so a server that predates multi-piece still attaches
+        // the first piece rather than posting bare homework. A current server
+        // reads `pieces` and ignores this.
+        piece: a.pieces?.[0] ?? null,
         piece_title: a.piece_title ?? null,
         due_at: a.due_at ?? null,
       },
@@ -773,7 +894,10 @@ export const community = {
     );
   },
 
-  /** Tick / un-tick an assignment done (any member). */
+  /** Tick / un-tick an assignment done (any member).
+   *
+   *  Only for an assignment with nothing to grade — one that sets a piece is
+   *  turned in with `submitAssignmentTake`, and the server rejects the tick. */
   setAssignmentDone(
     token: string,
     id: number,
@@ -784,6 +908,119 @@ export const community = {
       `/community/classrooms/${id}/assignments/${assignmentId}/done`,
       token,
       { method: done ? "POST" : "DELETE" },
+    );
+  },
+
+  /** Report a finished graded play-through of one of the assignment's attached
+   *  pieces (named by `piece_source`/`piece_ext_id`). This logs PRACTICE — the
+   *  teacher's "played 3x, best 78" — and does not turn the assignment in; that
+   *  takes `submitAssignmentTake`, which sends the recording too. */
+  submitAssignmentRun(
+    token: string,
+    id: number,
+    assignmentId: number,
+    run: {
+      score: number;
+      notes_hit?: number;
+      notes_total?: number;
+      duration_s?: number;
+      piece_source?: string;
+      piece_ext_id?: string;
+    },
+  ): Promise<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }> {
+    return request<{ ok: boolean; done: boolean; verified: boolean; attempts: number; best_score: number }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/runs`,
+      token,
+      { method: "POST", body: run },
+    );
+  },
+
+  /** TURN IN a take: the recording and the grade it earned, in one request, so
+   *  the two can't come apart. The teacher's roster then shows the score and can
+   *  play the take back. */
+  async submitAssignmentTake(
+    token: string,
+    id: number,
+    assignmentId: number,
+    take: {
+      audio: Blob;
+      score: number;
+      notes_hit?: number;
+      notes_total?: number;
+      duration_s?: number;
+      piece_source?: string;
+      piece_ext_id?: string;
+    },
+  ): Promise<{ ok: boolean; done: boolean; submitted: boolean; submission_id: number; score: number }> {
+    if (isCleartextBase()) guardCleartextAuth();
+    const form = new FormData();
+    // The extension only labels the part; the server reads the blob's type.
+    form.append("audio", take.audio, `take.${(take.audio.type.split("/")[1] || "webm").split(";")[0]}`);
+    for (const [key, value] of Object.entries(take)) {
+      if (key !== "audio" && value !== undefined) form.append(key, String(value));
+    }
+    let res: Response;
+    try {
+      // No Content-Type header: the browser has to set the multipart boundary.
+      res = await fetch(
+        `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/submissions`,
+        { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+      );
+    } catch {
+      throw new Error("Can't reach the practice server — your take wasn't sent.");
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      let detail = body;
+      try {
+        detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(
+        typeof detail === "string" && detail ? detail : `API ${res.status}`,
+        res,
+      );
+    }
+    return res.json() as Promise<{
+      ok: boolean;
+      done: boolean;
+      submitted: boolean;
+      submission_id: number;
+      score: number;
+    }>;
+  },
+
+  /** The audio of a turned-in take, as an object URL the caller must revoke.
+   *  Readable by that class's teacher and by the student who recorded it — it
+   *  needs the auth header, so it can't be an <audio src> straight off the API. */
+  async submissionAudio(
+    token: string,
+    id: number,
+    assignmentId: number,
+    submissionId: number,
+  ): Promise<string> {
+    if (isCleartextBase()) guardCleartextAuth();
+    const res = await fetch(
+      `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}` +
+        `/submissions/${submissionId}/audio`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    ).catch(() => {
+      throw new Error("Can't reach the practice server.");
+    });
+    if (!res.ok) throw new ApiError(`Couldn't load that take (${res.status})`, res);
+    return URL.createObjectURL(await res.blob());
+  },
+
+  /** Per-student turn-in roster for one assignment (teacher only). */
+  assignmentProgress(
+    token: string,
+    id: number,
+    assignmentId: number,
+  ): Promise<AssignmentProgress> {
+    return request<AssignmentProgress>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/progress`,
+      token,
     );
   },
 
@@ -870,6 +1107,20 @@ export const community = {
   },
 
   /** Your timeline: you + everyone you follow, newest first. */
+  /** Whether this viewer may see the feed at all. The feed is deferred (see
+   *  state/useFeedEnabled.ts): the server turns it on globally or per
+   *  internal/demo account, and every feed endpoint enforces the same check.
+   *  Defaults to hidden on any error / old server — never publicises the
+   *  surface by accident. */
+  async feedEnabled(token: string | null): Promise<boolean> {
+    try {
+      const r = await request<{ enabled?: boolean }>("/community/feed/enabled", token);
+      return r.enabled === true;
+    } catch {
+      return false;
+    }
+  },
+
   feed(token: string, page = 1): Promise<{ posts: Post[] }> {
     return request<{ posts: Post[] }>(`/community/feed?page=${page}`, token);
   },

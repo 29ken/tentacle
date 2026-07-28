@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
+from app.community import posts as posts_api
 
 # A passphrase that satisfies the password policy (well over the min length, not on the
 # breach/common blocklist) so registrations in these tests succeed.
@@ -17,6 +18,9 @@ def client(pg_db, monkeypatch):
     # No mail server in tests — echo the verification code back so the flow is
     # exercisable end-to-end (register() below reads it to complete sign-up).
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    # The feed ships deferred (off); the post/feed/like/comment tests below exercise
+    # the feature itself, so turn it on. The gate has its own tests at the bottom.
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
     with TestClient(main.app) as c:
         yield c
 
@@ -1519,6 +1523,26 @@ def test_create_class_makes_you_teacher_with_code(client):
     assert not (set(cls["code"]) & set("01OIL"))
 
 
+def test_class_code_is_teacher_only(client):
+    # The join code is the teacher's to hand out: it's on the teacher's card and
+    # class detail, and blank everywhere a student looks.
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    code = cls["code"]
+
+    # A pending request echoes no code back — not even the one they just typed.
+    assert _join(client, auth_s, code).json()["code"] == ""
+    _approve(client, auth_t, cid, "student")
+
+    assert _classes(client, auth_s)[0]["code"] == ""
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["code"] == ""
+    # The teacher still has it on both surfaces.
+    assert _classes(client, auth_t)[0]["code"] == code
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == code
+
+
 def test_student_account_cannot_create_class(client):
     # Only teacher accounts may open a class; a student (the sign-up default) is 403.
     auth_s, _ = register(client, "pupil", role="student")
@@ -1719,6 +1743,95 @@ def test_assignment_with_attached_library_piece(client):
     assert s_view["piece"]["musicxml_url"] == "/library/pdmx/abc123/musicxml"
 
 
+def _lib_piece(ext_id, title, **extra):
+    """A Library reference the teacher can attach to an assignment."""
+    return {
+        "source": "pdmx",
+        "ext_id": ext_id,
+        "title": title,
+        "kind": "musicxml",
+        "musicxml_url": f"/library/pdmx/{ext_id}/musicxml",
+        **extra,
+    }
+
+
+def test_assignment_with_several_pieces(client):
+    """One assignment can set several pieces — a scale, an etude, the repertoire.
+    They come back in the teacher's order, and the single-piece `piece` field
+    still carries the first so a client that predates multi-piece keeps working."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "This week",
+            "pieces": [
+                _lib_piece("scale1", "D major scale"),
+                _lib_piece("abc123", "Gavotte en Rondeau", composer="J.S. Bach"),
+                # A crafted URL must be ignored the same way for every piece.
+                _lib_piece("etude7", "Kreutzer No. 2") | {"musicxml_url": "@evil.example/x"},
+            ],
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    a = posted.json()["assignments"][0]
+    assert [p["title"] for p in a["pieces"]] == [
+        "D major scale",
+        "Gavotte en Rondeau",
+        "Kreutzer No. 2",
+    ]
+    # Every URL is rebuilt server-side from the catalog id, never trusted.
+    assert [p["musicxml_url"] for p in a["pieces"]] == [
+        "/library/pdmx/scale1/musicxml",
+        "/library/pdmx/abc123/musicxml",
+        "/library/pdmx/etude7/musicxml",
+    ]
+    # Legacy shape: the first piece, and its title as the assignment's piece_title.
+    assert a["piece"] == a["pieces"][0]
+    assert a["piece_title"] == "D major scale"
+
+    # The student sees the same list, in the same order.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert [p["ext_id"] for p in s_view["pieces"]] == ["scale1", "abc123", "etude7"]
+    assert s_view["played_pieces"] == []
+
+
+def test_same_piece_attached_twice_is_collapsed(client):
+    """Tapping one score twice sets one job, not two."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    a = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Gavotte",
+            "pieces": [_lib_piece("abc123", "Gavotte"), _lib_piece("abc123", "Gavotte again")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]
+    assert [p["title"] for p in a["pieces"]] == ["Gavotte"]
+
+
+def test_too_many_pieces_is_refused(client):
+    """The per-assignment cap keeps one post from setting a whole syllabus."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    too_many = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Everything",
+            "pieces": [_lib_piece(f"e{i}", f"Etude {i}") for i in range(13)],
+        },
+        headers=auth_t,
+    )
+    assert too_many.status_code == 400, too_many.text
+
+
 def test_attached_piece_needs_a_title(client):
     """A whitespace-only piece title is rejected, preserving the non-null contract
     of the returned piece.title."""
@@ -1828,6 +1941,451 @@ def test_classroom_endpoints_require_auth(client):
     assert client.post("/community/classrooms/join", json={"code": "ABCDEF"}).status_code == 401
     assert client.post("/community/classrooms/1/members/x/approve").status_code == 401
     assert client.post("/community/classrooms/1/members/x/deny").status_code == 401
+    assert client.post("/community/classrooms/1/assignments/1/runs", json={"score": 80}).status_code == 401
+    assert client.get("/community/classrooms/1/assignments/1/progress").status_code == 401
+
+
+def _piece_assignment(client, auth_t, cid, title="Play the Gavotte"):
+    """Post an assignment with an attached Library piece; returns its id."""
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": title,
+            "piece": {
+                "source": "pdmx",
+                "ext_id": "abc123",
+                "title": "Gavotte en Rondeau",
+                "kind": "musicxml",
+                "musicxml_url": "/library/pdmx/abc123/musicxml",
+            },
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    return posted.json()["assignments"][0]["id"]
+
+
+def test_graded_run_logs_practice_without_turning_it_in(client):
+    """A graded run of the attached piece is PRACTICE, not a turn-in: it records
+    attempts and best score, and deliberately does NOT tick the assignment done.
+    Nothing here is evidence the teacher can listen to — that takes a submission."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 71.5, "notes_hit": 40, "notes_total": 56, "duration_s": 92.0},
+        headers=auth_s,
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["verified"] is True and body["done"] is False
+    assert body["attempts"] == 1 and body["best_score"] == 71.5
+
+    # The student's class view shows the piece as played, still not turned in.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["done"] is False and s_view["submitted"] is False
+    assert s_view["verified"] is True
+    assert s_view["attempts"] == 1 and s_view["best_score"] == 71.5
+    assert s_view["verified_count"] == 1
+
+    # A better second run raises best and attempts; a worse third doesn't lower best.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 88.0}, headers=auth_s,
+    )
+    third = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 63.0}, headers=auth_s,
+    ).json()
+    assert third["attempts"] == 3 and third["best_score"] == 88.0
+
+    # The teacher's own flags stay theirs (they never played it), while the
+    # class-wide counters reflect the student's practice — nobody has turned in.
+    t_view = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["assignments"][0]
+    assert t_view["done"] is False and t_view["verified"] is False and t_view["attempts"] == 0
+    assert t_view["done_count"] == 0 and t_view["verified_count"] == 1
+    assert t_view["submitted_count"] == 0
+
+
+def _take(client, cid, aid, auth, score=82.0, audio=b"fake-take-bytes", mime="audio/webm", **form):
+    """Turn in a take: the recording and its grade in one multipart request."""
+    return client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions",
+        data={"score": str(score), **{k: str(v) for k, v in form.items()}},
+        files={"audio": ("take.webm", audio, mime)},
+        headers=auth,
+    )
+
+
+def test_turning_in_a_take_stores_recording_with_its_grade(client):
+    """The turn-in: one request carries the recording AND the score it earned, so
+    the teacher's roster names who got what and can play back the take itself."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    r = _take(client, cid, aid, auth_s, score=82.0, audio=b"RIFFviolin", notes_hit=44,
+              notes_total=56, duration_s=91.5)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["submitted"] is True and body["done"] is True and body["score"] == 82.0
+    run_id = body["submission_id"]
+
+    # The student's own view flips to turned in.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["submitted"] is True and s_view["done"] is True
+    assert s_view["submitted_best"] == 82.0 and s_view["requires_recording"] is True
+
+    # The teacher's roster carries the grade and the id to play the take back.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["counts"]["submitted"] == 1
+    row = prog["students"][0]
+    assert row["submitted"] is True and row["submitted_best"] == 82.0
+    take = row["submissions"][0]
+    assert take["id"] == run_id and take["score"] == 82.0 and take["has_audio"] is True
+    assert take["piece_title"] == "Gavotte en Rondeau" and take["duration_s"] == 91.5
+
+    # …and the audio really plays back, bytes intact.
+    audio = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio",
+        headers=auth_t,
+    )
+    assert audio.status_code == 200, audio.text
+    assert audio.content == b"RIFFviolin"
+    assert audio.headers["content-type"].startswith("audio/webm")
+
+
+def test_only_the_teacher_and_the_owner_can_hear_a_take(client):
+    """A submitted recording is a student's playing: their teacher can hear it,
+    they can hear their own, and a classmate cannot."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_a, _ = register(client, "anna", role="student")
+    auth_b, _ = register(client, "ben", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    for auth, name in ((auth_a, "anna"), (auth_b, "ben")):
+        _join(client, auth, cls["code"])
+        _approve(client, auth_t, cid, name)
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_a, audio=b"annas-take").json()["submission_id"]
+
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+    assert client.get(url, headers=auth_a).content == b"annas-take"  # her own
+    assert client.get(url, headers=auth_t).status_code == 200  # her teacher
+    assert client.get(url, headers=auth_b).status_code == 403  # a classmate
+    assert client.get(url, headers=auth_x).status_code == 403  # not in the class
+    assert client.get(url).status_code == 401  # signed out
+    # A take id that isn't on this assignment 404s rather than leaking across.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/99999/audio", headers=auth_t
+    ).status_code == 404
+
+
+def test_students_cannot_tick_off_an_assignment_with_a_piece(client):
+    """The honour-system checkbox is gone where there's something to grade: an
+    assignment with a piece is turned in by submitting a take, and the server
+    refuses the tick so a stale client can't mark its own homework complete. A
+    text-only assignment has nothing to play, so it still ticks."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+
+    with_piece = _piece_assignment(client, auth_t, cid)
+    ticked = client.post(
+        f"/community/classrooms/{cid}/assignments/{with_piece}/done", headers=auth_s
+    )
+    assert ticked.status_code == 400 and "turn in" in ticked.json()["detail"]
+
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Practise scales 20 minutes"},
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/done", headers=auth_s
+    ).status_code == 200
+    views = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"]
+    }
+    assert views[plain]["done"] is True and views[plain]["requires_recording"] is False
+    assert views[with_piece]["done"] is False and views[with_piece]["requires_recording"] is True
+
+
+def test_submission_rejects_junk_uploads(client):
+    """The upload is bounded and typed: no audio, a non-audio file, an empty file
+    or an oversize take never lands in the table."""
+    from app.community import _shared as capi
+
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    assert _take(client, cid, aid, auth_s, mime="application/zip").status_code == 400
+    assert _take(client, cid, aid, auth_s, audio=b"").status_code == 400
+    assert _take(
+        client, cid, aid, auth_s, audio=b"x" * (capi.MAX_SUBMISSION_BYTES + 1)
+    ).status_code == 413
+    # No file at all is a malformed request, not a silent score-only turn-in.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions",
+        data={"score": "80"},
+        headers=auth_s,
+    ).status_code == 422
+    # A piece-less assignment has nothing to play, so nothing to turn in.
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    assert _take(client, cid, plain, auth_s).status_code == 400
+    # Codec parameters on the mime are normal (MediaRecorder always sends them).
+    assert _take(client, cid, aid, auth_s, mime="audio/webm;codecs=opus").status_code == 200
+
+
+def test_only_the_newest_takes_keep_their_audio(client):
+    """Submissions are bounded: the newest MAX_SUBMISSIONS_KEPT keep their bytes,
+    older ones keep their score in the history and lose the recording."""
+    from app.community import _shared as capi
+
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    ids = [
+        _take(client, cid, aid, auth_s, score=50.0 + i).json()["submission_id"]
+        for i in range(capi.MAX_SUBMISSIONS_KEPT + 2)
+    ]
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    takes = {t["id"]: t for t in prog["students"][0]["submissions"]}
+    assert len(takes) == len(ids)  # every score is still on the record
+    kept = ids[-capi.MAX_SUBMISSIONS_KEPT:]
+    assert all(takes[i]["has_audio"] for i in kept)
+    assert not any(takes[i]["has_audio"] for i in ids[: -capi.MAX_SUBMISSIONS_KEPT])
+    # The pruned one plays back as gone, not as someone else's audio.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{ids[0]}/audio", headers=auth_t
+    ).status_code == 404
+
+
+def test_multi_piece_runs_tick_off_one_piece_at_a_time(client):
+    """On an assignment that sets several pieces, each graded run marks off the
+    piece it was of — so the student sees what's left and the teacher sees how far
+    through the set everyone is (not just "played something")."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "This week",
+            "pieces": [_lib_piece("scale1", "D major scale"), _lib_piece("abc123", "Gavotte")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 71.5, "piece_source": "pdmx", "piece_ext_id": "scale1"},
+        headers=auth_s,
+    ).json()
+    assert first["pieces_played"] == 1 and first["pieces_total"] == 2
+
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert s_view["verified"] is True
+    assert s_view["played_pieces"] == ["pdmx:scale1"]
+
+    # The teacher's roster shows 1 of the 2 pieces done.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["assignment"]["pieces_total"] == 2
+    assert prog["assignment"]["piece_titles"] == ["D major scale", "Gavotte"]
+    assert prog["students"][0]["pieces_played"] == 1
+
+    # Replaying the SAME piece doesn't move the count; the other one does.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 80.0, "piece_source": "pdmx", "piece_ext_id": "scale1"},
+        headers=auth_s,
+    )
+    again = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert again["played_pieces"] == ["pdmx:scale1"] and again["attempts"] == 2
+
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 64.0, "piece_source": "pdmx", "piece_ext_id": "abc123"},
+        headers=auth_s,
+    )
+    done = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert done["played_pieces"] == ["pdmx:abc123", "pdmx:scale1"]
+    prog2 = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog2["students"][0]["pieces_played"] == 2
+
+
+def test_run_piece_must_be_one_the_assignment_set(client):
+    """A run naming a piece that isn't on the assignment still counts as played —
+    the grade is real — but the client's claim about WHICH piece is dropped rather
+    than trusted. A single-piece assignment infers its one piece when the client
+    (an older one) names none."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    multi = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Two pieces",
+            "pieces": [_lib_piece("scale1", "Scale"), _lib_piece("abc123", "Gavotte")],
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+
+    off_list = client.post(
+        f"/community/classrooms/{cid}/assignments/{multi}/runs",
+        json={"score": 90.0, "piece_source": "pdmx", "piece_ext_id": "not-assigned"},
+        headers=auth_s,
+    ).json()
+    assert off_list["verified"] is True and off_list["pieces_played"] == 0
+    view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
+    assert view["played_pieces"] == []
+
+    # One piece set + a run that names none: that run can only be of that piece.
+    single = _piece_assignment(client, auth_t, cid, title="Just the Gavotte")
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{single}/runs",
+        json={"score": 77.0},
+        headers=auth_s,
+    )
+    single_view = next(
+        a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"]
+        if a["id"] == single
+    )
+    assert single_view["played_pieces"] == ["pdmx:abc123"]
+
+
+def test_run_rejected_without_piece_membership_or_sane_score(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+
+    # A piece-less assignment has nothing to grade.
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Scales"}, headers=auth_t
+    ).json()["assignments"][0]["id"]
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/runs",
+        json={"score": 90}, headers=auth_t,
+    ).status_code == 400
+
+    aid = _piece_assignment(client, auth_t, cid)
+    # A still-pending student and a non-member both bounce off membership.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 90}, headers=auth_s
+    ).status_code == 403
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 90}, headers=auth_x
+    ).status_code == 403
+    # Unknown assignment 404s; out-of-range scores never reach the table.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/99999/runs", json={"score": 90}, headers=auth_t
+    ).status_code == 404
+    _approve(client, auth_t, cid, "student")
+    for bad in (-1, 101):
+        assert client.post(
+            f"/community/classrooms/{cid}/assignments/{aid}/runs",
+            json={"score": bad}, headers=auth_s,
+        ).status_code == 422
+
+
+def test_teacher_progress_roster_orders_submitted_then_practising(client):
+    """The progress roster is the teacher's per-student view: students who turned
+    in a take first (best submitted score high to low), those who have only been
+    practising next, untouched last — with the teacher absent from their own
+    roster. Students can't pull it."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_a, _ = register(client, "anna", role="student")
+    auth_b, _ = register(client, "ben", role="student")
+    auth_c, _ = register(client, "cora", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    for auth, name in ((auth_a, "anna"), (auth_b, "ben"), (auth_c, "cora")):
+        _join(client, auth, cls["code"])
+        _approve(client, auth_t, cid, name)
+    aid = _piece_assignment(client, auth_t, cid)
+
+    # anna practises twice then turns a take in, ben only practises, cora does nothing.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 55}, headers=auth_a
+    )
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 82}, headers=auth_a
+    )
+    _take(client, cid, aid, auth_a, score=79.0)
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs", json={"score": 91}, headers=auth_b
+    )
+
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_a
+    ).status_code == 403
+
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    )
+    assert prog.status_code == 200, prog.text
+    body = prog.json()
+    assert body["assignment"]["id"] == aid
+    assert body["counts"] == {"students": 3, "verified": 2, "done": 1, "submitted": 1}
+    # anna leads on having TURNED IN, even though ben's practice score is higher.
+    names = [r["user"]["username"] for r in body["students"]]
+    assert names == ["anna", "ben", "cora"]
+    anna, ben, cora = body["students"]
+    assert anna["submitted"] is True and anna["submitted_best"] == 79.0
+    assert anna["verified"] is True and anna["attempts"] == 3 and anna["best_score"] == 82
+    assert anna["done"] is True and anna["last_played_at"]
+    assert ben["submitted"] is False and ben["submissions"] == []
+    assert ben["verified"] is True and ben["done"] is False and ben["best_score"] == 91
+    assert cora["verified"] is False and cora["done"] is False and cora["attempts"] == 0
+    # Progress of an assignment that isn't in this class 404s.
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/99999/progress", headers=auth_t
+    ).status_code == 404
 
 
 def test_rate_limiter_table_stays_bounded(monkeypatch):
@@ -1900,3 +2458,91 @@ def test_a_reposted_idempotency_key_does_not_dupe_the_post(client):
     ids = {p["id"] for p in client.get("/community/posts/recent", headers=auth).json()["posts"]}
     assert {r1.json()["id"], r3.json()["id"]} <= ids
     assert len([p for p in client.get("/community/posts/recent", headers=auth).json()["posts"]]) == 2
+
+
+# --- Feature gate: feed deferred ---------------------------------------------------
+#
+# The feed (posts, likes, comments) is the app's only open UGC surface and ships OFF
+# while deferred: every feed endpoint 503s, an allowlist keeps internal/demo accounts
+# on, GET /feed/enabled hands the client the same verdict, and deleting your own
+# content keeps working so deferral never traps anyone's data.
+
+
+def _defer_feed(monkeypatch, allowlist=frozenset()):
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", False)
+    monkeypatch.setattr(posts_api, "_FEED_ALLOWLIST", frozenset(allowlist))
+
+
+def _account_id(username):
+    """The allowlist speaks account ids, which the API never exposes — read it
+    straight from the users table."""
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    uid = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()[0]
+    conn.close()
+    return uid
+
+
+def test_feed_is_off_by_default_when_deferred(client, monkeypatch):
+    auth, _ = register(client, "anna")
+    _defer_feed(monkeypatch)
+    assert client.get("/community/feed/enabled", headers=auth).json() == {"enabled": False}
+    assert client.get("/community/feed/enabled").json() == {"enabled": False}  # anonymous
+    assert client.post("/community/posts", json={"caption": "hi"}, headers=auth).status_code == 503
+    assert client.get("/community/feed", headers=auth).status_code == 503
+    assert client.get("/community/posts/recent").status_code == 503
+    assert client.get("/community/users/anna/posts").status_code == 503
+
+
+def test_allowlisted_account_keeps_feed_while_deferred(client, monkeypatch):
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "bob")
+    _defer_feed(monkeypatch, allowlist={str(_account_id("anna"))})
+
+    # Anna (internal/demo) still has the whole surface…
+    assert client.get("/community/feed/enabled", headers=auth_a).json() == {"enabled": True}
+    pid = client.post("/community/posts", json={"caption": "dogfooding"}, headers=auth_a)
+    assert pid.status_code == 200, pid.text
+    pid = pid.json()["id"]
+    assert client.get("/community/feed", headers=auth_a).status_code == 200
+    assert client.put(f"/community/posts/{pid}/like", headers=auth_a).status_code == 200
+    assert (
+        client.post(
+            f"/community/posts/{pid}/comments", json={"text": "nice"}, headers=auth_a
+        ).status_code
+        == 200
+    )
+
+    # …while Bob and the signed-out public see none of it.
+    assert client.get("/community/feed/enabled", headers=auth_b).json() == {"enabled": False}
+    assert client.get("/community/feed", headers=auth_b).status_code == 503
+    assert client.put(f"/community/posts/{pid}/like", headers=auth_b).status_code == 503
+    assert client.get(f"/community/posts/{pid}/comments", headers=auth_b).status_code == 503
+    assert (
+        client.post(
+            f"/community/posts/{pid}/comments", json={"text": "hi"}, headers=auth_b
+        ).status_code
+        == 503
+    )
+    assert client.get("/community/posts/recent").status_code == 503
+
+
+def test_enabled_globally_includes_anonymous(client, monkeypatch):
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    assert client.get("/community/feed/enabled").json() == {"enabled": True}
+    assert client.get("/community/posts/recent").status_code == 200
+
+
+def test_deleting_own_content_survives_deferral(client, monkeypatch):
+    """Turning the feed off must never trap content: existing posts/comments stay
+    deletable by their owners even while every other feed endpoint is 503."""
+    auth, _ = register(client, "anna")
+    pid = client.post("/community/posts", json={"caption": "pre-deferral"}, headers=auth).json()["id"]
+    cid = client.post(
+        f"/community/posts/{pid}/comments", json={"text": "mine"}, headers=auth
+    ).json()["id"]
+
+    _defer_feed(monkeypatch)
+    assert client.delete(f"/community/comments/{cid}", headers=auth).status_code == 200
+    assert client.delete(f"/community/posts/{pid}", headers=auth).status_code == 200
