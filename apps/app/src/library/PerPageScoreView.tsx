@@ -1,7 +1,12 @@
 /**
- * PARALLEL per-page reader (Phase 1 — READING ONLY): every user-defined page rendered at its OWN
- * note size, so an 8-measure page fills itself with BIG notes and a 15-measure page fills itself
- * with small ones, while the user's exact page turns are kept.
+ * PER-PAGE reader: every user-defined page rendered at its OWN note size, so an 8-measure page fills
+ * itself with BIG notes and a 15-measure page fills itself with small ones, while the user's exact
+ * page turns are kept.
+ *
+ * WHEN A PIECE OPENS HERE: `readerMode.resolveReaderMode` — the piece's recorded choice, else the
+ * single engraving if it carries ink that predates the choice, else per-page when the user has
+ * hand-edited the page turns (the only case where pages hold different measure counts and one
+ * engraving must leave the sparse ones half blank).
  *
  * WHY A SECOND READER AND NOT A FLAG ON `ScoreView`. `ScoreView` is ONE frozen engraving zoomed by
  * a transform — its whole design is that the score is laid out once and never re-flows on zoom. A
@@ -9,8 +14,8 @@
  * page width, so a sparse page comes out full-width-but-SHORT, never small-and-centred — CSS cannot
  * fake bigger notes on it). Per-page sizing therefore needs N SEPARATE renders — one measure-range
  * slice per page, each at its own unit-width — which is a different pipeline, not a mode of the
- * existing one. Building it PARALLEL keeps the device-proven reader untouched (this is reached
- * behind a beta toggle) while the idea is proven.
+ * existing one. Building it PARALLEL kept the device-proven reader untouched while this one grew
+ * its features; the two are interchangeable now, and `FullscreenScore` mounts one or the other.
  *
  * HOW A PAGE'S NOTES GET BIGGER WHILE THE PAGE FRAME STAYS ONE SIZE — the load-bearing arithmetic:
  *
@@ -212,7 +217,7 @@ interface PerPageScoreViewProps {
    * Turn the stacked pages into an annotation surface — the SAME `AnnotationProps` the immersive
    * `ScoreView` takes, so the shell hands ONE annotation object to whichever reader is mounted.
    *
-   * Absent = a plain reader (Phase-1 reading / a preview): no `MarkOverlay`, no palette, and the
+   * Absent = a plain reader (a preview): no `MarkOverlay`, no palette, and the
    * touch handlers behave EXACTLY as they did before ink existed (a Pencil still turns pages, native
    * scroll still pans a zoomed page). Present = ink/stamps/eraser anchored PER PAGE at each page's
    * own note size (`perPageSnapshot`), page-frame pixel ink like the immersive reader, and a Pencil
