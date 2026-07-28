@@ -600,10 +600,9 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* Karaoke is a full-screen, isolated studio flow — both the setup door
-            and an open session hide the nav (each carries its own back / leave
-            control), so practice stays distraction-free. */}
-        {tab !== "karaoke" && <BottomNav active={tab} onSelect={selectTab} />}
+        {/* The nav shows on every root tab, Karaoke included — it's a tab like
+            Home or Community, so you can always leave it the way you arrived. */}
+        <BottomNav active={tab} onSelect={selectTab} />
       </div>
       <LockPrompt />
       {welcomeOpen && <Welcome onClose={closeWelcome} />}
