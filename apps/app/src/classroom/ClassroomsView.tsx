@@ -427,7 +427,14 @@ export function ClassroomScreen({
           <strong>{cls.name}</strong>
         </div>
         {/* The code is the teacher's to hand out — students never see it. */}
-        {isTeacher && cls.code && <CodeShare code={cls.code} />}
+        {isTeacher && cls.code && (
+          <CodeShare
+            code={cls.code}
+            token={token}
+            classId={cls.id}
+            onRefreshed={(updated) => setCls(updated)}
+          />
+        )}
         <p className="hint" style={{ margin: 0 }}>
           {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
           {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
@@ -517,9 +524,27 @@ export function ClassroomScreen({
   );
 }
 
-/** Shows the join code with a tap-to-copy button. */
-function CodeShare({ code }: { code: string }) {
+/** Shows the join code with a tap-to-copy button, plus the teacher's manual
+ *  refresh: minting a new code retires the old one, for when a code has been
+ *  passed around past the students it was meant for. The refresh sits BESIDE the
+ *  copy button rather than inside it — a button can't nest in a button — and asks
+ *  once before it swaps the code out. */
+function CodeShare({
+  code,
+  token,
+  classId,
+  onRefreshed,
+}: {
+  code: string;
+  token: string;
+  classId: number;
+  onRefreshed: (updated: ClassroomDetail) => void;
+}) {
   const [copied, setCopied] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const copy = async () => {
     try {
       await navigator.clipboard?.writeText(code);
@@ -529,19 +554,50 @@ function CodeShare({ code }: { code: string }) {
       /* clipboard blocked — the code is on screen to read anyway */
     }
   };
+
+  const refresh = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onRefreshed(await community.refreshClassCode(token, classId));
+      setConfirming(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <button
-      className="class-code"
-      onClick={copy}
-      aria-label="Copy the class join code"
-      style={{ margin: "10px 0" }}
-    >
-      <span className="hint" style={{ margin: 0 }}>
-        Class code
-      </span>
-      <span className="mono class-code-value">{code}</span>
-      <span className="chip">{copied ? "Copied!" : "Tap to copy"}</span>
-    </button>
+    <div style={{ margin: "10px 0" }}>
+      <button className="class-code" onClick={copy} aria-label="Copy the class join code">
+        <span className="hint" style={{ margin: 0 }}>
+          Class code
+        </span>
+        <span className="mono class-code-value">{code}</span>
+        <span className="chip">{copied ? "Copied!" : "Tap to copy"}</span>
+      </button>
+      <div className="row" style={{ gap: 8, marginTop: 6 }}>
+        <span className="hint" style={{ margin: 0, flex: 1 }}>
+          {confirming
+            ? "New code? The old one stops working."
+            : "Share it with your students to let them join."}
+        </span>
+        {confirming && (
+          <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
+            Cancel
+          </button>
+        )}
+        <button
+          className="text-btn"
+          onClick={confirming ? refresh : () => setConfirming(true)}
+          disabled={busy}
+        >
+          {busy ? "…" : "New code"}
+        </button>
+      </div>
+      {error && <p className="status-bad">{error}</p>}
+    </div>
   );
 }
 

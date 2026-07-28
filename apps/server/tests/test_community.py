@@ -1597,6 +1597,43 @@ def test_class_code_is_teacher_only(client):
     assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == code
 
 
+def test_teacher_can_refresh_the_class_code(client):
+    # Refreshing retires a code that travelled too far: a new code is minted, the
+    # old one opens nothing, and everyone already in the class stays in.
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid, old = cls["id"], cls["code"]
+    _join(client, auth_s, old)
+    _approve(client, auth_t, cid, "student")
+
+    r = client.post(f"/community/classrooms/{cid}/code", headers=auth_t)
+    assert r.status_code == 200, r.text
+    new = r.json()["code"]
+    assert new and new != old
+    assert not (set(new) & set("01OIL"))
+    # The roster survives the swap — only future joins are affected.
+    assert r.json()["member_count"] == 2
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_s).status_code == 200
+    assert _join(client, auth_x, old).status_code == 404
+    assert _join(client, auth_x, new).status_code == 200
+
+
+def test_only_the_teacher_can_refresh_the_class_code(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    auth_x, _ = register(client, "stranger", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    # A student in the class, and an outsider, both bounce — and the code stands.
+    assert client.post(f"/community/classrooms/{cid}/code", headers=auth_s).status_code == 403
+    assert client.post(f"/community/classrooms/{cid}/code", headers=auth_x).status_code == 403
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"] == cls["code"]
+
+
 def test_student_account_cannot_create_class(client):
     # Only teacher accounts may open a class; a student (the sign-up default) is 403.
     auth_s, _ = register(client, "pupil", role="student")

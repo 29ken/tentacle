@@ -861,6 +861,14 @@ export const community = {
     return request<ClassroomDetail>(`/community/classrooms/${id}`, token);
   },
 
+  /** Mint a fresh join code (teacher only) — the old code stops working, so a
+   *  code that leaked can be retired. Returns the fresh class view. */
+  refreshClassCode(token: string, id: number): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/code`, token, {
+      method: "POST",
+    });
+  },
+
   /** Delete a class (teacher only) — removes its members + assignments. */
   deleteClassroom(token: string, id: number): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/community/classrooms/${id}`, token, { method: "DELETE" });
