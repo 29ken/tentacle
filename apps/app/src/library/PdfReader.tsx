@@ -92,6 +92,7 @@ import {
   type HostState,
 } from "./layout/readerWindow.ts";
 import { openLayout, readPage, writePage } from "./pageStore.ts";
+import { firstPageOfScreen, screenOfPage, startsScreen } from "./layout/screenPairing.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
@@ -514,6 +515,10 @@ export function PdfReader({
   // Geometry of the current layout, so the scroll handler can turn a scroll offset into
   // a page number without re-deriving the layout.
   const perScreenRef = useRef(1);
+  // Does page 1 stand alone in the spread (see `coverAlone` in useReaderPrefs)? Held as a ref
+  // beside `perScreenRef` because the page↔screen mapping is read from imperative scroll/gesture
+  // paths, and it is only true once the layout that honours it has actually been built.
+  const coverAloneRef = useRef(false);
   const screenSizeRef = useRef(1);
   const axisHorizontalRef = useRef(false);
   // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
@@ -941,11 +946,13 @@ export function PdfReader({
   const miniPreview = useReaderPrefs((s) => s.miniPreview);
   const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
   const spreadMode = useReaderPrefs((s) => s.spreadMode);
+  const coverAlone = useReaderPrefs((s) => s.coverAlone);
   const pageAnim = useReaderPrefs((s) => s.pageAnim);
   const setWarmColors = useReaderPrefs((s) => s.setWarmColors);
   const setMiniPreview = useReaderPrefs((s) => s.setMiniPreview);
   const setHideStatusBar = useReaderPrefs((s) => s.setHideStatusBar);
   const setSpreadMode = useReaderPrefs((s) => s.setSpreadMode);
+  const setCoverAlone = useReaderPrefs((s) => s.setCoverAlone);
   const setPageAnim = useReaderPrefs((s) => s.setPageAnim);
   /** The bottom filmstrip is shown only when there is more than one page AND the player
    *  hasn't turned the mini preview off. One derived fact so every strip-presence check agrees. */
@@ -1144,12 +1151,15 @@ export function PdfReader({
     const hostH = host.clientHeight || viewport.h;
     // `single` forces one page even in landscape; otherwise a sideways screen is a spread.
     const perScreen = spreadMode === "single" ? 1 : pagesPerScreen(hostW > hostH);
+    // Only a real spread can hold a lone cover: one page per screen already stands alone.
+    const cover = coverAlone && perScreen > 1;
     // Space one page may occupy once the gaps are removed. A page is fitted INSIDE this
     // slot preserving its aspect, so nothing is ever cropped or stretched.
     const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
     const slotH = hostH - PAGE_GAP * 2;
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     perScreenRef.current = perScreen;
+    coverAloneRef.current = cover;
     screenSizeRef.current = horizontal ? hostW : hostH;
     axisHorizontalRef.current = horizontal;
     dprRef.current = dpr;
@@ -1232,9 +1242,10 @@ export function PdfReader({
         }
         if (cancelled) return;
 
-        // Start a new screenful every `perScreen` pages. The SCREEN is the snap target,
-        // not the page, so sideways a swipe turns the whole spread at once.
-        if ((n - 1) % perScreen === 0) {
+        // Start a new screenful every `perScreen` pages — or, with a lone cover, after page 1 and
+        // then every `perScreen` (see `screenPairing`). The SCREEN is the snap target, not the
+        // page, so sideways a swipe turns the whole spread at once.
+        if (startsScreen(n, perScreen, cover)) {
           screen = document.createElement("div");
           Object.assign(screen.style, {
             // One full screenful, sized on the scroll axis so exactly one lands per
@@ -1334,6 +1345,24 @@ export function PdfReader({
       // Publish the geometry only once every host exists, so the overlays mount together
       // with a complete set of containers rather than racing the build loop.
       setPageGeom(geom);
+      /**
+       * KEEP THE READER'S PLACE ACROSS THE REBUILD.
+       *
+       * `host.replaceChildren()` at the top of this effect collapsed the scroller, so the offset
+       * is back at 0 — page 1 — while `pageRef` still holds the page the reader was actually on.
+       * Every rebuild is a display change (rotate, resize, spread on/off, the cover pairing), never
+       * a change of DOCUMENT, so the page you were reading is still the page you want; being
+       * thrown to the front of a 200-page scan for flipping a setting is not.
+       *
+       * Instant and BEFORE the reconcile below, so the pass draws the pages that are about to be
+       * on glass rather than page 1's; a fresh open has `pageRef` at 1 and skips it entirely.
+       */
+      const keep = pageRef.current;
+      const step = screenSizeRef.current;
+      if (keep > 1 && step > 0) {
+        const target = screenOfPage(keep, perScreen, cover) * step;
+        host.scrollTo(horizontal ? { left: target, behavior: "auto" } : { top: target, behavior: "auto" });
+      }
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
       // Then fill in everything nobody has looked at yet, in the background.
@@ -1370,7 +1399,7 @@ export function PdfReader({
       paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode]);
+  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode, coverAlone]);
 
   /**
    * The page currently on screen, computed from the live scroll offset.
@@ -1384,7 +1413,7 @@ export function PdfReader({
     if (!host) return pageRef.current;
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
-    return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+    return firstPageOfScreen(Math.round(pos / step), perScreenRef.current, coverAloneRef.current);
   };
 
   /**
@@ -1644,7 +1673,7 @@ export function PdfReader({
     settleTargetRef.current = null;
     const step = screenSizeRef.current || 0;
     if (!(step > 0)) return;
-    const screen = Math.round((Math.max(1, n) - 1) / (perScreenRef.current || 1));
+    const screen = screenOfPage(n, perScreenRef.current, coverAloneRef.current);
     const target = screen * step;
     // A "book" flip plays over the top while the scroll itself jumps instantly underneath, so the
     // page is already in place when the flip lands. Slide/Instant just scroll (smooth / auto).
@@ -2767,7 +2796,7 @@ export function PdfReader({
       host.removeEventListener("scroll", onScroll);
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
-  }, [numPages, horizontal, viewport.w, viewport.h, spreadMode]);
+  }, [numPages, horizontal, viewport.w, viewport.h, spreadMode, coverAlone]);
 
   /**
    * Stop the native pan from sliding the page out from under a pinch (Bug B).
@@ -3121,7 +3150,7 @@ export function PdfReader({
     // this again once the turn has settled.
     if (scrollingRef.current) return;
     const parked = isZoomed(zoomRef.current);
-    const idx = Math.round((forPage - 1) / (perScreenRef.current || 1));
+    const idx = screenOfPage(forPage, perScreenRef.current, coverAloneRef.current);
     const screen = parked ? null : screensRef.current[idx] ?? null;
     const prev = promotedScreenRef.current;
     if (prev && prev !== screen) prev.style.willChange = "";
@@ -3450,7 +3479,7 @@ export function PdfReader({
 
   /** The screen element currently under the reader, from the live scroll offset. */
   const screenOnView = (): HTMLDivElement | undefined =>
-    screensRef.current[Math.round((currentPage() - 1) / perScreenRef.current)];
+    screensRef.current[screenOfPage(currentPage(), perScreenRef.current, coverAloneRef.current)];
 
   /** A client point expressed in pdfZoom's frame: the client coordinate minus the screen's
    *  *untransformed* layout origin. With transform-origin 0 0, the transformed rect's top-left
@@ -4406,7 +4435,8 @@ export function PdfReader({
           // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
           // spread and both of its tiles are what you are looking at (as in the reference).
           const per = perScreenRef.current || 1;
-          const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+          const cover = coverAloneRef.current;
+          const onScreen = screenOfPage(n, per, cover) === screenOfPage(page, per, cover);
           const url = thumbCacheRef.current.peek(n);
           return (
             <button
@@ -4796,6 +4826,37 @@ export function PdfReader({
               </button>
             </div>
           </div>
+
+          {/* HOW the spread pairs up. Only meaningful while a spread can show, so it is hidden
+              under `single` rather than sitting there doing nothing. "Pages 1–2" is the original
+              behaviour (an odd count leaves the last page alone); "Page 1 alone" opens like a
+              printed book — a cover facing nothing, then 2–3, 4–5 … */}
+          {spreadMode === "auto" && (
+            <div style={menuRowStyle}>
+              <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                <span style={menuLabelStyle}>Start the spread on</span>
+                <span style={menuHintStyle}>
+                  {coverAlone ? "1 · 2–3 · 4–5 …" : "1–2 · 3–4 · 5–6 …"}
+                </span>
+              </span>
+              <div style={segGroupStyle}>
+                <button
+                  style={segBtnStyle(!coverAlone)}
+                  aria-pressed={!coverAlone}
+                  onClick={() => setCoverAlone(false)}
+                >
+                  Pages 1–2
+                </button>
+                <button
+                  style={segBtnStyle(coverAlone)}
+                  aria-pressed={coverAlone}
+                  onClick={() => setCoverAlone(true)}
+                >
+                  Page 1 alone
+                </button>
+              </div>
+            </div>
+          )}
 
           <MenuToggle
             label="Warm colours"

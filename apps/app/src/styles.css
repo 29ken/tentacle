@@ -10088,6 +10088,18 @@ html.dark {
   min-width: 0;
 }
 
+/* Folders and documents share one hand-sortable grid, and their faces are different
+   shapes (a folder is landscape, a document portrait). The slot is a fixed
+   document-shaped box that every face sits inside — vertically centred — so captions
+   still line up across a row however the two kinds are interleaved. */
+.lib-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 5;
+}
+
 .lib-face {
   position: relative;
   width: 100%;
@@ -10369,7 +10381,8 @@ html.dark {
   background: var(--md-surface-container-high);
 }
 
-/* --- Drag a document onto a folder to file it (see useFolderDrag) --------------- */
+/* --- Drag a tile onto a folder to file it, or between tiles to re-sort the grid
+       (see useFolderDrag) ------------------------------------------------------- */
 /* The source tile fades and shrinks while its ghost is being carried. */
 .lib-tile.dragging {
   opacity: 0.38;
@@ -10379,14 +10392,37 @@ html.dark {
   box-shadow: none;
 }
 
-/* A folder lifts and lights up when a dragged document is hovering over it. The glow is
-   a coloured drop-shadow so it hugs the folder silhouette however the tile is drawn; the
-   first drop-shadow keeps the folder's own ground shadow so it isn't lost while lifted.
-   (Transform is animated by the `.lib-face` transition; the glow switches on at once.) */
+/* A folder lifts and lights up when a dragged document is hovering over its centre. The
+   glow is a coloured drop-shadow so it hugs the folder silhouette however the tile is
+   drawn; the first drop-shadow keeps the folder's own ground shadow so it isn't lost
+   while lifted. (Transform is animated by the `.lib-face` transition; the glow switches
+   on at once.) */
 .lib-tile.drop-over .lib-folder {
   transform: translateY(-3px) scale(1.06);
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.18)) drop-shadow(0 0 3px var(--accent))
     drop-shadow(0 0 10px var(--accent));
+}
+
+/* The caret marking where a dragged tile would land, standing in the gutter beside the
+   tile it would come before (or after, at the very end of the grid). Anchored to the
+   slot so it spans exactly the face, clear of the caption underneath. */
+.lib-tile.insert-before .lib-slot::before,
+.lib-tile.insert-after .lib-slot::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 9px var(--accent);
+  pointer-events: none;
+}
+.lib-tile.insert-before .lib-slot::before {
+  left: -8px;
+}
+.lib-tile.insert-after .lib-slot::after {
+  right: -8px;
 }
 
 /* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc
@@ -10408,7 +10444,7 @@ body.lib-dragging .lib-face {
   cursor: grabbing;
 }
 
-/* The floating ghost of the document being dragged. The outer element's transform is
+/* The floating ghost of the tile being dragged. The outer element's transform is
    written imperatively by the hook to follow the pointer; the cover keeps a jaunty tilt. */
 .lib-drag-ghost {
   position: fixed;
@@ -10428,6 +10464,12 @@ body.lib-dragging .lib-face {
   transform: rotate(-4deg);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.34);
   animation: lib-ghost-pop 150ms var(--spring);
+}
+/* A folder ghost is a transparent silhouette, so its lift has to come from a
+   drop-shadow that follows the folder's shape rather than a box shadow. */
+.lib-drag-ghost .lib-folder {
+  box-shadow: none;
+  filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.34));
 }
 .lib-drag-name {
   max-width: 100%;
