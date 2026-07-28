@@ -9872,31 +9872,6 @@ html.dark {
   color: color-mix(in srgb, var(--md-on-surface-variant) 82%, transparent);
 }
 
-/* A soft brass halo blooms behind the active destination. Sits on the item
-   (not the icon) so it never fights the Account tab's XP ring. */
-.bottom-nav-item.active::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  width: 60px;
-  height: 44px;
-  border-radius: var(--shape-full);
-  background: radial-gradient(62% 62% at 50% 42%, var(--glow-hero), transparent 72%);
-  pointer-events: none;
-  animation: nav-glow-in 320ms var(--emph);
-}
-
-@keyframes nav-glow-in {
-  from {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
 /* The active item lifts; its label turns brass and bold. */
 .bottom-nav-item.active {
   transform: translateY(-3px);
@@ -9908,19 +9883,13 @@ html.dark {
   font-weight: 800;
 }
 
-/* Active icon pill: a brass-tinted gradient with a warm glow and a top
-   highlight, so it reads as a raised chip rather than a flat swatch. The XP
-   ring (Account tab) keeps its own conic fill — :not() leaves it alone. */
+/* Active icon pill: one flat brass-tinted fill — no gradient, no glow, no
+   sheen, so the selected tab reads as a solid highlight. The XP ring (Account
+   tab) keeps its own conic fill — :not() leaves it alone. */
 .bottom-nav-item.active .bottom-nav-icon:not(.bottom-nav-level) {
-  background: linear-gradient(
-    155deg,
-    color-mix(in srgb, var(--accent) 38%, var(--md-primary-container)),
-    var(--md-primary-container)
-  );
+  background: color-mix(in srgb, var(--accent) 24%, var(--md-primary-container));
   color: var(--on-mint-container);
-  box-shadow:
-    0 4px 14px -4px var(--glow-hero),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  box-shadow: none;
 }
 
 /* The active icon itself springs up a hair as it becomes active. */
@@ -9968,7 +9937,6 @@ html.dark {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bottom-nav-item.active::before,
   .bottom-nav-item.active .bottom-nav-icon svg {
     animation: none;
   }
