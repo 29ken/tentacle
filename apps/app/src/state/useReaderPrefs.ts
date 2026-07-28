@@ -17,6 +17,11 @@ import { create } from "zustand";
  *    page. Restored when the reader closes.
  *  - `spreadMode`: `auto` shows a two-page spread in landscape (the default, matching a music
  *    stand); `single` forces one page at a time even sideways.
+ *  - `coverAlone`: how the spread PAIRS UP. Off (the default) pairs from the first page —
+ *    [1,2] [3,4] … — so an odd page count leaves the LAST page standing alone. On gives page 1 a
+ *    screen to itself and pairs the rest — [1] [2,3] [4,5] … — the way a printed book opens, which
+ *    is what a player wants when page 1 is a title/cover and the music proper starts on page 2.
+ *    Only bites while a spread is actually showing; one page per screen is unaffected.
  *  - `pageAnim`: how a PROGRAMMATIC page turn (an arrow, a bookmark jump, a filmstrip tap,
  *    an edge auto-turn) animates. `slide` is the smooth scroll the reader has always used;
  *    `book` adds a page-flip; `instant` jumps with no animation. A manual swipe is direct
@@ -29,6 +34,7 @@ const WARM_KEY = "tentacle.reader.warmColors";
 const MINI_KEY = "tentacle.reader.miniPreview";
 const HIDE_STATUS_KEY = "tentacle.reader.hideStatusBar";
 const SPREAD_KEY = "tentacle.reader.spread";
+const COVER_KEY = "tentacle.reader.coverAlone";
 const ANIM_KEY = "tentacle.reader.pageAnim";
 
 function loadBool(key: string, dflt: boolean): boolean {
@@ -67,11 +73,13 @@ interface ReaderPrefsState {
   miniPreview: boolean;
   hideStatusBar: boolean;
   spreadMode: SpreadMode;
+  coverAlone: boolean;
   pageAnim: PageAnim;
   setWarmColors: (v: boolean) => void;
   setMiniPreview: (v: boolean) => void;
   setHideStatusBar: (v: boolean) => void;
   setSpreadMode: (m: SpreadMode) => void;
+  setCoverAlone: (v: boolean) => void;
   setPageAnim: (a: PageAnim) => void;
 }
 
@@ -80,6 +88,7 @@ export const useReaderPrefs = create<ReaderPrefsState>((set) => ({
   miniPreview: loadBool(MINI_KEY, true),
   hideStatusBar: loadBool(HIDE_STATUS_KEY, false),
   spreadMode: loadSpread(),
+  coverAlone: loadBool(COVER_KEY, false),
   pageAnim: loadAnim(),
   setWarmColors: (warmColors) => {
     saveBool(WARM_KEY, warmColors);
@@ -100,6 +109,10 @@ export const useReaderPrefs = create<ReaderPrefsState>((set) => ({
       /* storage unavailable */
     }
     set({ spreadMode });
+  },
+  setCoverAlone: (coverAlone) => {
+    saveBool(COVER_KEY, coverAlone);
+    set({ coverAlone });
   },
   setPageAnim: (pageAnim) => {
     try {
