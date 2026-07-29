@@ -331,6 +331,14 @@ interface PaginationResult {
   context: BreakContext | null;
   /** The XML now loaded into OSMD, when this pass replaced it. */
   loaded: string | null;
+  /**
+   * Why the turns are READ-ONLY, or undefined when they can be edited. A very long score skips the
+   * reflow pass (`BREAK_REFLOW_MAX_MEASURES`) because injecting a break set costs a second load +
+   * render — multi-second and blocking on a symphony movement. That is the right call, but it used
+   * to null the whole context, which left the ⤵ button opening NOTHING: a dead control with no
+   * explanation, on exactly the scores whose page turns a player most wants to see.
+   */
+  lockedReason?: string;
 }
 const NO_PAGINATION: PaginationResult = { reflowed: false, context: null, loaded: null };
 
@@ -640,6 +648,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const breakScoreId = !previewOnly && !autoFit ? (musicXmlUrl ?? null) : null;
   const [showBreaks, setShowBreaks] = useState(false);
   const [breakContext, setBreakContext] = useState<BreakContext | null>(null);
+  /** Why the page turns are read-only (a score too long to re-paginate), or null when editable. */
+  const [breakLockedReason, setBreakLockedReason] = useState<string | null>(null);
   const [storedOverrides, setStoredOverrides] = useState<BreakOverrides>(EMPTY_OVERRIDES);
   useEffect(() => {
     setStoredOverrides(breakScoreId ? loadOverrides(breakScoreId) : EMPTY_OVERRIDES);
@@ -1935,6 +1945,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
+          setBreakLockedReason(pagination.lockedReason ?? null);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           osmd.zoom = CANONICAL_SCALE;
           osmd.render(); // the single whole-score render (reflowed or not)
@@ -1959,6 +1970,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           appliedBreaksRef.current = breakKeyOf(overridesRef.current);
           breakContextRef.current = pagination.context; // freshest context for the derive below
           setBreakContext(pagination.context);
+          setBreakLockedReason(pagination.lockedReason ?? null);
           if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
           if (pagination.reflowed) {
             osmd.zoom = CANONICAL_SCALE;
@@ -2033,6 +2045,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (pagination.context) {
         breakContextRef.current = pagination.context; // freshest context for the derive
         setBreakContext(pagination.context);
+          setBreakLockedReason(pagination.lockedReason ?? null);
       }
       if (pagination.loaded !== null) loadedXmlRef.current = pagination.loaded;
       if (pagination.reflowed) {
@@ -2341,8 +2354,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           // music out from under a drawn stroke. Lock the page turns once any such ink exists —
           // the honest counterpart to freezing the layout for annotation. (Note/region marks
           // follow their measure through a re-flow, so they do not lock anything.)
-          locked={!!annotation && annotation.marks.some((m) => m.anchor.kind === "pixel")}
-          lockedReason="Page turns are locked because you’ve drawn on this score. Erase your drawings to change them."
+          // Two ways the turns can be read-only: ink pins the layout they were drawn on, or the
+          // score is too long to re-paginate at all. Either way the list is still SHOWN — the user
+          // gets to see where the pages break and why they cannot move them.
+          locked={
+            !!breakLockedReason ||
+            (!!annotation && annotation.marks.some((m) => m.anchor.kind === "pixel"))
+          }
+          lockedReason={
+            breakLockedReason ??
+            "Page turns are locked because you’ve drawn on this score. Erase your drawings to change them."
+          }
           onChange={(next) => {
             // Persist first, then re-render: the write is synchronous, so a piece re-opened
             // after a crash between the two still has the edit the user just saw applied.
@@ -2478,7 +2500,11 @@ async function applyPageBreaks(
     if (!frozen || frozen.measuresOnFirstPage <= 0) return NO_PAGINATION;
     const facts = readSheetFacts((osmd as unknown as { Sheet?: unknown }).Sheet);
     if (facts.measures.length === 0) return NO_PAGINATION;
-    if (facts.measures.length > BREAK_REFLOW_MAX_MEASURES) return NO_PAGINATION;
+    const tooLongToReflow = facts.measures.length > BREAK_REFLOW_MAX_MEASURES;
+    // The INLINE surfaces keep the old behaviour (no context, no editor): they never offered the
+    // panel prominently, and building one there would cost the publisher scan the cap exists to
+    // avoid. The immersive reader gets its turns read-only — see `lockedReason`.
+    if (tooLongToReflow && !ignorePublisher) return NO_PAGINATION;
 
     // The inline reader's break pipeline (below) keeps OSMD's RUNNING numbers; the immersive reader
     // speaks the PRINTED numbers the player reads and the editor shows, so its range is the printed
@@ -2501,6 +2527,18 @@ async function applyPageBreaks(
         last: printedLast,
       };
       if (isEmptyOverrides(overrides)) return { reflowed: false, context, loaded: null };
+      // Past the cap the turns are SHOWN but not editable: applying an edit is the expensive part
+      // (a second load + render of a very long score), not listing where the pages already break.
+      // Read-only with the reason beats a button that silently does nothing.
+      if (tooLongToReflow) {
+        return {
+          reflowed: false,
+          context,
+          loaded: null,
+          lockedReason:
+            "This score is too long to re-paginate, so its page turns follow the edition as engraved.",
+        };
+      }
       const breaks = resolveBreaks({
         publisher: [],
         heuristic: naturalBase,
