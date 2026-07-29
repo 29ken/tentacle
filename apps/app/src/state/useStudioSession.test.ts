@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
 
 import { recordStudioSession } from "../api/student.ts";
 import { feedStudioPitch } from "./studioListener.ts";
+import { dayKey } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const mockedRecord = vi.mocked(recordStudioSession);
@@ -19,6 +20,8 @@ beforeEach(() => {
     sessionMs: 0,
     sessionTools: [],
     sessionEvents: [],
+    sessionBreakMs: 0,
+    summary: null,
   });
 });
 
@@ -128,6 +131,88 @@ describe("useStudioSession — break mode", () => {
   it("ignores a chosen break outside a session", () => {
     useStudioSession.getState().startBreak();
     expect(useStudioSession.getState().onBreak).toBe(false);
+  });
+});
+
+describe("useStudioSession — leave summary", () => {
+  beforeEach(() => vi.useFakeTimers({ now: Date.parse("2026-07-29T10:00:00.000Z") }));
+  afterEach(() => vi.useRealTimers());
+
+  it("reports session, today and break time for the visit that just ended", () => {
+    useStudioSession.setState({ totals: { daily: {}, lifetimeMs: 0 } });
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000); // 10 min practised
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(120_000); // 2 min away
+    useStudioSession.getState().resume();
+    useStudioSession.getState().accrue(300_000); // 5 more min
+    vi.advanceTimersByTime(1_000);
+    useStudioSession.getState().leave();
+
+    const s = useStudioSession.getState().summary!;
+    expect(s.sessionMs).toBe(900_000);
+    expect(s.todayMs).toBe(900_000); // this session is all of today so far
+    expect(s.breakMs).toBe(120_000);
+    expect(s.wallMs).toBeGreaterThanOrEqual(900_000);
+  });
+
+  it("separates this session from the rest of today", () => {
+    // An earlier session already banked 20 minutes into today's bucket.
+    useStudioSession.setState({ totals: { daily: { [dayKey()]: 1_200_000 }, lifetimeMs: 1_200_000 } });
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(300_000);
+    useStudioSession.getState().leave();
+
+    const s = useStudioSession.getState().summary!;
+    expect(s.sessionMs).toBe(300_000);
+    expect(s.todayMs).toBe(1_500_000); // 20 + 5 min
+  });
+
+  it("counts a break still running when the player walks out", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(90_000);
+    useStudioSession.getState().leave(); // straight out from the break screen
+
+    expect(useStudioSession.getState().summary!.breakMs).toBe(90_000);
+  });
+
+  it("adds up several breaks across the session", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().setBreak(true);
+    vi.advanceTimersByTime(30_000);
+    useStudioSession.getState().setBreak(false);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(45_000);
+    useStudioSession.getState().resume();
+    useStudioSession.getState().leave();
+
+    expect(useStudioSession.getState().summary!.breakMs).toBe(75_000);
+  });
+
+  it("stays silent for a visit too short to be worth reporting", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(5_000);
+    useStudioSession.getState().leave();
+    expect(useStudioSession.getState().summary).toBeNull();
+  });
+
+  it("clears on dismiss, and a new session clears a stale one", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().leave();
+    expect(useStudioSession.getState().summary).not.toBeNull();
+
+    useStudioSession.getState().dismissSummary();
+    expect(useStudioSession.getState().summary).toBeNull();
+
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().leave();
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().summary).toBeNull();
   });
 });
 

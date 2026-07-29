@@ -30,11 +30,29 @@ import {
   emptyTotals,
   pruneDaily,
   STUDIO_VERSION,
+  todayMs,
   type StudioTotals,
   type StudioVisibility,
 } from "./studioTime.ts";
 
 const KEY = "tentacle.studio.v1";
+
+/** What a finished session leaves behind for the summary screen. Captured at
+ *  leave() because the session state itself is cleared in the same breath. */
+export interface StudioLeaveSummary {
+  /** ISO wall-clock start of the session that just ended. */
+  startedAt: string;
+  /** Practice time accrued in THIS session — breaks and background excluded. */
+  sessionMs: number;
+  /** Everything practised today, this session included (the daily bucket). */
+  todayMs: number;
+  /** Wall time spent on breaks during this session. */
+  breakMs: number;
+  /** Door to door — the span the timeline is laid out against. */
+  wallMs: number;
+  tools: string[];
+  events: StudioTimelineEvent[];
+}
 
 export interface StudioSession {
   /** ISO wall-clock start (for display); accrual itself uses monotonic ticks. */
@@ -91,8 +109,36 @@ function persistTotals(totals: StudioTotals, force = false): void {
 
 /** Don't bother the student model with sub-minute studio visits. */
 const MIN_RECORD_MS = 60_000;
+/** Below this much practice, leaving is silent — a mis-tap in and straight back
+ *  out doesn't deserve a full-screen report. */
+const MIN_SUMMARY_MS = 10_000;
 /** Journal cap: keeps the leave() payload bounded on marathon sessions. */
 const MAX_TIMELINE_EVENTS = 500;
+
+/**
+ * Snapshot the session that is ending. Called from leave() *before* the reset,
+ * so it reads the live counters; returns null for a visit too short to report.
+ */
+function buildSummary(s: StudioState, session: StudioSession): StudioLeaveSummary | null {
+  if (s.sessionMs < MIN_SUMMARY_MS) return null;
+  // A break still running when they walk out still happened — bank it here too.
+  const breakMs =
+    s.sessionBreakMs +
+    (s.onBreak && s.breakSince != null ? Math.max(0, Date.now() - s.breakSince) : 0);
+  const started = Date.parse(session.startedAt);
+  const wall = Number.isFinite(started) ? Math.max(0, Date.now() - started) : 0;
+  return {
+    startedAt: session.startedAt,
+    sessionMs: s.sessionMs,
+    todayMs: todayMs(s.totals),
+    breakMs,
+    // Wall time normally exceeds practice + breaks (backgrounded time counts for
+    // neither); the floor just keeps the timeline from being shorter than its rows.
+    wallMs: Math.max(wall, s.sessionMs + breakMs),
+    tools: s.sessionTools,
+    events: s.sessionEvents,
+  };
+}
 
 interface StudioState {
   session: StudioSession | null;
@@ -122,12 +168,20 @@ interface StudioState {
    *  judging it: no audio, no scores, just what happened when. Sent to the
    *  student model on leave so behavior analysis can see inside sessions. */
   sessionEvents: StudioTimelineEvent[];
+  /** Wall ms spent on breaks so far this session — banked when each break ends,
+   *  so the running break is added separately (see leave). */
+  sessionBreakMs: number;
+  /** The session that just ended, held so the summary screen can report it.
+   *  Null whenever there is nothing to show. */
+  summary: StudioLeaveSummary | null;
 
   /** Open the studio and start a practice session. */
   enter: (visibility?: StudioVisibility) => void;
   setActiveTool: (tool: string) => void;
-  /** Close the studio; flushes totals to disk. */
+  /** Close the studio; flushes totals to disk and raises the summary. */
   leave: () => void;
+  /** Dismiss the summary screen (its "Done"). */
+  dismissSummary: () => void;
   setVisibility: (v: StudioVisibility) => void;
   /** Idle detector only (useStudioTicker) — starts/ends an *automatic* break. */
   setBreak: (b: boolean) => void;
@@ -159,6 +213,10 @@ export const useStudioSession = create<StudioState>((set, get) => {
     return next.length > MAX_TIMELINE_EVENTS ? next.slice(-MAX_TIMELINE_EVENTS) : next;
   };
 
+  /** Bank the running break's wall time — call whenever a break ends. */
+  const bankBreak = (s: Pick<StudioState, "breakSince" | "sessionBreakMs">): number =>
+    s.breakSince != null ? s.sessionBreakMs + Math.max(0, Date.now() - s.breakSince) : s.sessionBreakMs;
+
   return {
     session: null,
     onBreak: false,
@@ -169,6 +227,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
     sessionMs: 0,
     sessionTools: [],
     sessionEvents: [],
+    sessionBreakMs: 0,
+    summary: null,
 
     enter: (visibility = "private") => {
       resetStudioListener(); // passive observation starts with the session
@@ -181,6 +241,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
         sessionMs: 0,
         sessionTools: [],
         sessionEvents: [],
+        sessionBreakMs: 0,
+        summary: null, // a new session clears the last one's report
       });
     },
 
@@ -191,14 +253,17 @@ export const useStudioSession = create<StudioState>((set, get) => {
           activeTool && s.session && !s.sessionTools.includes(activeTool)
             ? [...s.sessionTools, activeTool]
             : s.sessionTools;
+        // Both directions are journaled: without the return leg, a long stretch
+        // back in the lobby would read as more time in the tool you just closed.
         const sessionEvents = activeTool
           ? journal(s, "tool", activeTool)
-          : s.sessionEvents; // returning to the lobby is not an event
+          : journal(s, "lobby");
         return { activeTool, sessionTools, sessionEvents };
       }),
 
     leave: () => {
-      const { session, sessionMs, sessionTools, sessionEvents, totals } = get();
+      const state = get();
+      const { session, sessionMs, sessionTools, sessionEvents, totals } = state;
       persistTotals(totals, true);
       // Always collect (and thereby stop) the passive listener, even for
       // sessions too short to post — it must not keep observing after leave.
@@ -224,8 +289,12 @@ export const useStudioSession = create<StudioState>((set, get) => {
         sessionMs: 0,
         sessionTools: [],
         sessionEvents: [],
+        sessionBreakMs: 0,
+        summary: session ? buildSummary(state, session) : null,
       });
     },
+
+    dismissSummary: () => set({ summary: null }),
 
     setVisibility: (visibility) =>
       set((s) => (s.session ? { session: { ...s.session, visibility } } : s)),
@@ -240,6 +309,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
           onBreak,
           breakManual: false,
           breakSince: onBreak ? Date.now() : null,
+          sessionBreakMs: onBreak ? s.sessionBreakMs : bankBreak(s),
           sessionEvents: journal(s, onBreak ? "break_start" : "break_end"),
         };
       }),
@@ -268,6 +338,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
           onBreak: false,
           breakManual: false,
           breakSince: null,
+          sessionBreakMs: bankBreak(s),
           sessionEvents: journal(s, "break_end"),
         };
       });
