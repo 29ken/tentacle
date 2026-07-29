@@ -306,21 +306,22 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const horizontalRef = useRef(horizontal);
     horizontalRef.current = horizontal;
     /** The scroll offset ALONG the turn axis, and how to set it. */
+    // These read the REF, not the render value, and are therefore stable. The touch listeners are
+    // registered once and the imperative handle is built once, so accessors that closed over the
+    // state would freeze at their mount-time axis while the very same handlers read the fresh
+    // `horizontalRef` for the gate and the settle — a live flip would half-apply.
     const readScroll = useCallback(
-      (w: HTMLElement): number => (horizontal ? w.scrollLeft : w.scrollTop),
-      [horizontal],
+      (w: HTMLElement): number => (horizontalRef.current ? w.scrollLeft : w.scrollTop),
+      [],
     );
-    const writeScroll = useCallback(
-      (w: HTMLElement, v: number): void => {
-        if (horizontal) w.scrollLeft = v;
-        else w.scrollTop = v;
-      },
-      [horizontal],
-    );
+    const writeScroll = useCallback((w: HTMLElement, v: number): void => {
+      if (horizontalRef.current) w.scrollLeft = v;
+      else w.scrollTop = v;
+    }, []);
     /** A touch's position along the turn axis — what a swipe's distance is measured in. */
     const fingerPos = useCallback(
-      (t: Touch): number => (horizontal ? t.clientX : t.clientY),
-      [horizontal],
+      (t: Touch): number => (horizontalRef.current ? t.clientX : t.clientY),
+      [],
     );
 
     const baseUnits = engravingUnits;
@@ -715,7 +716,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // The spread decision is `spreadActiveRef` (matchMedia landscape), kept in lock-step with the
       // JSX arrangement; the portrait/landscape split for the non-spread fit still reads the measured
       // box, so a split-screen window fits to its real shape.
-      const landscape = availW > availH;
+      // The width-fill (landscape, no spread) is VERTICAL-ONLY: it makes the page taller than the
+      // glass on purpose and leans on a one-finger drag scrolling freely down it. Sideways, the turn
+      // gate measures across — the whole-page regime always wins, every drag becomes a turn, and the
+      // bottom of the page is stranded. So sideways fits the WHOLE page.
+      const landscape = availW > availH && !horizontalRef.current;
       const readFit =
         (spreadActiveRef.current
           ? fitSpreadContain(availW, availH, baseUnits)
@@ -1109,7 +1114,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       relayoutOrigins();
       refit();
       reportPageInfo();
-    }, [pages, spreadActive, relayoutOrigins, refit, reportPageInfo]);
+      // `horizontal` is a dep for the same reason `spreadActive` is: flipping the turn axis is a
+      // rearrangement, so the snap grid and the fit must be rebuilt for it.
+    }, [pages, spreadActive, horizontal, relayoutOrigins, refit, reportPageInfo]);
 
     // Thumbnails pass: only a NEW page set (a load or a re-slice) changes the SVGs, so only that
     // rebuilds the shell's filmstrip. A spread flip must NOT fire this — the SVGs are unchanged, and

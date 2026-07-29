@@ -88,6 +88,7 @@ import {
 import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
+import { PAGES_PER_ROW } from "../library/layout/spreadRows.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
@@ -809,6 +810,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     [],
   );
 
+  /** How many pages the last render produced. State, not a ref: sideways the HOST's width depends
+   *  on it, and a ref cannot re-render the layout that depends on it. */
+  const [pageCount, setPageCount] = useState(1);
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
   const spreadPrefRef = useRef(spreadInLandscape);
@@ -893,16 +897,23 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
     //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
     //    scaling carried over (the Newzik-style alternative the toggle offers).
+    //
+    // The half-page fit is VERTICAL-ONLY. It deliberately makes the page taller than the glass and
+    // relies on a one-finger drag scrolling freely DOWN it (`turnHalfPageActive`), with only a
+    // flick turning. Turning sideways, the turn gate measures the viewport across, where the stop
+    // pitch is one page width — so the whole-page regime always wins, every one-finger drag is
+    // claimed as a turn, and the bottom of a too-tall page can never be reached. Sideways therefore
+    // fits the WHOLE page: one screen, one page, nothing stranded below the fold.
     const readFit =
       (wantSpread
         ? fitSpreadContain(availW, availH, effectiveUnits)
-        : immersive && availW > availH
+        : immersive && availW > availH && !horizontal
           ? pageFit
           : fitPageContain(availW, availH, effectiveUnits)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     applyView(readFit * userFactorRef.current);
-  }, [applyView, immersive, previewOnly, effectiveUnits]);
+  }, [applyView, immersive, previewOnly, effectiveUnits, horizontal]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
   const onPageInfoRef = useRef(onPageInfo);
@@ -1145,6 +1156,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // Mirror the refs the page-info report reads — the setState above lands later.
     pageSizePxRef.current = pageBox;
     // The host's own measured box, not one page's: a spread is two pages wide.
+    setPageCount(Math.max(1, frozenRef.current?.pageOrigins.length ?? 1));
     setNatural({ width: host.offsetWidth, height: host.offsetHeight });
   }, [applySpreadStyles, effectiveUnits]);
 
@@ -1184,7 +1196,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     measurePages();
     refit();
     reportPageInfo();
-  }, [horizontal, measurePages, refit, reportPageInfo]);
+    // `pageCount` is a dep because the host's sideways width is derived from it: the first measure
+    // reports it, the wider host lands on the next commit, and this measures THAT.
+  }, [horizontal, pageCount, measurePages, refit, reportPageInfo]);
 
   // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
   useEffect(() => {
@@ -1306,10 +1320,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // rAF pass has already re-fitted by the second call — re-latching would capture exactly the
       // corrupt reading this exists to avoid.
       if (preRotatePageRef.current == null) {
-        preRotatePageRef.current = pageIndexAt(
-          wrap.scrollTop,
-          pageSizePxRef.current.height * viewRef.current,
-        );
+        // Latch along the TURN AXIS. Sideways the pages sit in one row, so `scrollTop` is ~0 and the
+        // vertical formula would latch page 0 every time — the reader would re-home to the first
+        // page on every rotation. The measured x origins are the only truth in that arrangement.
+        preRotatePageRef.current = horizontalRef.current
+          ? nearestIndexBy(
+              (frozenRef.current?.pageOrigins ?? []).map((o) => o.x * viewRef.current),
+              wrap.scrollLeft,
+            )
+          : pageIndexAt(wrap.scrollTop, pageSizePxRef.current.height * viewRef.current);
       }
       cancelAnimationFrame(raf);
       clearTimeout(settle);
@@ -1609,10 +1628,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
      *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
      *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
     const turnStops = (): number[] =>
-      snapStops(
-        (frozenRef.current?.pageOrigins ?? []).map((o) => (horizontalRef.current ? o.x : o.y)),
-        viewRef.current,
-      );
+      (() => {
+        const all = frozenRef.current?.pageOrigins ?? [];
+        const horiz = horizontalRef.current;
+        // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
+        // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
+        // different `x` and nothing merges — which would make one flick turn half a book. Keep only
+        // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
+        const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
+        return snapStops(
+          starts.map((o) => (horiz ? o.x : o.y)),
+          viewRef.current,
+        );
+      })();
     /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
      *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
     let turnHalf = false;
@@ -2340,9 +2368,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
               // pins the layout. Never make this a percentage. Two pages wide in a spread —
               // the pages themselves are engraved identically; only their arrangement moves.
               style={{
-                width: spreadActive
-                  ? frozenPageWidthPx(effectiveUnits) * 2
-                  : frozenPageWidthPx(effectiveUnits),
+                // As wide as the arrangement actually is. Sideways the pages run in ONE nowrap row,
+                // so the host must span them all: `measurePages` reports `offsetWidth` as `natural`,
+                // which is the sizer's footprint, the scaled layer's box AND the marks layer's
+                // `hostSize` — leave it one page wide and every mark past page 1 is clipped out of
+                // the overlay's SVG and a Pencil there falls through to the turn gesture.
+                width: horizontal
+                  ? frozenPageWidthPx(effectiveUnits) * pageCount
+                  : spreadActive
+                    ? frozenPageWidthPx(effectiveUnits) * 2
+                    : frozenPageWidthPx(effectiveUnits),
               }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass
