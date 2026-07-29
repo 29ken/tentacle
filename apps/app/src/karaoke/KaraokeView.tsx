@@ -39,8 +39,9 @@ const SOCIAL_STUDIOS_ENABLED = false;
  * (App.tsx). It's built in the home screen's language: a dark hero with Inky,
  * then a warm bento of "rooms". Tapping a room opens the studio in that
  * visibility, forking the whole tab into StudioView (tools + the sheet-music
- * funnel). The session lives in useStudioSession so it survives launching a
- * tool, which unmounts this tab.
+ * funnel) — and *that* is when the nav goes away, so the room is full-screen and
+ * "Leave studio" is the way out. The session lives in useStudioSession so it
+ * survives launching a tool, which unmounts this tab.
  */
 export function KaraokeView({
   onExit,
