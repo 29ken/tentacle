@@ -35,6 +35,8 @@ import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
+import { RecordingsPanel } from "./RecordingsPanel.tsx";
+import { useRecordings } from "./recordings.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
@@ -193,6 +195,12 @@ export function FullscreenScore({
    * URL-keyed store; losing those only ever costs the per-page default, which is safe.)
    */
   const scoreId = markScoreId(listen.target);
+  const openRecordings = useRecordings((s) => s.open);
+  const recordingCount = useRecordings((s) => (s.scoreId === scoreId ? s.list.length : 0));
+  useEffect(() => {
+    openRecordings(scoreId);
+  }, [scoreId, openRecordings]);
+
   const [perPage, setPerPage] = useState(
     () =>
       resolveReaderMode({
@@ -306,6 +314,13 @@ export function FullscreenScore({
    * the whole fixed reader up and shows the Library through underneath. Lifting the panel clear
    * leaves WebKit nothing to reveal; the pin undoes any shift it performs anyway.
    */
+  /**
+   * Performance recordings — the SAME store and panel the PDF reader uses, keyed by this piece's
+   * stable `scoreId`, so a take recorded against a score sits beside the ones recorded against a
+   * scan. Opening the store here (idempotent) lets the top bar show a take count without mounting
+   * the panel.
+   */
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [kbInset, setKbInset] = useState(0);
   const pinUntilRef = useRef(0);
   const pinToRef = useRef(0);
@@ -598,10 +613,26 @@ export function FullscreenScore({
    */
   useEffect(() => {
     if (!chrome) return;
-    if (annotating || scrubbing || scrub != null || saveBusy) return; // pinned open
+    // Pinned open by anything the user is mid-way through: marking, scrubbing, saving — and now a
+    // panel they opened (recordings) or a note they are typing, either of which would otherwise
+    // fade out from under them three seconds in.
+    if (annotating || scrubbing || scrub != null || saveBusy) return;
+    if (recordingsOpen || pendingText) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
-  }, [chrome, annotating, scrubbing, scrub, saveBusy, playing, pageInfo, stripTick, chosenParts]);
+  }, [
+    chrome,
+    annotating,
+    scrubbing,
+    scrub,
+    saveBusy,
+    recordingsOpen,
+    pendingText,
+    playing,
+    pageInfo,
+    stripTick,
+    chosenParts,
+  ]);
 
   /** Fade-and-disarm, the PDF reader's `hide()` — the bars stay mounted so layout never jumps. */
   const hide = (base: CSSProperties): CSSProperties =>
@@ -977,6 +1008,22 @@ export function FullscreenScore({
         </div>
       )}
 
+      {/* The takes recorded against this piece — the PDF reader's panel, unchanged. `page` tags a
+          new take with what was on screen, and jumping back scrolls whichever reader is mounted. */}
+      {recordingsOpen && (
+        <RecordingsPanel
+          scoreId={scoreId}
+          // ONE-BASED, matching the panel's contract (it prints `p.N` and treats 0 as "no page", so
+          // a take on the first page would lose its jump chip). This reader counts pages from 0
+          // internally — hence the +1 here and the -1 on the way back.
+          page={pageInfo.current + 1}
+          onJumpToPage={(n) =>
+            (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1)
+          }
+          onClose={() => setRecordingsOpen(false)}
+        />
+      )}
+
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
         <button aria-label="Close" style={barBtnStyle(false)} onClick={onClose}>
@@ -1113,6 +1160,22 @@ export function FullscreenScore({
             onClick={() => (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns()}
           >
             ⤵
+          </button>
+        )}
+        {/* Record or play a performance against this sheet — the PDF reader's 🎙, on a score.
+            A preview owns no takes (nothing to record against until the piece is yours). */}
+        {saved && (
+          <button
+            aria-label="Recordings"
+            title="Recordings"
+            aria-pressed={recordingsOpen}
+            style={barBtnStyle(recordingsOpen)}
+            onClick={() => setRecordingsOpen((v) => !v)}
+          >
+            🎙
+            {recordingCount > 0 && (
+              <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
+            )}
           </button>
         )}
         {saved && (
