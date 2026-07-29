@@ -88,6 +88,7 @@ import {
 import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
@@ -343,6 +344,21 @@ interface PaginationResult {
 const NO_PAGINATION: PaginationResult = { reflowed: false, context: null, loaded: null };
 
 /** Identity of an override set, for "has the user changed the pagination since we applied it?". */
+/** Index of the value nearest `pos` — the sideways twin of `pageIndexAt`, which can assume a
+ *  uniform page height but has no equivalent for measured x origins. */
+function nearestIndexBy(values: readonly number[], pos: number): number {
+  let best = 0;
+  let bestD = Infinity;
+  values.forEach((v, i) => {
+    const d = Math.abs(v - pos);
+    if (d < bestD - 1e-6) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
 const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.removed.join(",")}`;
 
 /**
@@ -769,6 +785,30 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   };
 
   // ---- two-page spread (immersive landscape only — see `spreadInLandscape`) ------------
+  /**
+   * Which way this reader TURNS — the player's Settings choice, which the PDF reader has always
+   * honoured and scores did not. The accessors below carry it: the scroll offset along the axis,
+   * and a touch's travel along it. `pageSnap`'s physics stays axis-free — it is a list of stops
+   * and a position either way.
+   */
+  const turnAxis = useSheetPrefs((st) => st.direction);
+  const horizontal = turnAxis === "horizontal";
+  /** For the once-registered touch listeners, which must read the latest value without re-subscribing. */
+  const horizontalRef = useRef(horizontal);
+  horizontalRef.current = horizontal;
+  const readScroll = useCallback(
+    (w: HTMLElement): number => (horizontalRef.current ? w.scrollLeft : w.scrollTop),
+    [],
+  );
+  const writeScroll = useCallback((w: HTMLElement, v: number): void => {
+    if (horizontalRef.current) w.scrollLeft = v;
+    else w.scrollTop = v;
+  }, []);
+  const fingerPos = useCallback(
+    (t: Touch): number => (horizontalRef.current ? t.clientX : t.clientY),
+    [],
+  );
+
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
   const spreadPrefRef = useRef(spreadInLandscape);
@@ -776,16 +816,23 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const applySpreadStyles = useCallback((on: boolean) => {
     const host = hostRef.current;
     if (!host) return;
+    // A ROW is a row whether it holds two pages (the spread) or all of them (sideways turns) — the
+    // same inline-block trick either way, which is why this one function covers both. Sideways also
+    // needs the host to stop wrapping, or the pages would flow onto a second line at narrow widths.
+    const row = on || horizontalRef.current;
+    host.style.whiteSpace = horizontalRef.current ? "nowrap" : "";
     const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
     wraps.forEach((w) => {
-      if (on) {
+      if (row) {
         w.style.display = "inline-block";
         w.style.verticalAlign = "top";
         w.style.width = `${frozenPageWidthPx(effectiveUnits)}px`;
+        w.style.whiteSpace = horizontalRef.current ? "normal" : "";
       } else {
         w.style.display = "";
         w.style.verticalAlign = "";
         w.style.width = "";
+        w.style.whiteSpace = "";
       }
     });
   }, [effectiveUnits]);
@@ -879,7 +926,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     for (let i = 0; i < count; i++) {
       const o = origins[i];
       if (!o) continue;
-      const d = Math.abs(o.y * scale - wrap.scrollTop);
+      const d = Math.abs((horizontalRef.current ? o.x : o.y) * scale - readScroll(wrap));
       if (d < best - 1e-6) {
         best = d;
         current = i;
@@ -903,10 +950,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // The real measured page top (origins carry inter-page gaps), scaled by the transform —
         // the uniform-height estimate is only the fallback for a page that never measured.
         const o = origins[i];
+        const horiz = horizontalRef.current;
+        // The measured page origin along the TURN AXIS, scaled by the transform. The uniform-size
+        // estimate remains the fallback for a page that never measured (vertical only — sideways
+        // has no equivalent guess, and a missing origin there simply stays put).
         const ph = pageSizePxRef.current.height * viewRef.current;
-        const top = o ? o.y * viewRef.current : ph > 0 ? pageTopFor(i, ph, origins.length) : 0;
-        dbg({ jump: { i, top: Math.round(top), n: origins.length, st: Math.round(wrap.scrollTop) } }); // TEMP DEBUG
-        wrap.scrollTo({ top, behavior: "smooth" });
+        const to = o
+          ? (horiz ? o.x : o.y) * viewRef.current
+          : !horiz && ph > 0
+            ? pageTopFor(i, ph, origins.length)
+            : readScroll(wrap);
+        dbg({ jump: { i, top: Math.round(to), n: origins.length, st: Math.round(readScroll(wrap)) } });
+        wrap.scrollTo(horiz ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" });
       },
       openPageTurns() {
         setShowBreaks(true);
@@ -1119,6 +1174,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     reportPageInfo();
   }, [spreadActive, measurePages, refit, reportPageInfo]);
 
+  /**
+   * Apply a TURN-AXIS flip — the same shape as the spread flip above, and for the same reason: the
+   * arrangement changes the host's shape, so the pages must be re-measured and the fit re-derived
+   * before paint. Flipping the setting while the reader is open is a rearrangement, not a reload.
+   */
+  useLayoutEffect(() => {
+    if (!loadedRef.current) return;
+    measurePages();
+    refit();
+    reportPageInfo();
+  }, [horizontal, measurePages, refit, reportPageInfo]);
+
   // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
   useEffect(() => {
     spreadPrefRef.current = spreadInLandscape;
@@ -1285,6 +1352,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // read here where `viewRef` already holds the committed scale. Consuming the latch is what
     // arms the next burst. The fallback re-derives from the current offset — correct only when no
     // rescale preceded this tick, which is exactly the case where the latch is missing.
+    // Sideways turns keep the same intent — hold the page the reader was on across the rotation —
+    // but the uniform-height arithmetic does not apply along x, where the measured origins are the
+    // only truth (pages can carry a spread's gutter). Fall back to staying put if the page never
+    // measured, which beats jumping to an invented offset.
+    if (horizontalRef.current) {
+      const origins = frozenRef.current?.pageOrigins ?? [];
+      const idxH =
+        preRotatePageRef.current ??
+        nearestIndexBy(origins.map((o) => o.x * viewRef.current), wrap.scrollLeft);
+      preRotatePageRef.current = null;
+      const o = origins[Math.max(0, Math.min(origins.length - 1, idxH))];
+      if (o) wrap.scrollLeft = o.x * viewRef.current;
+      return;
+    }
     const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
     preRotatePageRef.current = null;
     wrap.scrollTop = pageTopFor(idx, pageHeightPx, pageCount);
@@ -1528,7 +1609,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
      *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
      *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
     const turnStops = (): number[] =>
-      snapStops((frozenRef.current?.pageOrigins ?? []).map((o) => o.y), viewRef.current);
+      snapStops(
+        (frozenRef.current?.pageOrigins ?? []).map((o) => (horizontalRef.current ? o.x : o.y)),
+        viewRef.current,
+      );
     /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
      *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
     let turnHalf = false;
@@ -1605,7 +1689,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         view: viewRef.current,
         fit: fitRef.current,
         stops: turnStops(),
-        viewportPx: wrap.clientHeight,
+        // The viewport ALONG the turn axis — how far one turn must carry the sheet.
+        viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
       };
       const paged = turnSnapActive(gateArgs);
       const half = turnHalfPageActive(gateArgs);
@@ -1619,7 +1704,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             f: +fitRef.current.toFixed(4),
             n: s.length,
             pitch: s.length > 1 ? Math.round(s[1] - s[0]) : -1,
-            vh: wrap.clientHeight,
+            vh: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
             auto: autoFitRef.current,
             seek: !!seekDragRef.current,
             paged,
@@ -1640,12 +1725,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
         // real page boundary and consecutive flicks compose — see `settleTarget`.
         if (settleTarget != null) {
-          wrap.scrollTop = settleTarget;
+          writeScroll(wrap, settleTarget);
           settleTarget = null;
         }
         turning = true;
-        turnStart = { y: f[0].clientY, top: wrap.scrollTop, moved: false };
-        turnSamples = { prev: null, last: { pos: wrap.scrollTop, t: performance.now() } };
+        turnStart = { y: fingerPos(f[0]), top: readScroll(wrap), moved: false };
+        turnSamples = { prev: null, last: { pos: readScroll(wrap), t: performance.now() } };
         // Playback's cursor-follow scrolls per beat; while the finger owns the sheet it must
         // not — held until the release (and its settle) has finished. See the cursor effect.
         followHoldUntilRef.current = Infinity;
@@ -1682,10 +1767,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // preventDefault from the FIRST move: this is what keeps the browser's own scroll (and
         // the momentum it would carry past the settle target) out of the gesture entirely.
         e.preventDefault();
-        const dy = f[0].clientY - turnStart.y;
+        const dy = fingerPos(f[0]) - turnStart.y; // travel ALONG the turn axis
         if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
         const next = turnStart.top - dy;
-        wrap.scrollTop = next;
+        writeScroll(wrap, next);
         // Keep the last two samples so the release can tell a flick from a slow drag — sampled
         // from the WANTED offset, not read back from the scroller (a layout read per move).
         turnSamples.prev = turnSamples.last;
@@ -1732,14 +1817,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // Half-page: a flick turns a whole page, a drag rests freely inside the tall page.
         // Whole-page: always snaps to a page (flick one on, or nearest for a slow scrub).
         const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
+        const horiz = horizontalRef.current;
         const target = settle({
           stops: turnStops(),
           startScroll: turnStart.top,
-          pos: wrap.scrollTop,
+          pos: readScroll(wrap),
           velocity,
-          maxScroll: wrap.scrollHeight - wrap.clientHeight,
+          // How far the sheet can travel ALONG the axis — what the settle clamps to.
+          maxScroll: horiz
+            ? wrap.scrollWidth - wrap.clientWidth
+            : wrap.scrollHeight - wrap.clientHeight,
         });
-        if (target === wrap.scrollTop) {
+        if (target === readScroll(wrap)) {
           // Already resting on the target (a spring-back that never left): nothing animates, so
           // release the cursor-follow hold now rather than after a phantom settle window.
           settleTarget = null;
@@ -1752,7 +1841,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           settleTarget = null;
         }, TURN_SETTLE_MS);
         followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
-        wrap.scrollTo({ top: target, behavior: "smooth" });
+        wrap.scrollTo(
+          horiz ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+        );
         return;
       }
       if (panning) {
