@@ -93,6 +93,10 @@ const MAX_THUMB_PAGES = 24;
  */
 const TOP_BAR_H = 64;
 
+/** How long a failed-turn readout stays up. Long enough to read and report, short enough that one
+ *  bad swipe does not leave a badge on the sheet for the rest of the session. */
+const DBG_VISIBLE_MS = 8000;
+
 /**
  * The stamp a fresh reader offers — a bow direction, matching `PdfReader` and `ScoreView` so the
  * surfaces open the same way. Bowings are what a string player marks first; a fingering is chosen
@@ -211,13 +215,37 @@ export function FullscreenScore({
   );
   const perPageRef = useRef<PerPageScoreHandle>(null);
 
-  // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
-  // onto the glass; the flick + filmstrip failures reproduce only on hardware.
+  /**
+   * The gesture readout, shown ONLY WHEN A PAGE TURN FAILS.
+   *
+   * Both readers publish the turn gate they computed at touchstart (`gate` from the single
+   * engraving, `ppgate` from the per-page one), each carrying `paged` and `half`. If BOTH are
+   * false the finger did not own the turn and the sheet free-scrolled instead — which is exactly
+   * the open regression ("after a page-turn change it becomes a free scroll, not a flick").
+   *
+   * It used to sit on the glass permanently, which is a poor trade on a reader used at a music
+   * stand: it is noise every other second of the day and only interesting for that one failure.
+   * Surfacing it on the failure instead means the numbers that explain the bug appear at the
+   * moment it happens, and nothing is on screen the rest of the time. Cleared after a while so a
+   * single bad swipe does not leave a permanent badge.
+   */
   const [dbgText, setDbgText] = useState("");
   useEffect(() => {
+    const gateFailed = (g: unknown): boolean => {
+      const o = g as { paged?: unknown; half?: unknown } | undefined;
+      return !!o && o.paged === false && o.half === false;
+    };
+    let clearAt = 0;
     const id = window.setInterval(() => {
       const w = window as unknown as { __readerDbg?: Record<string, unknown> };
-      setDbgText(w.__readerDbg ? JSON.stringify(w.__readerDbg) : "(no gesture yet)");
+      const d = w.__readerDbg;
+      if (d && (gateFailed(d.gate) || gateFailed(d.ppgate))) {
+        setDbgText(JSON.stringify(d));
+        clearAt = performance.now() + DBG_VISIBLE_MS;
+      } else if (clearAt && performance.now() > clearAt) {
+        clearAt = 0;
+        setDbgText("");
+      }
     }, 500);
     return () => window.clearInterval(id);
   }, []);
@@ -970,7 +998,10 @@ export function FullscreenScore({
         />
       </div>
 
-      {/* TEMP DEBUG — remove after device verification */}
+      {/* The failed-turn readout. Mounted only while `dbgText` is set — i.e. only in the seconds
+          after a swipe that should have turned the page and free-scrolled instead. The rest of the
+          time the sheet carries nothing. */}
+      {dbgText && (
       <div
         style={{
           position: "absolute",
@@ -987,12 +1018,13 @@ export function FullscreenScore({
           wordBreak: "break-all",
         }}
       >
-        {`size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
+        {`turn fell back to free scroll — size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
         {derived?.auto
           ? ` FIT eu=${Math.round(derived.units)} M=${derived.densest} C=${Math.round(derived.capacity)} `
           : " "}
         {dbgText}
       </div>
+      )}
 
       {/* Typing a text note. A PANEL, not an input floating at the tap point — `PdfReader`'s
           reasoning verbatim: the spot the player tapped can sit under the keyboard, and an input
