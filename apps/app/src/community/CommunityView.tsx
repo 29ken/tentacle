@@ -41,6 +41,16 @@ import { useConnectivity } from "../state/useConnectivity.ts";
 import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 
 /**
+ * Public/friends studios are deferred while we watch what the backend costs:
+ * browsing live rooms polls /studios/live every 15s per viewer, on top of the
+ * owner-side heartbeat behind it, and nothing else in Community depends on it.
+ * With this off the tab is just the practice-time board, so it's labelled
+ * "Leaderboard". Flip to `true` to bring "Live now" back — the room UI, the API
+ * client and the server routes are all still here, untouched.
+ */
+const LIVE_STUDIOS_ENABLED = false;
+
+/**
  * Community: follow other players and share practice results into a feed —
  * profiles, follows, likes, comments. Signed out, it shows a join/sign-in
  * panel plus the public "new on Tentacle" stream so there's something to see.
@@ -149,7 +159,7 @@ export function CommunityView({
             [
               ["feed", "Feed"],
               ["people", "Players"],
-              ["studios", "Studios"],
+              ["studios", LIVE_STUDIOS_ENABLED ? "Studios" : "Leaderboard"],
               ["classes", "Classes"],
             ] as const
           )
@@ -806,7 +816,9 @@ function PeopleView({
 }
 
 /** The Studios tab — live rooms to drop into, above the weekly practice-time
- *  leaderboard (Everyone, or just who you follow). One pull refreshes both. */
+ *  leaderboard (Everyone, or just who you follow). One pull refreshes both.
+ *  With LIVE_STUDIOS_ENABLED off the live half is gone (not fetched, not shown)
+ *  and the tab is the leaderboard alone. */
 function StudiosTab({
   token,
   onOpenUser,
@@ -821,7 +833,7 @@ function StudiosTab({
   const live = useCachedResource<LiveStudio[]>(
     "community:studios:live",
     () => community.liveStudios(token).then((r) => r.studios),
-    { ttl: 15_000 },
+    { ttl: 15_000, enabled: LIVE_STUDIOS_ENABLED },
   );
   const board = useCachedResource<LeaderboardEntry[]>(
     `community:leaderboard:${scope}`,
@@ -829,49 +841,54 @@ function StudiosTab({
   );
   const studios = live.data ?? [];
   const entries = board.data ?? [];
-  const refresh = () => Promise.all([live.refresh(), board.refresh()]);
+  // `enabled` only gates the mount fetch — refresh() would still hit the network,
+  // so a pull must skip the live half too while studios are deferred.
+  const refresh = () =>
+    Promise.all([LIVE_STUDIOS_ENABLED ? live.refresh() : Promise.resolve(), board.refresh()]);
 
   return (
     <PullToRefresh onRefresh={refresh}>
-      <div className="panel">
-        <div className="row">
-          <strong>Live now</strong>
+      {LIVE_STUDIOS_ENABLED && (
+        <div className="panel">
+          <div className="row">
+            <strong>Live now</strong>
+          </div>
+          {live.error && (
+            <p className="hint" style={{ margin: 0 }}>
+              Live studios aren't available yet — check back soon.
+            </p>
+          )}
+          {!live.error && studios.length === 0 && (
+            <p className="hint" style={{ margin: 0 }}>
+              No one's practising live right now. Open yours from the Karaoke tab!
+            </p>
+          )}
+          {studios.map((s) => (
+            <button
+              key={s.owner.username}
+              className="live-studio-row"
+              onClick={() => onOpenStudio(s.owner.username)}
+            >
+              <Avatar name={s.owner.display_name} size={40} url={s.owner.avatar} />
+              <span className="post-names">
+                <span className="post-display">
+                  {s.owner.display_name}
+                  {s.visibility === "friends" ? " · friends" : ""}
+                </span>
+                <span className="post-handle mono">
+                  {s.on_break
+                    ? "on a break"
+                    : s.current_tool
+                      ? `practising · ${s.current_tool}`
+                      : "warming up"}{" "}
+                  · {s.occupants} here
+                </span>
+              </span>
+              <span className="live-dot" aria-hidden="true" />
+            </button>
+          ))}
         </div>
-        {live.error && (
-          <p className="hint" style={{ margin: 0 }}>
-            Live studios aren't available yet — check back soon.
-          </p>
-        )}
-        {!live.error && studios.length === 0 && (
-          <p className="hint" style={{ margin: 0 }}>
-            No one's practising live right now. Open yours from the Karaoke tab!
-          </p>
-        )}
-        {studios.map((s) => (
-          <button
-            key={s.owner.username}
-            className="live-studio-row"
-            onClick={() => onOpenStudio(s.owner.username)}
-          >
-            <Avatar name={s.owner.display_name} size={40} url={s.owner.avatar} />
-            <span className="post-names">
-              <span className="post-display">
-                {s.owner.display_name}
-                {s.visibility === "friends" ? " · friends" : ""}
-              </span>
-              <span className="post-handle mono">
-                {s.on_break
-                  ? "on a break"
-                  : s.current_tool
-                    ? `practising · ${s.current_tool}`
-                    : "warming up"}{" "}
-                · {s.occupants} here
-              </span>
-            </span>
-            <span className="live-dot" aria-hidden="true" />
-          </button>
-        ))}
-      </div>
+      )}
 
       <div className="panel">
         <div className="segmented" role="tablist">
