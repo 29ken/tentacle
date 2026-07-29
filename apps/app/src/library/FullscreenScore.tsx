@@ -34,6 +34,7 @@ import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
+import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
@@ -298,6 +299,67 @@ export function FullscreenScore({
    */
   const [pendingText, setPendingText] = useState<Anchor | null>(null);
   const [textDraft, setTextDraft] = useState("");
+  /**
+   * How much of the reader the keyboard covers, and the scroll pin that keeps this FIXED overlay
+   * where it belongs. Both halves are `PdfReader`'s, for the failure `keyboardInset.ts` documents:
+   * a focused input near the bottom makes WKWebView scroll its own view to reveal it, which carries
+   * the whole fixed reader up and shows the Library through underneath. Lifting the panel clear
+   * leaves WebKit nothing to reveal; the pin undoes any shift it performs anyway.
+   */
+  const [kbInset, setKbInset] = useState(0);
+  const pinUntilRef = useRef(0);
+  const pinToRef = useRef(0);
+  /**
+   * Undo a keyboard-avoidance scroll the instant it lands. Registered for the reader's whole life
+   * and gated on a deadline ref rather than added/removed around the draft: the keyboard's DISMISS
+   * animation runs for ~1/4 second after the panel unmounts, and a shift landing in that window
+   * would have no listener left to undo it — the reported symptom at the END of the interaction
+   * instead of the start. A lifetime listener also cannot be double-registered by a fast reopen.
+   */
+  useEffect(() => {
+    pinToRef.current = window.scrollY;
+    const pin = (): void => {
+      if (performance.now() > pinUntilRef.current) return;
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    window.addEventListener("scroll", pin, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", pin);
+      // Closing the READER while the field is up tears this down before iOS finishes dismissing
+      // the keyboard; one last correction here closes that window.
+      if (pinUntilRef.current > 0 && window.scrollY !== pinToRef.current) {
+        window.scrollTo(0, pinToRef.current);
+      }
+    };
+  }, []);
+
+  /** Lift the composer clear of the keyboard while a draft is open — scoped to the draft, so
+   *  nothing ticks through a whole reading session for a number no one reads. */
+  useEffect(() => {
+    if (!pendingText) {
+      setKbInset(0);
+      return;
+    }
+    const vv = window.visualViewport ?? null;
+    const measure = (): void => setKbInset(appliedKeyboardInset(vv, window.innerHeight));
+    const onViewportChange = (): void => {
+      measure();
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    pinUntilRef.current = Infinity; // pin for as long as the field is up
+    measure();
+    if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    vv?.addEventListener("resize", onViewportChange);
+    vv?.addEventListener("scroll", onViewportChange);
+    return () => {
+      vv?.removeEventListener("resize", onViewportChange);
+      vv?.removeEventListener("scroll", onViewportChange);
+      pinUntilRef.current = performance.now() + KEYBOARD_DISMISS_MS; // keep pinning through dismissal
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+      setKbInset(0);
+    };
+  }, [pendingText]);
+
   const commitText = (): void => {
     const anchor = pendingText;
     const body = textDraft.trim();
@@ -305,6 +367,11 @@ export function FullscreenScore({
     setTextDraft("");
     // An empty note is a cancel, not an invisible mark parked on the page.
     if (!anchor || !body) return;
+    // A pixel anchor PINS the layout, so it must record WHICH layout — the same write `onAdd` makes
+    // for ink (`readerMode.ts`: "change either write and this exception starts re-placing
+    // drawings"). Text bypasses `onAdd` because the tap itself made no mark, so it repeats it here;
+    // without this a piece whose FIRST mark is a typed note reopens on the other reader.
+    if (anchor.kind === "pixel") saveReaderMode(scoreId, perPage ? "perPage" : "single");
     applyMarks((d) =>
       addMark(d, {
         kind: "text",
@@ -394,6 +461,18 @@ export function FullscreenScore({
     // default if their page turns change later.
     if (!stored && sizeLocked) saveReaderMode(scoreId, mode);
   }, [annotReady, sizeLocked, musicXmlUrl]);
+  /**
+   * A draft belongs to the layout it was tapped on. A note's anchor is a fraction of THAT page box,
+   * so if the engraving changes underneath — a note-size preset, or a switch between the two
+   * readers, either of which remounts the reader with different pages — committing would place the
+   * words somewhere the player never pointed. Drop the draft instead: nothing is lost but a few
+   * unsent characters, and the alternative is a mark that lands wrong with no way to tell.
+   */
+  useEffect(() => {
+    setPendingText(null);
+    setTextDraft("");
+  }, [size, perPage]);
+
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
@@ -486,6 +565,11 @@ export function FullscreenScore({
   const exitAnnotating = () => {
     setAnnotating(false);
     setTool("select");
+    // A live draft must not outlive the mode that created it: the composer would sit over a reader
+    // with no text tool armed, and committing would add a mark the user had left marking mode to
+    // stop making.
+    setPendingText(null);
+    setTextDraft("");
   };
 
   /**
@@ -862,7 +946,7 @@ export function FullscreenScore({
           that scrolls itself out of view is unusable exactly when it matters. Stops its own clicks
           so typing never toggles the chrome underneath. */}
       {pendingText && (
-        <div style={textPanelStyle} onClick={(e) => e.stopPropagation()}>
+        <div style={textPanelStyle(kbInset)} onClick={(e) => e.stopPropagation()}>
           <input
             autoFocus
             value={textDraft}
@@ -872,7 +956,12 @@ export function FullscreenScore({
             onChange={(e) => setTextDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") commitText();
-              if (e.key === "Escape") setPendingText(null);
+              if (e.key === "Escape") {
+                // The reader closes on Escape from a `window` listener. Stop this one there:
+                // cancelling a note must not also throw the player out of the piece.
+                e.stopPropagation();
+                setPendingText(null);
+              }
             }}
           />
           <button style={barBtnStyle(false)} onClick={commitText} aria-label="Add text">
@@ -1192,11 +1281,13 @@ const overlayStyle: CSSProperties = {
  * the tap point, so the on-screen keyboard never covers what is being typed — `PdfReader`'s panel,
  * restyled with this shell's chrome tokens.
  */
-const textPanelStyle: CSSProperties = {
+const textPanelStyle = (kbInset: number): CSSProperties => ({
   position: "absolute",
   left: "50%",
   transform: "translateX(-50%)",
-  bottom: "calc(env(safe-area-inset-bottom, 0px) + 96px)",
+  // + the keyboard's own height: see `keyboardInset.ts`. Lifting the panel clear leaves WebKit
+  // nothing to reveal, which is what stops it scrolling this fixed reader up.
+  bottom: `calc(env(safe-area-inset-bottom, 0px) + 96px + ${kbInset}px)`,
   zIndex: 1004,
   display: "flex",
   alignItems: "center",
@@ -1205,7 +1296,7 @@ const textPanelStyle: CSSProperties = {
   borderRadius: 14,
   background: "rgba(0,0,0,.88)",
   width: "min(460px, 94vw)",
-};
+});
 
 const textInputStyle: CSSProperties = {
   flex: "1 1 auto",
