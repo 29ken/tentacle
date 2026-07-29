@@ -957,9 +957,27 @@ export function PdfReader({
   /** The bottom filmstrip is shown only when there is more than one page AND the player
    *  hasn't turned the mini preview off. One derived fact so every strip-presence check agrees. */
   const showStrip = numPages > 1 && miniPreview;
-  /** Scroll behaviour for a PROGRAMMATIC page turn (arrows, bookmarks, filmstrip, edge turn).
-   *  `instant` jumps; everything else animates. A manual swipe tracks the finger regardless. */
+  /** Scroll behaviour for a page turn the READER performs (arrows, bookmarks, filmstrip, the
+   *  settle at the end of a swipe). `instant` jumps; everything else animates. The drag itself
+   *  always tracks the finger — only the turn it commits to is animated. */
   const turnBehavior: ScrollBehavior = pageAnim === "instant" ? "auto" : "smooth";
+  /**
+   * Does the reader have to drive the finger's page turn BY HAND for this animation setting?
+   *
+   * `slide` is what the native scroll-snap container already does — the finger drags the pages,
+   * WebKit's momentum carries them, and the snap glides onto the next page. That native turn is
+   * entirely the browser's: it emits `pointercancel` the moment it takes the gesture, so there is
+   * no release for us to intercept and nothing to animate differently. Which is why `book` and
+   * `instant` did nothing on a swipe (the only turn a reader actually makes in read mode) while
+   * `slide` looked right — they only ever reached `goToPage`'s filmstrip/bookmark jumps.
+   *
+   * So for those two the reader takes the turn over, using the SAME synthetic navigator an
+   * annotation session already runs on (`overlayNav*`, `fingerTurn.ts`): the drag still tracks the
+   * finger 1:1, and the release settles the way the setting asks — a jump for `instant`, a jump
+   * under the flip leaf for `book`. Left off for `slide`, so the default reading experience is the
+   * untouched native one.
+   */
+  const handTurn = pageAnim !== "slide";
   const [viewport, setViewport] = useState(() => ({
     w: typeof window === "undefined" ? 0 : window.innerWidth,
     h: typeof window === "undefined" ? 0 : window.innerHeight,
@@ -1677,8 +1695,12 @@ export function PdfReader({
     const target = screen * step;
     // A "book" flip plays over the top while the scroll itself jumps instantly underneath, so the
     // page is already in place when the flip lands. Slide/Instant just scroll (smooth / auto).
-    const behavior: ScrollBehavior = pageAnim === "book" ? "auto" : turnBehavior;
-    if (pageAnim === "book") playBookFlip(target > (axisHorizontalRef.current ? host.scrollLeft : host.scrollTop) ? "forward" : "back");
+    // Nothing flips when the jump lands where we already are (tapping the current page's
+    // thumbnail): a leaf sweeping over a page that never turned reads as a glitch.
+    const at = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
+    const flip = pageAnim === "book" && Math.abs(target - at) > 1;
+    const behavior: ScrollBehavior = flip ? "auto" : turnBehavior;
+    if (flip) playBookFlip(target > at ? "forward" : "back");
     host.scrollTo(
       axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
@@ -3743,6 +3765,14 @@ export function PdfReader({
         host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
       }
     }
+    // `book` / `instant` want the reader to own the turn, so the whole gesture goes to the
+    // synthetic navigator instead of the native scroller (which `pagesStyle` has just frozen for
+    // this setting) — pinch, pan and turn alike, exactly as an annotation session routes them.
+    // Delegated rather than reimplemented so there is only ever ONE turn-settle in this file.
+    if (handTurn) {
+      overlayNavDown(e);
+      return;
+    }
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -3786,6 +3816,10 @@ export function PdfReader({
     // latch here, before the early return, to drop the ✋ as the pen approaches rather than on
     // first contact.
     if (isPenPointer(e.pointerType)) notePenPointer(e.pointerType);
+    if (handTurn) {
+      overlayNavMove(e); // the navigator owns this gesture — see onSurfacePointerDown
+      return;
+    }
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;
@@ -3807,6 +3841,10 @@ export function PdfReader({
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (handTurn) {
+      overlayNavUp(e); // settles the turn per the animation setting — see onSurfacePointerDown
+      return;
+    }
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -3866,7 +3904,7 @@ export function PdfReader({
     });
   };
 
-  // --- finger navigation ON the drawing overlay ---------------------------------
+  // --- synthetic finger navigation (the reader drives the scroller by hand) ------
   /**
    * Once a Pencil is in use the overlay is `touch-action: none` (so the pen's stroke can never be
    * cancelled mid-line), which also turns OFF the finger's native scroll/pinch there — and the
@@ -3875,6 +3913,10 @@ export function PdfReader({
    * pinch/pan/double-tap from the SAME zoom refs, PLUS the one thing native scroll-snap used to
    * give for free: a one-finger swipe at fit that turns the page. This is the GoodNotes split —
    * the pen writes, the finger navigates — for the raster reader.
+   *
+   * They serve a SECOND caller: with a `book`/`instant` page-turn animation the surface handlers
+   * delegate straight here (see `handTurn`), because those settings need a release we can act on
+   * and a native turn never gives one. Same navigator, same settle — only the entry point differs.
    */
   const navDragRef = useRef<{ start: number; startScroll: number } | null>(null);
   /**
@@ -3900,7 +3942,7 @@ export function PdfReader({
    */
   const settleTargetRef = useRef<{ target: number; axisHorizontal: boolean } | null>(null);
 
-  const overlayNavDown = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavDown = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -3947,7 +3989,7 @@ export function PdfReader({
     }
   };
 
-  const overlayNavMove = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavMove = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;
@@ -3977,7 +4019,7 @@ export function PdfReader({
     if (zoomGesture && !zoomFrameRef.current) zoomFrameRef.current = requestAnimationFrame(flushZoom);
   };
 
-  const overlayNavUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavUp = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -4091,16 +4133,24 @@ export function PdfReader({
           // event will ever fire, so no `done()` would run — snapping has to come back here.
           restoreSnap();
         } else {
-          // A manual swipe is direct manipulation; the settle just snaps to a page. `instant`
-          // jumps it; slide/book both glide (no flip leaf here — the finger already did the
-          // turning). Snapping stays OFF until this settle lands: restoring `mandatory` now, with
-          // the scroller mid-page, makes WebKit start its own re-snap toward the NEAREST page
-          // while this scroll animates toward the COMMITTED one — after a short flick those are
-          // OPPOSITE pages, and the two animators tugging at the scroller is the "page freezes
-          // between two pages, then creeps across" bug. The settle's rest runs `done()` →
-          // `resnapIfParkedOffGrid`, which restores mandatory once nothing is in flight.
+          // The drag was direct manipulation; this settle is the TURN, so it animates the way the
+          // display setting asks. `slide` glides, `instant` jumps, and `book` jumps under a flip
+          // leaf — but only when the swipe actually COMMITTED a turn: a spring-back onto the page
+          // you were already on is not a page turn and must not flip. Snapping stays OFF until
+          // this settle lands: restoring `mandatory` now, with the scroller mid-page, makes WebKit
+          // start its own re-snap toward the NEAREST page while this scroll animates toward the
+          // COMMITTED one — after a short flick those are OPPOSITE pages, and the two animators
+          // tugging at the scroller is the "page freezes between two pages, then creeps across"
+          // bug. The settle's rest runs `done()` → `resnapIfParkedOffGrid`, which restores
+          // mandatory once nothing is in flight.
+          const step = screenSizeRef.current || 0;
+          const turned =
+            step > 0 && Math.round(target / step) !== Math.round(nav.startScroll / step);
+          const flip = pageAnim === "book" && turned;
+          if (flip) playBookFlip(target > nav.startScroll ? "forward" : "back");
+          const behavior: ScrollBehavior = flip ? "auto" : turnBehavior;
           host.scrollTo(
-            axisH ? { left: target, behavior: turnBehavior } : { top: target, behavior: turnBehavior },
+            axisH ? { left: target, behavior } : { top: target, behavior },
           );
         }
       } else {
@@ -4474,13 +4524,15 @@ export function PdfReader({
         }
         // While a tool is armed the chrome is what you are aiming at — hiding it on a stray
         // tap would take the palette away mid-annotation. In performance mode a tap never
-        // summons the bars (the ✕ is the only way back).
-        if (!drawing && !performanceMode) setChrome((c) => !c);
+        // summons the bars (the ✕ is the only way back). And when the reader is hand-driving the
+        // turn (`handTurn`), the navigator's own tap branch owns the toggle — letting this fire
+        // too would toggle the bars twice for one tap, i.e. not at all.
+        if (!drawing && !handTurn && !performanceMode) setChrome((c) => !c);
       }}
     >
       <div
         ref={hostRef}
-        style={pagesStyle(horizontal, drawing, scrollLocked, penMode)}
+        style={pagesStyle(horizontal, drawing, scrollLocked, penMode, handTurn)}
         onPointerDown={onSurfacePointerDown}
         onPointerMove={onSurfacePointerMove}
         onPointerUp={endSurfacePointer}
@@ -5336,6 +5388,7 @@ const pagesStyle = (
   drawing: boolean,
   scrollLocked: boolean,
   penSeen: boolean,
+  handTurn: boolean,
 ): CSSProperties => {
   // A finger-only user still needs the container FROZEN while a tool is armed, or a drawing
   // gesture and a page turn fight over the same drag (iOS gives it to the scroller). But once a
@@ -5351,6 +5404,11 @@ const pagesStyle = (
   // SNAP IS LEFT ON. It is not what steals the gesture — touch-action is — and keeping it means the
   // finger's manual drag (overlayNav writes scrollTop directly) still SNAPS to a page on release,
   // which is the page-turn feel worth protecting. Only a zoomed pan turns snapping off.
+  // `handTurn` freezes native panning for the same reason an armed tool does, but for the OTHER
+  // half of the split: with `book`/`instant` the reader owns the page turn (see `handTurn` in the
+  // component), so the native scroll must be out of the way or WebKit's momentum would run the
+  // turn before the synthetic navigator ever saw the release. Declarative for the same reason —
+  // touch-action is resolved when the touch STARTS.
   void penSeen; // the split now lives in touch-action alone; see above
   return {
   width: "100%",
@@ -5359,7 +5417,7 @@ const pagesStyle = (
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
   scrollSnapType: scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawing || scrollLocked ? "none" : "auto",
+  touchAction: drawing || scrollLocked || handTurn ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",

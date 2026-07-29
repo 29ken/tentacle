@@ -39,7 +39,7 @@
  * would read as data loss.
  */
 import type { LayoutSnapshot } from "./anchors.ts";
-import { anchorToPoint, pointToAnchor } from "./anchors.ts";
+import { anchorToPoint, pointToAnchor, staffSpacePxAt } from "./anchors.ts";
 import type { Anchor, Mark, MarkPt } from "./types.ts";
 import type { RenderGeometry } from "../layout/markRender.ts";
 
@@ -141,7 +141,13 @@ function migrateOne(
   if (!resolvedOrigin) return null;
   const ox = resolvedOrigin.x + resolved.x;
   const oy = resolvedOrigin.y + resolved.y;
-  const ss = g.staffSpacePx;
+  // The staff space of the page the anchor RESOLVES onto — not the scalar. Everything stored below
+  // is divided by this, and the renderer (`markRender.place`, `anchors.anchorToPoint`) multiplies it
+  // back by `staffSpacePxAt(g, point.page)` for that same page; using the scalar here would mis-scale
+  // every migrated mark on a page engraved at its own note size (the per-page reader). On the
+  // single-engraving reader there is no per-page array, so this IS the scalar and nothing changes.
+  const ss = staffSpacePxAt(g, resolved.page);
+  if (!(ss > 0)) return null;
 
   // The kind test repeats the `strokePts` condition because TypeScript cannot narrow `m`
   // through a separate variable — a broken stroke (points not an array) fails `strokePts`

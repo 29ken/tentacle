@@ -22,10 +22,13 @@ import { create } from "zustand";
  *    screen to itself and pairs the rest — [1] [2,3] [4,5] … — the way a printed book opens, which
  *    is what a player wants when page 1 is a title/cover and the music proper starts on page 2.
  *    Only bites while a spread is actually showing; one page per screen is unaffected.
- *  - `pageAnim`: how a PROGRAMMATIC page turn (an arrow, a bookmark jump, a filmstrip tap,
- *    an edge auto-turn) animates. `slide` is the smooth scroll the reader has always used;
- *    `book` adds a page-flip; `instant` jumps with no animation. A manual swipe is direct
- *    manipulation and always tracks the finger regardless.
+ *  - `pageAnim`: how a page turn animates — a swipe's settle as much as a bookmark jump or a
+ *    filmstrip tap. `slide` is the smooth scroll the reader has always used; `book` jumps under a
+ *    page-flip leaf; `instant` jumps with no animation. The DRAG is always direct manipulation
+ *    (the pages track the finger in every mode); only the turn it commits to is animated. Note
+ *    that anything but `slide` makes the reader drive the finger's turn by hand instead of leaving
+ *    it to native scroll-snap, because a native turn offers no release to animate — see
+ *    `handTurn` in PdfReader.
  */
 export type SpreadMode = "auto" | "single";
 export type PageAnim = "slide" | "book" | "instant";

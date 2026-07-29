@@ -30,7 +30,7 @@ import {
 } from "react";
 import type { LayoutSnapshot } from "../annot/anchors.ts";
 import { anchorToPoint, placeAnchored, pointToAnchor, staffSpacePxAt } from "../annot/anchors.ts";
-import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
+import type { Anchor, Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import { INK_SIMPLIFY_TOLERANCE, simplify, toPath } from "../annot/inkGeom.ts";
 import {
   INK_WIDTH_STAFF_SPACES,
@@ -68,6 +68,13 @@ interface MarkOverlayProps {
   inkColor: string;
   layer: "student" | "teacher";
   onAdd: (mark: Mark) => void;
+  /**
+   * A tap with the TEXT tool landed here (a `pixel` anchor). The surface opens its own editor and
+   * adds the finished mark through `onAdd` — this overlay never holds the draft, so the keyboard,
+   * the panel and the cancel path all live where the rest of the chrome does. Absent = the surface
+   * offers no text tool, and such a tap does nothing.
+   */
+  onTextAt?: (anchor: Anchor) => void;
   onErase: (ids: string[]) => void;
   /** How many marks could not be placed against the current layout. Never silent. */
   onSkipped?: (count: number) => void;
@@ -130,6 +137,7 @@ export function MarkOverlay({
   inkColor,
   layer,
   onAdd,
+  onTextAt,
   onErase,
   onSkipped,
   penSeen,
@@ -281,6 +289,20 @@ export function MarkOverlay({
       const anchor = pointToAnchor(pp, snapshot, "note");
       if (!anchor) return;
       onAdd({ kind: "stamp", id: newId(), anchor, layer, at: Date.now(), symbol: stampSymbol });
+      return;
+    }
+    if (action === "text") {
+      // Text is the one mark whose CONTENT does not exist yet, so the tap only names the place and
+      // the surface opens its editor (`PdfReader`'s pattern — a panel, not an input floating at the
+      // tap point, which the keyboard would cover). PIXEL, not note: a written note belongs to the
+      // spot on the page the player chose, and it is what the PDF reader stores too. No handler
+      // (a surface that does not offer text) means the tap does nothing rather than dropping a
+      // mark with no words in it.
+      const pp = toPagePoint(host);
+      if (!pp) return;
+      const anchor = pointToAnchor(pp, snapshot, "pixel");
+      if (!anchor) return;
+      onTextAt?.(anchor);
       return;
     }
     if (action === "erase") {

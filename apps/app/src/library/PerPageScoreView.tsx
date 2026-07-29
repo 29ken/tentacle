@@ -1,7 +1,12 @@
 /**
- * PARALLEL per-page reader (Phase 1 — READING ONLY): every user-defined page rendered at its OWN
- * note size, so an 8-measure page fills itself with BIG notes and a 15-measure page fills itself
- * with small ones, while the user's exact page turns are kept.
+ * PER-PAGE reader: every user-defined page rendered at its OWN note size, so an 8-measure page fills
+ * itself with BIG notes and a 15-measure page fills itself with small ones, while the user's exact
+ * page turns are kept.
+ *
+ * WHEN A PIECE OPENS HERE: `readerMode.resolveReaderMode` — the piece's recorded choice, else the
+ * single engraving if it carries ink that predates the choice, else per-page when the user has
+ * hand-edited the page turns (the only case where pages hold different measure counts and one
+ * engraving must leave the sparse ones half blank).
  *
  * WHY A SECOND READER AND NOT A FLAG ON `ScoreView`. `ScoreView` is ONE frozen engraving zoomed by
  * a transform — its whole design is that the score is laid out once and never re-flows on zoom. A
@@ -9,8 +14,8 @@
  * page width, so a sparse page comes out full-width-but-SHORT, never small-and-centred — CSS cannot
  * fake bigger notes on it). Per-page sizing therefore needs N SEPARATE renders — one measure-range
  * slice per page, each at its own unit-width — which is a different pipeline, not a mode of the
- * existing one. Building it PARALLEL keeps the device-proven reader untouched (this is reached
- * behind a beta toggle) while the idea is proven.
+ * existing one. Building it PARALLEL kept the device-proven reader untouched while this one grew
+ * its features; the two are interchangeable now, and `FullscreenScore` mounts one or the other.
  *
  * HOW A PAGE'S NOTES GET BIGGER WHILE THE PAGE FRAME STAYS ONE SIZE — the load-bearing arithmetic:
  *
@@ -139,6 +144,15 @@ export interface PerPageScoreHandle {
    * natural layout is known (`breakContext` set). An edit re-slices the pages live.
    */
   openPageTurns(): void;
+  /**
+   * The CURRENT layout, for migrating page-frame (pixel) ink onto the music before a note-size
+   * change re-slices every page — `ScoreViewHandle.getMigrationContext`'s twin, so the shell runs
+   * ONE unlock ceremony whichever reader is mounted. The merged snapshot carries per-page staff
+   * spaces, and `pointToAnchor` reads them per page, so a mark migrates against the size of the page
+   * it was actually drawn on. Null until the first slice has landed (migrating blind would misplace
+   * every mark — the shell keeps the lock instead).
+   */
+  getMigrationContext(): { snapshot: LayoutSnapshot; geometry: RenderGeometry } | null;
 }
 
 /** The parsed score + the facts a re-slice reuses, so an override edit never re-parses (see the
@@ -203,7 +217,7 @@ interface PerPageScoreViewProps {
    * Turn the stacked pages into an annotation surface — the SAME `AnnotationProps` the immersive
    * `ScoreView` takes, so the shell hands ONE annotation object to whichever reader is mounted.
    *
-   * Absent = a plain reader (Phase-1 reading / a preview): no `MarkOverlay`, no palette, and the
+   * Absent = a plain reader (a preview): no `MarkOverlay`, no palette, and the
    * touch handlers behave EXACTLY as they did before ink existed (a Pencil still turns pages, native
    * scroll still pans a zoomed page). Present = ink/stamps/eraser anchored PER PAGE at each page's
    * own note size (`perPageSnapshot`), page-frame pixel ink like the immersive reader, and a Pencil
@@ -399,6 +413,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         pageSizePx: { width: PAGE_W, height: PAGE_H },
       };
     }, [snapshot, pageOrigins, PAGE_W, PAGE_H]);
+
+    /**
+     * The live layout, mirrored into a ref for `getMigrationContext`. The imperative handle's deps
+     * are `[applyView]`, so a method closing over the `snapshot` state or the `geometry` memo would
+     * hand the shell the FIRST slice's layout forever — and migrating ink against a stale layout
+     * misplaces every mark. Written during render, exactly as `navByFingerRef` above is.
+     */
+    const migrationRef = useRef<{ snapshot: LayoutSnapshot; geometry: RenderGeometry } | null>(null);
+    migrationRef.current = snapshot && geometry ? { snapshot, geometry } : null;
 
     /**
      * The playback cursor line, in the scaled layer's own frozen pixels (the overlay rides the same
@@ -715,6 +738,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         },
         openPageTurns() {
           setShowBreaks(true);
+        },
+        getMigrationContext() {
+          return migrationRef.current;
         },
       }),
       [applyView],
@@ -1442,6 +1468,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   inkColor={annotation.inkColor}
                   layer={annotation.layer ?? "student"}
                   onAdd={annotation.onAdd}
+                  onTextAt={annotation.onTextAt}
                   onErase={annotation.onErase}
                   onSkipped={annotation.onSkippedChange}
                   penSeen={penMode}
@@ -1478,9 +1505,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         {annotation && paletteControls && (
           <StampPalette
             tool={annotation.tool}
-            onToolChange={(t) => {
-              if (t !== "text") paletteControls.onToolChange(t);
-            }}
+            // A frozen engraving IS a stable page: pixel anchors survive it, and the composer panel
+            // docks clear of the keyboard — the two reasons this was withheld are both answered.
+            allowText
+            onToolChange={paletteControls.onToolChange}
             stampSymbol={annotation.stampSymbol}
             onStampChange={paletteControls.onStampChange}
             inkColor={annotation.inkColor}

@@ -26,13 +26,16 @@ import {
   type EngravingSizeKey,
 } from "./layout/frozenLayout.ts";
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
+import { isEmptyOverrides, loadOverrides } from "./layout/breakOverrides.ts";
+import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
-import { PEN_COLOR } from "./annot/exportPdf.ts";
-import type { StampSymbol } from "./annot/types.ts";
+import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
+import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
+import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
  * Full-screen sheet-music reader for a library piece.
@@ -95,6 +98,13 @@ const TOP_BAR_H = 64;
  */
 const DEFAULT_STAMP: StampSymbol = "bowDown";
 
+/** Ids need only be unique within one document; `randomUUID` is absent in older WebViews. Same
+ *  shape as `PdfReader`'s and `MarkOverlay`'s — the marks they produce share one document. */
+const newMarkId = (): string =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
 /** How long the piece actually PLAYS, in seconds — repeats expanded, each section at its own
  *  tempo. (The written length would under-report a piece with repeats.) */
 function performanceSeconds(tl: PlayTimeline, tempoMap?: [number, number][]): number {
@@ -155,16 +165,42 @@ export function FullscreenScore({
   const fillRef = useRef<HTMLDivElement>(null);
 
   /**
-   * BETA: the parallel per-page reader (each page rendered at its own note size so every page fills
-   * itself). Off by default — flipping it mounts `PerPageScoreView` INSTEAD of `ScoreView`, so the
-   * device-proven single-engraving reader is completely untouched when off. Phase 1 is reading only
-   * (no ink / cursor / seek), so marking-mode stays hidden while it is on — but PAGE-TURN EDITING is
-   * available (the ⤵ button opens the same `BreakEditor`, and an edit re-slices the pages live). The
-   * filmstrip, page counter and transport keep working (page SVGs are reachable the same way, and
-   * onPageInfo is reused); `perPageRef` gives that chrome its scroll-to-page / double-tap-zoom /
-   * open-page-turns.
+   * Which reader is mounted: the per-page one (each page engraved at its OWN note size, so every
+   * page fills itself) or the single frozen engraving. They are interchangeable now — same chrome,
+   * page turns, spread, ink, cursor, drag-seek and ink migration — so this is purely about which
+   * layout a piece deserves.
+   *
+   * THE DEFAULT IS THE POINT (Ken's rule). Per-page sizing only differs from one engraving when the
+   * pages hold DIFFERENT numbers of measures, which is exactly what hand-editing the page turns
+   * creates: an 8-bar page and a 15-bar page at one size leaves the sparse one half blank. So a
+   * piece whose turns the user has edited opens per-page, and a piece on OSMD's own pagination —
+   * where every page already fills at one size — opens on the device-proven single engraving. Read
+   * from the same storage both readers persist turns to, so the choice matches the piece on OPEN.
+   *
+   * The ▤ toggle remains as an override (either layout, any piece) and RECORDS the choice against
+   * the piece, because pixel ink is exact only against the layout it was drawn on — see
+   * `readerMode.ts`, which owns the whole resolution rule and its legacy-ink exception.
+   *
+   * Resolved twice, by design: once here from what is known synchronously, and once when the marks
+   * land (the effect below). `resolveReaderMode` only ever changes its mind in the legacy-ink case.
    */
-  const [perPage, setPerPage] = useState(false);
+  /**
+   * The piece's stable identity — the SAME key the marks are stored under. The reader mode must
+   * share it, because what the mode protects is layout-exact ink: `markScoreId` exists precisely
+   * because the MusicXML URL "carries query parameters and can differ per fetch", so keying the
+   * mode by URL would lose it while the ink it belongs to persists — and the piece would reopen
+   * on the other layout with its drawings shifted. (Page turns are a separate, pre-existing
+   * URL-keyed store; losing those only ever costs the per-page default, which is safe.)
+   */
+  const scoreId = markScoreId(listen.target);
+  const [perPage, setPerPage] = useState(
+    () =>
+      resolveReaderMode({
+        stored: loadReaderMode(scoreId),
+        hasCustomTurns: !isEmptyOverrides(loadOverrides(musicXmlUrl)),
+        hasPixelInk: false, // not knowable yet — the effect below corrects this one case
+      }) === "perPage",
+  );
   const perPageRef = useRef<PerPageScoreHandle>(null);
 
   // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
@@ -203,9 +239,10 @@ export function FullscreenScore({
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
 
-  // The save-time page-turn step, when the save happened on the detail page.
+  // The save-time page-turn step, when the save happened on the detail page. Dispatched to whichever
+  // reader is mounted — hardcoding `scoreRef` silently did nothing for a piece that opens per-page.
   useEffect(() => {
-    if (reviewPageTurnsOnOpen) scoreRef.current?.openPageTurns();
+    if (reviewPageTurnsOnOpen) (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns();
     // Mount-time intent only — a later prop flip has no one to show it to.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -254,10 +291,102 @@ export function FullscreenScore({
   const [tool, setTool] = useState<AnnotTool>("select");
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  /**
+   * A text note being typed: WHERE it goes (the anchor the tap produced) and the words so far. Two
+   * pieces of state rather than a mark in the document, because a note with no words is not a mark —
+   * cancelling must leave nothing behind, and the undo history must see one entry, not a placeholder
+   * plus an edit. `PdfReader`'s flow exactly, so the two readers type notes the same way.
+   */
+  const [pendingText, setPendingText] = useState<Anchor | null>(null);
+  const [textDraft, setTextDraft] = useState("");
+  /**
+   * How much of the reader the keyboard covers, and the scroll pin that keeps this FIXED overlay
+   * where it belongs. Both halves are `PdfReader`'s, for the failure `keyboardInset.ts` documents:
+   * a focused input near the bottom makes WKWebView scroll its own view to reveal it, which carries
+   * the whole fixed reader up and shows the Library through underneath. Lifting the panel clear
+   * leaves WebKit nothing to reveal; the pin undoes any shift it performs anyway.
+   */
+  const [kbInset, setKbInset] = useState(0);
+  const pinUntilRef = useRef(0);
+  const pinToRef = useRef(0);
+  /**
+   * Undo a keyboard-avoidance scroll the instant it lands. Registered for the reader's whole life
+   * and gated on a deadline ref rather than added/removed around the draft: the keyboard's DISMISS
+   * animation runs for ~1/4 second after the panel unmounts, and a shift landing in that window
+   * would have no listener left to undo it — the reported symptom at the END of the interaction
+   * instead of the start. A lifetime listener also cannot be double-registered by a fast reopen.
+   */
+  useEffect(() => {
+    pinToRef.current = window.scrollY;
+    const pin = (): void => {
+      if (performance.now() > pinUntilRef.current) return;
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    window.addEventListener("scroll", pin, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", pin);
+      // Closing the READER while the field is up tears this down before iOS finishes dismissing
+      // the keyboard; one last correction here closes that window.
+      if (pinUntilRef.current > 0 && window.scrollY !== pinToRef.current) {
+        window.scrollTo(0, pinToRef.current);
+      }
+    };
+  }, []);
+
+  /** Lift the composer clear of the keyboard while a draft is open — scoped to the draft, so
+   *  nothing ticks through a whole reading session for a number no one reads. */
+  useEffect(() => {
+    if (!pendingText) {
+      setKbInset(0);
+      return;
+    }
+    const vv = window.visualViewport ?? null;
+    const measure = (): void => setKbInset(appliedKeyboardInset(vv, window.innerHeight));
+    const onViewportChange = (): void => {
+      measure();
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    };
+    pinUntilRef.current = Infinity; // pin for as long as the field is up
+    measure();
+    if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+    vv?.addEventListener("resize", onViewportChange);
+    vv?.addEventListener("scroll", onViewportChange);
+    return () => {
+      vv?.removeEventListener("resize", onViewportChange);
+      vv?.removeEventListener("scroll", onViewportChange);
+      pinUntilRef.current = performance.now() + KEYBOARD_DISMISS_MS; // keep pinning through dismissal
+      if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
+      setKbInset(0);
+    };
+  }, [pendingText]);
+
+  const commitText = (): void => {
+    const anchor = pendingText;
+    const body = textDraft.trim();
+    setPendingText(null);
+    setTextDraft("");
+    // An empty note is a cancel, not an invisible mark parked on the page.
+    if (!anchor || !body) return;
+    // A pixel anchor PINS the layout, so it must record WHICH layout — the same write `onAdd` makes
+    // for ink (`readerMode.ts`: "change either write and this exception starts re-placing
+    // drawings"). Text bypasses `onAdd` because the tap itself made no mark, so it repeats it here;
+    // without this a piece whose FIRST mark is a typed note reopens on the other reader.
+    if (anchor.kind === "pixel") saveReaderMode(scoreId, perPage ? "perPage" : "single");
+    applyMarks((d) =>
+      addMark(d, {
+        kind: "text",
+        id: newMarkId(),
+        text: body,
+        size: TEXT_SIZE_FRACTION,
+        anchor,
+        layer: "student",
+        at: Date.now(),
+      }),
+    );
+  };
   /** Marks the current layout could not place. Surfaced, never silently dropped. */
   const [skipped, setSkipped] = useState(0);
 
-  const scoreId = markScoreId(listen.target);
   const annotHistory = useAnnot((s) => s.history);
   const annotScoreId = useAnnot((s) => s.scoreId);
   const annotLoading = useAnnot((s) => s.loading);
@@ -305,23 +434,49 @@ export function FullscreenScore({
    * music, then change the size anyway.
    */
   const sizeLocked = marks.some((m) => m.anchor.kind === "pixel");
+  /**
+   * The second half of the reader resolution: ink is only knowable once the marks doc has loaded.
+   * A piece carrying pixel ink with NO recorded choice was necessarily drawn on the single
+   * engraving (the ink predates this setting), so it belongs there whatever its page turns say —
+   * without this it would open per-page and show every drawing shifted. Runs at most ONCE per open
+   * and never contradicts a stored choice or a toggle the user has since made (both write storage,
+   * which `resolveReaderMode` puts first).
+   */
+  const readerResolvedRef = useRef(false);
+  useEffect(() => {
+    if (readerResolvedRef.current || !annotReady) return;
+    readerResolvedRef.current = true;
+    const stored = loadReaderMode(scoreId);
+    const mode = resolveReaderMode({
+      stored,
+      hasCustomTurns: !isEmptyOverrides(loadOverrides(musicXmlUrl)),
+      hasPixelInk: sizeLocked,
+    });
+    setPerPage(mode === "perPage");
+    // RECORD the legacy-ink conclusion, once. Only this branch is persisted: without it the
+    // initializer (which cannot yet know about ink) mounts per-page optimistically and this effect
+    // tears it down again on EVERY open of such a piece — a whole engraving built and thrown away,
+    // on a device already nursed past jetsam. Writing it makes that a one-time migration. Pieces
+    // with no pixel ink are deliberately NOT stamped, so they keep following the custom-turns
+    // default if their page turns change later.
+    if (!stored && sizeLocked) saveReaderMode(scoreId, mode);
+  }, [annotReady, sizeLocked, musicXmlUrl]);
+  /**
+   * A draft belongs to the layout it was tapped on. A note's anchor is a fraction of THAT page box,
+   * so if the engraving changes underneath — a note-size preset, or a switch between the two
+   * readers, either of which remounts the reader with different pages — committing would place the
+   * words somewhere the player never pointed. Drop the draft instead: nothing is lost but a few
+   * unsent characters, and the alternative is a mark that lands wrong with no way to tell.
+   */
+  useEffect(() => {
+    setPendingText(null);
+    setTextDraft("");
+  }, [size, perPage]);
+
   const cycleSize = () => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
-    if (sizeLocked && perPage) {
-      // BETA per-page reader: a size change re-slices EVERY page at a new base size, sliding the
-      // music out from under page-frame (pixel) ink that is pinned to fixed page fractions — and
-      // there is no cross-size migrate in this phase (see the reader). So hard-lock the size rather
-      // than silently misplace the drawings; erasing the ink releases both this and the page-turn
-      // lock. `getMigrationContext`/`migratePixelMarks` are ScoreView-only and stay untouched.
-      window.alert(
-        "Size is locked because you’ve drawn on this piece. Erase your drawings to change the note size.",
-      );
-      return;
-    }
-    // The unlock/auto-turn ceremonies below drive `scoreRef` (the immersive ScoreView), UNMOUNTED in
-    // the beta reader — so they are gated `!perPage`; the PP lock is handled above.
-    if (!perPage && sizeLocked) {
+    if (sizeLocked) {
       /**
        * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
        * before the re-flow every pixel mark is re-anchored to its nearest measure (a `region`
@@ -336,10 +491,11 @@ export function FullscreenScore({
       ) {
         return;
       }
-      // The migration needs the layout the marks were drawn on — the CURRENT frozen snapshot
-      // and geometry, which live inside ScoreView. Not there yet (still parsing/laying out)
-      // means migrating blind, which would misplace every mark — keep the old lock instead.
-      const ctx = scoreRef.current?.getMigrationContext();
+      // The migration needs the layout the marks were drawn on — the CURRENT snapshot and geometry,
+      // which live inside whichever reader is mounted (the per-page one merges its slices into the
+      // same shape). Not there yet (still parsing/laying out) means migrating blind, which would
+      // misplace every mark — keep the old lock instead.
+      const ctx = (perPage ? perPageRef.current : scoreRef.current)?.getMigrationContext();
       if (!ctx) {
         window.alert("Size is locked because you've marked up this piece.");
         return;
@@ -391,14 +547,10 @@ export function FullscreenScore({
     if (sizeLocked) return true; // already locked — there is nothing new to consent to
     // Truthful about the ceremony: the size is no longer unchangeable — changing it later
     // migrates the ink onto the music, which is approximate. The consent names that cost.
-    // The beta per-page reader has no cross-size migrate yet, so there the size HARD-locks
-    // (cycleSize above: "erase your drawings to change the note size"). The consent must
-    // promise what actually happens, so it says that instead of the migrate line — else a
-    // PP user consents to a migration they will never get.
+    // BOTH readers now run that migration (the per-page one merges its slices into the same
+    // snapshot shape), so there is one promise again rather than a per-reader variant.
     const ok = window.confirm(
-      perPage
-        ? `Marking up locks this piece at size ${size} — you'll need to erase your drawings to change the note size later. Continue?`
-        : `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
+      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
     );
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
@@ -413,6 +565,11 @@ export function FullscreenScore({
   const exitAnnotating = () => {
     setAnnotating(false);
     setTool("select");
+    // A live draft must not outlive the mode that created it: the composer would sit over a reader
+    // with no text tool armed, and committing would add a mark the user had left marking mode to
+    // stop making.
+    setPendingText(null);
+    setTextDraft("");
   };
 
   /**
@@ -542,7 +699,21 @@ export function FullscreenScore({
     stampSymbol,
     inkColor,
     layer: "student",
-    onAdd: (m) => applyMarks((d) => addMark(d, m)),
+    onAdd: (m) => {
+      // A PIXEL mark is exact only against the layout it was drawn on, so the stroke that pins the
+      // layout also RECORDS which one it is. Without this, ink drawn in the per-page default (which
+      // is reached without writing storage) is indistinguishable on the next open from ink that
+      // predates this setting, and `resolveReaderMode`'s legacy exception would re-place it on the
+      // single engraving. Only pixel marks: note/region marks follow their measure through any
+      // re-layout and pin nothing, so stamping those would freeze a piece out of the default.
+      if (m.anchor.kind === "pixel") saveReaderMode(scoreId, perPage ? "perPage" : "single");
+      applyMarks((d) => addMark(d, m));
+    },
+    // The tap only names the spot; the panel below asks for the words (see `commitText`).
+    onTextAt: (anchor) => {
+      setTextDraft("");
+      setPendingText(anchor);
+    },
     onErase: (ids) => applyMarks((d) => removeMarks(d, ids)),
     onSkippedChange: setSkipped,
     // The top bar is pinned visible for all of marking mode — a top-docked palette must clear it.
@@ -675,7 +846,7 @@ export function FullscreenScore({
         }}
       >
         {perPage ? (
-          // BETA per-page reader — mounted INSTEAD of ScoreView. Takes the SAME `annotation` object
+          // The per-page reader — mounted INSTEAD of ScoreView. Takes the SAME `annotation` object
           // (ink/stamps/eraser anchored PER PAGE at each page's own note size) and the SAME cursor
           // props — a computed line over the merged snapshot (it has no live OSMD engraving) that
           // follows playback and can be DRAGGED to seek, the immersive reader's gesture. `seekOnTap`
@@ -770,6 +941,42 @@ export function FullscreenScore({
         {dbgText}
       </div>
 
+      {/* Typing a text note. A PANEL, not an input floating at the tap point — `PdfReader`'s
+          reasoning verbatim: the spot the player tapped can sit under the keyboard, and an input
+          that scrolls itself out of view is unusable exactly when it matters. Stops its own clicks
+          so typing never toggles the chrome underneath. */}
+      {pendingText && (
+        <div style={textPanelStyle(kbInset)} onClick={(e) => e.stopPropagation()}>
+          <input
+            autoFocus
+            value={textDraft}
+            placeholder="poco rit."
+            aria-label="Annotation text"
+            style={textInputStyle}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitText();
+              if (e.key === "Escape") {
+                // The reader closes on Escape from a `window` listener. Stop this one there:
+                // cancelling a note must not also throw the player out of the piece.
+                e.stopPropagation();
+                setPendingText(null);
+              }
+            }}
+          />
+          <button style={barBtnStyle(false)} onClick={commitText} aria-label="Add text">
+            ✓
+          </button>
+          <button
+            style={barBtnStyle(false)}
+            onClick={() => setPendingText(null)}
+            aria-label="Cancel text"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
         <button aria-label="Close" style={barBtnStyle(false)} onClick={onClose}>
@@ -822,24 +1029,43 @@ export function FullscreenScore({
             ⧉
           </button>
         )}
-        {/* BETA per-page reader toggle. Deliberately loud (an amber "PP" pill, not a quiet glyph)
-            so it reads as experimental. On = mount PerPageScoreView instead of ScoreView. Both
-            readers now mark up (per-page ink), so switching keeps marking mode — the marks store is
-            shared by scoreId, so the strokes are the same in either. Off leaves the proven reader
-            untouched. */}
+        {/* Per-page sizing: override the default this piece opened with (custom page turns → on).
+            A quiet pressed-state glyph now, not the loud amber beta pill — both readers carry the
+            same features, and the marks store is shared by scoreId, so switching keeps marking mode
+            and the strokes are the same in either. Pixel ink is the one thing that is layout-exact,
+            so it is disabled once any exists rather than silently re-placing the drawings. */}
         <button
-          aria-label="Per-page sizing (beta)"
+          aria-label="Size every page to fill itself"
           aria-pressed={perPage}
-          title="Beta: size every page to fill itself"
+          title={
+            sizeLocked
+              ? "Your drawings are pinned to this layout — erase them to change it"
+              : perPage
+                ? "Every page sized to fill itself"
+                : "Size every page to fill itself"
+          }
           style={{
             ...barBtnStyle(perPage),
-            fontWeight: 800,
-            fontSize: 12,
-            ...(perPage ? { background: "#f59e0b", color: "#111" } : { color: "#f59e0b" }),
+            fontSize: 15,
+            opacity: sizeLocked || !annotReady ? 0.35 : 1,
           }}
-          onClick={() => setPerPage((v) => !v)}
+          // Also held until the marks doc has loaded — `cycleSize` below refuses to guess for the
+          // same reason. Before it lands `marks` is empty, so `sizeLocked` reads FALSE on a piece
+          // that does carry ink: a tap in that window would switch the layout its drawings are
+          // pinned to AND record that choice, which outranks the ink correction for good.
+          disabled={sizeLocked || !annotReady}
+          onClick={() =>
+            setPerPage((v) => {
+              const next = !v;
+              // Record it against the PIECE: the next open must land in the same layout, or ink
+              // drawn here would come back shifted. This also pins the choice ahead of the
+              // custom-turns default for good (`resolveReaderMode` reads storage first).
+              saveReaderMode(scoreId, next ? "perPage" : "single");
+              return next;
+            })
+          }
         >
-          PP
+          ▤
         </button>
         {/* The preview's one CTA: save from right here, without leaving the reader. The
             parent flipping `saved` dismisses it and brings ✎ / Play along in live. */}
@@ -855,8 +1081,9 @@ export function FullscreenScore({
                 .then((ok) => {
                   setSaveFailed(!ok);
                   // The save-time step: show the fresh piece's default page turns for a
-                  // one-glance accept (closing the panel is the accept).
-                  if (ok) scoreRef.current?.openPageTurns();
+                  // one-glance accept (closing the panel is the accept). Whichever reader is
+                  // mounted — `scoreRef` is null when the piece opened per-page.
+                  if (ok) (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns();
                 })
                 .finally(() => setSaveBusy(false));
             }}
@@ -1047,6 +1274,40 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",
   paddingRight: "env(safe-area-inset-right, 0px)",
+};
+
+/**
+ * The text-note composer. Docked ABOVE the bottom edge (clear of the home indicator) rather than at
+ * the tap point, so the on-screen keyboard never covers what is being typed — `PdfReader`'s panel,
+ * restyled with this shell's chrome tokens.
+ */
+const textPanelStyle = (kbInset: number): CSSProperties => ({
+  position: "absolute",
+  left: "50%",
+  transform: "translateX(-50%)",
+  // + the keyboard's own height: see `keyboardInset.ts`. Lifting the panel clear leaves WebKit
+  // nothing to reveal, which is what stops it scrolling this fixed reader up.
+  bottom: `calc(env(safe-area-inset-bottom, 0px) + 96px + ${kbInset}px)`,
+  zIndex: 1004,
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "8px 10px",
+  borderRadius: 14,
+  background: "rgba(0,0,0,.88)",
+  width: "min(460px, 94vw)",
+});
+
+const textInputStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  height: 44,
+  padding: "0 10px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.3)",
+  background: "rgba(255,255,255,.08)",
+  color: "#fff",
+  fontSize: 16, // 16px keeps iOS from zooming the page on focus
 };
 
 /** Fills the shell so the immersive `ScoreView` inside takes the whole height. */
