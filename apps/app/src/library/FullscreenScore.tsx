@@ -26,7 +26,7 @@ import {
   type EngravingSizeKey,
 } from "./layout/frozenLayout.ts";
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
-import { isEmptyOverrides, loadOverrides } from "./layout/breakOverrides.ts";
+import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
@@ -653,6 +653,28 @@ export function FullscreenScore({
   const [thumbs, setThumbs] = useState<(string | null)[]>([]);
   const thumbsRef = useRef<string[]>([]);
   const [renderTick, setRenderTick] = useState(0);
+
+  /**
+   * A take remembers the PAGE it was played from, and that number only means anything against the
+   * pagination it was captured on. This reader re-flows — a size preset, a page-turn edit, a switch
+   * between the readers — so when the layout identity changes, forget those pages rather than let a
+   * chip labelled `p.5` scroll the player to different music. The takes and their audio are
+   * untouched; only the now-meaningless jump target goes. (Same standard this file already applies
+   * to a text draft and to pixel ink.)
+   *
+   * The key folds in the page TURNS as well as the size/reader/count, because an edit can move a
+   * break without changing how many pages there are. The first settle only records the key — merely
+   * opening a piece must never wipe anything.
+   */
+  const layoutKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pageInfo.count) return; // not laid out yet
+    const turns = serializeOverrides(loadOverrides(musicXmlUrl));
+    const key = `${size}:${perPage ? "pp" : "one"}:${pageInfo.count}:${turns}`;
+    if (layoutKeyRef.current && layoutKeyRef.current !== key) useRecordings.getState().clearPages();
+    layoutKeyRef.current = key;
+  }, [size, perPage, pageInfo.count, musicXmlUrl, renderTick]);
+
   useEffect(() => {
     if (renderTick === 0) return; // nothing engraved yet
     const fill = fillRef.current;
@@ -1581,6 +1603,11 @@ const saveFailedStyle: CSSProperties = {
   right: 12,
   top: "calc(env(safe-area-inset-top, 0px) + 110px)",
   zIndex: 1003,
+  // A passive notice — it must never eat a tap. It shares this z-index with the recordings panel
+  // and renders later, so without this it hit-tests FIRST and swallows presses on the strip of
+  // panel it happens to cross (`skippedNoticeStyle` below is transparent to pointers for the same
+  // reason).
+  pointerEvents: "none",
   margin: "0 auto",
   maxWidth: 420,
   padding: "8px 12px",
