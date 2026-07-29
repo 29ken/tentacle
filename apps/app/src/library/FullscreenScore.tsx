@@ -26,7 +26,7 @@ import {
   type EngravingSizeKey,
 } from "./layout/frozenLayout.ts";
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
-import { isEmptyOverrides, loadOverrides } from "./layout/breakOverrides.ts";
+import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
@@ -35,6 +35,8 @@ import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
+import { RecordingsPanel } from "./RecordingsPanel.tsx";
+import { useRecordings } from "./recordings.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
@@ -90,6 +92,10 @@ const MAX_THUMB_PAGES = 24;
  * pinned visible for all of marking mode). 48px touch targets + 2×8px padding.
  */
 const TOP_BAR_H = 64;
+
+/** How long a failed-turn readout stays up. Long enough to read and report, short enough that one
+ *  bad swipe does not leave a badge on the sheet for the rest of the session. */
+const DBG_VISIBLE_MS = 8000;
 
 /**
  * The stamp a fresh reader offers — a bow direction, matching `PdfReader` and `ScoreView` so the
@@ -193,6 +199,12 @@ export function FullscreenScore({
    * URL-keyed store; losing those only ever costs the per-page default, which is safe.)
    */
   const scoreId = markScoreId(listen.target);
+  const openRecordings = useRecordings((s) => s.open);
+  const recordingCount = useRecordings((s) => (s.scoreId === scoreId ? s.list.length : 0));
+  useEffect(() => {
+    openRecordings(scoreId);
+  }, [scoreId, openRecordings]);
+
   const [perPage, setPerPage] = useState(
     () =>
       resolveReaderMode({
@@ -203,13 +215,37 @@ export function FullscreenScore({
   );
   const perPageRef = useRef<PerPageScoreHandle>(null);
 
-  // TEMP DEBUG — remove after device verification. Mirrors ScoreView's gate/jump readout
-  // onto the glass; the flick + filmstrip failures reproduce only on hardware.
+  /**
+   * The gesture readout, shown ONLY WHEN A PAGE TURN FAILS.
+   *
+   * Both readers publish the turn gate they computed at touchstart (`gate` from the single
+   * engraving, `ppgate` from the per-page one), each carrying `paged` and `half`. If BOTH are
+   * false the finger did not own the turn and the sheet free-scrolled instead — which is exactly
+   * the open regression ("after a page-turn change it becomes a free scroll, not a flick").
+   *
+   * It used to sit on the glass permanently, which is a poor trade on a reader used at a music
+   * stand: it is noise every other second of the day and only interesting for that one failure.
+   * Surfacing it on the failure instead means the numbers that explain the bug appear at the
+   * moment it happens, and nothing is on screen the rest of the time. Cleared after a while so a
+   * single bad swipe does not leave a permanent badge.
+   */
   const [dbgText, setDbgText] = useState("");
   useEffect(() => {
+    const gateFailed = (g: unknown): boolean => {
+      const o = g as { paged?: unknown; half?: unknown } | undefined;
+      return !!o && o.paged === false && o.half === false;
+    };
+    let clearAt = 0;
     const id = window.setInterval(() => {
       const w = window as unknown as { __readerDbg?: Record<string, unknown> };
-      setDbgText(w.__readerDbg ? JSON.stringify(w.__readerDbg) : "(no gesture yet)");
+      const d = w.__readerDbg;
+      if (d && (gateFailed(d.gate) || gateFailed(d.ppgate))) {
+        setDbgText(JSON.stringify(d));
+        clearAt = performance.now() + DBG_VISIBLE_MS;
+      } else if (clearAt && performance.now() > clearAt) {
+        clearAt = 0;
+        setDbgText("");
+      }
     }, 500);
     return () => window.clearInterval(id);
   }, []);
@@ -306,6 +342,13 @@ export function FullscreenScore({
    * the whole fixed reader up and shows the Library through underneath. Lifting the panel clear
    * leaves WebKit nothing to reveal; the pin undoes any shift it performs anyway.
    */
+  /**
+   * Performance recordings — the SAME store and panel the PDF reader uses, keyed by this piece's
+   * stable `scoreId`, so a take recorded against a score sits beside the ones recorded against a
+   * scan. Opening the store here (idempotent) lets the top bar show a take count without mounting
+   * the panel.
+   */
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [kbInset, setKbInset] = useState(0);
   const pinUntilRef = useRef(0);
   const pinToRef = useRef(0);
@@ -598,10 +641,26 @@ export function FullscreenScore({
    */
   useEffect(() => {
     if (!chrome) return;
-    if (annotating || scrubbing || scrub != null || saveBusy) return; // pinned open
+    // Pinned open by anything the user is mid-way through: marking, scrubbing, saving — and now a
+    // panel they opened (recordings) or a note they are typing, either of which would otherwise
+    // fade out from under them three seconds in.
+    if (annotating || scrubbing || scrub != null || saveBusy) return;
+    if (recordingsOpen || pendingText) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
-  }, [chrome, annotating, scrubbing, scrub, saveBusy, playing, pageInfo, stripTick, chosenParts]);
+  }, [
+    chrome,
+    annotating,
+    scrubbing,
+    scrub,
+    saveBusy,
+    recordingsOpen,
+    pendingText,
+    playing,
+    pageInfo,
+    stripTick,
+    chosenParts,
+  ]);
 
   /** Fade-and-disarm, the PDF reader's `hide()` — the bars stay mounted so layout never jumps. */
   const hide = (base: CSSProperties): CSSProperties =>
@@ -622,6 +681,28 @@ export function FullscreenScore({
   const [thumbs, setThumbs] = useState<(string | null)[]>([]);
   const thumbsRef = useRef<string[]>([]);
   const [renderTick, setRenderTick] = useState(0);
+
+  /**
+   * A take remembers the PAGE it was played from, and that number only means anything against the
+   * pagination it was captured on. This reader re-flows — a size preset, a page-turn edit, a switch
+   * between the readers — so when the layout identity changes, forget those pages rather than let a
+   * chip labelled `p.5` scroll the player to different music. The takes and their audio are
+   * untouched; only the now-meaningless jump target goes. (Same standard this file already applies
+   * to a text draft and to pixel ink.)
+   *
+   * The key folds in the page TURNS as well as the size/reader/count, because an edit can move a
+   * break without changing how many pages there are. The first settle only records the key — merely
+   * opening a piece must never wipe anything.
+   */
+  const layoutKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pageInfo.count) return; // not laid out yet
+    const turns = serializeOverrides(loadOverrides(musicXmlUrl));
+    const key = `${size}:${perPage ? "pp" : "one"}:${pageInfo.count}:${turns}`;
+    if (layoutKeyRef.current && layoutKeyRef.current !== key) useRecordings.getState().clearPages();
+    layoutKeyRef.current = key;
+  }, [size, perPage, pageInfo.count, musicXmlUrl, renderTick]);
+
   useEffect(() => {
     if (renderTick === 0) return; // nothing engraved yet
     const fill = fillRef.current;
@@ -917,7 +998,10 @@ export function FullscreenScore({
         />
       </div>
 
-      {/* TEMP DEBUG — remove after device verification */}
+      {/* The failed-turn readout. Mounted only while `dbgText` is set — i.e. only in the seconds
+          after a swipe that should have turned the page and free-scrolled instead. The rest of the
+          time the sheet carries nothing. */}
+      {dbgText && (
       <div
         style={{
           position: "absolute",
@@ -934,12 +1018,13 @@ export function FullscreenScore({
           wordBreak: "break-all",
         }}
       >
-        {`size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
+        {`turn fell back to free scroll — size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
         {derived?.auto
           ? ` FIT eu=${Math.round(derived.units)} M=${derived.densest} C=${Math.round(derived.capacity)} `
           : " "}
         {dbgText}
       </div>
+      )}
 
       {/* Typing a text note. A PANEL, not an input floating at the tap point — `PdfReader`'s
           reasoning verbatim: the spot the player tapped can sit under the keyboard, and an input
@@ -975,6 +1060,22 @@ export function FullscreenScore({
             ✕
           </button>
         </div>
+      )}
+
+      {/* The takes recorded against this piece — the PDF reader's panel, unchanged. `page` tags a
+          new take with what was on screen, and jumping back scrolls whichever reader is mounted. */}
+      {recordingsOpen && (
+        <RecordingsPanel
+          scoreId={scoreId}
+          // ONE-BASED, matching the panel's contract (it prints `p.N` and treats 0 as "no page", so
+          // a take on the first page would lose its jump chip). This reader counts pages from 0
+          // internally — hence the +1 here and the -1 on the way back.
+          page={pageInfo.current + 1}
+          onJumpToPage={(n) =>
+            (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1)
+          }
+          onClose={() => setRecordingsOpen(false)}
+        />
       )}
 
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
@@ -1113,6 +1214,22 @@ export function FullscreenScore({
             onClick={() => (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns()}
           >
             ⤵
+          </button>
+        )}
+        {/* Record or play a performance against this sheet — the PDF reader's 🎙, on a score.
+            A preview owns no takes (nothing to record against until the piece is yours). */}
+        {saved && (
+          <button
+            aria-label="Recordings"
+            title="Recordings"
+            aria-pressed={recordingsOpen}
+            style={barBtnStyle(recordingsOpen)}
+            onClick={() => setRecordingsOpen((v) => !v)}
+          >
+            🎙
+            {recordingCount > 0 && (
+              <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
+            )}
           </button>
         )}
         {saved && (
@@ -1263,7 +1380,9 @@ const overlayStyle: CSSProperties = {
   position: "fixed",
   inset: 0,
   zIndex: 1000,
-  background: "#fff",
+  // The PDF reader's reader grey, verbatim — pages of engraved music must end against the same
+  // backdrop pages of a scan do, or the card edge below has nothing to read against.
+  background: "#525659",
   overflow: "hidden",
   boxSizing: "border-box",
   display: "flex",
@@ -1518,6 +1637,11 @@ const saveFailedStyle: CSSProperties = {
   right: 12,
   top: "calc(env(safe-area-inset-top, 0px) + 110px)",
   zIndex: 1003,
+  // A passive notice — it must never eat a tap. It shares this z-index with the recordings panel
+  // and renders later, so without this it hit-tests FIRST and swallows presses on the strip of
+  // panel it happens to cross (`skippedNoticeStyle` below is transparent to pointers for the same
+  // reason).
+  pointerEvents: "none",
   margin: "0 auto",
   maxWidth: 420,
   padding: "8px 12px",

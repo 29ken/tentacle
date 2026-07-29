@@ -2612,6 +2612,32 @@ html.dark .score-wrap {
   position: relative;
 }
 
+/* ---- the immersive readers' PAGE CARD ---------------------------------------
+   A page of engraved music should end the way a page of a scan does. `PdfReader`
+   marks each page with a hairline edge plus a drop shadow against the reader
+   grey: at the reading fit that is the seam a swipe snaps across, and zoomed in
+   it is the only thing that still says "one page ended, the next begins". The
+   two MusicXML readers now carry the identical treatment — the single frozen
+   engraving styles OSMD's own page wrappers, the per-page reader its uniform
+   page boxes — so the three readers present a page the same way.
+
+   Scoped to `.score-immersive`: the INLINE surfaces (the detail-page preview,
+   the live stage) sit on their own plate inside a card and would gain a second,
+   wrong edge. */
+.score-immersive .score-wrap {
+  /* `PdfReader`'s reader grey, verbatim — the shadow needs something to fall onto. */
+  background: #525659;
+  border-radius: 0;
+}
+
+.score-immersive [id^="osmdCanvasPage"],
+.score-immersive .score-host {
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.28),
+    0 3px 12px rgba(0, 0, 0, 0.5);
+}
+
 .score-flag {
   position: absolute;
   /* Pinned to light-red: the plate stays white in both schemes */

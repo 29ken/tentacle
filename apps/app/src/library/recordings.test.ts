@@ -91,6 +91,39 @@ describe("the store", () => {
     ]);
   });
 
+  it("forgets remembered pages when the layout re-flows, keeping the takes", async () => {
+    // An engraved score re-paginates (a size preset, a page-turn edit), so a stored page stops
+    // meaning anything. The take survives; only its now-wrong jump target goes.
+    const { storage, map } = fakeStorage();
+    useRecordings.getState().open("scoreA", storage);
+    await useRecordings.getState().add(new Blob(["x"]), meta("Take 1"), storage);
+    await useRecordings.getState().add(new Blob(["y"]), meta("Take 2"), storage);
+    expect(useRecordings.getState().list.every((r) => r.page === 1)).toBe(true);
+
+    useRecordings.getState().clearPages(storage);
+
+    const list = useRecordings.getState().list;
+    expect(list.map((r) => r.title)).toEqual(["Take 2", "Take 1"]); // takes intact, order intact
+    expect(list.every((r) => r.page === 0)).toBe(true); // 0 = the panel shows no jump chip
+    // …and it is written through, so a reopen does not resurrect the stale pages.
+    expect(parseRecordings(map.get(recordingsKey("scoreA")) ?? null).every((r) => r.page === 0)).toBe(
+      true,
+    );
+  });
+
+  it("does not write when no take remembers a page", async () => {
+    const { storage, map } = fakeStorage();
+    useRecordings.getState().open("scoreB", storage);
+    await useRecordings.getState().add(new Blob(["x"]), { ...meta("Take 1"), page: 0 }, storage);
+    const before = map.get(recordingsKey("scoreB"));
+    const listBefore = useRecordings.getState().list;
+
+    useRecordings.getState().clearPages(storage);
+
+    expect(map.get(recordingsKey("scoreB"))).toBe(before);
+    expect(useRecordings.getState().list).toBe(listBefore); // same reference: no needless render
+  });
+
   it("restores a score's takes on reopen — the whole point", async () => {
     const { storage } = fakeStorage();
     useRecordings.getState().open("hashA", storage);
