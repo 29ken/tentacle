@@ -25,6 +25,15 @@ interface KaraokeViewProps {
 }
 
 /**
+ * Public/friends studios are deferred on a backend budget (see the matching flag
+ * in community/CommunityView.tsx, which hides the "Live now" browse list). With
+ * nowhere to be discovered from, going live would only burn the 12s presence
+ * heartbeat, so the door offers the private room alone. Flip to `true` to bring
+ * the Friends/Everyone rooms back — presence and the room UI are untouched.
+ */
+const SOCIAL_STUDIOS_ENABLED = false;
+
+/**
  * Karaoke — the Studio door. A "get ready to practice" screen that sits on a
  * root tab like Home or Community, so the bottom nav stays put underneath it
  * (App.tsx). It's built in the home screen's language: a dark hero with Inky,
@@ -88,48 +97,65 @@ export function KaraokeView({
         </span>
       </div>
 
-      <span className="studio-door-label">Choose your room</span>
+      {SOCIAL_STUDIOS_ENABLED && <span className="studio-door-label">Choose your room</span>}
 
       <div className="studio-door-rooms">
-        <button className="studio-room-tile" onClick={() => enterStudio("private")}>
-          <span className="studio-room-ico" aria-hidden="true">
-            <PersonIcon />
-          </span>
-          <span className="studio-room-name">Just me</span>
-          <span className="studio-room-desc">A private room — no one watching.</span>
-        </button>
+        {SOCIAL_STUDIOS_ENABLED ? (
+          <>
+            <button className="studio-room-tile" onClick={() => enterStudio("private")}>
+              <span className="studio-room-ico" aria-hidden="true">
+                <PersonIcon />
+              </span>
+              <span className="studio-room-name">Just me</span>
+              <span className="studio-room-desc">A private room — no one watching.</span>
+            </button>
 
-        <button
-          className="studio-room-tile"
-          disabled={!signedIn}
-          onClick={() => enterStudio("friends")}
-        >
-          <span className="studio-room-ico" aria-hidden="true">
-            <PeopleIcon />
-          </span>
-          <span className="studio-room-name">Friends</span>
-          <span className="studio-room-desc">Let friends drop in and cheer you on.</span>
-        </button>
+            <button
+              className="studio-room-tile"
+              disabled={!signedIn}
+              onClick={() => enterStudio("friends")}
+            >
+              <span className="studio-room-ico" aria-hidden="true">
+                <PeopleIcon />
+              </span>
+              <span className="studio-room-name">Friends</span>
+              <span className="studio-room-desc">Let friends drop in and cheer you on.</span>
+            </button>
 
-        <button
-          className="studio-room-tile wide"
-          disabled={!signedIn}
-          onClick={() => enterStudio("public")}
-        >
-          <span className="studio-room-ico" aria-hidden="true">
-            <ShareIcon />
-          </span>
-          <span className="studio-room-text">
-            <span className="studio-room-name">Everyone</span>
-            <span className="studio-room-desc">
-              Go live — anyone in the community can watch you play.
+            <button
+              className="studio-room-tile wide"
+              disabled={!signedIn}
+              onClick={() => enterStudio("public")}
+            >
+              <span className="studio-room-ico" aria-hidden="true">
+                <ShareIcon />
+              </span>
+              <span className="studio-room-text">
+                <span className="studio-room-name">Everyone</span>
+                <span className="studio-room-desc">
+                  Go live — anyone in the community can watch you play.
+                </span>
+              </span>
+              <ChevronRightIcon />
+            </button>
+          </>
+        ) : (
+          /* Sole room while social studios are deferred — `wide` so it fills the
+             row the two-up bento would otherwise leave half-empty. */
+          <button className="studio-room-tile wide" onClick={() => enterStudio("private")}>
+            <span className="studio-room-ico" aria-hidden="true">
+              <PersonIcon />
             </span>
-          </span>
-          <ChevronRightIcon />
-        </button>
+            <span className="studio-room-text">
+              <span className="studio-room-name">Just me</span>
+              <span className="studio-room-desc">A private room — no one watching.</span>
+            </span>
+            <ChevronRightIcon />
+          </button>
+        )}
       </div>
 
-      {!signedIn && (
+      {SOCIAL_STUDIOS_ENABLED && !signedIn && (
         <p className="studio-door-hint">
           Sign in (Account tab) to practise with friends or go live.
         </p>
