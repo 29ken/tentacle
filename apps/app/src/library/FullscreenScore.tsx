@@ -1348,7 +1348,9 @@ const overlayStyle: CSSProperties = {
   position: "fixed",
   inset: 0,
   zIndex: 1000,
-  background: "#fff",
+  // The PDF reader's reader grey, verbatim — pages of engraved music must end against the same
+  // backdrop pages of a scan do, or the card edge below has nothing to read against.
+  background: "#525659",
   overflow: "hidden",
   boxSizing: "border-box",
   display: "flex",

@@ -2113,7 +2113,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // Immersive fills its parent (the fullscreen shell) as a flex column, so the sheet takes the
     // height the shell gives it rather than the inline `max-height: 60vh`.
     <div
-      className="score-viewer"
+      // `score-immersive` scopes the PDF-style page card (hairline + drop shadow) to the fullscreen
+      // readers: the inline surfaces (preview, live stage) sit on their own plate and must not gain
+      // page edges. See `styles.css`.
+      className={immersive ? "score-viewer score-immersive" : "score-viewer"}
       style={{
         position: "relative",
         ...(immersive

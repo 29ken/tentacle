@@ -1371,7 +1371,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
 
     return (
       <div
-        className="score-viewer"
+        className="score-viewer score-immersive"
         style={{ position: "relative", margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
       >
         <div
