@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { StudioTimelineEvent } from "../api/student.ts";
 import {
   addMs,
+  buildStudioTimeline,
   dayKey,
   emptyTotals,
   formatDuration,
   formatPractisedTime,
+  formatSpan,
+  LOBBY_LABEL,
   pruneDaily,
   todayMs,
   weekDayKeys,
@@ -85,5 +89,82 @@ describe("studioTime — prune + format", () => {
     expect(formatPractisedTime(60)).toBe("1h");
     expect(formatPractisedTime(90)).toBe("1h 30m");
     expect(formatPractisedTime(750)).toBe("12h 30m");
+  });
+});
+
+describe("studioTime — session timeline", () => {
+  const ev = (
+    kind: StudioTimelineEvent["kind"],
+    at_ms: number,
+    detail?: string,
+  ): StudioTimelineEvent => ({ at_ms, active_ms: at_ms, kind, ...(detail ? { detail } : {}) });
+
+  it("a session with no events is one free-practice stretch", () => {
+    expect(buildStudioTimeline([], 600_000)).toEqual([
+      { kind: "lobby", label: LOBBY_LABEL, atMs: 0, durationMs: 600_000 },
+    ]);
+  });
+
+  it("runs each stretch to the next marker, and the last to the end", () => {
+    const out = buildStudioTimeline(
+      [ev("tool", 120_000, "Tuner"), ev("tool", 300_000, "Metronome")],
+      900_000,
+    );
+    expect(out).toEqual([
+      { kind: "lobby", label: LOBBY_LABEL, atMs: 0, durationMs: 120_000 },
+      { kind: "tool", label: "Tuner", atMs: 120_000, durationMs: 180_000 },
+      { kind: "tool", label: "Metronome", atMs: 300_000, durationMs: 600_000 },
+    ]);
+  });
+
+  it("credits time back in the lobby to the lobby, not the tool just closed", () => {
+    const out = buildStudioTimeline(
+      [ev("tool", 60_000, "Tuner"), ev("lobby", 120_000)],
+      3_600_000,
+    );
+    expect(out[1]).toMatchObject({ kind: "tool", label: "Tuner", durationMs: 60_000 });
+    expect(out[2]).toMatchObject({ kind: "lobby", durationMs: 3_480_000 });
+  });
+
+  it("shows breaks and puts you back where you were afterwards", () => {
+    const out = buildStudioTimeline(
+      [
+        ev("tool", 60_000, "Scales & arpeggios"),
+        ev("break_start", 300_000),
+        ev("break_end", 480_000),
+      ],
+      600_000,
+    );
+    expect(out.map((s) => [s.kind, s.label, s.durationMs])).toEqual([
+      ["lobby", LOBBY_LABEL, 60_000],
+      ["tool", "Scales & arpeggios", 240_000],
+      ["break", "Break", 180_000],
+      ["tool", "Scales & arpeggios", 120_000], // resumed into the same tool
+    ]);
+  });
+
+  it("drops stretches nobody spent time in and merges what that leaves adjacent", () => {
+    // Tapping straight through the shelf: Tuner opened and closed instantly.
+    const out = buildStudioTimeline(
+      [ev("tool", 60_000, "Tuner"), ev("lobby", 60_000)],
+      600_000,
+    );
+    expect(out).toEqual([{ kind: "lobby", label: LOBBY_LABEL, atMs: 0, durationMs: 600_000 }]);
+  });
+
+  it("clamps events past the end of the session", () => {
+    const out = buildStudioTimeline([ev("tool", 999_000, "Tuner")], 600_000);
+    expect(out).toEqual([
+      { kind: "lobby", label: LOBBY_LABEL, atMs: 0, durationMs: 600_000 },
+    ]);
+  });
+
+  it("formatSpan is a coarse stretch length", () => {
+    expect(formatSpan(0)).toBe("0s");
+    expect(formatSpan(20_000)).toBe("20s");
+    expect(formatSpan(59_000)).toBe("59s");
+    expect(formatSpan(240_000)).toBe("4m");
+    expect(formatSpan(3_900_000)).toBe("1h 05m");
+    expect(formatSpan(7_200_000)).toBe("2h");
   });
 });

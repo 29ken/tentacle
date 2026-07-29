@@ -1,14 +1,6 @@
-import { useEffect, type ReactNode } from "react";
-import {
-  MetronomeIcon,
-  MicIcon,
-  PauseIcon,
-  ScoreIcon,
-  SearchIcon,
-  TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
-} from "../ui/icons.tsx";
+import { useEffect } from "react";
+import { PauseIcon } from "../ui/icons.tsx";
+import { TOOLS, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -29,23 +21,6 @@ export interface StudioViewProps {
   /** Open the Lessons tool (record → transcribe → summarize). */
   onOpenLessons: () => void;
 }
-
-interface Tool {
-  label: string;
-  icon: ReactNode;
-  hue: string;
-  onOpen: keyof StudioViewProps;
-}
-
-const TOOLS: Tool[] = [
-  { label: "Tuner", icon: <TuneIcon />, hue: "violet", onOpen: "onOpenTuner" },
-  { label: "Metronome", icon: <MetronomeIcon />, hue: "cyan", onOpen: "onOpenMetronome" },
-  { label: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink", onOpen: "onOpenScales" },
-  { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
-  { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
-  { label: "Play a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
-  { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
-];
 
 const VIS_LABEL: Record<StudioVisibility, string> = {
   public: "Public studio",

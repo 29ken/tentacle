@@ -619,7 +619,9 @@ export interface StudioTimelineEvent {
   at_ms: number;
   /** Active (accrued) ms at that moment — the practice clock, breaks excluded. */
   active_ms: number;
-  kind: "tool" | "break_start" | "break_end";
+  /** "lobby" = back out of a tool, into the studio room itself. The server only
+   *  reads "break_start" today and ignores kinds it doesn't know. */
+  kind: "tool" | "lobby" | "break_start" | "break_end";
   /** The tool name for kind "tool". */
   detail?: string;
 }

@@ -62,6 +62,7 @@ import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { BreakScreen } from "./studio/BreakScreen.tsx";
+import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
 import { LockPrompt } from "./ui/LockPrompt.tsx";
@@ -637,6 +638,9 @@ export function App() {
       {/* Full-screen while the practice clock is paused — at the root, so it
           covers the studio lobby and any tool the session opened into. */}
       <BreakScreen />
+      {/* And once the session ends — same reasoning: you can walk out from the
+          lobby, the break screen, or the studio's trip to the Library. */}
+      <StudioSummary />
       {welcomeOpen && <Welcome onClose={closeWelcome} />}
       {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
