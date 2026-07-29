@@ -5,6 +5,7 @@ import {
   columnPageTops,
   leftPageOfRow,
   pageBoxOrigins,
+  pageTurnStops,
   rowOfPage,
   spreadRowCount,
   spreadRowTops,
@@ -123,5 +124,72 @@ describe("pageBoxOrigins", () => {
 
   it("is empty for no pages", () => {
     expect(pageBoxOrigins(0, true, W, GAP, PITCH)).toEqual([]);
+  });
+});
+
+describe("horizontal turn axis", () => {
+  // A page box 100 wide, gap 10, and a vertical pitch of 160 (box height + gap).
+  const W = 100;
+  const GAP = 10;
+  const PITCH_Y = 160;
+  // Across the screen the step between pages is the box width plus its gap.
+  const PITCH_X = W + GAP;
+
+  it("lays single pages out across the screen, not down it", () => {
+    const o = pageBoxOrigins(3, false, W, GAP, PITCH_X, "horizontal");
+    expect(o).toEqual([
+      { x: 0, y: 0 },
+      { x: 110, y: 0 },
+      { x: 220, y: 0 },
+    ]);
+  });
+
+  it("keeps a spread's two leaves side by side and steps whole spreads sideways", () => {
+    // Pages 0|1 are one open book, 2|3 the next. Within a pair the leaves are W+GAP apart; the
+    // NEXT pair starts a full spread-width plus a gap further along.
+    const o = pageBoxOrigins(4, true, W, GAP, PITCH_X, "horizontal");
+    expect(o.map((p) => p.x)).toEqual([0, 110, 220, 330]);
+    expect(o.every((p) => p.y === 0)).toBe(true);
+  });
+
+  it("leaves the vertical arrangement exactly as it was", () => {
+    // The default argument must be a no-op for every existing caller.
+    expect(pageBoxOrigins(3, false, W, GAP, PITCH_Y)).toEqual(
+      pageBoxOrigins(3, false, W, GAP, PITCH_Y, "vertical"),
+    );
+    expect(pageBoxOrigins(4, true, W, GAP, PITCH_Y)).toEqual([
+      { x: 0, y: 0 },
+      { x: 110, y: 0 },
+      { x: 0, y: 160 },
+      { x: 110, y: 160 },
+    ]);
+  });
+});
+
+describe("pageTurnStops", () => {
+  const W = 100;
+  const GAP = 10;
+
+  it("gives one stop per page in a single file", () => {
+    expect(pageTurnStops(3, false, W, GAP, 160)).toEqual([0, 160, 320]);
+    expect(pageTurnStops(3, false, W, GAP, W + GAP, "horizontal")).toEqual([0, 110, 220]);
+  });
+
+  it("gives one stop per SPREAD — a turn moves past both leaves at once", () => {
+    // Four pages, two open books: two stops, not four.
+    expect(pageTurnStops(4, true, W, GAP, 160)).toEqual([0, 160]);
+    expect(pageTurnStops(4, true, W, GAP, W + GAP, "horizontal")).toEqual([0, 220]);
+  });
+
+  it("cannot drift from where the boxes actually are", () => {
+    // The stops ARE the distinct box coordinates along the axis — the invariant that lets the
+    // settle physics stay axis-agnostic.
+    const origins = pageBoxOrigins(5, false, W, GAP, W + GAP, "horizontal");
+    expect(pageTurnStops(5, false, W, GAP, W + GAP, "horizontal")).toEqual(origins.map((o) => o.x));
+  });
+
+  it("handles an empty or single-page score", () => {
+    expect(pageTurnStops(0, false, W, GAP, 160)).toEqual([]);
+    expect(pageTurnStops(1, false, W, GAP, 160, "horizontal")).toEqual([0]);
   });
 });
