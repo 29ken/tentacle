@@ -1468,6 +1468,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   inkColor={annotation.inkColor}
                   layer={annotation.layer ?? "student"}
                   onAdd={annotation.onAdd}
+                  onTextAt={annotation.onTextAt}
                   onErase={annotation.onErase}
                   onSkipped={annotation.onSkippedChange}
                   penSeen={penMode}
@@ -1504,9 +1505,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         {annotation && paletteControls && (
           <StampPalette
             tool={annotation.tool}
-            onToolChange={(t) => {
-              if (t !== "text") paletteControls.onToolChange(t);
-            }}
+            // A frozen engraving IS a stable page: pixel anchors survive it, and the composer panel
+            // docks clear of the keyboard — the two reasons this was withheld are both answered.
+            allowText
+            onToolChange={paletteControls.onToolChange}
             stampSymbol={annotation.stampSymbol}
             onStampChange={paletteControls.onStampChange}
             inkColor={annotation.inkColor}

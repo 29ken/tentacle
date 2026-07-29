@@ -119,7 +119,7 @@ import {
 import { StampPalette } from "../library/annot/StampPalette.tsx";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
 import type { LayoutSnapshot } from "../library/annot/anchors.ts";
-import type { Mark, StampSymbol } from "../library/annot/types.ts";
+import type { Anchor, Mark, StampSymbol } from "../library/annot/types.ts";
 
 interface Overlay {
   left: number;
@@ -137,6 +137,12 @@ export interface AnnotationProps {
   inkColor: string;
   layer?: "student" | "teacher";
   onAdd: (mark: Mark) => void;
+  /**
+   * A tap with the TEXT tool landed at this (pixel) anchor — the surface should ask for the words
+   * and add the finished mark through `onAdd`. Absent = this shell offers no text notes, and the
+   * reader passes nothing down, so such a tap does nothing.
+   */
+  onTextAt?: (anchor: Anchor) => void;
   onErase: (ids: string[]) => void;
   /** Marks the current layout cannot place. Surfaced so they are never silently missing. */
   onSkippedChange?: (count: number) => void;
@@ -2262,6 +2268,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 inkColor={annotation.inkColor}
                 layer={annotation.layer ?? "student"}
                 onAdd={annotation.onAdd}
+            onTextAt={annotation.onTextAt}
                 onErase={annotation.onErase}
                 onSkipped={annotation.onSkippedChange}
                 penSeen={penMode}
@@ -2304,11 +2311,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       {annotation && paletteControls && !previewOnly && (
         <StampPalette
           tool={annotation.tool}
-          onToolChange={(t) => {
-            // The palette's vocabulary is one member wider than this surface's; `text` is not
-            // rendered above, so this narrowing can only ever drop an impossible value.
-            if (t !== "text") paletteControls.onToolChange(t);
-          }}
+          // A frozen engraving IS a stable page: pixel anchors survive it, and the composer panel
+          // docks clear of the keyboard — the two reasons this was withheld are both answered.
+          allowText
+          onToolChange={paletteControls.onToolChange}
           stampSymbol={annotation.stampSymbol}
           onStampChange={paletteControls.onStampChange}
           inkColor={annotation.inkColor}

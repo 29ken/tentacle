@@ -33,8 +33,8 @@ import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
-import { PEN_COLOR } from "./annot/exportPdf.ts";
-import type { StampSymbol } from "./annot/types.ts";
+import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
+import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
  * Full-screen sheet-music reader for a library piece.
@@ -96,6 +96,13 @@ const TOP_BAR_H = 64;
  * per passage.
  */
 const DEFAULT_STAMP: StampSymbol = "bowDown";
+
+/** Ids need only be unique within one document; `randomUUID` is absent in older WebViews. Same
+ *  shape as `PdfReader`'s and `MarkOverlay`'s — the marks they produce share one document. */
+const newMarkId = (): string =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
 /** How long the piece actually PLAYS, in seconds — repeats expanded, each section at its own
  *  tempo. (The written length would under-report a piece with repeats.) */
@@ -283,6 +290,33 @@ export function FullscreenScore({
   const [tool, setTool] = useState<AnnotTool>("select");
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  /**
+   * A text note being typed: WHERE it goes (the anchor the tap produced) and the words so far. Two
+   * pieces of state rather than a mark in the document, because a note with no words is not a mark —
+   * cancelling must leave nothing behind, and the undo history must see one entry, not a placeholder
+   * plus an edit. `PdfReader`'s flow exactly, so the two readers type notes the same way.
+   */
+  const [pendingText, setPendingText] = useState<Anchor | null>(null);
+  const [textDraft, setTextDraft] = useState("");
+  const commitText = (): void => {
+    const anchor = pendingText;
+    const body = textDraft.trim();
+    setPendingText(null);
+    setTextDraft("");
+    // An empty note is a cancel, not an invisible mark parked on the page.
+    if (!anchor || !body) return;
+    applyMarks((d) =>
+      addMark(d, {
+        kind: "text",
+        id: newMarkId(),
+        text: body,
+        size: TEXT_SIZE_FRACTION,
+        anchor,
+        layer: "student",
+        at: Date.now(),
+      }),
+    );
+  };
   /** Marks the current layout could not place. Surfaced, never silently dropped. */
   const [skipped, setSkipped] = useState(0);
 
@@ -591,6 +625,11 @@ export function FullscreenScore({
       if (m.anchor.kind === "pixel") saveReaderMode(scoreId, perPage ? "perPage" : "single");
       applyMarks((d) => addMark(d, m));
     },
+    // The tap only names the spot; the panel below asks for the words (see `commitText`).
+    onTextAt: (anchor) => {
+      setTextDraft("");
+      setPendingText(anchor);
+    },
     onErase: (ids) => applyMarks((d) => removeMarks(d, ids)),
     onSkippedChange: setSkipped,
     // The top bar is pinned visible for all of marking mode — a top-docked palette must clear it.
@@ -817,6 +856,37 @@ export function FullscreenScore({
           : " "}
         {dbgText}
       </div>
+
+      {/* Typing a text note. A PANEL, not an input floating at the tap point — `PdfReader`'s
+          reasoning verbatim: the spot the player tapped can sit under the keyboard, and an input
+          that scrolls itself out of view is unusable exactly when it matters. Stops its own clicks
+          so typing never toggles the chrome underneath. */}
+      {pendingText && (
+        <div style={textPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <input
+            autoFocus
+            value={textDraft}
+            placeholder="poco rit."
+            aria-label="Annotation text"
+            style={textInputStyle}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitText();
+              if (e.key === "Escape") setPendingText(null);
+            }}
+          />
+          <button style={barBtnStyle(false)} onClick={commitText} aria-label="Add text">
+            ✓
+          </button>
+          <button
+            style={barBtnStyle(false)}
+            onClick={() => setPendingText(null)}
+            aria-label="Cancel text"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
@@ -1115,6 +1185,38 @@ const overlayStyle: CSSProperties = {
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",
   paddingRight: "env(safe-area-inset-right, 0px)",
+};
+
+/**
+ * The text-note composer. Docked ABOVE the bottom edge (clear of the home indicator) rather than at
+ * the tap point, so the on-screen keyboard never covers what is being typed — `PdfReader`'s panel,
+ * restyled with this shell's chrome tokens.
+ */
+const textPanelStyle: CSSProperties = {
+  position: "absolute",
+  left: "50%",
+  transform: "translateX(-50%)",
+  bottom: "calc(env(safe-area-inset-bottom, 0px) + 96px)",
+  zIndex: 1004,
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "8px 10px",
+  borderRadius: 14,
+  background: "rgba(0,0,0,.88)",
+  width: "min(460px, 94vw)",
+};
+
+const textInputStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  height: 44,
+  padding: "0 10px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.3)",
+  background: "rgba(255,255,255,.08)",
+  color: "#fff",
+  fontSize: 16, // 16px keeps iOS from zooming the page on focus
 };
 
 /** Fills the shell so the immersive `ScoreView` inside takes the whole height. */
