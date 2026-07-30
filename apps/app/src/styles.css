@@ -2624,6 +2624,17 @@ html.dark .score-wrap {
    Scoped to `.score-immersive`: the INLINE surfaces (the detail-page preview,
    the live stage) sit on their own plate inside a card and would gain a second,
    wrong edge. */
+/* While a WRITER is armed, the sheet must not move under the hand — no native scroll, no flick
+   turn (Ken; PdfReader freezes its scroller for the whole of marking mode). Declarative because
+   WebKit resolves touch-action when a touch STARTS — setting it in a pointerdown is too late for
+   that gesture. A CLASS, not an inline style: the turn/pan handlers write wrap.style.touchAction
+   themselves and reset it to "", which drops the inline declaration and lets this apply again,
+   where an inline value from React would be clobbered. Hand-driven panning of a zoomed page still
+   works — it writes scroll offsets directly rather than relying on the browser. */
+.score-wrap.marking {
+  touch-action: none;
+}
+
 .score-immersive .score-wrap {
   /* `PdfReader`'s reader grey, verbatim — the shadow needs something to fall onto. */
   background: #525659;

@@ -78,6 +78,7 @@ import {
   fitPageContain,
   fitPageScale,
   fitSpreadContain,
+  FROZEN_PAGE_ASPECT,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
@@ -584,6 +585,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const navByFingerRef = useRef(false);
   navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
+  /** Is a WRITER armed? While it is, a flick must not turn the page — pen or finger (Ken, matching
+   *  PdfReader, which freezes its scroller for all of marking). The `marking` class kills NATIVE
+   *  scroll (declaratively — WebKit resolves touch-action at touch start); this ref stands the
+   *  hand-driven turn down — both, since each covers what the other cannot. Panning a zoomed page
+   *  stays alive: it is hand-driven and checked separately. */
+  const toolArmed = !!annotation && annotation.tool !== "select";
+  const toolArmedRef = useRef(false);
+  toolArmedRef.current = toolArmed;
   /**
    * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
@@ -793,7 +802,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    * and a position either way.
    */
   const turnAxis = useSheetPrefs((st) => st.direction);
-  const horizontal = turnAxis === "horizontal";
+  // Immersive-gated: the INLINE surfaces (detail-page preview, live stage) have no page turns to
+  // orient — laying THEIR pages in a sideways row would break the preview's first-line clip and
+  // the live stage's vertical auto-scroll. Only the fullscreen reader follows the setting.
+  const horizontal = immersive && turnAxis === "horizontal";
   /** For the once-registered touch listeners, which must read the latest value without re-subscribing. */
   const horizontalRef = useRef(horizontal);
   horizontalRef.current = horizontal;
@@ -813,6 +825,35 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   /** How many pages the last render produced. State, not a ref: sideways the HOST's width depends
    *  on it, and a ref cannot re-render the layout that depends on it. */
   const [pageCount, setPageCount] = useState(1);
+  /**
+   * One SCROLLPORT along the turn axis, in canonical px — the SLOT each turn unit (a page, or a
+   * spread's open book) must occupy so the next unit can never peek into this one's screen. The
+   * first attempt measured it against the padding-subtracted fit box, which in the common portrait
+   * fit collapses to the page itself and the next page's clef stays visible in the padding zone —
+   * the port is the honest measure. Computed in `refit` (where the fit is known); `slotTick`
+   * re-runs the measure pass when it moves. A ref + tick rather than plain state because the
+   * gesture listeners and `applySpreadStyles` read it outside render.
+   */
+  const slotAlongRef = useRef(0);
+  const [slotTick, setSlotTick] = useState(0);
+  /** The minimum visible seam between two turn units, canonical px — the floor under the slot. */
+  const PAGE_SEAM_PX = 16;
+  /**
+   * How far into its slot a sideways turn unit is shifted so it sits CENTERED — the PDF reader's
+   * presentation — instead of flush against the slot's left edge. Half the slot's leftover, floored.
+   * ONE function feeds the margins (`applySpreadStyles`), the flick grid (`turnStops` subtracts it
+   * back out — a stop is a SLOT start, so landing on one shows the unit centered) and every jump
+   * (`scrollToPage`, the rotation restore), so the three can never disagree about where a slot is.
+   */
+  const horizLeadIn = useCallback((): number => {
+    if (!horizontalRef.current) return 0;
+    const slot = slotAlongRef.current;
+    if (!(slot > 0)) return 0;
+    const pageW = frozenPageWidthPx(effectiveUnitsRef.current);
+    const unit = spreadRef.current ? pageW * 2 + PAGE_SEAM_PX : pageW;
+    const seam = Math.max(PAGE_SEAM_PX, Math.round(slot - unit));
+    return Math.max(0, Math.floor(seam / 2));
+  }, []);
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
   const spreadPrefRef = useRef(spreadInLandscape);
@@ -820,26 +861,72 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const applySpreadStyles = useCallback((on: boolean) => {
     const host = hostRef.current;
     if (!host) return;
-    // A ROW is a row whether it holds two pages (the spread) or all of them (sideways turns) — the
-    // same inline-block trick either way, which is why this one function covers both. Sideways also
-    // needs the host to stop wrapping, or the pages would flow onto a second line at narrow widths.
-    const row = on || horizontalRef.current;
-    host.style.whiteSpace = horizontalRef.current ? "nowrap" : "";
-    const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
-    wraps.forEach((w) => {
-      if (row) {
-        w.style.display = "inline-block";
-        w.style.verticalAlign = "top";
-        w.style.width = `${frozenPageWidthPx(effectiveUnits)}px`;
-        w.style.whiteSpace = horizontalRef.current ? "normal" : "";
-      } else {
-        w.style.display = "";
-        w.style.verticalAlign = "";
-        w.style.width = "";
+    // The inline surfaces keep the legacy arrangement exactly — a plain stack, a spread-only row,
+    // no seams: their fit/scroll models (first-line clip, live-stage auto-fit) were built on it.
+    if (!immersive) {
+      host.style.whiteSpace = "";
+      const wrapsLegacy = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
+      wrapsLegacy.forEach((w) => {
+        if (on) {
+          w.style.display = "inline-block";
+          w.style.verticalAlign = "top";
+          w.style.width = `${frozenPageWidthPx(effectiveUnits)}px`;
+        } else {
+          w.style.display = "";
+          w.style.verticalAlign = "";
+          w.style.width = "";
+        }
         w.style.whiteSpace = "";
+        w.style.marginBottom = "";
+        w.style.marginRight = "";
+        w.style.marginLeft = "";
+      });
+      return;
+    }
+    const horiz = horizontalRef.current;
+    const pageW = frozenPageWidthPx(effectiveUnits);
+    const pageH = pageW * FROZEN_PAGE_ASPECT;
+    const slot = slotAlongRef.current;
+    // The space AFTER each turn unit that makes its slot one whole scrollport — so the next unit
+    // can never peek into this one's screen. Floored at a visible seam: a page taller than the
+    // port (the landscape width-fill) still reads as separate sheets.
+    const seamAfterPage = Math.max(PAGE_SEAM_PX, Math.round(slot - (horiz ? pageW : pageH)));
+    const seamAfterSpread = Math.max(PAGE_SEAM_PX, Math.round(slot - (pageW * 2 + PAGE_SEAM_PX)));
+    host.style.whiteSpace = horiz ? "nowrap" : "";
+    const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
+    wraps.forEach((w, i) => {
+      // Inline-block for EVERY arrangement, the vertical stack included (the host is one page wide,
+      // so each page wraps to its own line): inline-block margins never collapse, which is what
+      // keeps the seams inside `host.offsetHeight` — the `natural` size the sizer, the scaled layer
+      // and the marks overlay are all cut from. A collapsed last seam would leave the final stop
+      // past `maxScroll` and the last page resting short.
+      w.style.display = "inline-block";
+      w.style.verticalAlign = "top";
+      w.style.width = `${pageW}px`;
+      w.style.whiteSpace = horiz ? "normal" : "";
+      if (horiz) {
+        // Sideways: the slot's leftover is SPLIT around each unit so it sits centered (the lead-in
+        // before it, the rest after). In a spread the unit is the open book: the lead precedes the
+        // LEFT leaf, a small gutter binds the pair, and the remainder follows the RIGHT leaf.
+        const lead = horizLeadIn();
+        if (on) {
+          w.style.marginLeft = i % 2 === 0 ? `${lead}px` : "0px";
+          w.style.marginRight =
+            i % 2 === 0 ? `${PAGE_SEAM_PX}px` : `${Math.max(0, seamAfterSpread - lead)}px`;
+        } else {
+          w.style.marginLeft = `${lead}px`;
+          w.style.marginRight = `${Math.max(0, seamAfterPage - lead)}px`;
+        }
+        w.style.marginBottom = "";
+      } else {
+        // Stacked (or 2-up rows): the seam goes BELOW. Both leaves of a row carry it, so the row
+        // pitch is one slot; leaves sit side by side bound by the host's two-page width.
+        w.style.marginBottom = `${seamAfterPage}px`;
+        w.style.marginRight = "";
+        w.style.marginLeft = "";
       }
     });
-  }, [effectiveUnits]);
+  }, [effectiveUnits, immersive]);
 
   /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
@@ -912,6 +999,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           : fitPageContain(availW, availH, effectiveUnits)) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
+    // The slot: one scrollport along the turn axis at this fit — see `slotAlongRef`. Guarded so a
+    // sub-pixel drift cannot ping-pong with the re-measure it triggers.
+    const port = horizontalRef.current ? wrap.clientWidth : wrap.clientHeight;
+    const slot = readFit > 0 ? Math.round(port / readFit) : 0;
+    if (Math.abs(slot - slotAlongRef.current) > 0.5) {
+      slotAlongRef.current = slot;
+      setSlotTick((t) => t + 1);
+    }
     applyView(readFit * userFactorRef.current);
   }, [applyView, immersive, previewOnly, effectiveUnits, horizontal]);
 
@@ -937,7 +1032,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     for (let i = 0; i < count; i++) {
       const o = origins[i];
       if (!o) continue;
-      const d = Math.abs((horizontalRef.current ? o.x : o.y) * scale - readScroll(wrap));
+      const d = Math.abs(
+        (horizontalRef.current ? Math.max(0, o.x - horizLeadIn()) : o.y) * scale - readScroll(wrap),
+      );
       if (d < best - 1e-6) {
         best = d;
         current = i;
@@ -967,7 +1064,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // has no equivalent guess, and a missing origin there simply stays put).
         const ph = pageSizePxRef.current.height * viewRef.current;
         const to = o
-          ? (horiz ? o.x : o.y) * viewRef.current
+          ? (horiz ? Math.max(0, o.x - horizLeadIn()) : o.y) * viewRef.current
           : !horiz && ph > 0
             ? pageTopFor(i, ph, origins.length)
             : readScroll(wrap);
@@ -1157,7 +1254,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     pageSizePxRef.current = pageBox;
     // The host's own measured box, not one page's: a spread is two pages wide.
     setPageCount(Math.max(1, frozenRef.current?.pageOrigins.length ?? 1));
-    setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+    // Sideways, the row OVERFLOWS the host (its width is the engraving input and must stay one
+    // page — see the host's style), so the box under-reports the span. The measured origins are
+    // the truth: the footprint runs to the last page's slot, and that is what the sizer scrolls,
+    // the scaled layer covers and the marks overlay spans.
+    if (horizontalRef.current && pageOrigins.length > 0) {
+      const lastX = Math.max(...pageOrigins.map((o) => o.x));
+      const slot = slotAlongRef.current;
+      setNatural({
+        width: lastX + Math.max(slot, pageBox.width + PAGE_SEAM_PX),
+        height: host.offsetHeight,
+      });
+    } else {
+      setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+    }
   }, [applySpreadStyles, effectiveUnits]);
 
   const afterRender = useCallback(() => {
@@ -1198,7 +1308,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     reportPageInfo();
     // `pageCount` is a dep because the host's sideways width is derived from it: the first measure
     // reports it, the wider host lands on the next commit, and this measures THAT.
-  }, [horizontal, pageCount, measurePages, refit, reportPageInfo]);
+    // `slotTick` re-runs this when `refit` publishes a new slot, so the seams are re-applied and
+    // re-measured for it; the publish is change-guarded, so the pair cannot loop.
+  }, [horizontal, pageCount, slotTick, measurePages, refit, reportPageInfo]);
 
   // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
   useEffect(() => {
@@ -1382,7 +1494,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         nearestIndexBy(origins.map((o) => o.x * viewRef.current), wrap.scrollLeft);
       preRotatePageRef.current = null;
       const o = origins[Math.max(0, Math.min(origins.length - 1, idxH))];
-      if (o) wrap.scrollLeft = o.x * viewRef.current;
+      if (o) wrap.scrollLeft = Math.max(0, o.x - horizLeadIn()) * viewRef.current;
       return;
     }
     const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
@@ -1631,13 +1743,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       (() => {
         const all = frozenRef.current?.pageOrigins ?? [];
         const horiz = horizontalRef.current;
+        const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
         // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
         // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
         // different `x` and nothing merges — which would make one flick turn half a book. Keep only
         // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
         const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
         return snapStops(
-          starts.map((o) => (horiz ? o.x : o.y)),
+          starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
           viewRef.current,
         );
       })();
@@ -1748,7 +1861,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
       // cursor and must never settle. Either regime (whole-page snap OR half-page free-scroll)
       // owns the touch; `turnHalf` records which so the release settles the right way.
-      if (immersive && !autoFitRef.current && !seekDragRef.current && (paged || half)) {
+      if (
+        immersive &&
+        !autoFitRef.current &&
+        !seekDragRef.current &&
+        !toolArmedRef.current &&
+        (paged || half)
+      ) {
         turnHalf = half;
         // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
         // real page boundary and consecutive flicks compose — see `settleTarget`.
@@ -2293,7 +2412,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       )}
 
       <div
-        className="score-wrap"
+        className={toolArmed ? "score-wrap marking" : "score-wrap"}
         ref={wrapRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -2373,11 +2492,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 // which is the sizer's footprint, the scaled layer's box AND the marks layer's
                 // `hostSize` — leave it one page wide and every mark past page 1 is clipped out of
                 // the overlay's SVG and a Pencil there falls through to the turn gesture.
-                width: horizontal
-                  ? frozenPageWidthPx(effectiveUnits) * pageCount
-                  : spreadActive
-                    ? frozenPageWidthPx(effectiveUnits) * 2
-                    : frozenPageWidthPx(effectiveUnits),
+                // NEVER fold the sideways arrangement into this width. This is the width OSMD
+                // ENGRAVES AGAINST (see the comment above) — widening it to span the row made the
+                // next re-render engrave ONE page as wide as all of them: a single enormous page,
+                // music overflowing the page card onto the backdrop, ONE snap stop (n:1 in the
+                // gate readout) so every flick fell back to free scroll, and every mark beyond
+                // page 1 unplaceable. The sideways row OVERFLOWS this box instead (nowrap
+                // inline-blocks), and `measurePages` reports the row's real span as `natural`.
+                width: spreadActive
+                  ? frozenPageWidthPx(effectiveUnits) * 2
+                  : frozenPageWidthPx(effectiveUnits),
               }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass

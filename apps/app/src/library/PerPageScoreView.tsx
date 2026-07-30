@@ -330,7 +330,23 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const PAGE_H = PAGE_W * FROZEN_PAGE_ASPECT;
     /** Canonical distance between one page's top and the next — the uniform page pitch. In the
      *  spread this is ALSO the row pitch: a row is exactly one page box tall. */
-    const pagePitch = PAGE_H + GAP_PX;
+    /**
+     * The step from one page (or spread row) to the next, in canonical px — a SLOT one scrollport
+     * long along the turn axis, PdfReader's model. Anything shorter shows the neighbour: the fit
+     * CONTAINS a page, so whatever the port has left over — padding, aspect slack, and in a sideways
+     * landscape nearly a whole second page — is filled by the next page's edge ("the treble clef of
+     * the next page", and landscape reading as two joined pages).
+     *
+     * Measured against the SCROLLPORT (`clientWidth`/`clientHeight`), not the padding-subtracted
+     * fit box: the first attempt used the fit box, which in the common portrait case collapses the
+     * slot to the page itself and the peek survives in the padding zone. Floored at page+gap so a
+     * port shorter than a page still separates the sheets. Published from `refit` (where the fit is
+     * known), guarded so it cannot ping-pong with the re-layout it triggers.
+     */
+    const [pagePitch, setPagePitch] = useState(PAGE_H + GAP_PX);
+    /** Live pitch for the once-registered callbacks (`relayoutOrigins`, the touch listeners). */
+    const pagePitchRef = useRef(pagePitch);
+    pagePitchRef.current = pagePitch;
 
     const wrapRef = useRef<HTMLDivElement>(null);
     /** The SCALED layer (the one carrying the pinch transform, whose pixels ARE the snapshot's
@@ -377,6 +393,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  once-registered touch listeners must read the latest value without re-subscribing. */
     const navByFingerRef = useRef(false);
     navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
+    /** Is a WRITER armed? See the twin in `ScoreView` — the class kills native scroll, this ref
+     *  stands the hand-driven turn down, and zoomed panning stays alive. */
+    const toolArmed = !!annotation && annotation.tool !== "select";
+    const toolArmedRef = useRef(false);
+    toolArmedRef.current = toolArmed;
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -429,16 +450,19 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * SIZE is uniform (`PAGE_W×PAGE_H`) either way, only their origins move.
      */
     const pageOrigins = useMemo(
-      // PAGE_W / pagePitch derive from baseUnits (constant per mount, the shell keys on it).
-      () =>
-        pageBoxOrigins(
-          pages.length,
-          spreadActive,
-          PAGE_W,
-          GAP_PX,
-          horizontal ? PAGE_W + GAP_PX : pagePitch, // the step BETWEEN turn units, along the axis
-          turnAxis,
-        ),
+      // The pitch is measured ALONG the current axis (see `pagePitch`), so it is the step between
+      // turn units for either arrangement. Sideways, each unit is then CENTERED in its slot — the
+      // PDF reader's presentation — by a half-of-the-leftover lead-in. The lead is added HERE, to
+      // the box origins the render and the marks geometry both consume, and deliberately NOT to the
+      // flick stops (`pageTurnStops` computes its own, uncentered grid): a stop is a SLOT start, so
+      // landing on it shows the unit centered.
+      () => {
+        const raw = pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch, turnAxis);
+        if (turnAxis !== "horizontal") return raw;
+        const unitAlong = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
+        const lead = Math.max(0, Math.floor((pagePitch - unitAlong) / 2));
+        return lead > 0 ? raw.map((o) => ({ x: o.x + lead, y: o.y })) : raw;
+      },
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [pages.length, spreadActive, PAGE_W, pagePitch, horizontal, turnAxis],
     );
@@ -682,8 +706,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     /**
      * Rebuild the flick snap grid for the CURRENT arrangement — row tops in the spread, page tops in
      * the single column. Reads the refs (not the render values) so it can run from the imperative
-     * fit/report paths as well as the layout effect. `pagePitch` is constant per mount (a size change
-     * remounts), so this callback is stable.
+     * fit/report paths as well as the layout effect. The pitch is read through `pagePitchRef`
+     * because it is no longer constant — it tracks the scrollport (see `pagePitch`).
      */
     const relayoutOrigins = useCallback(() => {
       // One stop per TURN UNIT along the axis — derived from the same closed form the boxes are
@@ -693,10 +717,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         spreadActiveRef.current,
         PAGE_W,
         GAP_PX,
-        horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
+        pagePitchRef.current, // the LIVE slot — this callback is registered once
         horizontalRef.current ? "horizontal" : "vertical",
       );
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- pagePitch derives from baseUnits, constant per mount
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- reads live values through refs
     }, []);
 
     /** Recompute the reading fit for the current viewport and re-derive the view from it. */
@@ -729,6 +753,16 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             : fitPageContain(availW, availH, baseUnits)) ?? fitPageScale(availW, baseUnits);
       if (readFit == null) return;
       fitRef.current = readFit;
+      // The slot: one SCROLLPORT along the turn axis, in canonical px — see `pagePitch`.
+      const port = horizontalRef.current ? wrap.clientWidth : wrap.clientHeight;
+      // The floor is the turn UNIT itself: a page (plus a seam), or sideways with the spread on,
+      // the whole open book — a slot smaller than its unit would overlap consecutive units.
+      const floor =
+        horizontalRef.current && spreadActiveRef.current
+          ? PAGE_W * 2 + GAP_PX * 2
+          : (horizontalRef.current ? PAGE_W : PAGE_H) + GAP_PX;
+      const nextPitch = Math.round(Math.max(floor, readFit > 0 ? port / readFit : 0));
+      setPagePitch((prev) => (Math.abs(prev - nextPitch) > 0.5 ? nextPitch : prev));
       applyView(readFit * userFactorRef.current);
     }, [applyView, baseUnits]);
 
@@ -929,7 +963,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           false, // provisional: no spread until the layout effect below reads the live arrangement
           PAGE_W,
           GAP_PX,
-          horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
+          pagePitchRef.current,
           horizontalRef.current ? "horizontal" : "vertical",
         );
         setSnapshot(merged);
@@ -1115,8 +1149,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       refit();
       reportPageInfo();
       // `horizontal` is a dep for the same reason `spreadActive` is: flipping the turn axis is a
-      // rearrangement, so the snap grid and the fit must be rebuilt for it.
-    }, [pages, spreadActive, horizontal, relayoutOrigins, refit, reportPageInfo]);
+      // rearrangement, so the snap grid and the fit must be rebuilt for it. `pagePitch` is a dep
+      // because `refit` PUBLISHES it: the first pass computes the slot, this effect re-runs, and
+      // `relayoutOrigins` rebuilds the flick stops at the published pitch — without it the stops
+      // stay at the mount-time pitch while the boxes move to the new one, and every snap lands
+      // off a page (the bug the first slot attempt shipped).
+    }, [pages, spreadActive, horizontal, pagePitch, relayoutOrigins, refit, reportPageInfo]);
 
     // Thumbnails pass: only a NEW page set (a load or a re-slice) changes the SVGs, so only that
     // rebuilds the shell's filmstrip. A spread flip must NOT fire this — the SVGs are unchanged, and
@@ -1284,7 +1322,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // A pinned line drag owns this ONE finger: turning would scroll the music out from under it
         // and land the seek on a bar the user never aimed at. (A second finger cancels the drag
         // above, so this only stands down the genuine one-finger drag.)
-        if (!seekDragRef.current && (paged || half)) {
+        if (!seekDragRef.current && !toolArmedRef.current && (paged || half)) {
           turnHalf = half;
           if (settleTarget != null) {
             writeScroll(wrap, settleTarget); // finish an in-flight settle before measuring
@@ -1429,20 +1467,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     // The scaled stack's canonical footprint. In the spread the surface is TWO pages wide (a row)
     // and as many rows tall as the pages fill; the single column is one page wide, one row per page.
     const rowsShown = spreadActive ? spreadRowCount(pages.length) : pages.length;
+    // The footprint spans whole SLOTS — every turn unit owns one full screenful along the axis,
+    // the last included, so the final turn rests ON the last page instead of clamping short of it.
+    const turnUnits = spreadActive ? rowsShown : pages.length;
     const naturalW = horizontal
-      ? // Across the screen: as wide as the pages laid end to end (a spread's pair keeps its
-        // gutter, so this is simply the last box's right edge).
-        pages.length > 0
-        ? Math.max(...pageOrigins.map((o) => o.x)) + PAGE_W
-        : 0
+      ? turnUnits * pagePitch
       : spreadActive
         ? PAGE_W * 2 + GAP_PX
         : PAGE_W;
-    const naturalH = horizontal
-      ? PAGE_H // one row tall, however many pages
-      : rowsShown > 0
-        ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX
-        : 0;
+    const naturalH = horizontal ? PAGE_H : turnUnits * pagePitch;
 
     // The palette shows only when its stamp/colour callbacks are present — the SAME gate `ScoreView`
     // uses, so the shell toggles the tool bar by passing them only while marking. `onToolChange` is
@@ -1462,7 +1495,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         style={{ position: "relative", margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
       >
         <div
-          className="score-wrap"
+          className={toolArmed ? "score-wrap marking" : "score-wrap"}
           ref={wrapRef}
           onScroll={reportPageInfo}
           // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the

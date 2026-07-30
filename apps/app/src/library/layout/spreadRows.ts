@@ -138,15 +138,17 @@ export function pageBoxOrigins(
   axis: TurnAxis = "vertical",
 ): { x: number; y: number }[] {
   const out: { x: number; y: number }[] = [];
-  const spreadWidth = pageWidth * PAGES_PER_ROW + gap; // both leaves plus the gutter between them
   for (let i = 0; i < Math.max(0, pageCount); i++) {
     if (axis === "horizontal") {
       // Across the screen. With a spread, the pair keeps its side-by-side shape and the PAIR is
-      // what steps along x — hence `rowOfPage` as the step index, and the leaf offset within it.
+      // what steps along x by `pagePitch` — the caller's slot, which must be at least the spread's
+      // own width (two leaves + gutter) or consecutive spreads would overlap. Passing the pitch
+      // through, rather than deriving a hardcoded spread width here, is what lets a slot be a whole
+      // SCREENFUL so the next spread can never peek into this one's screen.
       out.push(
         spread
           ? {
-              x: rowOfPage(i) * (spreadWidth + gap) + columnOfPage(i) * (pageWidth + gap),
+              x: rowOfPage(i) * pagePitch + columnOfPage(i) * (pageWidth + gap),
               y: 0,
             }
           : { x: i * pagePitch, y: 0 },

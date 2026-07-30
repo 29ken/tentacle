@@ -144,10 +144,11 @@ describe("horizontal turn axis", () => {
     ]);
   });
 
-  it("keeps a spread's two leaves side by side and steps whole spreads sideways", () => {
+  it("keeps a spread's two leaves side by side and steps whole spreads by the pitch", () => {
     // Pages 0|1 are one open book, 2|3 the next. Within a pair the leaves are W+GAP apart; the
-    // NEXT pair starts a full spread-width plus a gap further along.
-    const o = pageBoxOrigins(4, true, W, GAP, PITCH_X, "horizontal");
+    // NEXT pair starts one PITCH along — the caller's slot, at least the spread's own width.
+    const SPREAD_PITCH = 2 * W + 2 * GAP; // 220 — the minimum legal slot for this geometry
+    const o = pageBoxOrigins(4, true, W, GAP, SPREAD_PITCH, "horizontal");
     expect(o.map((p) => p.x)).toEqual([0, 110, 220, 330]);
     expect(o.every((p) => p.y === 0)).toBe(true);
   });
@@ -178,7 +179,9 @@ describe("pageTurnStops", () => {
   it("gives one stop per SPREAD — a turn moves past both leaves at once", () => {
     // Four pages, two open books: two stops, not four.
     expect(pageTurnStops(4, true, W, GAP, 160)).toEqual([0, 160]);
-    expect(pageTurnStops(4, true, W, GAP, W + GAP, "horizontal")).toEqual([0, 220]);
+    // The pitch is the caller's SLOT and must be at least the spread's own width (2W + 2·GAP
+    // here) — the callers floor it there. Below that, consecutive spreads would overlap.
+    expect(pageTurnStops(4, true, W, GAP, 2 * W + 2 * GAP, "horizontal")).toEqual([0, 220]);
   });
 
   it("cannot drift from where the boxes actually are", () => {
