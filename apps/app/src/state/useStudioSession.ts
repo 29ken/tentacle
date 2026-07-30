@@ -34,6 +34,7 @@ import {
   type StudioTotals,
   type StudioVisibility,
 } from "./studioTime.ts";
+import { useStudioPrefs } from "./useStudioPrefs.ts";
 
 const KEY = "tentacle.studio.v1";
 
@@ -54,10 +55,15 @@ export interface StudioLeaveSummary {
   events: StudioTimelineEvent[];
 }
 
+/** How a session began: "studio" = the player opened the door themselves;
+ *  "ambient" = auto-started in the background by a graded run (ensureAmbient). */
+export type StudioOrigin = "studio" | "ambient";
+
 export interface StudioSession {
   /** ISO wall-clock start (for display); accrual itself uses monotonic ticks. */
   startedAt: string;
   visibility: StudioVisibility;
+  origin: StudioOrigin;
 }
 
 interface Persisted {
@@ -177,6 +183,18 @@ interface StudioState {
 
   /** Open the studio and start a practice session. */
   enter: (visibility?: StudioVisibility) => void;
+  /**
+   * A graded run began outside the studio: quietly start a background
+   * ("ambient") session so the take counts toward the practice clock without a
+   * trip through the studio door. No-op while any session is open, and when
+   * "Automatic practice sessions" is switched off (useStudioPrefs.autoSession).
+   * Ambient sessions track time like any other but keep the studio chrome
+   * away — no break screen, no practice lock — until adopt().
+   */
+  ensureAmbient: () => void;
+  /** The player walked into the studio room: an ambient session becomes a
+   *  deliberate one (break screen + practice lock apply from here on). */
+  adopt: () => void;
   setActiveTool: (tool: string) => void;
   /** Close the studio; flushes totals to disk and raises the summary. */
   leave: () => void;
@@ -217,6 +235,23 @@ export const useStudioSession = create<StudioState>((set, get) => {
   const bankBreak = (s: Pick<StudioState, "breakSince" | "sessionBreakMs">): number =>
     s.breakSince != null ? s.sessionBreakMs + Math.max(0, Date.now() - s.breakSince) : s.sessionBreakMs;
 
+  /** Reset every per-session field and open a fresh session. */
+  const begin = (visibility: StudioVisibility, origin: StudioOrigin) => {
+    resetStudioListener(); // passive observation starts with the session
+    set({
+      session: { startedAt: new Date().toISOString(), visibility, origin },
+      onBreak: false,
+      breakManual: false,
+      breakSince: null,
+      activeTool: "",
+      sessionMs: 0,
+      sessionTools: [],
+      sessionEvents: [],
+      sessionBreakMs: 0,
+      summary: null, // a new session clears the last one's report
+    });
+  };
+
   return {
     session: null,
     onBreak: false,
@@ -230,21 +265,20 @@ export const useStudioSession = create<StudioState>((set, get) => {
     sessionBreakMs: 0,
     summary: null,
 
-    enter: (visibility = "private") => {
-      resetStudioListener(); // passive observation starts with the session
-      set({
-        session: { startedAt: new Date().toISOString(), visibility },
-        onBreak: false,
-        breakManual: false,
-        breakSince: null,
-        activeTool: "",
-        sessionMs: 0,
-        sessionTools: [],
-        sessionEvents: [],
-        sessionBreakMs: 0,
-        summary: null, // a new session clears the last one's report
-      });
+    enter: (visibility = "private") => begin(visibility, "studio"),
+
+    ensureAmbient: () => {
+      if (get().session) return; // already practising — nothing to start
+      if (!useStudioPrefs.getState().autoSession) return; // switched off in Settings
+      begin("private", "ambient");
     },
+
+    adopt: () =>
+      set((s) =>
+        s.session && s.session.origin === "ambient"
+          ? { session: { ...s.session, origin: "studio" } }
+          : s,
+      ),
 
     setActiveTool: (activeTool) =>
       set((s) => {

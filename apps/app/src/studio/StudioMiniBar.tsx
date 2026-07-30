@@ -10,6 +10,10 @@ import { formatDuration, todayMs } from "../state/studioTime.ts";
  */
 export function StudioMiniBar({ onReturn }: { onReturn: () => void }) {
   const onBreak = useStudioSession((s) => s.onBreak);
+  // Auto-started by a graded run (ensureAmbient): the player never walked
+  // through the studio door, so the bar says what's true — a practice session
+  // is counting — rather than claiming they're "in" a studio.
+  const ambient = useStudioSession((s) => s.session?.origin === "ambient");
   const today = useStudioSession((s) => todayMs(s.totals));
 
   return (
@@ -19,7 +23,9 @@ export function StudioMiniBar({ onReturn }: { onReturn: () => void }) {
       aria-label="Return to your studio"
     >
       <span className="studio-minibar-dot" aria-hidden="true" />
-      <span className="studio-minibar-label">{onBreak ? "On a break" : "In the studio"}</span>
+      <span className="studio-minibar-label">
+        {onBreak ? "On a break" : ambient ? "Practice session" : "In the studio"}
+      </span>
       <span className="studio-minibar-time">{formatDuration(today)}</span>
       <span className="studio-minibar-chev" aria-hidden="true">
         <ChevronRightIcon />

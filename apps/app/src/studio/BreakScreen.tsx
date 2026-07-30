@@ -30,7 +30,11 @@ export function BreakScreen() {
   const leave = useStudioSession((s) => s.leave);
   const awayMs = useAwayMs(since);
 
-  if (!session || !onBreak) return null;
+  // An ambient session (auto-started by a graded run — see ensureAmbient)
+  // pauses silently: the player never opted into the studio chrome, so a
+  // full-screen takeover would be an ambush. The mini-bar shows "On a break"
+  // instead; walking into the room adopts the session and restores this screen.
+  if (!session || !onBreak || session.origin === "ambient") return null;
 
   return (
     <div className="break-screen" role="dialog" aria-modal="true" aria-label="On a break">

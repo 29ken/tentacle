@@ -5,6 +5,7 @@ vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedV
 import { recordStudioSession } from "../api/student.ts";
 import { feedStudioPitch } from "./studioListener.ts";
 import { dayKey } from "./studioTime.ts";
+import { useStudioPrefs } from "./useStudioPrefs.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const mockedRecord = vi.mocked(recordStudioSession);
@@ -264,5 +265,48 @@ describe("useStudioSession — passive session journal", () => {
     const events = useStudioSession.getState().sessionEvents;
     expect(events).toHaveLength(500);
     expect(events[499].detail).toBe("metronome"); // newest kept, oldest dropped
+  });
+});
+
+describe("useStudioSession — ambient (auto-started) sessions", () => {
+  beforeEach(() => {
+    useStudioPrefs.setState({ autoSession: true });
+  });
+
+  it("ensureAmbient starts a private background session", () => {
+    useStudioSession.getState().ensureAmbient();
+    const session = useStudioSession.getState().session;
+    expect(session).not.toBeNull();
+    expect(session!.origin).toBe("ambient");
+    expect(session!.visibility).toBe("private");
+  });
+
+  it("ensureAmbient never restarts a session that is already open", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(30_000);
+    useStudioSession.getState().ensureAmbient();
+    expect(useStudioSession.getState().sessionMs).toBe(30_000); // clock untouched
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+  });
+
+  it("ensureAmbient is a no-op when the settings switch is off", () => {
+    useStudioPrefs.setState({ autoSession: false });
+    useStudioSession.getState().ensureAmbient();
+    expect(useStudioSession.getState().session).toBeNull();
+  });
+
+  it("enter() opens a deliberate session; adopt() claims an ambient one", () => {
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+    useStudioSession.getState().leave();
+
+    useStudioSession.getState().ensureAmbient();
+    useStudioSession.getState().adopt();
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+  });
+
+  it("adopt() without a session is a no-op", () => {
+    useStudioSession.getState().adopt();
+    expect(useStudioSession.getState().session).toBeNull();
   });
 });
