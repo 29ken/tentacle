@@ -80,7 +80,7 @@ import { beatAtPagePoint, cursorRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
-import { isPenPointer, WRITER_DEFAULT_TOOL } from "./layout/penRouting.ts";
+import { fingerDrawLock, isPenPointer, WRITER_DEFAULT_TOOL } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
@@ -349,6 +349,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     pagePitchRef.current = pagePitch;
 
     const wrapRef = useRef<HTMLDivElement>(null);
+    /** The SIZER (scroll footprint), for the pinch's per-frame imperative writes — see the twin
+     *  machinery in `ScoreView`: a pinch renders nothing until the fingers lift. */
+    const sizerRef = useRef<HTMLDivElement>(null);
+    const naturalWRef = useRef(0);
+    const naturalHRef = useRef(0);
     /** The SCALED layer (the one carrying the pinch transform, whose pixels ARE the snapshot's
      *  coordinates) — a seek drag measures client points against this rect, not the wrap's. */
     const layerRef = useRef<HTMLDivElement>(null);
@@ -393,11 +398,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  once-registered touch listeners must read the latest value without re-subscribing. */
     const navByFingerRef = useRef(false);
     navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
-    /** Is a WRITER armed? See the twin in `ScoreView` — the class kills native scroll, this ref
-     *  stands the hand-driven turn down, and zoomed panning stays alive. */
+    /** Freeze only when the FINGER IS THE WRITER — `fingerDrawLock`, PdfReader's own predicate.
+     *  Pencil-writes/finger-navigates keeps the finger's flick turns; see the twin in `ScoreView`. */
     const toolArmed = !!annotation && annotation.tool !== "select";
+    const fingerWrites = fingerDrawLock(toolArmed, penMode);
     const toolArmedRef = useRef(false);
-    toolArmedRef.current = toolArmed;
+    toolArmedRef.current = fingerWrites;
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -1209,7 +1215,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       if (!wrap) return;
       let startDist = 0;
       let startView = 1;
-      let focal = { x: 0, y: 0 };
+      // The pinch tracks its MIDPOINT — zoom about wherever the fingers are, pan by their travel.
+      let pinchRect = { left: 0, top: 0 };
+      let prevMid = { x: 0, y: 0 };
+      let latestMid = { x: 0, y: 0 };
       let turning = false;
       let turnHalf = false;
       let turnStart = { y: 0, top: 0, moved: false };
@@ -1249,20 +1258,34 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
        *  reflow can never leave the turn on stale offsets. */
       const turnStops = (): number[] => snapStops(originsYRef.current, viewRef.current);
 
+      // One pinch frame, all IMPERATIVE — see `ScoreView`'s twin for the full rationale. React
+      // rendered per pinch frame re-placed every page box and mark at the display rate (the lag
+      // and "shaking"); the slices never change during a zoom, so nothing needs React until the
+      // fingers lift. Sizer BEFORE scroll, so the browser cannot clamp against the old size.
       const applyPinch = () => {
         raf = 0;
         if (!pinchActiveRef.current || startDist <= 0) return;
         const before = viewRef.current;
         const target = clampView((startView * latestDist) / startDist, fitRef.current);
-        if (Math.abs(target - before) < 1e-4) return;
-        pendingScrollRef.current = scrollForZoom(
+        const zoomed = scrollForZoom(
           { left: wrap.scrollLeft, top: wrap.scrollTop },
-          focal,
+          latestMid,
           before,
           target,
         );
+        const left = zoomed.left - (latestMid.x - prevMid.x);
+        const top = zoomed.top - (latestMid.y - prevMid.y);
+        prevMid = latestMid;
         viewRef.current = target;
-        setView(target);
+        const sizer = sizerRef.current;
+        const layer = layerRef.current;
+        if (sizer && layer) {
+          sizer.style.width = `${naturalWRef.current * target}px`;
+          sizer.style.height = `${naturalHRef.current * target}px`;
+          layer.style.transform = `scale(${target})`;
+        }
+        wrap.scrollLeft = left;
+        wrap.scrollTop = top;
       };
 
       const onTouchStart = (e: TouchEvent) => {
@@ -1288,14 +1311,22 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           latestDist = d;
           pinchActiveRef.current = true;
           const r = wrap.getBoundingClientRect();
-          focal = {
-            x: (f[0].clientX + f[1].clientX) / 2 - r.left,
-            y: (f[0].clientY + f[1].clientY) / 2 - r.top,
+          pinchRect = { left: r.left, top: r.top }; // the wrap does not move during a pinch
+          latestMid = {
+            x: (f[0].clientX + f[1].clientX) / 2 - pinchRect.left,
+            y: (f[0].clientY + f[1].clientY) / 2 - pinchRect.top,
           };
+          prevMid = latestMid;
           wrap.style.touchAction = "none";
           return;
         }
         if (f.length !== 1) return;
+        // SELF-HEAL for a dropped pinch end — see the twin in `ScoreView`: commit the scale the
+        // imperative frames left in the DOM so state, refs and styles agree, then proceed.
+        if (pinchActiveRef.current) {
+          pinchActiveRef.current = false;
+          setView(viewRef.current);
+        }
         const gateArgs = {
           view: viewRef.current,
           fit: fitRef.current,
@@ -1340,7 +1371,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // and finger drawing behave exactly as before annotation existed.
         if (!seekDragRef.current && navByFingerRef.current) {
           panning = true;
-          pinchActiveRef.current = false;
+          // Never leave the pinch flag down without committing the DOM's scale to state.
+          if (pinchActiveRef.current) {
+            pinchActiveRef.current = false;
+            setView(viewRef.current);
+          }
           panStart = { x: f[0].clientX, y: f[0].clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
           wrap.style.touchAction = "none";
         }
@@ -1378,6 +1413,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (!pinchActiveRef.current || f.length !== 2) return;
         e.preventDefault();
         latestDist = dist(f[0], f[1]);
+        latestMid = {
+          x: (f[0].clientX + f[1].clientX) / 2 - pinchRect.left,
+          y: (f[0].clientY + f[1].clientY) / 2 - pinchRect.top,
+        };
         if (!raf) raf = requestAnimationFrame(applyPinch);
       };
 
@@ -1438,7 +1477,22 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           return;
         }
         if (!pinchActiveRef.current) return;
-        if (f.length >= 2) return; // one lifted but two remain — keep pinching
+        if (f.length >= 2) {
+          // The surviving PAIR may differ (a third finger was down) — re-base on it, or the next
+          // move's midpoint jump pans the sheet by the inter-finger distance in one frame.
+          const d = dist(f[0], f[1]);
+          if (d > 0) {
+            startDist = d;
+            startView = viewRef.current;
+            latestDist = d;
+            latestMid = {
+              x: (f[0].clientX + f[1].clientX) / 2 - pinchRect.left,
+              y: (f[0].clientY + f[1].clientY) / 2 - pinchRect.top,
+            };
+            prevMid = latestMid;
+          }
+          return;
+        }
         if (raf) {
           cancelAnimationFrame(raf);
           raf = 0;
@@ -1446,6 +1500,42 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         pinchActiveRef.current = false;
         wrap.style.touchAction = "";
         if (fitRef.current > 0) userFactorRef.current = viewRef.current / fitRef.current;
+        // The ONE render the gesture pays for — reconciles boxes/marks/cursor at the settled
+        // scale; the imperative frames already put sizer/layer/scroll exactly here.
+        setView(viewRef.current);
+        // A pinch released at the fit floor was a pure pan — settle to the nearest stop so the
+        // reader never rests mid-seam in the whole-page snap regime. Distance-only, and never in
+        // the half-page regime or zoomed past tolerance. See the twin in `ScoreView`.
+        const exitArgs = {
+          view: viewRef.current,
+          fit: fitRef.current,
+          stops: turnStops(),
+          viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
+        };
+        if (turnSnapActive(exitArgs)) {
+          const pos = readScroll(wrap);
+          const target = settleSnapScroll({
+            stops: exitArgs.stops,
+            startScroll: pos,
+            pos,
+            velocity: 0,
+            maxScroll: horizontalRef.current
+              ? wrap.scrollWidth - wrap.clientWidth
+              : wrap.scrollHeight - wrap.clientHeight,
+          });
+          if (target !== pos) {
+            settleTarget = target;
+            window.clearTimeout(settleClear);
+            settleClear = window.setTimeout(() => {
+              settleTarget = null;
+            }, TURN_SETTLE_MS);
+            wrap.scrollTo(
+              horizontalRef.current
+                ? { left: target, behavior: "smooth" }
+                : { top: target, behavior: "smooth" },
+            );
+          }
+        }
       };
 
       wrap.addEventListener("touchstart", onTouchStart, { passive: false });
@@ -1476,6 +1566,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         ? PAGE_W * 2 + GAP_PX
         : PAGE_W;
     const naturalH = horizontal ? PAGE_H : turnUnits * pagePitch;
+    naturalWRef.current = naturalW;
+    naturalHRef.current = naturalH;
 
     // The palette shows only when its stamp/colour callbacks are present — the SAME gate `ScoreView`
     // uses, so the shell toggles the tool bar by passing them only while marking. `onToolChange` is
@@ -1489,13 +1581,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           }
         : null;
 
+    /** During a pinch the DOM is authoritative — an unrelated re-render (a beat tick) must paint
+     *  the live ref value or it snaps the zoom back mid-gesture. See ScoreView's twin. */
+    const paintView = pinchActiveRef.current ? viewRef.current : view;
+
     return (
       <div
         className="score-viewer score-immersive"
         style={{ position: "relative", margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
       >
         <div
-          className={toolArmed ? "score-wrap marking" : "score-wrap"}
+          // Frozen while the finger writes OR any stroke is live — see the twin in `ScoreView`.
+          className={fingerWrites || penStrokeActive ? "score-wrap marking" : "score-wrap"}
           ref={wrapRef}
           onScroll={reportPageInfo}
           // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the
@@ -1522,9 +1619,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
 
           {/* Sizer carries the scaled stack's footprint so the container scrolls the right distance;
               centered when narrower than the viewport (auto margins collapse once wider). */}
-          <div style={{ position: "relative", width: naturalW * view, height: naturalH * view, margin: "0 auto" }}>
+          <div ref={sizerRef} style={{ position: "relative", width: naturalW * paintView, height: naturalH * paintView, margin: "0 auto" }}>
             {/* The scaled layer — one transform over every page, so pinch costs nothing per page. */}
-            <div ref={layerRef} style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${view})`, transformOrigin: "0 0" }}>
+            <div ref={layerRef} style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${paintView})`, transformOrigin: "0 0" }}>
               {pages.map((pg, i) => {
                 // Where this page's uniform box sits — read from the SAME `pageBoxOrigins` closed form
                 // the marks layer's `pageOrigins` uses, so a mark on page k lands exactly on box k.

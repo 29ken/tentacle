@@ -210,11 +210,18 @@ export function MarkOverlay({
   const toHost = useCallback(
     (e: { clientX: number; clientY: number }): MarkPt | null => {
       const el = svgRef.current;
-      if (!el || !(viewScale > 0)) return null;
+      if (!el) return null;
       const r = el.getBoundingClientRect();
-      return { x: (e.clientX - r.left) / viewScale, y: (e.clientY - r.top) / viewScale };
+      // The scale comes from the MEASURED rect, not the `viewScale` prop: during a pinch the layer
+      // transform is written imperatively and the prop is deliberately stale until the commit, so
+      // a Pencil landing mid-pinch would map its points through the pre-pinch scale and the ink
+      // would land displaced by the whole pinch delta. The rect always reflects the transform the
+      // glass is actually showing; the prop stays as the fallback for a zero-width rect.
+      const live = hostSize.width > 0 ? r.width / hostSize.width : viewScale;
+      if (!(live > 0)) return null;
+      return { x: (e.clientX - r.left) / live, y: (e.clientY - r.top) / live };
     },
-    [viewScale],
+    [viewScale, hostSize.width],
   );
 
   /** Host pixels -> the page-local point `anchors.ts` speaks, or null off the pages. */
@@ -263,12 +270,18 @@ export function MarkOverlay({
     //    re-contact is the stroke that draws.
     const active = strokeRef.current;
     if (active) {
-      if (active.pointerId !== e.pointerId) {
+      // Same id = the id was reused for the re-contact (fingers do this). A PEN down is the same
+      // proof by TYPE: a palm is never a "pen" pointer, and two pens cannot touch at once — but
+      // unlike a finger, the Pencil gets a FRESH pointerId every contact, so the id test alone
+      // recovered finger strokes and swallowed every quick pen rewrite as a "palm". The pen was
+      // the one that mattered.
+      if (active.pointerId === e.pointerId || isPenPointer(e.pointerType)) {
+        endStroke(active);
+      } else {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      endStroke(active);
     }
     // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
     // touch-action re-render. The ref is what this handler reads synchronously below; the
