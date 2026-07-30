@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { canNest, liveParentId } from "../library/folderNest.ts";
 import { folderItemId, forgetFromOrders } from "../library/libraryOrder.ts";
 
 /**
@@ -41,6 +42,9 @@ export interface LibraryFolder {
   color: FolderColor;
   /** Starred folders sort to the front and show a badge (GoodNotes favourites). */
   favorite?: boolean;
+  /** The folder this one nests inside; absent = at the library root. The tree is kept
+   *  acyclic by moveFolder (see library/folderNest.ts). */
+  parentId?: string;
   createdAt: number;
 }
 
@@ -108,10 +112,14 @@ interface FoldersState extends Persisted {
   rename: (id: string, name: string) => void;
   recolor: (id: string, color: FolderColor) => void;
   toggleFavorite: (id: string) => void;
-  /** Delete a folder; its documents fall back to the library root (files untouched). */
+  /** Delete a folder; everything inside it — documents and subfolders — moves up a
+   *  level, to its parent or the root (files untouched). */
   remove: (id: string) => void;
   /** File a document into a folder, or null to move it back to the root. */
   assign: (docKey: string, folderId: string | null) => void;
+  /** Nest a folder inside another (drag it onto a folder), or null to move it to the
+   *  root. A move that would cycle — into itself or its own descendant — is refused. */
+  moveFolder: (id: string, parentId: string | null) => void;
   /** Drop any folder membership for a document that no longer exists (deleted). */
   forget: (docKey: string) => void;
   /** Record a view's hand-sorted item order (folders and documents in one sequence). */
@@ -156,10 +164,18 @@ export const useLibraryFolders = create<FoldersState>((set, get) => ({
   },
 
   remove: (id) => {
-    const folders = get().folders.filter((f) => f.id !== id);
-    // Drop every membership pointing at the deleted folder — those docs return to root.
+    const all = get().folders;
+    // Contents move up a level: the deleted folder's documents and subfolders land in
+    // its parent — or the root for a top-level folder — instead of vanishing.
+    const up = liveParentId(all, all.find((f) => f.id === id) ?? { id });
+    const folders = all
+      .filter((f) => f.id !== id)
+      .map((f) => (f.parentId === id ? { ...f, parentId: up ?? undefined } : f));
     const membership: Record<string, string> = {};
-    for (const [k, v] of Object.entries(get().membership)) if (v !== id) membership[k] = v;
+    for (const [k, v] of Object.entries(get().membership)) {
+      if (v !== id) membership[k] = v;
+      else if (up) membership[k] = up;
+    }
     // …and the folder's own hand-sorted order, plus its tile's place in every other view.
     const rest: Record<string, string[]> = {};
     for (const [scope, ids] of Object.entries(get().order)) if (scope !== id) rest[scope] = ids;
@@ -176,6 +192,18 @@ export const useLibraryFolders = create<FoldersState>((set, get) => ({
     // out later, applyOrder puts it straight back where the user had it.
     save({ folders: get().folders, membership, order: get().order });
     set({ membership });
+  },
+
+  moveFolder: (id, parentId) => {
+    const all = get().folders;
+    const cur = all.find((f) => f.id === id);
+    if (!cur || (cur.parentId ?? null) === parentId) return;
+    if (!canNest(all, id, parentId)) return;
+    // Like assign, the folder keeps its slot in the view it came from — moved back out
+    // later, applyOrder puts it straight back where the user had it.
+    const folders = all.map((f) => (f.id === id ? { ...f, parentId: parentId ?? undefined } : f));
+    save({ folders, membership: get().membership, order: get().order });
+    set({ folders });
   },
 
   forget: (docKey) => {

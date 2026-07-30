@@ -42,7 +42,7 @@ import {
   toMarkUnits,
   type RenderGeometry,
 } from "./markRender.ts";
-import { isPenPointer, penSeenForRouting, routePointer, type AnnotTool } from "./penRouting.ts";
+import { isPenPointer, routePointer, type AnnotTool } from "./penRouting.ts";
 
 interface MarkOverlayProps {
   marks: readonly Mark[];
@@ -248,14 +248,27 @@ export function MarkOverlay({
   );
 
   const handleDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    // A SECOND pointer arriving while a stroke is already down (a resting palm, a stray finger) is
-    // ignored outright: starting anything with it — a pan, an erase — is a gesture that could
-    // cancel the pen mid-line. Swallow it so the active stroke keeps its captured pointer.
+    // A pointer arriving while a stroke is already live needs one of two OPPOSITE responses, and
+    // telling them apart is what fixes "lift the pen and quickly rewrite, nothing appears" — the
+    // same bug PdfReader's overlay hit and documents in its own down handler:
+    //
+    //  - DIFFERENT pointerId → a genuine second contact (a resting palm, a stray finger) while the
+    //    pen is still down. Swallow it; the active stroke keeps its captured pointer.
+    //  - SAME pointerId → impossible for a still-live pointer: one physical contact cannot fire two
+    //    pointerdowns without an up between them. So it is PROOF the live stroke's `pointerup`
+    //    never reached us (WebKit drops it under the synchronous commit a fast re-contact lands
+    //    in). Without this branch that dropped up left `strokeRef` latched forever, and the
+    //    different-id guard then swallowed EVERY later contact — the pen quietly stopped writing.
+    //    Commit the stale stroke (the ink the user drew must be kept) and fall through, so the
+    //    re-contact is the stroke that draws.
     const active = strokeRef.current;
-    if (active && active.pointerId !== e.pointerId) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+    if (active) {
+      if (active.pointerId !== e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      endStroke(active);
     }
     // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
     // touch-action re-render. The ref is what this handler reads synchronously below; the
@@ -264,12 +277,14 @@ export function MarkOverlay({
       penSeenRef.current = true;
       onPenSeen();
     }
-    // Route on BOTH latches (see `penSeenForRouting`): the Pencil commonly arms the writer via
-    // ScoreView's sheet handler BENEATH this overlay, which sets the parent `penSeen` prop true
-    // but never touches our local ref — reading the ref alone would then let a finger draw in
-    // Pencil-only mode. A remount that resets the ref while the prop persists is the same trap.
-    const penSeenNow = penSeenForRouting(penSeen, penSeenRef.current);
-    const action = routePointer({ tool, pointerType: e.pointerType, penSeen: penSeenNow });
+    // Route on the PROP alone. Both score shells pass `penMode` here — the user's own call, the
+    // inverse of the "Draw with finger" toggle (set at tools-open and by the toggle, never by a
+    // stray sighting). OR-ing in the local one-way latch — as this used to — meant one pen contact
+    // demoted the finger to navigation for the REST OF THE SESSION, toggle be damned: "finger
+    // drawing doesn't work even with the button activated". PdfReader routes on the same
+    // toggle-aware value (`penModeNow()`), and a pen pointer draws regardless of any of this
+    // (`isDeliberatePointer`), so the pen's own first stroke needs no latch.
+    const action = routePointer({ tool, pointerType: e.pointerType, penSeen });
     if (action === "pan") {
       // Hand it back rather than merely declining it: a portalling surface has no other way to
       // see this pointer, and `touch-action: none` means the browser will not act on it either.
@@ -351,11 +366,8 @@ export function MarkOverlay({
     }
     const host = toHost(e);
     if (!host) return;
-    const action = routePointer({
-      tool,
-      pointerType: e.pointerType,
-      penSeen: penSeenForRouting(penSeen, penSeenRef.current),
-    });
+    // Same toggle-aware routing as the down handler — see the note there.
+    const action = routePointer({ tool, pointerType: e.pointerType, penSeen });
     if (action === "erase") {
       eraseAt(host);
       return;
@@ -367,19 +379,13 @@ export function MarkOverlay({
     paintPreview(toPath(stroke.points));
   };
 
-  const handleUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const stroke = strokeRef.current;
-    // Any pointer that is not the stroke's own is handed back — INCLUDING while a stroke is
-    // live. An earlier version forwarded only when no stroke existed, which lost exactly the
-    // release that matters most: the ordinary way to write on a tablet is palm down first,
-    // then pen, and when that palm lifts (or iOS palm-rejection cancels it) mid-line its `up`
-    // arrives here with a stroke in flight. The surface tracks navigation by pointer id and
-    // ignores ids it never took, so forwarding unconditionally is safe; NOT forwarding
-    // stranded the surface's drag state with page snapping suspended.
-    if (!stroke || stroke.pointerId !== e.pointerId) {
-      onNavUp?.(e);
-      return;
-    }
+  /**
+   * Finish a stroke: release the navigation freeze, clear the live preview, and commit the ink.
+   * Factored out of the up handler so the down handler's dropped-pointerup RECOVERY (see
+   * `handleDown`) can finish a stale stroke the same way before starting the next one — the ink
+   * already on the glass must be kept, not silently lost.
+   */
+  const endStroke = (stroke: { pointerId: number; points: MarkPt[] }) => {
     strokeRef.current = null;
     freezeRaisedRef.current = false;
     onStrokeActiveChange?.(false); // stroke over — hand navigation back to the finger
@@ -456,6 +462,22 @@ export function MarkOverlay({
       color: inkColor,
       width: INK_WIDTH_STAFF_SPACES[tool],
     });
+  };
+
+  const handleUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const stroke = strokeRef.current;
+    // Any pointer that is not the stroke's own is handed back — INCLUDING while a stroke is
+    // live. An earlier version forwarded only when no stroke existed, which lost exactly the
+    // release that matters most: the ordinary way to write on a tablet is palm down first,
+    // then pen, and when that palm lifts (or iOS palm-rejection cancels it) mid-line its `up`
+    // arrives here with a stroke in flight. The surface tracks navigation by pointer id and
+    // ignores ids it never took, so forwarding unconditionally is safe; NOT forwarding
+    // stranded the surface's drag state with page snapping suspended.
+    if (!stroke || stroke.pointerId !== e.pointerId) {
+      onNavUp?.(e);
+      return;
+    }
+    endStroke(stroke);
   };
 
   // A mid-stroke `pointercancel` COMMITS the partial ink rather than dropping it — the same

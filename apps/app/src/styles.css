@@ -2641,8 +2641,16 @@ html.dark .score-wrap {
   border-radius: 0;
 }
 
+/* The card goes on REAL PAGES only: OSMD's page wrappers, and the per-page reader's page boxes
+   (`score-page-card`). NOT on `.score-host` — that class also names the single-engraving reader's
+   CONTAINER, which is one page wide by the engraving-width invariant, so painting it white put a
+   page-sized blank card at the start of the row. It sat invisible under page 1 until the slot
+   centering shifted the pages right and exposed it — Ken's "random blank white thing on the left
+   of the first page", on every piece, never counted by the counter (it holds no page svg of its
+   own). `score-host` itself must stay on both readers' page elements: the shell's filmstrip finds
+   page svgs via `.score-host svg`. */
 .score-immersive [id^="osmdCanvasPage"],
-.score-immersive .score-host {
+.score-immersive .score-page-card {
   background: #fff;
   box-shadow:
     0 0 0 1px rgba(0, 0, 0, 0.28),

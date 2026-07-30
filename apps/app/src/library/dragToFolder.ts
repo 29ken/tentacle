@@ -134,6 +134,7 @@ export function insertionIndex(x: number, y: number, tiles: GridTile[]): number 
   return x < (r.left + r.right) / 2 ? best : best + 1;
 }
 
-/** Sentinel drop-target id for the library root — dropping here files a doc back out
- *  of its folder (it's wired to the "← Library" breadcrumb). */
+/** Sentinel drop-target id for the view one level up — dropping here files a tile (a
+ *  document or a folder) back out of the open folder, into its parent or the library
+ *  root (it's wired to the "←" breadcrumb). */
 export const ROOT_TARGET = "__root__";
