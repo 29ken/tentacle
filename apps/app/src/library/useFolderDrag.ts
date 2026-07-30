@@ -15,11 +15,15 @@ import {
  * Drag a library tile — a document or a folder — around the grid, GoodNotes-style.
  *
  * One gesture, two outcomes:
- *   • dropped on the middle of a folder → the document is filed into it (`onFile`);
+ *   • dropped on the middle of a folder → the tile is filed into it (`onFile`): a
+ *     document is shelved there, a folder nests inside it (GoodNotes-style subfolders);
  *   • dropped anywhere else in the grid → the tile is re-sorted to that spot
  *     (`onReorder`). Folders and documents share one order, so a folder can be dragged
  *     in between two scores and vice versa.
- * A folder is never fileable (no nesting), so a dragged folder only ever reorders.
+ * The dragged tile's own face is skipped by the hit-test, so a folder can't be dropped
+ * into itself. Deeper cycles can't arise mid-drag — the grid shows one level at a time,
+ * so a folder's descendants are never on screen while it's carried — and the store's
+ * canNest guard (folderNest.ts) refuses them anyway.
  *
  * HTML5 drag-and-drop is a non-starter in the app's WKWebView, so this is a hand-rolled
  * pointer gesture:
@@ -30,7 +34,7 @@ import {
  *   • Mouse / pen — press and move; there's nothing to disambiguate against a scroll, so a
  *     small travel starts the drag straight away.
  *
- * Drop targets (folder faces, plus the "← Library" breadcrumb for filing a doc back out)
+ * Drop targets (folder faces, plus the "←" breadcrumb for filing a tile up a level)
  * register their DOM node via `setTarget`, and every tile registers via `setTile`;
  * hit-testing reads their live rects each move so it stays correct even if the grid has
  * scrolled. A folder only accepts a drop on its centre (DRAG.FOLDER_CORE) — its outer
@@ -51,8 +55,6 @@ export interface DragItem {
   face: "pdf" | "score" | "folder";
   /** Folder colour, for a `folder` ghost. */
   color?: string;
-  /** Can this be filed *into* a folder? Documents yes, folders no (no nesting). */
-  fileable: boolean;
 }
 
 export interface FolderDrag {
@@ -167,10 +169,11 @@ export function useFolderDrag(ids: string[], handlers: DragHandlers): FolderDrag
   }, []);
 
   /** Resolve a pointer position into "file it here" or "re-sort it here". Filing wins: a
-   *  document over a folder's centre is being filed, not dragged past it. */
+   *  tile over a folder's centre is being filed, not dragged past it. The dragged tile's
+   *  own face is never a target — a folder can't be dropped into itself. */
   const resolve = useCallback(
     (x: number, y: number, dragged: DragItem): { over: string | null; insert: number | null } => {
-      const over = dragged.fileable ? folderAtPoint(x, y, targetSnapshot()) : null;
+      const over = folderAtPoint(x, y, targetSnapshot().filter((t) => t.id !== dragged.id));
       if (over) return { over, insert: null };
       return { over: null, insert: insertionIndex(x, y, tileSnapshot()) };
     },

@@ -7,6 +7,7 @@ import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
+import { liveParentId } from "./folderNest.ts";
 import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
 import {
   applyOrder,
@@ -65,8 +66,9 @@ type GridItem =
  *
  * Folders and documents share ONE hand-sortable sequence rather than sitting in separate
  * bands, so a folder can live between two scores — press and hold any tile to drag it
- * where you want it (or use its ⋯ menu). Dropping onto the middle of a folder files a
- * document into it instead; the order is persisted per view (see libraryOrder.ts).
+ * where you want it (or use its ⋯ menu). Dropping onto the middle of a folder files the
+ * dragged tile into it instead — a document is shelved there, a folder nests inside it
+ * (see folderNest.ts); the order is persisted per view (see libraryOrder.ts).
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const { docs, loading, refresh } = useLibraryDocs();
@@ -75,6 +77,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const order = useLibraryFolders((s) => s.order);
   const createFolder = useLibraryFolders((s) => s.create);
   const assign = useLibraryFolders((s) => s.assign);
+  const moveFolder = useLibraryFolders((s) => s.moveFolder);
   const reorder = useLibraryFolders((s) => s.reorder);
 
   // Which folder is open (null = the library root, showing folders + loose docs).
@@ -115,6 +118,13 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     const id = membership[doc.key];
     return id && folders.some((f) => f.id === id) ? id : null;
   };
+  // …and where each folder lives (folders nest — same stale-link-reads-as-root rule).
+  const parentOf = (f: LibraryFolder): string | null => liveParentId(folders, f);
+
+  // The open folder, and the view one level up — where the "←" breadcrumb navigates,
+  // and where a tile dropped on it is filed.
+  const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
+  const upId = current ? parentOf(current) : null;
 
   const counts = useMemo(() => {
     const m = new Map<string, number>();
@@ -122,8 +132,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       const id = membership[d.key];
       if (id) m.set(id, (m.get(id) ?? 0) + 1);
     }
+    // Subfolders count as items too — the tile's badge says what's inside it, not just
+    // how many documents.
+    for (const f of folders) {
+      const p = liveParentId(folders, f);
+      if (p) m.set(p, (m.get(p) ?? 0) + 1);
+    }
     return m;
-  }, [docs, membership]);
+  }, [docs, membership, folders]);
 
   const q = query.trim().toLowerCase();
   const matches = (text: string | null | undefined) => !q || (text ?? "").toLowerCase().includes(q);
@@ -131,20 +147,20 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // One sequence for the whole view: folders and documents interleaved in whatever order
   // the user dragged them into. Until the view has been sorted by hand the natural order
   // stands — folders (favourites first), then documents newest-first. Each view — the
-  // root and every folder — keeps its own order.
+  // root and every folder — keeps its own order, and lists its own child folders.
   const scope = orderScope(folderId);
   const { entries, orderedIds } = useMemo(() => {
     const byId = new Map<string, GridItem>();
     const natural: string[] = [];
-    if (!folderId) {
-      const sorted = [...folders].sort(
+    const sorted = folders
+      .filter((f) => parentOf(f) === folderId)
+      .sort(
         (a, b) => Number(b.favorite ?? false) - Number(a.favorite ?? false) || a.createdAt - b.createdAt,
       );
-      for (const folder of sorted) {
-        const id = folderItemId(folder.id);
-        byId.set(id, { id, kind: "folder", folder });
-        natural.push(id);
-      }
+    for (const folder of sorted) {
+      const id = folderItemId(folder.id);
+      byId.set(id, { id, kind: "folder", folder });
+      natural.push(id);
     }
     for (const doc of docs) {
       if (folderOf(doc) !== folderId) continue;
@@ -170,12 +186,16 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   );
   const itemIds = useMemo(() => items.map((i) => i.id), [items]);
 
-  // Press and hold a tile to drag it: onto the middle of a folder to file a document
-  // there (or onto the "← Library" breadcrumb, registered as the root target, to move it
-  // back out), or anywhere else in the grid to re-sort it.
+  // Press and hold a tile to drag it: onto the middle of a folder to file it there — a
+  // document is shelved, a folder nests (or onto the "←" breadcrumb, registered as the
+  // root target, to move it up a level) — or anywhere else in the grid to re-sort it.
   const drag = useFolderDrag(itemIds, {
-    onFile: (itemId, targetId) =>
-      assign(itemId, targetId === ROOT_TARGET ? null : folderIdOf(targetId)),
+    onFile: (itemId, targetId) => {
+      const dest = targetId === ROOT_TARGET ? upId : folderIdOf(targetId);
+      const draggedFolder = folderIdOf(itemId);
+      if (draggedFolder) moveFolder(draggedFolder, dest);
+      else assign(itemId, dest);
+    },
     onReorder: (itemId, index) => reorder(scope, moveWithin(orderedIds, itemIds, itemId, index)),
   });
   const setRootTarget = useCallback(
@@ -313,7 +333,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     );
   }
 
-  const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
   const folderItemCount = current ? counts.get(current.id) ?? 0 : 0;
   const empty = items.length === 0;
 
@@ -326,8 +345,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
               <button
                 ref={setRootTarget}
                 className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
-                onClick={() => setFolderId(null)}
-                aria-label="Back to Library"
+                onClick={() => setFolderId(upId)}
+                aria-label={`Back to ${upId ? folders.find((f) => f.id === upId)?.name ?? "Library" : "Library"}`}
               >
                 ←
               </button>
@@ -615,10 +634,10 @@ function FolderTile({
           className={["lib-face", "lib-folder", count === 0 ? "is-empty" : ""].join(" ")}
           data-color={folder.color}
           onClick={onOpen}
-          // A folder is draggable too — it shares one sequence with the documents — but it
-          // can never be filed *into* another folder, so it only ever reorders.
+          // A folder is draggable too — between two tiles it reorders (it shares one
+          // sequence with the documents), and onto another folder's centre it nests.
           onPointerDown={(e) =>
-            onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color, fileable: false })
+            onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color })
           }
           aria-label={`Open folder ${folder.name}`}
         >
@@ -677,7 +696,7 @@ function FolderTile({
             className="lib-menu-danger"
             onClick={() => {
               closeMenu();
-              if (window.confirm(`Delete the folder “${folder.name}”? Its documents move back to the library.`))
+              if (window.confirm(`Delete the folder “${folder.name}”? Everything inside it moves up a level.`))
                 remove(folder.id);
             }}
           >
@@ -715,9 +734,7 @@ function DocTile({
           className="lib-face lib-doc"
           data-kind={doc.kind}
           onClick={onOpen}
-          onPointerDown={(e) =>
-            onLift(e, { id: doc.key, title: doc.title, face: doc.kind, fileable: true })
-          }
+          onPointerDown={(e) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind })}
         >
           <span className="lib-doc-cover" aria-hidden="true">
             {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
