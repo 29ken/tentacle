@@ -403,9 +403,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * mid-phrase, and any of those reading as "turn the page" moves the paper out from under a
      * stroke. Panning a zoomed page still works — only the TURN stands down.
      */
-    const toolArmed = !!annotation && annotation.tool !== "select";
     const toolArmedRef = useRef(false);
-    toolArmedRef.current = toolArmed;
+    toolArmedRef.current = !!annotation && annotation.tool !== "select";
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -1501,7 +1500,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         style={{ position: "relative", margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
       >
         <div
-          className={toolArmed ? "score-wrap marking" : "score-wrap"}
+          className="score-wrap"
           ref={wrapRef}
           onScroll={reportPageInfo}
           // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the
