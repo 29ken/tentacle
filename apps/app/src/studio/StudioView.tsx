@@ -42,6 +42,7 @@ export function StudioView(props: StudioViewProps) {
   const leave = useStudioSession((s) => s.leave);
   const startBreak = useStudioSession((s) => s.startBreak);
   const setActiveTool = useStudioSession((s) => s.setActiveTool);
+  const adopt = useStudioSession((s) => s.adopt);
   const room = useStudioRoom((s) => s.room);
   const token = useCommunityAuth((s) => s.token);
   const me = useCommunityAuth((s) => s.user);
@@ -53,6 +54,12 @@ export function StudioView(props: StudioViewProps) {
   useEffect(() => {
     setActiveTool("");
   }, [setActiveTool]);
+
+  // Standing in the room claims an ambient (auto-started) session — from here
+  // on the full studio experience applies (break screen, practice lock).
+  useEffect(() => {
+    adopt();
+  }, [adopt]);
 
   // Keep the practice clock running when the user plays in the lobby without
   // opening a tool: a lightweight loudness listener feeds the "is playing" signal

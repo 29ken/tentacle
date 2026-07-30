@@ -163,9 +163,16 @@ export function App() {
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
   // "Lock into practice" (Settings): while a session is live, drive the device
-  // lock (Assessment Mode / Guided Access) plus a screen wake lock.
+  // lock (Assessment Mode / Guided Access) plus a screen wake lock. Ambient
+  // sessions (auto-started by a graded run — see ensureAmbient) don't engage
+  // it: locking the device is the deliberate studio's contract, not a side
+  // effect of tapping a scale. Walking into the room adopts the session and
+  // arms the lock from then on.
+  const studioAdopted = useStudioSession(
+    (s) => s.session !== null && s.session.origin !== "ambient",
+  );
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
-  useStudioLock(studioActive && lockDuringPractice);
+  useStudioLock(studioAdopted && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
   // The Library tab was opened from inside the studio ("Play a piece") rather than
   // from the nav — it then belongs to the studio flow and hides the tab bar.
