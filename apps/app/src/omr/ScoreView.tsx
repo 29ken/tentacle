@@ -959,11 +959,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // A PREVIEW fits the WIDTH and is clipped to its first line (see `firstSystemBand`). The
     // reading fit below would contain a whole A4 page in an inline box a third of a screen
     // tall — the entire first page at a size nobody can read, which is not a preview of the
-    // music but a thumbnail of the paper.
+    // music but a thumbnail of the paper. The fit is LOCKED: no zoom bar, no pinch (both are
+    // gated off previewOnly), and no remembered factor — the clipped window is sized for
+    // exactly one line at width fit, so any other scale shows a cropped fragment.
     if (previewOnly) {
       fitRef.current = pageFit;
       setFit(pageFit);
-      applyView(pageFit * userFactorRef.current);
+      userFactorRef.current = 1;
+      applyView(pageFit);
       return;
     }
     // The spread decision lives here because this is where the viewport is measured. Flipping
@@ -1707,6 +1710,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
+    // A preview is a locked window: it neither pans, pinches, nor turns, so none of these
+    // gestures may attach — the one-line fit is the whole surface.
+    if (previewOnly) return;
     let startDist = 0;
     let startView = 1;
     let focal = { x: 0, y: 0 };
@@ -2029,7 +2035,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // `immersive` is the one prop the turn gesture READS; the active size feeds only the debug
     // readout and is read from `effectiveUnitsRef` so a derive never has to re-register these
     // listeners. `immersive` is constant for any real mount, so this deps list never churns.
-  }, [immersive]);
+    // (`previewOnly` likewise — it only gates the whole effect off for the locked preview.)
+  }, [immersive, previewOnly]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2375,7 +2382,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           : {}),
       }}
     >
-      {!immersive && (
+      {/* The preview has no toolbar: its one-line window is locked at width fit, so zoom
+          controls would only break the clip (see the `previewOnly` branch of `refit`). */}
+      {!immersive && !previewOnly && (
       <div className="score-toolbar">
         <button
           className="zoom-btn"
