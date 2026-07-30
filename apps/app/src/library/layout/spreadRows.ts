@@ -22,6 +22,9 @@
 /** Pages laid side by side in one open-book row. Two — a left leaf and a right leaf. */
 export const PAGES_PER_ROW = 2;
 
+/** Which way a page turn moves the sheet. Mirrors `useSheetPrefs.PageDirection`. */
+export type TurnAxis = "vertical" | "horizontal";
+
 /**
  * Rows an `n`-page spread occupies. A lone final page (odd `n`) still takes a whole row, so this is
  * `⌈n/2⌉`; 0 for an empty/degenerate count so callers never build a grid for a score with no pages.
@@ -85,15 +88,71 @@ export function columnPageTops(pageCount: number, pagePitch: number): number[] {
  * `pageWidth`/`gap` set the horizontal spread. Pure, so the placement the eraser and every anchor
  * depend on is pinned by a test rather than by eyeballing a spread on an iPad.
  */
+/**
+ * The flick's snap grid along the TURN AXIS — one stop per thing a turn moves between: a page in
+ * the single file, a spread in the open-book arrangement.
+ *
+ * Derived from `pageBoxOrigins` rather than recomputed, so the stops can never drift from where the
+ * boxes actually are — take the axis coordinate of the page that STARTS each turn unit.
+ *
+ * Which page that is depends on the arrangement, not the axis: in a spread it is the LEFT leaf,
+ * because a turn moves past the whole open book. Deduping by coordinate would be wrong here — it
+ * only happens to work vertically, where the two leaves share a `y`; laid out across the screen
+ * they have different `x`, and a swipe would advance half a book at a time.
+ *
+ * The result is a plain list of numbers either way, which is the whole reason the settle physics
+ * needs no notion of an axis.
+ */
+export function pageTurnStops(
+  pageCount: number,
+  spread: boolean,
+  pageWidth: number,
+  gap: number,
+  pagePitch: number,
+  axis: TurnAxis = "vertical",
+): number[] {
+  const origins = pageBoxOrigins(pageCount, spread, pageWidth, gap, pagePitch, axis);
+  const stops: number[] = [];
+  origins.forEach((o, i) => {
+    if (spread && columnOfPage(i) !== 0) return; // the right-hand leaf is not its own stop
+    stops.push(axis === "horizontal" ? o.x : o.y);
+  });
+  return stops;
+}
+
 export function pageBoxOrigins(
   pageCount: number,
   spread: boolean,
   pageWidth: number,
   gap: number,
   pagePitch: number,
+  /**
+   * Which way the reader TURNS. "vertical" stacks the pages down the screen (the long-standing
+   * layout); "horizontal" lays them out across it, so a turn is a sideways swipe — the axis the
+   * user picked in Settings, which the PDF reader has always honoured.
+   *
+   * Only the arrangement changes. A page box is the same size either way, the two leaves of a
+   * SPREAD still sit side by side (that is what a spread IS — an open book), and it is whole
+   * SPREADS that then advance along the turn axis.
+   */
+  axis: TurnAxis = "vertical",
 ): { x: number; y: number }[] {
   const out: { x: number; y: number }[] = [];
+  const spreadWidth = pageWidth * PAGES_PER_ROW + gap; // both leaves plus the gutter between them
   for (let i = 0; i < Math.max(0, pageCount); i++) {
+    if (axis === "horizontal") {
+      // Across the screen. With a spread, the pair keeps its side-by-side shape and the PAIR is
+      // what steps along x — hence `rowOfPage` as the step index, and the leaf offset within it.
+      out.push(
+        spread
+          ? {
+              x: rowOfPage(i) * (spreadWidth + gap) + columnOfPage(i) * (pageWidth + gap),
+              y: 0,
+            }
+          : { x: i * pagePitch, y: 0 },
+      );
+      continue;
+    }
     out.push(
       spread
         ? { x: columnOfPage(i) * (pageWidth + gap), y: rowOfPage(i) * pagePitch }

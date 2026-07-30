@@ -82,6 +82,7 @@ import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
 import { isPenPointer, WRITER_DEFAULT_TOOL } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
+import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
 import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
 import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakOverrides.ts";
@@ -109,12 +110,11 @@ import {
   turnSnapActive,
 } from "./layout/pageSnap.ts";
 import {
-  columnPageTops,
   leftPageOfRow,
   pageBoxOrigins,
   rowOfPage,
   spreadRowCount,
-  spreadRowTops,
+  pageTurnStops,
 } from "./layout/spreadRows.ts";
 import { releaseVelocity, sampleIsFresh } from "./fingerTurn.ts";
 
@@ -289,6 +289,41 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     },
     ref,
   ) {
+    /**
+     * Which way this reader TURNS — the setting the player chose (Settings › page turns), which the
+     * PDF reader has always honoured and scores did not. Vertical stacks the pages down the screen
+     * and a flick moves down; horizontal lays them across it and a flick moves sideways.
+     *
+     * Everything downstream is written against "the axis": the layout comes from `pageBoxOrigins`,
+     * the flick's snap grid from `pageTurnStops`, and the scroll position and finger travel are read
+     * through the accessors below. The settle physics never learns about the axis at all — it works
+     * on a list of numbers and a position, which is true either way.
+     */
+    const turnAxis = useSheetPrefs((st) => st.direction);
+    const horizontal = turnAxis === "horizontal";
+    /** The axis, for the once-registered touch listeners — they must read the latest value without
+     *  re-subscribing, exactly as they do for the spread and the pen. */
+    const horizontalRef = useRef(horizontal);
+    horizontalRef.current = horizontal;
+    /** The scroll offset ALONG the turn axis, and how to set it. */
+    // These read the REF, not the render value, and are therefore stable. The touch listeners are
+    // registered once and the imperative handle is built once, so accessors that closed over the
+    // state would freeze at their mount-time axis while the very same handlers read the fresh
+    // `horizontalRef` for the gate and the settle — a live flip would half-apply.
+    const readScroll = useCallback(
+      (w: HTMLElement): number => (horizontalRef.current ? w.scrollLeft : w.scrollTop),
+      [],
+    );
+    const writeScroll = useCallback((w: HTMLElement, v: number): void => {
+      if (horizontalRef.current) w.scrollLeft = v;
+      else w.scrollTop = v;
+    }, []);
+    /** A touch's position along the turn axis — what a swipe's distance is measured in. */
+    const fingerPos = useCallback(
+      (t: Touch): number => (horizontalRef.current ? t.clientX : t.clientY),
+      [],
+    );
+
     const baseUnits = engravingUnits;
     // The uniform on-screen page box, in canonical px (the size EVERY page presents at).
     const PAGE_W = frozenPageWidthPx(baseUnits);
@@ -395,9 +430,17 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      */
     const pageOrigins = useMemo(
       // PAGE_W / pagePitch derive from baseUnits (constant per mount, the shell keys on it).
-      () => pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch),
+      () =>
+        pageBoxOrigins(
+          pages.length,
+          spreadActive,
+          PAGE_W,
+          GAP_PX,
+          horizontal ? PAGE_W + GAP_PX : pagePitch, // the step BETWEEN turn units, along the axis
+          turnAxis,
+        ),
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [pages.length, spreadActive, PAGE_W, pagePitch],
+      [pages.length, spreadActive, PAGE_W, pagePitch, horizontal, turnAxis],
     );
     /**
      * What `MarkOverlay` resolves + places against: the merged snapshot's per-page scales, the
@@ -467,7 +510,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       cursorPageRef.current = page; // commit only now that a real scroll follows
       const stop = spreadActiveRef.current ? rowOfPage(page) : page;
       const i = Math.max(0, Math.min(origins.length - 1, stop));
-      wrap.scrollTo({ top: origins[i] * viewRef.current, behavior: "smooth" });
+      const to = origins[i] * viewRef.current;
+      wrap.scrollTo(horizontal ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" });
     }, [cursorLine?.page, penStrokeActive, dragBeat]);
 
     // ---- seek by dragging the cursor line (the immersive reader's gesture) ----------------
@@ -642,9 +686,16 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * remounts), so this callback is stable.
      */
     const relayoutOrigins = useCallback(() => {
-      originsYRef.current = spreadActiveRef.current
-        ? spreadRowTops(pageCountRef.current, pagePitch)
-        : columnPageTops(pageCountRef.current, pagePitch);
+      // One stop per TURN UNIT along the axis — derived from the same closed form the boxes are
+      // placed with, so the grid can never drift from the layout.
+      originsYRef.current = pageTurnStops(
+        pageCountRef.current,
+        spreadActiveRef.current,
+        PAGE_W,
+        GAP_PX,
+        horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
+        horizontalRef.current ? "horizontal" : "vertical",
+      );
       // eslint-disable-next-line react-hooks/exhaustive-deps -- pagePitch derives from baseUnits, constant per mount
     }, []);
 
@@ -665,7 +716,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // The spread decision is `spreadActiveRef` (matchMedia landscape), kept in lock-step with the
       // JSX arrangement; the portrait/landscape split for the non-spread fit still reads the measured
       // box, so a split-screen window fits to its real shape.
-      const landscape = availW > availH;
+      // The width-fill (landscape, no spread) is VERTICAL-ONLY: it makes the page taller than the
+      // glass on purpose and leans on a one-finger drag scrolling freely down it. Sideways, the turn
+      // gate measures across — the whole-page regime always wins, every drag becomes a turn, and the
+      // bottom of the page is stranded. So sideways fits the WHOLE page.
+      const landscape = availW > availH && !horizontalRef.current;
       const readFit =
         (spreadActiveRef.current
           ? fitSpreadContain(availW, availH, baseUnits)
@@ -690,7 +745,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       let nearest = 0;
       let best = Infinity;
       for (let i = 0; i < origins.length; i++) {
-        const d = Math.abs(origins[i] * scale - wrap.scrollTop);
+        const d = Math.abs(origins[i] * scale - readScroll(wrap));
         if (d < best - 1e-6) {
           best = d;
           nearest = i;
@@ -717,7 +772,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const page = Math.max(0, Math.min(pageCountRef.current - 1, Math.round(index)));
           const stop = spreadActiveRef.current ? rowOfPage(page) : page;
           const i = Math.max(0, Math.min(origins.length - 1, stop));
-          wrap.scrollTo({ top: origins[i] * viewRef.current, behavior: "smooth" });
+          const to = origins[i] * viewRef.current;
+          wrap.scrollTo(
+            horizontal ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" },
+          );
         },
         toggleZoomAt(clientX: number, clientY: number) {
           const wrap = wrapRef.current;
@@ -866,7 +924,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // single-column grid so nothing reads empty origins before commit; the geometry effect below
         // recomputes it for the LIVE arrangement (rows vs column) once `pages`/`pageCountRef` land.
         // Snapshot goes in the SAME commit so a mark is never resolved against a stale/half layout.
-        originsYRef.current = columnPageTops(captured.length, pagePitch);
+        originsYRef.current = pageTurnStops(
+          captured.length,
+          false, // provisional: no spread until the layout effect below reads the live arrangement
+          PAGE_W,
+          GAP_PX,
+          horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
+          horizontalRef.current ? "horizontal" : "vertical",
+        );
         setSnapshot(merged);
         setPages(captured);
         setLoading(false);
@@ -1049,7 +1114,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       relayoutOrigins();
       refit();
       reportPageInfo();
-    }, [pages, spreadActive, relayoutOrigins, refit, reportPageInfo]);
+      // `horizontal` is a dep for the same reason `spreadActive` is: flipping the turn axis is a
+      // rearrangement, so the snap grid and the fit must be rebuilt for it.
+    }, [pages, spreadActive, horizontal, relayoutOrigins, refit, reportPageInfo]);
 
     // Thumbnails pass: only a NEW page set (a load or a re-slice) changes the SVGs, so only that
     // rebuilds the shell's filmstrip. A spread flip must NOT fire this — the SVGs are unchanged, and
@@ -1095,6 +1162,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       pendingScrollRef.current = null;
       wrap.scrollLeft = pending.left;
       wrap.scrollTop = pending.top;
+      wrap.scrollLeft = pending.left;
     }, [view]);
 
     // ---- pinch-zoom + one-finger flick page-turn (the shared pure physics) -----------------
@@ -1194,7 +1262,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           view: viewRef.current,
           fit: fitRef.current,
           stops: turnStops(),
-          viewportPx: wrap.clientHeight,
+          // The viewport ALONG the turn axis: how far one turn has to carry the sheet.
+          viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
         };
         const paged = turnSnapActive(gateArgs);
         const half = turnHalfPageActive(gateArgs);
@@ -1204,7 +1273,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             f: +fitRef.current.toFixed(4),
             n: gateArgs.stops.length,
             pitch: gateArgs.stops.length > 1 ? Math.round(gateArgs.stops[1] - gateArgs.stops[0]) : -1,
-            vh: wrap.clientHeight,
+            vh: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
             paged,
             half,
           },
@@ -1218,12 +1287,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (!seekDragRef.current && (paged || half)) {
           turnHalf = half;
           if (settleTarget != null) {
-            wrap.scrollTop = settleTarget; // finish an in-flight settle before measuring
+            writeScroll(wrap, settleTarget); // finish an in-flight settle before measuring
             settleTarget = null;
           }
           turning = true;
-          turnStart = { y: f[0].clientY, top: wrap.scrollTop, moved: false };
-          turnSamples = { prev: null, last: { pos: wrap.scrollTop, t: performance.now() } };
+          turnStart = { y: fingerPos(f[0]), top: readScroll(wrap), moved: false };
+          turnSamples = { prev: null, last: { pos: readScroll(wrap), t: performance.now() } };
           wrap.style.touchAction = "none";
           return;
         }
@@ -1253,10 +1322,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           }
           if (f.length !== 1) return;
           e.preventDefault(); // keep native scroll (and its momentum) out of the gesture
-          const dy = f[0].clientY - turnStart.y;
+          const dy = fingerPos(f[0]) - turnStart.y; // travel ALONG the turn axis
           if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
           const next = turnStart.top - dy;
-          wrap.scrollTop = next;
+          writeScroll(wrap, next);
           turnSamples.prev = turnSamples.last;
           turnSamples.last = { pos: next, t: performance.now() };
           return;
@@ -1299,14 +1368,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
               ? releaseVelocity(samples.prev, samples.last)
               : 0;
           const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
+          const horiz = horizontalRef.current;
           const target = settle({
             stops: turnStops(),
             startScroll: turnStart.top,
-            pos: wrap.scrollTop,
+            pos: readScroll(wrap),
             velocity,
-            maxScroll: wrap.scrollHeight - wrap.clientHeight,
+            // How far the sheet can travel ALONG the axis — the settle clamps to it.
+            maxScroll: horiz
+              ? wrap.scrollWidth - wrap.clientWidth
+              : wrap.scrollHeight - wrap.clientHeight,
           });
-          if (target === wrap.scrollTop) {
+          if (target === readScroll(wrap)) {
             settleTarget = null;
             return;
           }
@@ -1315,7 +1388,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           settleClear = window.setTimeout(() => {
             settleTarget = null;
           }, TURN_SETTLE_MS);
-          wrap.scrollTo({ top: target, behavior: "smooth" });
+          wrap.scrollTo(
+            horiz ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
+          );
           return;
         }
         if (panning) {
@@ -1354,8 +1429,20 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     // The scaled stack's canonical footprint. In the spread the surface is TWO pages wide (a row)
     // and as many rows tall as the pages fill; the single column is one page wide, one row per page.
     const rowsShown = spreadActive ? spreadRowCount(pages.length) : pages.length;
-    const naturalW = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
-    const naturalH = rowsShown > 0 ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX : 0;
+    const naturalW = horizontal
+      ? // Across the screen: as wide as the pages laid end to end (a spread's pair keeps its
+        // gutter, so this is simply the last box's right edge).
+        pages.length > 0
+        ? Math.max(...pageOrigins.map((o) => o.x)) + PAGE_W
+        : 0
+      : spreadActive
+        ? PAGE_W * 2 + GAP_PX
+        : PAGE_W;
+    const naturalH = horizontal
+      ? PAGE_H // one row tall, however many pages
+      : rowsShown > 0
+        ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX
+        : 0;
 
     // The palette shows only when its stamp/colour callbacks are present — the SAME gate `ScoreView`
     // uses, so the shell toggles the tool bar by passing them only while marking. `onToolChange` is
