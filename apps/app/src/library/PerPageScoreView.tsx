@@ -1536,7 +1536,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   // the single-engraving reader's (`.score-host svg`). One uniform A4 box per page.
                   <div
                     key={i}
-                    className="score-host"
+                    className="score-host score-page-card"
                     style={{ position: "absolute", left: o.x, top: o.y, width: PAGE_W, height: PAGE_H, overflow: "hidden", background: "#fff" }}
                   >
                     {/* Normalize this page's own-size SVG up/down to the uniform box (baseUnits/units). */}
