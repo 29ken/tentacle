@@ -1221,7 +1221,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     pageSizePxRef.current = pageBox;
     // The host's own measured box, not one page's: a spread is two pages wide.
     setPageCount(Math.max(1, frozenRef.current?.pageOrigins.length ?? 1));
-    setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+    // Sideways, the row OVERFLOWS the host (its width is the engraving input and must stay one
+    // page — see the host's style), so the box under-reports the span. The measured origins are
+    // the truth: the footprint runs to the last page's slot, and that is what the sizer scrolls,
+    // the scaled layer covers and the marks overlay spans.
+    if (horizontalRef.current && pageOrigins.length > 0) {
+      const lastX = Math.max(...pageOrigins.map((o) => o.x));
+      const slot = slotAlongRef.current;
+      setNatural({
+        width: lastX + Math.max(slot, pageBox.width + PAGE_SEAM_PX),
+        height: host.offsetHeight,
+      });
+    } else {
+      setNatural({ width: host.offsetWidth, height: host.offsetHeight });
+    }
   }, [applySpreadStyles, effectiveUnits]);
 
   const afterRender = useCallback(() => {
@@ -2439,19 +2452,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 // which is the sizer's footprint, the scaled layer's box AND the marks layer's
                 // `hostSize` — leave it one page wide and every mark past page 1 is clipped out of
                 // the overlay's SVG and a Pencil there falls through to the turn gesture.
-                width: horizontal
-                  ? // One SLOT per turn unit — pages plus their seams (see `applySpreadStyles`),
-                    // or the row overflows this width, `natural` under-reports it, and the last
-                    // pages cannot be scrolled to. Spread pairs two pages per slot.
-                    Math.max(
-                      slotAlongRef.current,
-                      frozenPageWidthPx(effectiveUnits) *
-                        (spreadActive ? 2 : 1) +
-                        PAGE_SEAM_PX * (spreadActive ? 2 : 1),
-                    ) * (spreadActive ? Math.ceil(pageCount / 2) : pageCount)
-                  : spreadActive
-                    ? frozenPageWidthPx(effectiveUnits) * 2
-                    : frozenPageWidthPx(effectiveUnits),
+                // NEVER fold the sideways arrangement into this width. This is the width OSMD
+                // ENGRAVES AGAINST (see the comment above) — widening it to span the row made the
+                // next re-render engrave ONE page as wide as all of them: a single enormous page,
+                // music overflowing the page card onto the backdrop, ONE snap stop (n:1 in the
+                // gate readout) so every flick fell back to free scroll, and every mark beyond
+                // page 1 unplaceable. The sideways row OVERFLOWS this box instead (nowrap
+                // inline-blocks), and `measurePages` reports the row's real span as `natural`.
+                width: spreadActive
+                  ? frozenPageWidthPx(effectiveUnits) * 2
+                  : frozenPageWidthPx(effectiveUnits),
               }}
             />
             {/* Instant-reopen snapshot of the last render. pointer-events none so taps pass
