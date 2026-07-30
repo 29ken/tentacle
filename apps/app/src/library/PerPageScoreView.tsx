@@ -393,6 +393,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  once-registered touch listeners must read the latest value without re-subscribing. */
     const navByFingerRef = useRef(false);
     navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
+    /** Is a WRITER armed? See the twin in `ScoreView` — the class kills native scroll, this ref
+     *  stands the hand-driven turn down, and zoomed panning stays alive. */
+    const toolArmed = !!annotation && annotation.tool !== "select";
+    const toolArmedRef = useRef(false);
+    toolArmedRef.current = toolArmed;
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -1317,7 +1322,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // A pinned line drag owns this ONE finger: turning would scroll the music out from under it
         // and land the seek on a bar the user never aimed at. (A second finger cancels the drag
         // above, so this only stands down the genuine one-finger drag.)
-        if (!seekDragRef.current && (paged || half)) {
+        if (!seekDragRef.current && !toolArmedRef.current && (paged || half)) {
           turnHalf = half;
           if (settleTarget != null) {
             writeScroll(wrap, settleTarget); // finish an in-flight settle before measuring
@@ -1490,7 +1495,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         style={{ position: "relative", margin: 0, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}
       >
         <div
-          className="score-wrap"
+          className={toolArmed ? "score-wrap marking" : "score-wrap"}
           ref={wrapRef}
           onScroll={reportPageInfo}
           // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the

@@ -585,6 +585,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const navByFingerRef = useRef(false);
   navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
+  /** Is a WRITER armed? While it is, a flick must not turn the page — pen or finger (Ken, matching
+   *  PdfReader, which freezes its scroller for all of marking). The `marking` class kills NATIVE
+   *  scroll (declaratively — WebKit resolves touch-action at touch start); this ref stands the
+   *  hand-driven turn down — both, since each covers what the other cannot. Panning a zoomed page
+   *  stays alive: it is hand-driven and checked separately. */
+  const toolArmed = !!annotation && annotation.tool !== "select";
+  const toolArmedRef = useRef(false);
+  toolArmedRef.current = toolArmed;
   /**
    * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
@@ -1853,7 +1861,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
       // cursor and must never settle. Either regime (whole-page snap OR half-page free-scroll)
       // owns the touch; `turnHalf` records which so the release settles the right way.
-      if (immersive && !autoFitRef.current && !seekDragRef.current && (paged || half)) {
+      if (
+        immersive &&
+        !autoFitRef.current &&
+        !seekDragRef.current &&
+        !toolArmedRef.current &&
+        (paged || half)
+      ) {
         turnHalf = half;
         // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
         // real page boundary and consecutive flicks compose — see `settleTarget`.
@@ -2398,7 +2412,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       )}
 
       <div
-        className="score-wrap"
+        className={toolArmed ? "score-wrap marking" : "score-wrap"}
         ref={wrapRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
