@@ -267,12 +267,22 @@ def add_assignment(
         piece_title = (body.piece_title or "").strip() or None
         piece_ref = (None, None, None, None, None, None)
     due = (body.due_at or "").strip() or None
+    # The topic must be one of THIS class's — a topic id from another class would
+    # otherwise file the assignment under a heading its students can't see.
+    topic_id = body.topic_id
+    if topic_id is not None:
+        topic = conn.execute(
+            "SELECT 1 FROM classroom_topics WHERE id = ? AND classroom_id = ?",
+            (topic_id, class_id),
+        ).fetchone()
+        if topic is None:
+            raise HTTPException(status_code=400, detail="that topic isn't in this class")
     cur = conn.execute(
         "INSERT INTO assignments "
         "(classroom_id, author_id, title, body, piece_title, "
         "piece_source, piece_ext_id, piece_composer, piece_instrument, "
-        "piece_kind, piece_musicxml_url, due_at, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "piece_kind, piece_musicxml_url, due_at, topic_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             class_id,
             user["id"],
@@ -281,6 +291,7 @@ def add_assignment(
             piece_title,
             *piece_ref,
             due,
+            topic_id,
             cdb.utcnow_iso(),
         ),
     )
@@ -308,6 +319,98 @@ def delete_assignment(
     conn.execute(
         "DELETE FROM assignments WHERE id = ? AND classroom_id = ?",
         (assignment_id, class_id),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/topics")
+def add_topic(
+    class_id: int,
+    body: TopicNew,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Add a Classwork topic (teacher only) — the heading assignments group under
+    on the Classwork tab. New topics go to the end of the teacher's ordering."""
+    _require_teacher(conn, class_id, user)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="give the topic a name")
+    existing = conn.execute(
+        "SELECT COUNT(*) FROM classroom_topics WHERE classroom_id = ?", (class_id,)
+    ).fetchone()[0]
+    if existing >= MAX_TOPICS:
+        raise HTTPException(status_code=400, detail="this class has too many topics")
+    # The same heading twice is a mis-tap, not two sections.
+    dup = conn.execute(
+        "SELECT 1 FROM classroom_topics WHERE classroom_id = ? AND LOWER(name) = LOWER(?)",
+        (class_id, name),
+    ).fetchone()
+    if dup is not None:
+        raise HTTPException(status_code=400, detail="this class already has that topic")
+    conn.execute(
+        "INSERT INTO classroom_topics (classroom_id, name, position, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (class_id, name[:MAX_TOPIC_NAME], existing, cdb.utcnow_iso()),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.delete("/classrooms/{class_id}/topics/{topic_id}")
+def delete_topic(
+    class_id: int,
+    topic_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Remove a topic (teacher only). Its assignments survive — they just lose the
+    heading and fall back to "no topic" (the FK nulls their topic_id)."""
+    _require_teacher(conn, class_id, user)
+    conn.execute(
+        "DELETE FROM classroom_topics WHERE id = ? AND classroom_id = ?",
+        (topic_id, class_id),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/posts")
+def add_class_post(
+    class_id: int,
+    body: StreamPostNew,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Post an announcement to the class Stream (teacher only — the Stream is the
+    teacher's noticeboard, not a chat; students read it alongside the assignments)."""
+    _require_teacher(conn, class_id, user)
+    text = body.body.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="write the announcement first")
+    count = conn.execute(
+        "SELECT COUNT(*) FROM classroom_posts WHERE classroom_id = ?", (class_id,)
+    ).fetchone()[0]
+    if count >= MAX_STREAM_POSTS:
+        raise HTTPException(status_code=400, detail="this class has too many announcements")
+    conn.execute(
+        "INSERT INTO classroom_posts (classroom_id, author_id, body, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (class_id, user["id"], text[:MAX_STREAM_POST], cdb.utcnow_iso()),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.delete("/classrooms/{class_id}/posts/{post_id}")
+def delete_class_post(
+    class_id: int,
+    post_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Take an announcement off the Stream (teacher only)."""
+    _require_teacher(conn, class_id, user)
+    conn.execute(
+        "DELETE FROM classroom_posts WHERE id = ? AND classroom_id = ?",
+        (post_id, class_id),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
@@ -768,3 +871,103 @@ def assignment_progress(
             "submitted": sum(1 for r in rows if r["submitted"]),
         },
     }
+
+
+@router.get("/classrooms/{class_id}/grades")
+def class_grades(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The teacher's gradebook — every active student × every assignment, like
+    Google Classroom's Grades tab. A cell is the student's best TURNED-IN score on
+    that assignment (practice-only shows attempts, no grade); a checkbox
+    assignment's cell is just done/not. Averages run over the turned-in scores.
+    Students sort by display name, assignments newest first (matching Classwork)."""
+    _require_teacher(conn, class_id, user)
+    assignments = conn.execute(
+        "SELECT id, title, due_at, topic_id, piece_source, piece_musicxml_url "
+        "FROM assignments WHERE classroom_id = ? ORDER BY id DESC",
+        (class_id,),
+    ).fetchall()
+    with_pieces = {
+        r["assignment_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT p.assignment_id FROM assignment_pieces p "
+            "JOIN assignments a ON a.id = p.assignment_id WHERE a.classroom_id = ?",
+            (class_id,),
+        )
+    }
+
+    def _requires_recording(a: sqlite3.Row) -> bool:
+        # Same fallback as _attached_pieces: a pre-multi-piece row keeps its one
+        # piece on the assignment itself.
+        return a["id"] in with_pieces or bool(a["piece_musicxml_url"] and a["piece_source"])
+
+    students = conn.execute(
+        "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
+        "FROM classroom_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
+        "ORDER BY LOWER(u.display_name) ASC, u.username ASC",
+        (class_id,),
+    ).fetchall()
+    done_pairs = {
+        (r["assignment_id"], r["user_id"])
+        for r in conn.execute(
+            "SELECT ad.assignment_id, ad.user_id FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id WHERE a.classroom_id = ?",
+            (class_id,),
+        )
+    }
+    stats = {
+        (r["assignment_id"], r["user_id"]): r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, ar.user_id, COUNT(*) AS attempts, "
+            "MAX(ar.score) AS best, "
+            "MAX(ar.score) FILTER (WHERE ar.submitted_at IS NOT NULL) AS submitted_best "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? GROUP BY ar.assignment_id, ar.user_id",
+            (class_id,),
+        )
+    }
+    student_rows = []
+    for s in students:
+        cells = []
+        for a in assignments:
+            run = stats.get((a["id"], s["user_id"]))
+            cells.append(
+                {
+                    "assignment_id": a["id"],
+                    # The grade in the book: their best turned-in take.
+                    "score": run["submitted_best"] if run is not None else None,
+                    # Practice context — best ungraded-run score and tries.
+                    "best_score": run["best"] if run is not None else None,
+                    "attempts": run["attempts"] if run is not None else 0,
+                    "submitted": run is not None and run["submitted_best"] is not None,
+                    "done": (a["id"], s["user_id"]) in done_pairs,
+                }
+            )
+        graded = [c["score"] for c in cells if c["score"] is not None]
+        student_rows.append(
+            {
+                "user": _mini_user(s),
+                "average": (sum(graded) / len(graded)) if graded else None,
+                "cells": cells,
+            }
+        )
+    assignment_cols = []
+    for i, a in enumerate(assignments):
+        scores = [
+            r["cells"][i]["score"] for r in student_rows if r["cells"][i]["score"] is not None
+        ]
+        assignment_cols.append(
+            {
+                "id": a["id"],
+                "title": a["title"],
+                "due_at": a["due_at"],
+                "topic_id": a["topic_id"],
+                "requires_recording": _requires_recording(a),
+                "average": (sum(scores) / len(scores)) if scores else None,
+            }
+        )
+    return {"assignments": assignment_cols, "students": student_rows}
