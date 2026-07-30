@@ -446,8 +446,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      */
     const pageOrigins = useMemo(
       // The pitch is measured ALONG the current axis (see `pagePitch`), so it is the step between
-      // turn units for either arrangement.
-      () => pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch, turnAxis),
+      // turn units for either arrangement. Sideways, each unit is then CENTERED in its slot — the
+      // PDF reader's presentation — by a half-of-the-leftover lead-in. The lead is added HERE, to
+      // the box origins the render and the marks geometry both consume, and deliberately NOT to the
+      // flick stops (`pageTurnStops` computes its own, uncentered grid): a stop is a SLOT start, so
+      // landing on it shows the unit centered.
+      () => {
+        const raw = pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch, turnAxis);
+        if (turnAxis !== "horizontal") return raw;
+        const unitAlong = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
+        const lead = Math.max(0, Math.floor((pagePitch - unitAlong) / 2));
+        return lead > 0 ? raw.map((o) => ({ x: o.x + lead, y: o.y })) : raw;
+      },
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [pages.length, spreadActive, PAGE_W, pagePitch, horizontal, turnAxis],
     );

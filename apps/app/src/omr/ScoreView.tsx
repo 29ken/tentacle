@@ -830,6 +830,22 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const [slotTick, setSlotTick] = useState(0);
   /** The minimum visible seam between two turn units, canonical px — the floor under the slot. */
   const PAGE_SEAM_PX = 16;
+  /**
+   * How far into its slot a sideways turn unit is shifted so it sits CENTERED — the PDF reader's
+   * presentation — instead of flush against the slot's left edge. Half the slot's leftover, floored.
+   * ONE function feeds the margins (`applySpreadStyles`), the flick grid (`turnStops` subtracts it
+   * back out — a stop is a SLOT start, so landing on one shows the unit centered) and every jump
+   * (`scrollToPage`, the rotation restore), so the three can never disagree about where a slot is.
+   */
+  const horizLeadIn = useCallback((): number => {
+    if (!horizontalRef.current) return 0;
+    const slot = slotAlongRef.current;
+    if (!(slot > 0)) return 0;
+    const pageW = frozenPageWidthPx(effectiveUnitsRef.current);
+    const unit = spreadRef.current ? pageW * 2 + PAGE_SEAM_PX : pageW;
+    const seam = Math.max(PAGE_SEAM_PX, Math.round(slot - unit));
+    return Math.max(0, Math.floor(seam / 2));
+  }, []);
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
   const spreadPrefRef = useRef(spreadInLandscape);
@@ -855,6 +871,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         w.style.whiteSpace = "";
         w.style.marginBottom = "";
         w.style.marginRight = "";
+        w.style.marginLeft = "";
       });
       return;
     }
@@ -880,19 +897,25 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       w.style.width = `${pageW}px`;
       w.style.whiteSpace = horiz ? "normal" : "";
       if (horiz) {
-        // Sideways: the seam goes to the RIGHT of each unit. In a spread the unit is the open
-        // book — a small gutter binds the pair, and the slot's remainder follows the RIGHT leaf.
-        w.style.marginRight = on
-          ? i % 2 === 0
-            ? `${PAGE_SEAM_PX}px`
-            : `${seamAfterSpread}px`
-          : `${seamAfterPage}px`;
+        // Sideways: the slot's leftover is SPLIT around each unit so it sits centered (the lead-in
+        // before it, the rest after). In a spread the unit is the open book: the lead precedes the
+        // LEFT leaf, a small gutter binds the pair, and the remainder follows the RIGHT leaf.
+        const lead = horizLeadIn();
+        if (on) {
+          w.style.marginLeft = i % 2 === 0 ? `${lead}px` : "0px";
+          w.style.marginRight =
+            i % 2 === 0 ? `${PAGE_SEAM_PX}px` : `${Math.max(0, seamAfterSpread - lead)}px`;
+        } else {
+          w.style.marginLeft = `${lead}px`;
+          w.style.marginRight = `${Math.max(0, seamAfterPage - lead)}px`;
+        }
         w.style.marginBottom = "";
       } else {
         // Stacked (or 2-up rows): the seam goes BELOW. Both leaves of a row carry it, so the row
         // pitch is one slot; leaves sit side by side bound by the host's two-page width.
         w.style.marginBottom = `${seamAfterPage}px`;
         w.style.marginRight = "";
+        w.style.marginLeft = "";
       }
     });
   }, [effectiveUnits, immersive]);
@@ -1001,7 +1024,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     for (let i = 0; i < count; i++) {
       const o = origins[i];
       if (!o) continue;
-      const d = Math.abs((horizontalRef.current ? o.x : o.y) * scale - readScroll(wrap));
+      const d = Math.abs(
+        (horizontalRef.current ? Math.max(0, o.x - horizLeadIn()) : o.y) * scale - readScroll(wrap),
+      );
       if (d < best - 1e-6) {
         best = d;
         current = i;
@@ -1031,7 +1056,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // has no equivalent guess, and a missing origin there simply stays put).
         const ph = pageSizePxRef.current.height * viewRef.current;
         const to = o
-          ? (horiz ? o.x : o.y) * viewRef.current
+          ? (horiz ? Math.max(0, o.x - horizLeadIn()) : o.y) * viewRef.current
           : !horiz && ph > 0
             ? pageTopFor(i, ph, origins.length)
             : readScroll(wrap);
@@ -1461,7 +1486,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         nearestIndexBy(origins.map((o) => o.x * viewRef.current), wrap.scrollLeft);
       preRotatePageRef.current = null;
       const o = origins[Math.max(0, Math.min(origins.length - 1, idxH))];
-      if (o) wrap.scrollLeft = o.x * viewRef.current;
+      if (o) wrap.scrollLeft = Math.max(0, o.x - horizLeadIn()) * viewRef.current;
       return;
     }
     const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
@@ -1710,13 +1735,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       (() => {
         const all = frozenRef.current?.pageOrigins ?? [];
         const horiz = horizontalRef.current;
+        const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
         // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
         // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
         // different `x` and nothing merges — which would make one flick turn half a book. Keep only
         // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
         const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
         return snapStops(
-          starts.map((o) => (horiz ? o.x : o.y)),
+          starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
           viewRef.current,
         );
       })();
