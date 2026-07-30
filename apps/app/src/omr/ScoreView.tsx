@@ -584,10 +584,6 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const navByFingerRef = useRef(false);
   navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
-  /** Is a WRITER armed? While it is, a flick must not turn the page — pen or finger. See the twin
-   *  in `PerPageScoreView` for why, and `PdfReader`, which freezes its scroller for all of marking. */
-  const toolArmedRef = useRef(false);
-  toolArmedRef.current = !!annotation && annotation.tool !== "select";
   /**
    * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
@@ -1752,13 +1748,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // this gesture down before it starts. The live stage (`autoFit`) scrolls under the
       // cursor and must never settle. Either regime (whole-page snap OR half-page free-scroll)
       // owns the touch; `turnHalf` records which so the release settles the right way.
-      if (
-        immersive &&
-        !autoFitRef.current &&
-        !seekDragRef.current &&
-        !toolArmedRef.current &&
-        (paged || half)
-      ) {
+      if (immersive && !autoFitRef.current && !seekDragRef.current && (paged || half)) {
         turnHalf = half;
         // Finish an in-flight settle INSTANTLY before measuring, so this swipe starts from a
         // real page boundary and consecutive flicks compose — see `settleTarget`.

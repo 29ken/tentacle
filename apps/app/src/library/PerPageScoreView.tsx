@@ -396,15 +396,6 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  once-registered touch listeners must read the latest value without re-subscribing. */
     const navByFingerRef = useRef(false);
     navByFingerRef.current = !!annotation && annotation.tool !== "select" && penMode;
-    /**
-     * Is a WRITER armed? While it is, a flick must NOT turn the page — pen or finger, no exception
-     * (Ken, matching `PdfReader`, which freezes its snap scroller for the whole of marking mode).
-     * Marking is a two-handed business: the hand rests, the palm brushes, the pen leaves the glass
-     * mid-phrase, and any of those reading as "turn the page" moves the paper out from under a
-     * stroke. Panning a zoomed page still works — only the TURN stands down.
-     */
-    const toolArmedRef = useRef(false);
-    toolArmedRef.current = !!annotation && annotation.tool !== "select";
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -1319,7 +1310,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // A pinned line drag owns this ONE finger: turning would scroll the music out from under it
         // and land the seek on a bar the user never aimed at. (A second finger cancels the drag
         // above, so this only stands down the genuine one-finger drag.)
-        if (!seekDragRef.current && !toolArmedRef.current && (paged || half)) {
+        if (!seekDragRef.current && (paged || half)) {
           turnHalf = half;
           if (settleTarget != null) {
             writeScroll(wrap, settleTarget); // finish an in-flight settle before measuring
