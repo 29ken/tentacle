@@ -330,26 +330,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const PAGE_H = PAGE_W * FROZEN_PAGE_ASPECT;
     /** Canonical distance between one page's top and the next — the uniform page pitch. In the
      *  spread this is ALSO the row pitch: a row is exactly one page box tall. */
-    /**
-     * The step from one page to the next, in canonical px — and the reason a page turn shows ONE
-     * page.
-     *
-     * A page-height-plus-small-gap pitch is not enough: the reading fit CONTAINS a whole page, so
-     * unless the page's aspect exactly matches the glass there is space left over, and that space
-     * shows the top of the next page — the "treble clef of the next page" bleeding in. `PdfReader`
-     * never has that problem because it gives every page a slot exactly ONE SCREENFUL along the
-     * scroll axis and fits the page inside it; the next slot therefore begins exactly one viewport
-     * away and cannot peek.
-     *
-     * So this is one screenful too, expressed in canonical px (`viewport / fit`, since origins live
-     * in the pre-transform space). Measured in `refit`, where the fit is derived. Falls back to the
-     * old page-plus-gap until the first measure lands, and never goes BELOW it, so a viewport
-     * shorter than a page still separates the pages.
-     */
-    const [pagePitch, setPagePitch] = useState(PAGE_H + GAP_PX);
-    /** The live pitch, for the callbacks registered once (`relayoutOrigins`, the touch listeners). */
-    const pagePitchRef = useRef(pagePitch);
-    pagePitchRef.current = pagePitch;
+    const pagePitch = PAGE_H + GAP_PX;
 
     const wrapRef = useRef<HTMLDivElement>(null);
     /** The SCALED layer (the one carrying the pinch transform, whose pixels ARE the snapshot's
@@ -448,14 +429,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * SIZE is uniform (`PAGE_W×PAGE_H`) either way, only their origins move.
      */
     const pageOrigins = useMemo(
-      // PAGE_W derives from baseUnits (constant per mount); the pitch tracks the viewport.
+      // PAGE_W / pagePitch derive from baseUnits (constant per mount, the shell keys on it).
       () =>
         pageBoxOrigins(
           pages.length,
           spreadActive,
           PAGE_W,
           GAP_PX,
-          pagePitch, // one screenful along the axis — see its declaration
+          horizontal ? PAGE_W + GAP_PX : pagePitch, // the step BETWEEN turn units, along the axis
           turnAxis,
         ),
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -701,8 +682,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     /**
      * Rebuild the flick snap grid for the CURRENT arrangement — row tops in the spread, page tops in
      * the single column. Reads the refs (not the render values) so it can run from the imperative
-     * fit/report paths as well as the layout effect. The pitch comes from `pagePitchRef` because it
-     * is no longer constant per mount — it tracks the viewport (see `pagePitch`).
+     * fit/report paths as well as the layout effect. `pagePitch` is constant per mount (a size change
+     * remounts), so this callback is stable.
      */
     const relayoutOrigins = useCallback(() => {
       // One stop per TURN UNIT along the axis — derived from the same closed form the boxes are
@@ -712,10 +693,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         spreadActiveRef.current,
         PAGE_W,
         GAP_PX,
-        pagePitchRef.current,
+        horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
         horizontalRef.current ? "horizontal" : "vertical",
       );
-      // eslint-disable-next-line react-hooks/exhaustive-deps -- reads live values through refs
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- pagePitch derives from baseUnits, constant per mount
     }, []);
 
     /** Recompute the reading fit for the current viewport and re-derive the view from it. */
@@ -748,13 +729,6 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             : fitPageContain(availW, availH, baseUnits)) ?? fitPageScale(availW, baseUnits);
       if (readFit == null) return;
       fitRef.current = readFit;
-      // One screenful along the TURN AXIS, in canonical px — see `pagePitch`. Rounded so a
-      // sub-pixel drift cannot re-trigger this effect forever.
-      const along = horizontalRef.current ? availW : availH;
-      const screenful = readFit > 0 ? along / readFit : 0;
-      const floor = (horizontalRef.current ? PAGE_W : PAGE_H) + GAP_PX;
-      const nextPitch = Math.round(Math.max(floor, screenful));
-      setPagePitch((prev) => (Math.abs(prev - nextPitch) > 0.5 ? nextPitch : prev));
       applyView(readFit * userFactorRef.current);
     }, [applyView, baseUnits]);
 
@@ -955,7 +929,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           false, // provisional: no spread until the layout effect below reads the live arrangement
           PAGE_W,
           GAP_PX,
-          pagePitchRef.current,
+          horizontalRef.current ? PAGE_W + GAP_PX : pagePitch,
           horizontalRef.current ? "horizontal" : "vertical",
         );
         setSnapshot(merged);
@@ -1455,14 +1429,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     // The scaled stack's canonical footprint. In the spread the surface is TWO pages wide (a row)
     // and as many rows tall as the pages fill; the single column is one page wide, one row per page.
     const rowsShown = spreadActive ? spreadRowCount(pages.length) : pages.length;
-    // The footprint must span the SLOTS, not just the page boxes: a page occupies one screenful
-    // along the turn axis (see `pagePitch`), and the leftover after the last page is what keeps the
-    // final turn from resting mid-way. `pageOrigins` already carry the pitch, so the extent is the
-    // last origin plus one page — plus the slot's remainder along the axis.
-    const slotTail = Math.max(0, pagePitch - (horizontal ? PAGE_W : PAGE_H));
     const naturalW = horizontal
-      ? pages.length > 0
-        ? Math.max(...pageOrigins.map((o) => o.x)) + PAGE_W + slotTail
+      ? // Across the screen: as wide as the pages laid end to end (a spread's pair keeps its
+        // gutter, so this is simply the last box's right edge).
+        pages.length > 0
+        ? Math.max(...pageOrigins.map((o) => o.x)) + PAGE_W
         : 0
       : spreadActive
         ? PAGE_W * 2 + GAP_PX
@@ -1470,7 +1441,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const naturalH = horizontal
       ? PAGE_H // one row tall, however many pages
       : rowsShown > 0
-        ? (rowsShown - 1) * pagePitch + PAGE_H + slotTail
+        ? rowsShown * PAGE_H + (rowsShown - 1) * GAP_PX
         : 0;
 
     // The palette shows only when its stamp/colour callbacks are present — the SAME gate `ScoreView`
