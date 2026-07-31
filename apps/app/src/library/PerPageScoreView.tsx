@@ -76,7 +76,7 @@ import { buildSnapshot } from "./layout/snapshot.ts";
 import { MarkOverlay } from "./layout/MarkOverlay.tsx";
 import { StampPalette } from "./annot/StampPalette.tsx";
 import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnapshot.ts";
-import { beatAtPagePoint, cursorRectForBeat } from "./layout/perPageCursor.ts";
+import { beatAtPagePoint, cursorRectForBeat, measureRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
@@ -255,6 +255,10 @@ const GAP_PX = 16; // canonical px between stacked pages, so page seams read as 
  *  rides the pinch transform, so this is its width at fit; zoom scales it with the notes). */
 const CURSOR_COLOR = "#2563eb";
 const CURSOR_W = 2.5;
+/** The wash over the bar that is sounding. Light blue at half strength, under the notation and
+ *  under the line — the immersive reader's second OSMD cursor (`CURSOR_OPTIONS`) in CSS, so the
+ *  two readers highlight the same bar in the same colour. */
+const BAR_WASH_COLOR = "rgba(147, 197, 253, 0.5)";
 /** A one-finger touch that never travels this far is a TAP (the shell's chrome toggle), not a turn
  *  drag — matches `ScoreView.TURN_TAP_SLOP_PX` so the two readers agree on what a tap is. */
 const TURN_TAP_SLOP_PX = 10;
@@ -516,6 +520,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       if (!r) return null;
       const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
       return { left: o.x + r.x, top: o.y + r.yTop, height: Math.max(0, r.yBottom - r.yTop), page: r.page };
+    }, [shownBeat, snapshot, pageOrigins]);
+
+    /** The bar the line stands in, in the same layer pixels — the wash drawn under it. */
+    const cursorBar = useMemo(() => {
+      if (shownBeat == null || !snapshot) return null;
+      const r = measureRectForBeat(snapshot.notes, snapshot.measures, shownBeat);
+      if (!r) return null;
+      const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
+      return { left: o.x + r.x, top: o.y + r.y, width: Math.max(0, r.width), height: Math.max(0, r.height) };
     }, [shownBeat, snapshot, pageOrigins]);
 
     /**
@@ -1760,6 +1773,22 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   </div>
                 );
               })}
+              {/* The bar that is sounding — drawn BEFORE the line so the line stays crisp on top of
+                  it. Same layer, same pixels, so it rides the pinch transform with the notation. */}
+              {cursorBar && (
+                <div
+                  aria-hidden
+                  style={{
+                    position: "absolute",
+                    left: cursorBar.left,
+                    top: cursorBar.top,
+                    width: cursorBar.width,
+                    height: cursorBar.height,
+                    background: BAR_WASH_COLOR,
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
               {/* The playback cursor — a sibling of the pages in the scaled layer (so it rides the
                   pinch transform and shares the pages' pixel space), positioned by `perPageCursor`
                   from the merged snapshot. Non-interactive: it only shows the play position; seeking
