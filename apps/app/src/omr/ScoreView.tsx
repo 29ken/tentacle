@@ -52,6 +52,7 @@ import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import {
   applyCursorStyle,
   applyPageMargins,
+  CURSOR_OPTIONS,
   estimateParseMs,
   hideCursor,
   nextFrame,
@@ -2366,8 +2367,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         backend: "svg",
         drawingParameters: "compact",
         drawTitle: false,
-        // type 1 = ThinLeft — a thin vertical LINE at the play position, not a highlight.
-        cursorsOptions: [{ type: 1, color: "#2563eb", alpha: 1, follow: false }],
+        // The play line + the light-blue wash over the bar it is in — one shared definition,
+        // because `applyCursorStyle` has to re-assert it after every setOptions anyway.
+        cursorsOptions: CURSOR_OPTIONS,
       });
     osmdRef.current = osmd;
 
