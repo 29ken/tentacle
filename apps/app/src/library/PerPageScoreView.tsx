@@ -404,6 +404,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const fingerWrites = fingerDrawLock(toolArmed, penMode);
     const toolArmedRef = useRef(false);
     toolArmedRef.current = fingerWrites;
+    /** The RAW armed signal (any tool, whichever pointer is the writer) for the wrap's stylus
+     *  scroll guard — with a tool armed the pen is a WRITER wherever it lands, so its native
+     *  scroll must die even off the marks overlay. See the twin in `ScoreView`. */
+    const annotToolArmedRef = useRef(false);
+    annotToolArmedRef.current = toolArmed;
     /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
      *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
@@ -1266,15 +1271,34 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         raf = 0;
         if (!pinchActiveRef.current || startDist <= 0) return;
         const before = viewRef.current;
-        const target = clampView((startView * latestDist) / startDist, fitRef.current);
+        const wish = (startView * latestDist) / startDist;
+        const target = clampView(wish, fitRef.current);
         const zoomed = scrollForZoom(
           { left: wrap.scrollLeft, top: wrap.scrollTop },
           latestMid,
           before,
           target,
         );
-        const left = zoomed.left - (latestMid.x - prevMid.x);
-        const top = zoomed.top - (latestMid.y - prevMid.y);
+        // Pressed against the fit floor the scale is dead and the pinch is a pure two-finger
+        // PAN — in the whole-page snap regime that pan dragged the sheet off its slot until the
+        // release settle hauled it back. Suppress the midpoint-travel pan there; the half-page
+        // regime and any zoomed-in view keep it. See the twin in `ScoreView`.
+        let dx = latestMid.x - prevMid.x;
+        let dy = latestMid.y - prevMid.y;
+        if (wish < target) {
+          const floorArgs = {
+            view: target,
+            fit: fitRef.current,
+            stops: turnStops(),
+            viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
+          };
+          if (turnSnapActive(floorArgs)) {
+            dx = 0;
+            dy = 0;
+          }
+        }
+        const left = zoomed.left - dx;
+        const top = zoomed.top - dy;
         prevMid = latestMid;
         viewRef.current = target;
         const sizer = sizerRef.current;
@@ -1382,6 +1406,22 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
 
       const onTouchMove = (e: TouchEvent) => {
+        // While a tool is armed the Apple Pencil NEVER drives a native scroll or page turn — it
+        // is writing (PdfReader's host-level guard; see the twin in `ScoreView` for the full
+        // story). A pen landing on the bare wrap — the grey letterbox beside a page, the seam
+        // between pages — begins its touch with nothing to stop the native pan, which
+        // free-scrolls the sheet under the pen and answers a fast re-contact with the
+        // `pointercancel` that kills the young stroke. Only the native gesture is cancelled —
+        // the pointer stream still flows. Read mode is left alone: a Pencil swipe with nothing
+        // to write turns the page like a finger.
+        if (e.cancelable && annotToolArmedRef.current) {
+          for (let i = 0; i < e.touches.length; i += 1) {
+            if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
+              e.preventDefault();
+              break;
+            }
+          }
+        }
         const f = fingers(e.touches);
         if (turning) {
           // A stroke took over under the pen (a resting palm reached here first) — stand the turn

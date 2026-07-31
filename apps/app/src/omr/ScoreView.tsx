@@ -599,6 +599,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const fingerWrites = fingerDrawLock(toolArmed, penMode);
   const toolArmedRef = useRef(false);
   toolArmedRef.current = fingerWrites;
+  /** The RAW armed signal (any tool, whichever pointer is the writer) for the wrap's stylus
+   *  scroll guard below — with a tool armed the pen is a WRITER wherever it lands, so its native
+   *  scroll must die even where the marks overlay is not under it. A ref for the once-registered
+   *  touch listeners. */
+  const annotToolArmedRef = useRef(false);
+  annotToolArmedRef.current = toolArmed;
   /**
    * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
@@ -1827,15 +1833,39 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       raf = 0;
       if (!pinchActiveRef.current || startDist <= 0) return;
       const before = viewRef.current;
-      const target = clampView((startView * latestDist) / startDist, fitRef.current);
+      const wish = (startView * latestDist) / startDist;
+      const target = clampView(wish, fitRef.current);
       const zoomed = scrollForZoom(
         { left: wrap.scrollLeft, top: wrap.scrollTop },
         latestMid,
         before,
         target,
       );
-      const left = zoomed.left - (latestMid.x - prevMid.x);
-      const top = zoomed.top - (latestMid.y - prevMid.y);
+      // Pressed against the fit floor (the wish went below it) the scale is dead, so the pinch
+      // is a pure two-finger PAN — and in the whole-page snap regime that pan dragged the sheet
+      // across the row until the release settle hauled it back ("zooming out slides the page
+      // left, release re-aligns"). Suppress the midpoint-travel pan there so the page holds its
+      // slot. The half-page regime keeps it (scrolling a taller-than-screen page at fit is that
+      // regime's whole point), and so does any zoomed-in view. Gated `immersive && !autoFit`
+      // exactly like the turn claim and the pinch-exit settle: `turnSnapActive` is pure geometry
+      // and also HOLDS on the inline sheets and the live stage, where pages are not
+      // snap-managed, no settle follows the release, and the floored pan is a legitimate scrub.
+      let dx = latestMid.x - prevMid.x;
+      let dy = latestMid.y - prevMid.y;
+      if (wish < target && immersive && !autoFitRef.current) {
+        const floorArgs = {
+          view: target,
+          fit: fitRef.current,
+          stops: turnStops(),
+          viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
+        };
+        if (turnSnapActive(floorArgs)) {
+          dx = 0;
+          dy = 0;
+        }
+      }
+      const left = zoomed.left - dx;
+      const top = zoomed.top - dy;
       prevMid = latestMid;
       viewRef.current = target;
       const sizer = sizerRef.current;
@@ -1964,6 +1994,23 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      // While a tool is armed the Apple Pencil NEVER drives a native scroll or page turn — it is
+      // writing (PdfReader's host-level guard, ported verbatim). The marks overlay's
+      // `touch-action: none` covers a pen that lands ON it, but one landing on the bare wrap —
+      // the grey letterbox beside a centered page, the seam between pages — begins its touch
+      // sequence with nothing to stop the native pan: the sheet "free scrolls" under the pen,
+      // and a native claim on the touch answers a fast re-contact with the `pointercancel` that
+      // kills the young stroke. Only the native gesture is cancelled — the pointer stream still
+      // flows, so drawing is unaffected. Read mode is deliberately left alone: with nothing to
+      // write, a Pencil swipe turns the page like a finger.
+      if (e.cancelable && annotToolArmedRef.current) {
+        for (let i = 0; i < e.touches.length; i += 1) {
+          if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") {
+            e.preventDefault();
+            break;
+          }
+        }
+      }
       const f = fingers(e.touches);
       if (turning) {
         // Stand down mid-drag for the two owners that outrank a turn: a stroke that started
