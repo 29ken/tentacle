@@ -30,10 +30,10 @@ import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/br
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
-import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
+import { TOUCH_TARGET_PX, type PenStyle } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
-import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
+import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
@@ -327,6 +327,13 @@ export function FullscreenScore({
   const [tool, setTool] = useState<AnnotTool>("select");
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  // The rest of the palette, for `PdfReader` parity — the same four `useState`s that reader
+  // keeps: pen style (ballpoint/fountain), the tape strip's colour and straightness, and the
+  // width slider (a multiplier over each tool's default).
+  const [penStyle, setPenStyle] = useState<PenStyle>("ball");
+  const [tapeColor, setTapeColor] = useState<string>(TAPE_COLOR);
+  const [tapeStraight, setTapeStraight] = useState(false);
+  const [inkWidthScale, setInkWidthScale] = useState(1);
   /**
    * A text note being typed: WHERE it goes (the anchor the tap produced) and the words so far. Two
    * pieces of state rather than a mark in the document, because a note with no words is not a mark —
@@ -809,10 +816,18 @@ export function FullscreenScore({
       setChrome(true); // the same pin `enterAnnotating` applies — a Pencil entry must not differ
     },
     // Present only while marking — their presence is what makes `ScoreView` render the palette.
+    penStyle,
+    tapeColor,
+    tapeStraight,
+    inkWidthScale,
     ...(annotating
       ? {
           onStampChange: setStampSymbol,
           onInkColorChange: setInkColor,
+          onPenStyleChange: setPenStyle,
+          onTapeColorChange: setTapeColor,
+          onTapeStraightChange: setTapeStraight,
+          onInkWidthScaleChange: setInkWidthScale,
           canUndo: annotReady && canUndo(annotHistory),
           canRedo: annotReady && canRedo(annotHistory),
           onUndo: () => annotReady && useAnnot.getState().undo(),

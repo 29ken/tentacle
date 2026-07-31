@@ -103,6 +103,7 @@ import {
 import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
 import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
 import {
+  AT_FIT_TOLERANCE,
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
@@ -119,7 +120,7 @@ import {
   saveOverrides,
   type BreakContext,
 } from "../library/layout/breakOverrides.ts";
-import { StampPalette } from "../library/annot/StampPalette.tsx";
+import { StampPalette, type PenStyle } from "../library/annot/StampPalette.tsx";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
 import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Anchor, Mark, StampSymbol } from "../library/annot/types.ts";
@@ -173,6 +174,21 @@ export interface AnnotationProps {
    */
   paletteTopInset?: number;
   paletteBottomInset?: number;
+  /**
+   * The rest of the palette's state, for full `PdfReader` parity: the pen's style (ballpoint vs
+   * fountain), the tape strip's colour and straight/freeform mode, and the width slider — a
+   * MULTIPLIER over each tool's default width. Each control is optional: a shell that omits its
+   * change handler simply does not offer it (`StampPalette` hides the corresponding UI — the
+   * tape tool, notably, appears only when `onTapeColorChange` is supplied).
+   */
+  penStyle?: PenStyle;
+  onPenStyleChange?: (style: PenStyle) => void;
+  tapeColor?: string;
+  onTapeColorChange?: (color: string) => void;
+  tapeStraight?: boolean;
+  onTapeStraightChange?: (straight: boolean) => void;
+  inkWidthScale?: number;
+  onInkWidthScaleChange?: (scale: number) => void;
 }
 
 interface ScoreViewProps {
@@ -1750,6 +1766,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // finger navigates the sheet the browser can no longer scroll for us).
     let panning = false;
     let panStart = { x: 0, y: 0, left: 0, top: 0 };
+    /** The turn unit the current pan/pinch began on — see `clampToUnit`. */
+    let gestureUnit = 0;
     // One-finger PAGE-TURN state — immersive reading fit only (see `pageSnap.turnSnapActive`).
     // The swipe is driven BY HAND even where native scroll is alive: a native flick carries its
     // own momentum past the settle target and the two animations fight (the reason PdfReader
@@ -1775,21 +1793,64 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
      *  recomputed per gesture, so a rotation or pagination reflow mid-session can never leave
      *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
      *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
-    const turnStops = (): number[] =>
-      (() => {
-        const all = frozenRef.current?.pageOrigins ?? [];
-        const horiz = horizontalRef.current;
-        const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
-        // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
-        // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
-        // different `x` and nothing merges — which would make one flick turn half a book. Keep only
-        // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
-        const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
-        return snapStops(
-          starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
-          viewRef.current,
-        );
-      })();
+    const turnStopsAt = (v: number): number[] => {
+      const all = frozenRef.current?.pageOrigins ?? [];
+      const horiz = horizontalRef.current;
+      const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
+      // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
+      // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
+      // different `x` and nothing merges — which would make one flick turn half a book. Keep only
+      // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
+      const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
+      return snapStops(
+        starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
+        v,
+      );
+    };
+    const turnStops = (): number[] => turnStopsAt(viewRef.current);
+    /**
+     * Clamp a ZOOMED scroll position to the turn unit it is on — `pdfZoom.clampTranslation`'s
+     * analog for this reader. In the PDF reader a zoomed pan can never leave the current page
+     * (the transform is clamped to keep the page covering the viewport); here the whole score
+     * is one scroller, so a zoomed free scroll happily ran into the next page. The unit's slot
+     * along the turn axis is `[stop_k, stop_{k+1})`; the pan may roam it but never reveal the
+     * next unit. The last unit runs to the content's end. Below two stops there is nothing to
+     * protect and the content edges clamp naturally.
+     */
+    const clampToUnit = (
+      pos: number,
+      v: number,
+      viewportPx: number,
+      maxScroll: number,
+      /** The unit LATCHED at gesture start — never re-derived from `pos`. Deriving it from the
+       *  raw candidate made the clamp discontinuous at a stop: the frame `pos` dipped 1px below
+       *  the unit's start it reselected the previous unit, whose range ends a full viewport
+       *  back, and the sheet teleported. A gesture stays on the unit it began on — exactly
+       *  `pdfZoom.clampTranslation`, which cannot change page at all. */
+      unit: number,
+    ): number => {
+      const stops = turnStopsAt(v);
+      if (stops.length < 2) return Math.min(Math.max(pos, 0), Math.max(0, maxScroll));
+      const k = Math.min(Math.max(unit, 0), stops.length - 1);
+      const lo = stops[k];
+      const hi = Math.max(lo, (k + 1 < stops.length ? stops[k + 1] : maxScroll + viewportPx) - viewportPx);
+      return Math.min(Math.max(pos, lo), hi);
+    };
+    /** Which unit the viewport is on RIGHT NOW — read from the real scroll position (always
+     *  inside its unit) at gesture start, with a 1px epsilon for fractional stops. */
+    const unitIndexAt = (pos: number, v: number): number => {
+      const stops = turnStopsAt(v);
+      let k = 0;
+      for (let i = 0; i < stops.length; i++) {
+        if (stops[i] <= pos + 1) k = i;
+        else break;
+      }
+      return k;
+    };
+    /** Is the ZOOMED-pan regime in force — past the fit floor's tolerance, in the immersive
+     *  reader (the inline sheets and the live stage keep their native free scroll)? */
+    const zoomedPanActive = (v: number): boolean =>
+      immersive && !autoFitRef.current && v > fitRef.current * (1 + AT_FIT_TOLERANCE);
     /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
      *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
     let turnHalf = false;
@@ -1801,19 +1862,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     let raf = 0;
     let latestDist = 0;
     /**
-     * The touches that are actual FINGERS, dropping the Apple Pencil.
-     *
-     * The Pencil emits touch events too (`touchType: "stylus"`), so a pen drawing a line is one
-     * touch on this element. Without filtering it out, that lone pen-touch would read as a
-     * one-finger pan and scroll the sheet out from under the very stroke being drawn, and a pen
-     * resting with one finger down would read as a two-finger pinch. Counting fingers only is
-     * what keeps the pen purely a writer here while fingers do the navigating.
+     * The touches that are actual FINGERS, dropping the Apple Pencil — but ONLY while a tool is
+     * armed, when the pen is a writer whose lone touch must not read as a pan (nor pen+finger as
+     * a pinch). In READ MODE the Pencil is just a hand holding a pointer and navigates exactly
+     * like a finger — PdfReader's rule — which is what routes a read-mode pen swipe through the
+     * same claimed (and, zoomed, unit-clamped) gestures instead of leaving it to the native
+     * scroll, where it free-scrolled straight across page boundaries.
      */
     const fingers = (list: TouchList): Touch[] => {
+      const filter = annotToolArmedRef.current;
       const out: Touch[] = [];
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
-        if ((t as unknown as { touchType?: string }).touchType !== "stylus") out.push(t);
+        if (!filter || (t as unknown as { touchType?: string }).touchType !== "stylus") out.push(t);
       }
       return out;
     };
@@ -1864,8 +1925,32 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           dy = 0;
         }
       }
-      const left = zoomed.left - dx;
-      const top = zoomed.top - dy;
+      let left = zoomed.left - dx;
+      let top = zoomed.top - dy;
+      // Zoomed past fit the pinch, too, may never carry the sheet onto the next unit —
+      // `pdfZoom.clampTranslation` runs on every PDF gesture step for the same reason. Analytic
+      // max-scroll: the sizer is resized THIS frame, so the DOM's scrollWidth still holds the
+      // old footprint.
+      if (zoomedPanActive(target)) {
+        const n = naturalRef.current;
+        if (horizontalRef.current) {
+          left = clampToUnit(
+            left,
+            target,
+            wrap.clientWidth,
+            Math.max(0, n.width * target - wrap.clientWidth),
+            gestureUnit,
+          );
+        } else {
+          top = clampToUnit(
+            top,
+            target,
+            wrap.clientHeight,
+            Math.max(0, n.height * target - wrap.clientHeight),
+            gestureUnit,
+          );
+        }
+      }
       prevMid = latestMid;
       viewRef.current = target;
       const sizer = sizerRef.current;
@@ -1896,6 +1981,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         startDist = d;
         startView = viewRef.current;
         latestDist = d;
+        gestureUnit = unitIndexAt(readScroll(wrap), viewRef.current);
         pinchActiveRef.current = true;
         seekDragRef.current = null;
         const r = wrap.getBoundingClientRect();
@@ -1976,10 +2062,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         return;
       }
       // One finger, and the Pencil has taken over drawing: pan the sheet by hand, since its
-      // native scroll is now off (the overlay above is touch-action:none). In every other state
-      // (read mode, or a finger-only draw session) we leave the touch alone — native scroll and
-      // finger drawing must behave exactly as they did before annotation existed.
-      if (navByFingerRef.current) {
+      // native scroll is now off (the overlay above is touch-action:none). ALSO claimed — pen or
+      // no pen — while the immersive reader is ZOOMED past fit: PdfReader parity, where a zoomed
+      // pan is hand-driven and clamped so it can never run into the next page (its transform
+      // never leaves the current page). In every other state (read mode at fit, the inline
+      // surfaces, the live stage) we leave the touch alone — native scroll and finger drawing
+      // behave exactly as they did before.
+      if (
+        navByFingerRef.current ||
+        (!seekDragRef.current && !toolArmedRef.current && zoomedPanActive(viewRef.current))
+      ) {
         panning = true;
         // The heal above has already committed and cleared a stale pinch; this is belt-and-braces
         // for the same invariant — never leave the flag down without the state committed.
@@ -1988,6 +2080,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           setView(viewRef.current);
         }
         seekDragRef.current = null;
+        gestureUnit = unitIndexAt(readScroll(wrap), viewRef.current);
         panStart = { x: f[0].clientX, y: f[0].clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
         wrap.style.touchAction = "none";
       }
@@ -2040,8 +2133,21 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (panning) {
         if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
         e.preventDefault();
-        wrap.scrollLeft = panStart.left - (f[0].clientX - panStart.x);
-        wrap.scrollTop = panStart.top - (f[0].clientY - panStart.y);
+        let left = panStart.left - (f[0].clientX - panStart.x);
+        let top = panStart.top - (f[0].clientY - panStart.y);
+        // Zoomed in the immersive reader, the pan stays on its page — PdfReader parity (see
+        // `clampToUnit`). The cross axis needs nothing: its content IS one page wide/tall, so
+        // the browser's own scroll clamp is already the page edge.
+        if (zoomedPanActive(viewRef.current)) {
+          const v = viewRef.current;
+          if (horizontalRef.current) {
+            left = clampToUnit(left, v, wrap.clientWidth, wrap.scrollWidth - wrap.clientWidth, gestureUnit);
+          } else {
+            top = clampToUnit(top, v, wrap.clientHeight, wrap.scrollHeight - wrap.clientHeight, gestureUnit);
+          }
+        }
+        wrap.scrollLeft = left;
+        wrap.scrollTop = top;
         return;
       }
       if (!pinchActiveRef.current || f.length !== 2) return;
@@ -2737,6 +2843,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 onSkipped={annotation.onSkippedChange}
                 penSeen={penMode}
                 onPenSeen={notePenSeen}
+                tapeColor={annotation.tapeColor}
+                tapeStraight={annotation.tapeStraight}
+                inkWidthScale={annotation.inkWidthScale}
                 onStrokeActiveChange={(a) => {
                   penStrokeActiveRef.current = a;
                   setPenStrokeLive(a); // the wrap's `marking` class freezes native scroll for it
@@ -2784,6 +2893,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           onStampChange={paletteControls.onStampChange}
           inkColor={annotation.inkColor}
           onInkColorChange={paletteControls.onInkColorChange}
+          inkWidthScale={annotation.inkWidthScale}
+          onInkWidthScaleChange={annotation.onInkWidthScaleChange}
+          penStyle={annotation.penStyle}
+          onPenStyleChange={annotation.onPenStyleChange}
+          tapeColor={annotation.tapeColor}
+          onTapeColorChange={annotation.onTapeColorChange}
+          tapeStraight={annotation.tapeStraight}
+          onTapeStraightChange={annotation.onTapeStraightChange}
           canUndo={annotation.canUndo ?? false}
           canRedo={annotation.canRedo ?? false}
           onUndo={annotation.onUndo ?? (() => {})}
