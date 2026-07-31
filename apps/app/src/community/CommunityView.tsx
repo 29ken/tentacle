@@ -113,6 +113,23 @@ export function CommunityView({
   const openUser = (username: string) => setViewing(username);
   const openStudio = (username: string) => setViewingStudio(username);
 
+  // A drilled-in profile wins over an open class/studio: tapping a member from
+  // either sets `viewing` on top, and its Back pops just the profile, landing
+  // back on the class/studio it came from. (Checked class/studio-first before,
+  // which silently swallowed those taps.)
+  if (viewing) {
+    return (
+      <ProfileView
+        username={viewing}
+        token={token}
+        onBack={() => setViewing(null)}
+        onOpenUser={openUser}
+        onMeChanged={setUser}
+        onPlayScore={onPlayScore}
+      />
+    );
+  }
+
   if (viewingClass !== null) {
     return (
       <ClassroomScreen
@@ -132,19 +149,6 @@ export function CommunityView({
         token={token}
         onBack={() => setViewingStudio(null)}
         onOpenUser={openUser}
-      />
-    );
-  }
-
-  if (viewing) {
-    return (
-      <ProfileView
-        username={viewing}
-        token={token}
-        onBack={() => setViewing(null)}
-        onOpenUser={openUser}
-        onMeChanged={setUser}
-        onPlayScore={onPlayScore}
       />
     );
   }
