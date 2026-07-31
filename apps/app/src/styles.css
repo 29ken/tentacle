@@ -8797,10 +8797,8 @@ html.dark body::before {
     var(--hb-bg);
 }
 html.dark .home-bento {
-  --hb-bg: var(--md-surface); /* dark mode stays on the near-black surface */
-  background:
-    radial-gradient(70% 30% at 50% 0%, var(--glow-hero), transparent 72%) top / 100% 320px no-repeat,
-    var(--hb-bg);
+  --hb-bg: var(--md-surface); /* dark mode stays on the near-black surface — flat, no hero glow */
+  background: var(--hb-bg);
 }
 .home-bento .home-widgets {
   margin-bottom: 0;
