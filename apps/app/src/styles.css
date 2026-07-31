@@ -1132,6 +1132,7 @@ html.dark button.tonal {
    as M3 components. */
 select,
 .select-trigger,
+textarea,
 input[type="search"],
 input[type="text"],
 input[type="email"],
@@ -1146,6 +1147,15 @@ input[type="number"] {
   border-radius: var(--shape-s);
   font-size: 0.9rem;
   transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
+}
+
+/* A textarea sized by `cols` would sit narrow inside a panel, and WebKit's
+   default handle lets it be dragged wider than its container. Every multi-line
+   box in the app is a full-width block that only grows downward. */
+textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
 }
 
 /* The select keeps its affordance via a theme-tinted chevron */
@@ -1174,6 +1184,7 @@ select:active,
 
 select:focus,
 .select-trigger:focus-visible,
+textarea:focus,
 input[type="search"]:focus,
 input[type="text"]:focus,
 input[type="email"]:focus,
@@ -8437,11 +8448,8 @@ html.dark {
   width: 100%;
   margin: 0;
 }
-/* The global form rule (§7) only reaches text/search/email/number inputs, so the
-   composer's textarea, date field and topic select would keep the raw UA look.
-   Give them the same tonal box as every other textbox in the app. */
-.composer-field textarea,
-.composer-field select,
+/* The global form rule (§7) enumerates the types it styles, and `date` is not
+   one of them — it would keep the raw UA look. Give it the same tonal box. */
 .composer-field input[type="date"] {
   -webkit-appearance: none;
   appearance: none;
@@ -8453,16 +8461,10 @@ html.dark {
   border-radius: var(--shape-s);
   font-size: 0.9rem;
   transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
-}
-.composer-field textarea {
-  resize: vertical;
-}
-/* WebKit top-aligns the date text inside a padded box — flex centres it. */
-.composer-field input[type="date"] {
+  /* WebKit top-aligns the date text inside a padded box — flex centres it. */
   display: inline-flex;
   align-items: center;
 }
-.composer-field textarea:focus,
 .composer-field input[type="date"]:focus {
   outline: none;
   box-shadow: 0 0 0 2px var(--md-primary);
