@@ -6030,6 +6030,32 @@ button.chip:active {
   padding: 0;
 }
 
+/* --- White-page tabs ------------------------------------------------------
+   Home reads as a white canvas that warm beige cards pop off (see .home-bento);
+   Community, Library and Account follow it. Karaoke is deliberately left out —
+   the practice tools keep the beige surface. Painted on the shell rather than
+   <main> so a page shorter than the screen is still white down to the nav bar,
+   and scoped to light mode: dark has no beige to replace. */
+html:not(.dark) .app-shell.shell-community,
+html:not(.dark) .app-shell.shell-library,
+html:not(.dark) .app-shell.shell-account {
+  background: #ffffff;
+}
+
+/* .panel's sheen opens on a translucent stop, which composites to near-white on
+   a white page and loses the card's top edge. On these tabs the card takes the
+   opaque warm tones plus a hairline, so it still reads as a card. */
+html:not(.dark) .app-shell.shell-community .panel,
+html:not(.dark) .app-shell.shell-library .panel,
+html:not(.dark) .app-shell.shell-account .panel {
+  background: linear-gradient(
+    180deg,
+    var(--md-surface-container-high),
+    var(--md-surface-container-low)
+  );
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+
 /* --- Bottom tab bar --- */
 .bottom-nav {
   position: fixed;

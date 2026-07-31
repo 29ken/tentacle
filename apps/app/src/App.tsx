@@ -626,7 +626,10 @@ export function App() {
   return (
     <>
       {veil}
-      <div className={["app-shell", studioLibrary ? "no-nav" : ""].join(" ")}>
+      {/* The shell carries the tab too, not just <main>: the page tone is painted
+          on the shell so it fills the viewport even when the tab's content is
+          shorter than the screen (see .app-shell.shell-* in styles.css). */}
+      <div className={["app-shell", `shell-${tab}`, studioLibrary ? "no-nav" : ""].join(" ")}>
         <OfflineBar />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
