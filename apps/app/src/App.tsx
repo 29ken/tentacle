@@ -617,12 +617,11 @@ export function App() {
   // way back. Guarded on a live session: if the studio ends while you're
   // browsing, the nav returns rather than leaving you with no chrome at all.
   const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
-  // Once you're *in* a studio the Karaoke tab becomes that room (StudioView), a
-  // focused practice space with its own "Leave studio" control — so the nav gets
-  // out of the way. The door itself (no session yet) is an ordinary root tab like
-  // Home or Community and keeps its tab bar.
-  const studioRoom = tab === "karaoke" && studioActive;
-  const hideNav = studioRoom || studioLibrary;
+  // The Karaoke tab is full-screen end to end: the door is an edge-to-edge ink
+  // page with its own back arrow, and once a studio is open it becomes the room
+  // (StudioView) with its own "Leave studio" control — so the nav stays out of
+  // the way for the whole tab.
+  const hideNav = tab === "karaoke" || studioLibrary;
   return (
     <>
       {veil}
@@ -638,9 +637,9 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* The nav shows on every root tab, the Karaoke door included — it hides
-            only once a studio is open (see studioRoom), and on the studio's own
-            trip to the Library, where the mini-bar pins to the bottom instead. */}
+        {/* The nav shows on every root tab except Karaoke (a full-screen flow,
+            door included) and on the studio's own trip to the Library, where
+            the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />

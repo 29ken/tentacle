@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, PeopleIcon, PersonIcon, ShareIcon } from "../ui/icons.tsx";
 import { Mascot, StreakFlame, streakTier } from "../quests/widgets.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
@@ -86,6 +87,33 @@ export function KaraokeView({
   const streak =
     streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
 
+  // The door is edge-to-edge ink, all the way under the iOS status bar — flip
+  // the status text light while it shows, and put it back on the way out (same
+  // mount/unmount pattern as the PDF reader's hideStatusBar). No-op on web.
+  useEffect(() => {
+    if (inStudio) return; // the room (StudioView) keeps the normal status bar
+    let alive = true;
+    (async () => {
+      try {
+        const { StatusBar, Style } = await import("@capacitor/status-bar");
+        if (alive) await StatusBar.setStyle({ style: Style.Dark });
+      } catch {
+        /* StatusBar plugin not available (e.g. web) — ignore. */
+      }
+    })();
+    return () => {
+      alive = false;
+      (async () => {
+        try {
+          const { StatusBar, Style } = await import("@capacitor/status-bar");
+          await StatusBar.setStyle({ style: Style.Default });
+        } catch {
+          /* ignore */
+        }
+      })();
+    };
+  }, [inStudio]);
+
   if (inStudio) {
     return (
       <StudioView
@@ -118,7 +146,7 @@ export function KaraokeView({
           <span className="studio-door-mascot">
             <Mascot
               happy={today > 0 || runs.length > 0}
-              size={124}
+              size={140}
               interactive
               fireEyes={streakTier(streak) >= 3}
             />
