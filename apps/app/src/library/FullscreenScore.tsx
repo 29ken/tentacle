@@ -30,10 +30,10 @@ import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/br
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
-import { TOUCH_TARGET_PX } from "./annot/StampPalette.tsx";
+import { TOUCH_TARGET_PX, type PenStyle } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
-import { PEN_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
+import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
@@ -92,10 +92,6 @@ const MAX_THUMB_PAGES = 24;
  * pinned visible for all of marking mode). 48px touch targets + 2×8px padding.
  */
 const TOP_BAR_H = 64;
-
-/** How long a failed-turn readout stays up. Long enough to read and report, short enough that one
- *  bad swipe does not leave a badge on the sheet for the rest of the session. */
-const DBG_VISIBLE_MS = 8000;
 
 /**
  * The stamp a fresh reader offers — a bow direction, matching `PdfReader` and `ScoreView` so the
@@ -215,41 +211,6 @@ export function FullscreenScore({
   );
   const perPageRef = useRef<PerPageScoreHandle>(null);
 
-  /**
-   * The gesture readout, shown ONLY WHEN A PAGE TURN FAILS.
-   *
-   * Both readers publish the turn gate they computed at touchstart (`gate` from the single
-   * engraving, `ppgate` from the per-page one), each carrying `paged` and `half`. If BOTH are
-   * false the finger did not own the turn and the sheet free-scrolled instead — which is exactly
-   * the open regression ("after a page-turn change it becomes a free scroll, not a flick").
-   *
-   * It used to sit on the glass permanently, which is a poor trade on a reader used at a music
-   * stand: it is noise every other second of the day and only interesting for that one failure.
-   * Surfacing it on the failure instead means the numbers that explain the bug appear at the
-   * moment it happens, and nothing is on screen the rest of the time. Cleared after a while so a
-   * single bad swipe does not leave a permanent badge.
-   */
-  const [dbgText, setDbgText] = useState("");
-  useEffect(() => {
-    const gateFailed = (g: unknown): boolean => {
-      const o = g as { paged?: unknown; half?: unknown } | undefined;
-      return !!o && o.paged === false && o.half === false;
-    };
-    let clearAt = 0;
-    const id = window.setInterval(() => {
-      const w = window as unknown as { __readerDbg?: Record<string, unknown> };
-      const d = w.__readerDbg;
-      if (d && (gateFailed(d.gate) || gateFailed(d.ppgate))) {
-        setDbgText(JSON.stringify(d));
-        clearAt = performance.now() + DBG_VISIBLE_MS;
-      } else if (clearAt && performance.now() > clearAt) {
-        clearAt = 0;
-        setDbgText("");
-      }
-    }, 500);
-    return () => window.clearInterval(id);
-  }, []);
-
   // --- chrome (the PDF reader's state machine) -----------------------------------------
   const [chrome, setChrome] = useState(true);
   /** Pending single-tap chrome toggle, cancellable by a second tap (= double-tap zoom). */
@@ -327,6 +288,13 @@ export function FullscreenScore({
   const [tool, setTool] = useState<AnnotTool>("select");
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
   const [inkColor, setInkColor] = useState<string>(PEN_COLOR);
+  // The rest of the palette, for `PdfReader` parity — the same four `useState`s that reader
+  // keeps: pen style (ballpoint/fountain), the tape strip's colour and straightness, and the
+  // width slider (a multiplier over each tool's default).
+  const [penStyle, setPenStyle] = useState<PenStyle>("ball");
+  const [tapeColor, setTapeColor] = useState<string>(TAPE_COLOR);
+  const [tapeStraight, setTapeStraight] = useState(false);
+  const [inkWidthScale, setInkWidthScale] = useState(1);
   /**
    * A text note being typed: WHERE it goes (the anchor the tap produced) and the words so far. Two
    * pieces of state rather than a mark in the document, because a note with no words is not a mark —
@@ -809,10 +777,18 @@ export function FullscreenScore({
       setChrome(true); // the same pin `enterAnnotating` applies — a Pencil entry must not differ
     },
     // Present only while marking — their presence is what makes `ScoreView` render the palette.
+    penStyle,
+    tapeColor,
+    tapeStraight,
+    inkWidthScale,
     ...(annotating
       ? {
           onStampChange: setStampSymbol,
           onInkColorChange: setInkColor,
+          onPenStyleChange: setPenStyle,
+          onTapeColorChange: setTapeColor,
+          onTapeStraightChange: setTapeStraight,
+          onInkWidthScaleChange: setInkWidthScale,
           canUndo: annotReady && canUndo(annotHistory),
           canRedo: annotReady && canRedo(annotHistory),
           onUndo: () => annotReady && useAnnot.getState().undo(),
@@ -998,33 +974,11 @@ export function FullscreenScore({
         />
       </div>
 
-      {/* The failed-turn readout. Mounted only while `dbgText` is set — i.e. only in the seconds
-          after a swipe that should have turned the page and free-scrolled instead. The rest of the
-          time the sheet carries nothing. */}
-      {dbgText && (
-      <div
-        style={{
-          position: "absolute",
-          left: 8,
-          top: "calc(env(safe-area-inset-top, 0px) + 74px)",
-          maxWidth: "90vw",
-          zIndex: 2000,
-          pointerEvents: "none",
-          background: "rgba(0,0,0,.75)",
-          color: "#0f0",
-          font: "10px/1.4 monospace",
-          padding: "4px 6px",
-          borderRadius: 6,
-          wordBreak: "break-all",
-        }}
-      >
-        {`turn fell back to free scroll — size=${size}/${unitsForSize(size)}u${sizeLocked ? " LOCKED" : ""}`}
-        {derived?.auto
-          ? ` FIT eu=${Math.round(derived.units)} M=${derived.densest} C=${Math.round(derived.capacity)} `
-          : " "}
-        {dbgText}
-      </div>
-      )}
+      {/* The on-glass gesture readout is GONE (Ken's sign-off on the device-debug arc, plus its
+          "gate failed" heuristic could not tell a broken flick from the legitimate zoomed
+          free-scroll regime and misfired there). The debugging CHANNEL survives: both readers
+          still publish every touchstart's gate to `window.__readerDbg` — read it from Safari's
+          Web Inspector when the next gesture bug needs it. */}
 
       {/* Typing a text note. A PANEL, not an input floating at the tap point — `PdfReader`'s
           reasoning verbatim: the spot the player tapped can sit under the keyboard, and an input
