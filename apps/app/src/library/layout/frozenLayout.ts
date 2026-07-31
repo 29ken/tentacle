@@ -228,10 +228,12 @@ export const frozenStaffSpacePx = (): number =>
  * any device is about two bars — the working distance for writing in a fingering. The old
  * viewer capped manual zoom at a fixed 2.0 because each step cost a full re-layout and going
  * further was unusable; a transform costs nothing, so the cap can be set by what is useful.
- * Under 0.5 the staff is smaller than the printed page and nothing is legible, which is the
- * only reason there is a lower bound at all.
+ * The floor is the FIT itself — 1.0, never smaller than the page as laid out (Ken, matching the
+ * PDF reader, whose pages cannot be pinched below their reading fit). Sub-fit zoom only ever
+ * showed an illegible page floating in grey; the PDF reader never allowed it and the two readers
+ * should not disagree about what the smallest useful view is.
  */
-export const MIN_VIEW_FACTOR = 0.5;
+export const MIN_VIEW_FACTOR = 1;
 export const MAX_VIEW_FACTOR = 4;
 
 /** A rectangle in pixels. Structurally what OSMD hands back and what the snapshot stores. */
@@ -370,8 +372,10 @@ export function fitContentScale(
  * "Only ever ENLARGES" is the rule, and it is the one the previous `fitToSection` documented
  * and this rewrite lost. `fitContentScale` takes the MINIMUM of the width and height terms, so
  * for any real piece — where the first page is a full page of music taller than a live stage —
- * the height term wins and the sheet is scaled DOWN, to the clamp floor of half page-fit: the
- * score shrinks to half the stage width the moment the user presses play, mid-performance.
+ * the height term wins and the sheet would be scaled DOWN below reading size the moment the
+ * user presses play, mid-performance. (clampView's floor — now the page fit itself,
+ * MIN_VIEW_FACTOR = 1 — forbids that shrink too; the Math.max here keeps the only-enlarges rule
+ * stated at the site that owns it rather than leaning on the caller's clamp.)
  *
  * Shrinking is never the right answer here. A score too tall for the stage is simply long, and
  * the correct behaviour for a long score is to stay at reading size and SCROLL, cursor-followed

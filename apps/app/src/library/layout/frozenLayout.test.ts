@@ -170,7 +170,9 @@ describe("fitContentScale", () => {
 describe("clampView", () => {
   it("bounds zoom as a multiple of page-fit, so the limits mean the same on every device", () => {
     expect(clampView(100, 0.5)).toBe(0.5 * MAX_VIEW_FACTOR);
+    // The floor is the fit itself — sub-fit zoom is not a thing (PDF parity).
     expect(clampView(0.0001, 0.5)).toBe(0.5 * MIN_VIEW_FACTOR);
+    expect(MIN_VIEW_FACTOR).toBe(1);
     expect(clampView(0.75, 0.5)).toBe(0.75);
   });
 
