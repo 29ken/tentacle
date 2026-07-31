@@ -6393,52 +6393,25 @@ button.chip:active {
    a dark ink hero with Inky over the "sound rings", then a warm bento of rooms
    you tap to open the studio in that visibility.
    ========================================================================== */
+/* One integrated ink page: the hero *is* the door — motivation (Inky, daily
+   motto, streak/time chips) centred up top, "Start Studio" pinned at the foot.
+   The min-height calc mirrors .tab-main's vertical padding so the surface
+   fills the tab viewport and the CTA really sits at the bottom of the screen. */
 .studio-door {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding-bottom: 16px;
+  min-height: calc(
+    100dvh - 34px - var(--nav-h) - env(safe-area-inset-top, 0px) -
+      env(safe-area-inset-bottom, 0px)
+  );
 }
-
-/* top row: just the back arrow (isolation — no bottom nav to lean on) */
-.studio-door-top {
-  display: flex;
-}
-.studio-door-back {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border: none;
-  border-radius: var(--shape-full);
-  background: transparent;
-  color: var(--md-on-surface);
-  cursor: pointer;
-  transition: background 160ms, transform 120ms;
-}
-@media (hover: hover) {
-  .studio-door-back:hover {
-    background: var(--md-surface-container);
-  }
-}
-.studio-door-back:active {
-  transform: scale(0.94);
-}
-.studio-door-back svg {
-  width: 24px;
-  height: 24px;
-}
-
-/* — dark ink hero: the home screen's focal motif, reused as the studio's face — */
 .studio-door-hero {
   position: relative;
   overflow: hidden;
+  flex: 1;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 176px;
-  padding: 22px;
+  flex-direction: column;
+  padding: 14px 20px 20px;
   border-radius: var(--shape-xl);
   background: var(--grad-primary);
   color: var(--md-on-primary);
@@ -6454,13 +6427,50 @@ button.chip:active {
     color-mix(in srgb, var(--md-on-primary) 8%, transparent) 26px 28px
   );
 }
-.studio-door-hero-body {
+
+/* top row: the back arrow, restyled for the ink surface it now sits on */
+.studio-door-top {
   position: relative;
   z-index: 1;
   display: flex;
+}
+.studio-door-back {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 10%, transparent);
+  color: var(--md-on-primary);
+  cursor: pointer;
+  transition: background 160ms, transform 120ms;
+}
+@media (hover: hover) {
+  .studio-door-back:hover {
+    background: color-mix(in srgb, var(--md-on-primary) 18%, transparent);
+  }
+}
+.studio-door-back:active {
+  transform: scale(0.94);
+}
+.studio-door-back svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* — the motivation block, centred in the leftover height — */
+.studio-door-main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 22ch;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 0 24px;
+  text-align: center;
 }
 .studio-door-kicker {
   font-size: 0.7rem;
@@ -6470,21 +6480,95 @@ button.chip:active {
   color: color-mix(in srgb, var(--md-on-primary) 68%, transparent);
 }
 .studio-door-title {
-  font-size: 2.4rem;
-  line-height: 0.98;
+  max-width: 14ch;
+  font-size: 2.2rem;
+  line-height: 1.02;
   font-weight: 800;
   letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 .studio-door-sub {
+  max-width: 32ch;
   font-size: 0.9rem;
   color: color-mix(in srgb, var(--md-on-primary) 82%, transparent);
 }
 .studio-door-mascot {
+  margin: 2px 0;
+}
+
+/* — streak / practice-time chips — */
+.studio-door-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-door-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--md-on-primary) 16%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 9%, transparent);
+}
+.studio-door-stat b {
+  font-size: 1rem;
+  font-weight: 800;
+}
+.studio-door-stat em {
+  font-style: normal;
+  font-size: 0.78rem;
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
+}
+.studio-door-stat .streak-flame {
+  display: flex;
+  align-self: center;
+  margin: -4px -1px -4px -4px;
+}
+
+/* — the foot: one big Start Studio (or the room bento when social is on) — */
+.studio-door-start {
   position: relative;
   z-index: 1;
-  flex: none;
-  align-self: flex-end;
-  margin: 0 -2px -6px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.studio-door-start-hint {
+  font-size: 0.85rem;
+  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
+}
+.studio-door-start-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 56px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-on-primary);
+  color: var(--md-primary);
+  font-size: 1.05rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph);
+}
+@media (hover: hover) {
+  .studio-door-start-btn:hover {
+    transform: translateY(-2px);
+  }
+}
+.studio-door-start-btn:active {
+  transform: scale(0.97);
+}
+.studio-door-start-btn svg {
+  width: 20px;
+  height: 20px;
 }
 /* The base .mascot hard-sets its own ink colour on the element, which wins over
    the wrapper — override it directly so Inky reads cream on the dark hero
@@ -6504,19 +6588,21 @@ button.chip:active {
   stroke: var(--md-primary);
 }
 
-/* — section label — */
+/* — section label (social rooms, when the flag is back on) — */
 .studio-door-label {
-  margin: 4px 2px 0;
+  align-self: flex-start;
+  margin: 0 2px;
   font-size: 1.18rem;
   font-weight: 800;
   letter-spacing: -0.01em;
 }
 
-/* — the bento of rooms: two tiles up top, one wide row below — */
+/* — the bento of rooms: translucent tiles on the ink page (flag-gated) — */
 .studio-door-rooms {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  width: 100%;
 }
 .studio-room-tile {
   display: flex;
@@ -6524,20 +6610,18 @@ button.chip:active {
   align-items: flex-start;
   gap: 8px;
   padding: 16px;
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid color-mix(in srgb, var(--md-on-primary) 16%, transparent);
   border-radius: var(--shape-l);
-  background: var(--md-surface-container);
-  color: var(--md-on-surface);
+  background: color-mix(in srgb, var(--md-on-primary) 9%, transparent);
+  color: var(--md-on-primary);
   text-align: left;
   cursor: pointer;
-  box-shadow: var(--elev-1);
-  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph),
-    border-color 200ms;
+  transition: transform 240ms var(--spring), background 200ms, border-color 200ms;
 }
 @media (hover: hover) {
   .studio-room-tile:hover {
     transform: translateY(-3px);
-    border-color: var(--md-on-surface);
+    border-color: color-mix(in srgb, var(--md-on-primary) 40%, transparent);
   }
 }
 .studio-room-tile:active {
@@ -6546,7 +6630,6 @@ button.chip:active {
 .studio-room-tile:disabled {
   opacity: 0.5;
   cursor: default;
-  box-shadow: none;
 }
 .studio-room-tile.wide {
   grid-column: 1 / -1;
@@ -6561,8 +6644,8 @@ button.chip:active {
   height: 46px;
   flex: none;
   border-radius: 14px;
-  background: var(--md-primary); /* ink chip — ties tiles to the hero */
-  color: var(--md-on-primary);
+  background: var(--md-on-primary); /* cream chip — pops on the ink page */
+  color: var(--md-primary);
 }
 .studio-room-ico svg {
   width: 24px;
@@ -6581,19 +6664,19 @@ button.chip:active {
 }
 .studio-room-desc {
   font-size: 0.85rem;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
 }
 .studio-room-tile.wide > svg {
   flex: none;
   width: 20px;
   height: 20px;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
 }
 
 .studio-door-hint {
-  margin: 2px 2px 0;
+  margin: 0 2px;
   font-size: 0.85rem;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
 }
 
 /* --- Account header --- */
