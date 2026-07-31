@@ -80,7 +80,7 @@ import { beatAtPagePoint, cursorRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { usePenPresence } from "./layout/penPresence.ts";
-import { fingerDrawLock, isPenPointer, WRITER_DEFAULT_TOOL } from "./layout/penRouting.ts";
+import { fingerDrawLock, isPenPointer } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
@@ -388,11 +388,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const penSeen = usePenPresence((s) => s.seen);
     const penMode = usePenPresence((s) => s.penMode);
     const setPenMode = usePenPresence((s) => s.setPenMode);
-    /** Latch the Pencil and, if parked in read mode, arm a writer so the pen draws at once — the
-     *  parent owns `tool`, so this is a request through `onToolChange`, a bar tap's twin. */
+    /** Latch that a Pencil is present — and ONLY that; it arms no writer. See the twin in
+     *  `ScoreView` for why (the raster reader's "the pen writes with the tools closed" rule), and
+     *  what the latch still drives: the ✋ read button and the ✐ finger/pen toggle. */
     const notePenSeen = (): void => {
       usePenPresence.getState().note();
-      if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
     };
     /** Is a FINGER the navigator right now — a tool armed AND the Pencil is the writer (`penMode`) —
      *  so the finger pans/turns while the pen draws on the (touch-action:none) overlay. A ref: the
@@ -1712,8 +1712,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           onScroll={reportPageInfo}
           // The Pencil reaches HERE (not the marks overlay) while the reader is in read mode — the
           // overlay takes no events when the tool is `select`, so first pen contact lands on the
-          // sheet. Latch it so read mode auto-arms a writer and the bar drops its ✋, exactly as the
-          // immersive `ScoreView` does. A hovering pen fires moves before contact — latch on that too.
+          // sheet. Latch it so the bar drops its ✋ and the ✐ toggle appears, exactly as the
+          // immersive `ScoreView` does — and arm NOTHING: in read mode a pen tap is the shell's
+          // chrome toggle. A hovering pen fires moves before contact — latch on that too.
           onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
             if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
             onSeekPointerDown(e); // a grab ON the cursor line starts a seek drag; elsewhere scrolls

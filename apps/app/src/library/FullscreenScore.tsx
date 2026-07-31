@@ -30,6 +30,7 @@ import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/br
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
+import { syncPenModeForOpen } from "./layout/penPresence.ts";
 import { TOUCH_TARGET_PX, type PenStyle } from "./annot/StampPalette.tsx";
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
@@ -569,6 +570,11 @@ export function FullscreenScore({
 
   const enterAnnotating = () => {
     if (!confirmSizeLock()) return;
+    // Set the "Draw with finger" default from whether a Pencil is in hand RIGHT NOW — `PdfReader`'s
+    // `setTools(true)`. Without it `penMode` stayed wherever the raster reader last left it (false
+    // on a fresh launch), so opening the tools with the Pencil in hand made the FINGER the writer:
+    // a resting palm drew, and the finger lost its pan/turn. From here it is the ✐ toggle's alone.
+    syncPenModeForOpen();
     setAnnotating(true);
     setChrome(true); // marking needs the top bar (✎/✕); it is pinned while the mode is on
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
@@ -767,10 +773,13 @@ export function FullscreenScore({
     onSkippedChange: setSkipped,
     // The top bar is pinned visible for all of marking mode — a top-docked palette must clear it.
     paletteTopInset: TOP_BAR_H,
-    // Always present: lets a Pencil landing on the sheet arm the writer and enter marking mode.
+    // The palette's tool switches. It no longer doubles as a Pencil's way IN: a pen landing on the
+    // sheet latches presence only (see `ScoreView.notePenSeen`), so in read mode its tap toggles
+    // the chrome like a finger's instead of silently entering marking mode. ✎ is the one way in.
     onToolChange: (t) => {
-      // The same size-lock consent the ✎ button asks — a Pencil entry must not skip it. Only
-      // on ENTRY: tool switches from the palette (already annotating) are not a new decision.
+      // The size-lock consent, kept for any caller that arrives outside marking mode — the ✎
+      // button asks it in `enterAnnotating`; a palette switch (already annotating) is not a new
+      // decision and skips it.
       if (!annotating && !confirmSizeLock()) return;
       setTool(t);
       setAnnotating(true);
