@@ -7,6 +7,7 @@ import {
   insertionIndex,
   mouseShouldDrag,
   touchIntent,
+  type DragAxis,
   type DropTarget,
   type GridTile,
 } from "./dragToFolder.ts";
@@ -97,8 +98,14 @@ interface Press {
 /**
  * @param ids The grid's item ids in render order — the sequence insertion indices are
  *            measured against, and the order in which tile rects are read.
+ * @param axis How those tiles flow, so "before or after this one?" splits the right way —
+ *             `grid` for the board of covers, `list` for the one-per-row list view.
  */
-export function useFolderDrag(ids: string[], handlers: DragHandlers): FolderDrag {
+export function useFolderDrag(
+  ids: string[],
+  handlers: DragHandlers,
+  axis: DragAxis = "grid",
+): FolderDrag {
   const [item, setItem] = useState<DragItem | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const [insertAt, setInsertAt] = useState<number | null>(null);
@@ -136,6 +143,10 @@ export function useFolderDrag(ids: string[], handlers: DragHandlers): FolderDrag
   handlersRef.current = handlers;
   const idsRef = useRef(ids);
   idsRef.current = ids;
+  // Kept in a ref for the same reason: flipping board ⇄ list mid-drag must not re-subscribe
+  // the listeners, but the next move has to measure against the layout now on screen.
+  const axisRef = useRef(axis);
+  axisRef.current = axis;
 
   // The in-flight press. A ref (not state) so the once-installed listeners always read the
   // current gesture without re-subscribing.
@@ -175,7 +186,7 @@ export function useFolderDrag(ids: string[], handlers: DragHandlers): FolderDrag
     (x: number, y: number, dragged: DragItem): { over: string | null; insert: number | null } => {
       const over = folderAtPoint(x, y, targetSnapshot().filter((t) => t.id !== dragged.id));
       if (over) return { over, insert: null };
-      return { over: null, insert: insertionIndex(x, y, tileSnapshot()) };
+      return { over: null, insert: insertionIndex(x, y, tileSnapshot(), axisRef.current) };
     },
     [targetSnapshot, tileSnapshot],
   );

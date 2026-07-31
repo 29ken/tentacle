@@ -110,7 +110,7 @@ import {
   turnHalfPageActive,
   turnSnapActive,
 } from "../library/layout/pageSnap.ts";
-import { fingerDrawLock, isPenPointer, WRITER_DEFAULT_TOOL, type AnnotTool } from "../library/layout/penRouting.ts";
+import { fingerDrawLock, isPenPointer, type AnnotTool } from "../library/layout/penRouting.ts";
 import { usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
@@ -581,15 +581,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const penMode = usePenPresence((s) => s.penMode);
   const setPenMode = usePenPresence((s) => s.setPenMode);
   /**
-   * Latch the Pencil, and — if we were parked in read mode — arm a writer so the Pencil draws
-   * rather than sitting in a mode the user has to leave first. A plain function (not memoised)
-   * so it always sees the CURRENT tool; the parent owns `annotation.tool`, so the switch is a
-   * request through `onToolChange`, exactly as a bar tap would be. Idempotent: the latch is a
-   * no-op once set, and by then the tool is no longer `select`.
+   * Latch that a Pencil is present — and ONLY that. `PdfReader.notePenSeen`'s rule, ported here.
+   *
+   * It used to also arm a writer through `onToolChange`, so the first pen contact on a sheet in
+   * read mode entered marking mode on its own. That is the raster reader's fixed bug ("the pen
+   * writes even though the annotation tool isn't on") in the notation reader: the shell's tap
+   * handler stands down while marking, so the Pencil's tap — which on the finger simply toggles
+   * the top/bottom banners — instead popped the size-lock consent and flipped the mode, and every
+   * pen tap after it drew. Writing is now the same single visible choice as in the PDF reader: the
+   * ✎ button. What the latch still drives is the finger/pen split — the ✋ read button drops and
+   * the ✐ toggle appears (see `penPresence.penMode`).
    */
   const notePenSeen = (): void => {
     usePenPresence.getState().note();
-    if (annotation?.tool === "select") annotation.onToolChange?.(WRITER_DEFAULT_TOOL);
   };
   /**
    * Is a FINGER the navigator right now — a tool is armed AND a Pencil is in use, so the pen owns
@@ -1659,8 +1663,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     suppressClickRef.current = false;
     // The Pencil reaches THIS handler (not the marks overlay) while the reader is in read mode:
     // the overlay takes no events when the tool is `select`, so the sheet itself is where the
-    // first pen contact lands. Latch it here too, so read mode auto-arms a writer and the bar
-    // drops its ✋ even for a user who had not yet picked a tool.
+    // first pen contact lands. Latch it here too, so the bar drops its ✋ and the ✐ toggle
+    // appears. It arms NOTHING — in read mode this tap is the shell's chrome toggle, exactly as
+    // a finger's is (see `notePenSeen`).
     if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
     // A finger, once the Pencil is in use, is a navigator (it bubbles up here from the overlay's
     // "pan" route) — the wrap's touch listeners pan/pinch it, so it must not also start a
