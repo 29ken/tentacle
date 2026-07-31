@@ -53,6 +53,15 @@ export interface GridTile {
   rect: Rect;
 }
 
+/**
+ * Which way the tiles flow, which is what decides "before or after the tile under the
+ * finger?". A wrapped board of covers reads left-to-right, so the split is its vertical
+ * centre line; a one-per-row list reads top-to-bottom, so the split is its horizontal one.
+ * Using the board's rule on a full-width row would put the seam in the middle of the
+ * title — dropping on a row's left half would mean "above", which is nonsense.
+ */
+export type DragAxis = "grid" | "list";
+
 /** Straight-line distance a pointer has moved from where it went down. */
 export function travel(dx: number, dy: number): number {
   return Math.hypot(dx, dy);
@@ -117,9 +126,15 @@ function distanceToRect(x: number, y: number, r: Rect): number {
  * It resolves against the *nearest* tile rather than the containing one, so the gutters
  * between tiles, the ragged tail of the last row and the margins around the grid all
  * still answer — then inserts before or after that tile depending on which half of it
- * the pointer is on, which is what reads as "drop it here" in a left-to-right grid.
+ * the pointer is on. Which half that is depends on `axis`: a left-to-right board splits
+ * a tile down the middle, a top-to-bottom list splits it across (see DragAxis).
  */
-export function insertionIndex(x: number, y: number, tiles: GridTile[]): number {
+export function insertionIndex(
+  x: number,
+  y: number,
+  tiles: GridTile[],
+  axis: DragAxis = "grid",
+): number {
   let best = -1;
   let bestDistance = Infinity;
   for (let i = 0; i < tiles.length; i++) {
@@ -131,7 +146,13 @@ export function insertionIndex(x: number, y: number, tiles: GridTile[]): number 
   }
   if (best < 0) return 0;
   const r = tiles[best].rect;
-  return x < (r.left + r.right) / 2 ? best : best + 1;
+  return axis === "list"
+    ? y < (r.top + r.bottom) / 2
+      ? best
+      : best + 1
+    : x < (r.left + r.right) / 2
+      ? best
+      : best + 1;
 }
 
 /** Sentinel drop-target id for the view one level up — dropping here files a tile (a

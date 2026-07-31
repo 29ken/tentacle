@@ -10037,9 +10037,48 @@ html.dark {
 }
 .library-home-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+/* Board ⇄ list, to the left of "New folder" (see ViewToggle). A segmented pill of two
+   icon buttons — icons because this row already carries two text buttons on a phone.
+   Track and chip use the same tokens as `.segmented` / `.segment-active`, which is the
+   one pairing that stays legible in both themes (several `--md-*-container` values
+   collide with each other in light). Flat fill — no gradient, no glow. */
+.library-view-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container);
+}
+.library-view-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  cursor: pointer;
+  transition:
+    background 160ms var(--emph),
+    color 160ms var(--emph);
+}
+.library-view-btn.on {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+@media (hover: hover) {
+  .library-view-btn:not(.on):hover {
+    background: var(--md-surface-container-highest);
+    color: var(--md-on-surface);
+  }
 }
 .library-home-filter {
   width: 100%;
@@ -10468,6 +10507,165 @@ html.dark {
 }
 .lib-tile.insert-after .lib-slot::after {
   right: -8px;
+}
+
+/* ---------------------------------------------------------------------------------
+   List view — the same tiles, re-shaped into full-width rows (see useLibraryView).
+
+   This is a layout, not a second library: identical items, identical hand-sorted order,
+   identical gestures. A row is still a `.lib-tile`, laid out as face | name/subtitle | ⋯,
+   with the caption wrapper going `display: contents` so its name and menu button become
+   cells of the row grid directly instead of a block under a cover.
+   -------------------------------------------------------------------------------- */
+.library-grid.is-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-top: 10px;
+}
+
+.lib-tile.is-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "face name menu"
+    "face sub  menu";
+  align-items: center;
+  column-gap: 12px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.library-grid.is-list .lib-tile:last-child {
+  border-bottom: none;
+}
+
+/* The cover shrinks to a chip beside the name. Both faces drop their portrait / landscape
+   aspect ratios for one shared box, so every row is the same height however the folders
+   and documents are interleaved. */
+.lib-tile.is-row .lib-slot {
+  grid-area: face;
+  width: 46px;
+  height: 42px;
+  aspect-ratio: auto;
+  justify-content: center;
+}
+.lib-tile.is-row .lib-face {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+.lib-tile.is-row .lib-doc {
+  border-radius: var(--shape-s);
+}
+/* At 42px the cover's furniture stops being legible — the staff lines smudge into a grey
+   band and the corner tags don't fit. The glyph shrinks and the tags move into the
+   subtitle as words (see DocTile). */
+.lib-tile.is-row .lib-doc::before {
+  display: none;
+}
+.lib-tile.is-row .lib-doc-cover svg {
+  width: 21px;
+  height: 21px;
+}
+.lib-tile.is-row .lib-kindtag,
+.lib-tile.is-row .lib-badge {
+  display: none;
+}
+.lib-tile.is-row .lib-star {
+  top: 32%;
+  right: 5%;
+  font-size: 0.62rem;
+}
+.lib-tile.is-row .lib-folder {
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.16)); /* a chip casts a smaller shadow */
+}
+
+/* The caption hands its children straight to the row grid. */
+.lib-tile.is-row .lib-cap {
+  display: contents;
+}
+.lib-tile.is-row .lib-name {
+  grid-area: name;
+}
+.lib-tile.is-row .lib-sub {
+  grid-area: sub;
+  margin-top: 0;
+}
+.lib-tile.is-row .lib-menu-btn {
+  grid-area: menu;
+  width: 34px;
+  height: 34px;
+}
+
+/* In a row the name is a button — it opens and lifts like the cover does, because a 46px
+   chip is not the whole tap target a row looks like. Strip the chrome so it still reads
+   as a title. */
+.lib-name-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+
+/* Nothing lifts off the page here — there is no cover to raise, so hover tints the row. */
+.lib-tile.is-row .lib-face:hover,
+.lib-tile.is-row .lib-face:active {
+  transform: none;
+}
+@media (hover: hover) {
+  .lib-tile.is-row:hover {
+    background: var(--md-surface-container);
+    border-radius: var(--shape-s);
+  }
+}
+
+/* Filing into a folder lights the whole row, because in list view the row IS the drop
+   target (see FolderTile) — the board's cover-only glow would point at the wrong box. */
+.lib-tile.is-row.drop-over {
+  background: var(--md-primary-container);
+  border-radius: var(--shape-s);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+/* The caption sets its own colours, so the tinted row has to hand them down explicitly or
+   the name keeps on-surface ink over a mint fill. */
+.lib-tile.is-row.drop-over .lib-name,
+.lib-tile.is-row.drop-over .lib-sub {
+  color: var(--md-on-primary-container);
+}
+.lib-tile.is-row.drop-over .lib-folder {
+  transform: none;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.16));
+}
+
+/* Rows stack downward, so the "it lands here" caret is a rule ACROSS the row rather than a
+   bar beside the cover — the board's slot-anchored carets switch off. */
+.lib-tile.is-row.insert-before .lib-slot::before,
+.lib-tile.is-row.insert-after .lib-slot::after {
+  content: none;
+}
+.lib-tile.is-row.insert-before::before,
+.lib-tile.is-row.insert-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 9px var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+.lib-tile.is-row.insert-before::before {
+  top: -2px;
+}
+.lib-tile.is-row.insert-after::after {
+  bottom: -2px;
 }
 
 /* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc
