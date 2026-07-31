@@ -6421,15 +6421,19 @@ html:not(.dark) .app-shell.shell-account .panel {
    ========================================================================== */
 /* One integrated ink page: the hero *is* the door — motivation (Inky, daily
    motto, streak/time chips) centred up top, "Start Studio" pinned at the foot.
-   The min-height calc mirrors .tab-main's vertical padding so the surface
-   fills the tab viewport and the CTA really sits at the bottom of the screen. */
+   Fully full-screen: the bottom nav is hidden on the Karaoke tab (App.tsx) and
+   the tab frame is dropped here, so the ink runs edge to edge — under the
+   status bar and home indicator too — with no beige showing anywhere. */
+.tab-main:has(.studio-door) {
+  max-width: none;
+  padding: 0;
+  background: var(--md-primary); /* any overscroll gap reads as ink, not beige */
+}
 .studio-door {
   display: flex;
   flex-direction: column;
-  min-height: calc(
-    100dvh - 34px - var(--nav-h) - env(safe-area-inset-top, 0px) -
-      env(safe-area-inset-bottom, 0px)
-  );
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 .studio-door-hero {
   position: relative;
@@ -6437,11 +6441,10 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 14px 20px 20px;
-  border-radius: var(--shape-xl);
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 20px
+    calc(18px + env(safe-area-inset-bottom, 0px));
   background: var(--grad-primary);
   color: var(--md-on-primary);
-  box-shadow: var(--elev-2);
 }
 .studio-door-rings {
   position: absolute;
@@ -6507,7 +6510,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 .studio-door-title {
   max-width: 14ch;
-  font-size: 2.2rem;
+  font-size: 2.5rem;
   line-height: 1.02;
   font-weight: 800;
   letter-spacing: -0.025em;
@@ -6515,7 +6518,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 .studio-door-sub {
   max-width: 32ch;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   color: color-mix(in srgb, var(--md-on-primary) 82%, transparent);
 }
 .studio-door-mascot {
@@ -6540,7 +6543,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   background: color-mix(in srgb, var(--md-on-primary) 9%, transparent);
 }
 .studio-door-stat b {
-  font-size: 1rem;
+  font-size: 1.05rem;
   font-weight: 800;
 }
 .studio-door-stat em {
@@ -6554,13 +6557,16 @@ html:not(.dark) .app-shell.shell-account .panel {
   margin: -4px -1px -4px -4px;
 }
 
-/* — the foot: one big Start Studio (or the room bento when social is on) — */
+/* — the foot: one big Start Studio (or the room bento when social is on) —
+   width-capped and centred so the CTA stays a button, not a plank, on iPad */
 .studio-door-start {
   position: relative;
   z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
+  align-self: center;
+  width: min(100%, 520px);
   gap: 10px;
 }
 .studio-door-start-hint {
@@ -6573,12 +6579,12 @@ html:not(.dark) .app-shell.shell-account .panel {
   justify-content: center;
   gap: 6px;
   width: 100%;
-  min-height: 56px;
+  min-height: 58px;
   border: none;
   border-radius: var(--shape-full);
   background: var(--md-on-primary);
   color: var(--md-primary);
-  font-size: 1.05rem;
+  font-size: 1.1rem;
   font-weight: 800;
   cursor: pointer;
   box-shadow: var(--elev-2);
