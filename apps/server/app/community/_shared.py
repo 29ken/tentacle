@@ -231,6 +231,13 @@ MAX_SUBMISSION_BYTES = 12_000_000
 # How many of a student's turned-in takes keep their AUDIO, per assignment. Older
 # submissions keep their score in the run log; only the bytes are dropped.
 MAX_SUBMISSIONS_KEPT = 3
+# Classwork topics per class and Stream announcements per class — same idea as
+# MAX_ASSIGNMENTS: a ceiling no real class reaches, so neither table grows
+# without bound.
+MAX_TOPIC_NAME = 60
+MAX_TOPICS = 50
+MAX_STREAM_POST = 2000
+MAX_STREAM_POSTS = 500
 # Containers MediaRecorder actually produces (iOS Safari: mp4/aac; Chrome and
 # Android: webm/opus), plus what an import might carry. Parameters are stripped
 # before the check ("audio/webm;codecs=opus" -> "audio/webm"). Anything else is
@@ -531,6 +538,21 @@ class AssignmentNew(BaseModel):
     # Optional due date as a plain "YYYY-MM-DD" (the client sends a date, not a
     # time); stored as-is and shown back, not parsed.
     due_at: str | None = Field(default=None, max_length=40)
+    # The Classwork topic to file this under (one of the class's topics), or None
+    # for no topic. Checked against the class server-side.
+    topic_id: int | None = None
+
+
+class TopicNew(BaseModel):
+    """A Classwork topic heading ("Scales", "Week 3") the teacher adds."""
+
+    name: str = Field(min_length=1, max_length=MAX_TOPIC_NAME)
+
+
+class StreamPostNew(BaseModel):
+    """An announcement the teacher posts to the class Stream."""
+
+    body: str = Field(min_length=1, max_length=MAX_STREAM_POST)
 
 
 class NewRepertoireItem(BaseModel):
@@ -1153,7 +1175,7 @@ def _assignments_payload(
     rows = conn.execute(
         "SELECT a.id, a.title, a.body, a.piece_title, a.due_at, a.created_at, "
         "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
-        "a.piece_kind, a.piece_musicxml_url, "
+        "a.piece_kind, a.piece_musicxml_url, a.topic_id, "
         "u.username, u.display_name, u.instrument, u.avatar "
         "FROM assignments a JOIN users u ON u.id = a.author_id "
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
@@ -1270,6 +1292,8 @@ def _assignments_payload(
             # (they render exactly one). New clients read `pieces`.
             "piece": (attached.get(r["id"]) or [None])[0],
             "due_at": r["due_at"],
+            # The Classwork topic this files under (see classroom_topics), or None.
+            "topic_id": r["topic_id"],
             "created_at": r["created_at"],
             "author": _mini_user(r),
             "done": r["id"] in mine,
@@ -1329,6 +1353,32 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
         if is_teacher
         else []
     )
+    # The Classwork topic headings, in the teacher's order.
+    topics = [
+        {"id": r["id"], "name": r["name"], "position": r["position"]}
+        for r in conn.execute(
+            "SELECT id, name, position FROM classroom_topics "
+            "WHERE classroom_id = ? ORDER BY position ASC, id ASC",
+            (classroom["id"],),
+        )
+    ]
+    # Stream announcements, newest first — the client interleaves them with the
+    # assignments (each carries created_at) into one feed.
+    posts = [
+        {
+            "id": r["id"],
+            "body": r["body"],
+            "created_at": r["created_at"],
+            "author": _mini_user(r),
+        }
+        for r in conn.execute(
+            "SELECT p.id, p.body, p.created_at, "
+            "u.username, u.display_name, u.instrument, u.avatar "
+            "FROM classroom_posts p JOIN users u ON u.id = p.author_id "
+            "WHERE p.classroom_id = ? ORDER BY p.id DESC",
+            (classroom["id"],),
+        )
+    ]
     return {
         "id": classroom["id"],
         "name": classroom["name"],
@@ -1342,6 +1392,8 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
         "member_count": len(members),
         "members": members,
         "pending": pending,
+        "topics": topics,
+        "posts": posts,
         "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
     }
 

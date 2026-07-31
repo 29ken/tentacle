@@ -146,6 +146,22 @@ export interface AssignmentPiece {
   musicxml_url: string;
 }
 
+/** A Classwork topic — the heading assignments group under on the Classwork
+ *  tab ("Scales", "Week 3"), mirroring Google Classroom. */
+export interface ClassTopic {
+  id: number;
+  name: string;
+  position: number;
+}
+
+/** One announcement on the class Stream (teacher-only to write). */
+export interface StreamPost {
+  id: number;
+  body: string;
+  created_at: string;
+  author: CommunityUser;
+}
+
 /** One assignment the teacher posted to a class. */
 export interface Assignment {
   id: number;
@@ -163,6 +179,8 @@ export interface Assignment {
   piece: AssignmentPiece | null;
   /** Optional due date "YYYY-MM-DD", or null. */
   due_at: string | null;
+  /** The Classwork topic this files under, or null/absent for no topic. */
+  topic_id?: number | null;
   created_at: string;
   author: CommunityUser;
   /** Whether you (the viewer) have turned this in. */
@@ -296,7 +314,45 @@ export interface ClassroomDetail {
   /** Join requests awaiting the teacher's decision. Always [] for a student
    *  (it's teacher-only data). */
   pending: PendingRequest[];
+  /** Classwork topic headings, in the teacher's order. Absent from an older server. */
+  topics?: ClassTopic[];
+  /** Stream announcements, newest first. Absent from an older server. */
+  posts?: StreamPost[];
   assignments: Assignment[];
+}
+
+/** One student's row of the gradebook — cells in the same order as
+ *  `ClassGrades.assignments`. */
+export interface GradebookCell {
+  assignment_id: number;
+  /** The grade in the book: their best turned-in score, or null. */
+  score: number | null;
+  /** Best practice-run score (context for a not-yet-turned-in piece). */
+  best_score: number | null;
+  attempts: number;
+  submitted: boolean;
+  done: boolean;
+}
+
+export interface GradebookRow {
+  user: CommunityUser;
+  /** Mean of this student's turned-in scores, or null before any. */
+  average: number | null;
+  cells: GradebookCell[];
+}
+
+/** The teacher's Grades tab: every active student × every assignment. */
+export interface ClassGrades {
+  assignments: {
+    id: number;
+    title: string;
+    due_at: string | null;
+    topic_id: number | null;
+    requires_recording: boolean;
+    /** Class average of turned-in scores on this assignment, or null. */
+    average: number | null;
+  }[];
+  students: GradebookRow[];
 }
 
 /** The optional extras on a new assignment (title is required separately). */
@@ -309,6 +365,8 @@ export interface NewAssignment {
   /** Legacy free-text piece name; ignored by newer composers in favour of `piece`. */
   piece_title?: string | null;
   due_at?: string | null;
+  /** The Classwork topic to file it under (one of the class's topic ids). */
+  topic_id?: number | null;
 }
 
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
@@ -893,8 +951,44 @@ export const community = {
         piece: a.pieces?.[0] ?? null,
         piece_title: a.piece_title ?? null,
         due_at: a.due_at ?? null,
+        topic_id: a.topic_id ?? null,
       },
     });
+  },
+
+  /** Add a Classwork topic heading (teacher only); returns the fresh class view. */
+  addTopic(token: string, id: number, name: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/topics`, token, {
+      method: "POST",
+      body: { name },
+    });
+  },
+
+  /** Remove a topic (teacher only) — its assignments stay, just unfiled. */
+  deleteTopic(token: string, id: number, topicId: number): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/topics/${topicId}`, token, {
+      method: "DELETE",
+    });
+  },
+
+  /** Post an announcement to the class Stream (teacher only). */
+  addClassPost(token: string, id: number, body: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/posts`, token, {
+      method: "POST",
+      body: { body },
+    });
+  },
+
+  /** Take an announcement off the Stream (teacher only). */
+  deleteClassPost(token: string, id: number, postId: number): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/posts/${postId}`, token, {
+      method: "DELETE",
+    });
+  },
+
+  /** The gradebook — every student × every assignment (teacher only). */
+  classGrades(token: string, id: number): Promise<ClassGrades> {
+    return request<ClassGrades>(`/community/classrooms/${id}/grades`, token);
   },
 
   /** Remove an assignment (teacher only); returns the fresh class view. */

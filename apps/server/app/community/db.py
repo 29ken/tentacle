@@ -391,6 +391,33 @@ def init_db(conn: db_pg.Conn) -> None:
             size_bytes INTEGER NOT NULL,
             created_at TEXT NOT NULL
         );
+        -- A Classwork topic: the heading the teacher groups assignments under
+        -- ("Scales", "Week 3", …), mirroring Google Classroom's Classwork page.
+        -- `position` is the teacher's ordering, oldest heading first by default.
+        CREATE TABLE IF NOT EXISTS classroom_topics (
+            id           SERIAL PRIMARY KEY,
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            name         TEXT NOT NULL,
+            position     INTEGER NOT NULL DEFAULT 0,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_classroom_topics_class
+            ON classroom_topics(classroom_id, position, id);
+        -- Which topic an assignment files under; NULL = no topic. Deleting a topic
+        -- keeps its assignments — they just lose the heading (SET NULL).
+        ALTER TABLE assignments ADD COLUMN IF NOT EXISTS
+            topic_id INTEGER REFERENCES classroom_topics(id) ON DELETE SET NULL;
+        -- A Stream announcement the teacher posts to the class — the prose between
+        -- the assignments (which show up in the stream off their own created_at).
+        CREATE TABLE IF NOT EXISTS classroom_posts (
+            id           SERIAL PRIMARY KEY,
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            author_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body         TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_classroom_posts_class
+            ON classroom_posts(classroom_id, id DESC);
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

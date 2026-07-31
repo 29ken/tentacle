@@ -8034,6 +8034,254 @@ html.dark {
   color: var(--md-on-surface);
 }
 
+/* --- Class cards (the Classes tab — Google-Classroom-style home grid) ------ */
+.class-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.class-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+  border-radius: var(--shape-medium, 14px);
+  background: var(--md-surface-container-high);
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+}
+.class-card-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 14px 18px;
+  background: var(--accent-community);
+  color: #fff;
+}
+.class-card-name {
+  font-weight: 700;
+  font-size: 1.05rem;
+  line-height: 1.25;
+}
+.class-card-owner {
+  font-size: 0.82rem;
+  opacity: 0.85;
+}
+/* The initial-letter circle straddles the banner's bottom edge, as on a Google
+   Classroom card. */
+.class-card-avatar {
+  align-self: flex-end;
+  margin: -22px 14px 0;
+  z-index: 1;
+}
+.class-card-avatar .avatar {
+  border: 2px solid var(--md-surface-container-high);
+}
+.class-card-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 14px 12px;
+  min-height: 40px;
+}
+.class-card-pending {
+  opacity: 0.85;
+}
+
+/* --- Class screen: banner + Stream/Classwork/People/Grades tabs ------------ */
+.class-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 14px;
+  margin: 10px 0;
+  border-radius: var(--shape-medium, 14px);
+  background: var(--accent-community);
+  color: #fff;
+}
+.class-banner-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.class-banner-sub {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+.class-tab-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-community);
+  color: #fff;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+/* --- Stream (announcements + posted-work activity) ------------------------- */
+.stream-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border-top: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+}
+.stream-item:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+/* The button variant (an assignment posting that jumps to Classwork). */
+.stream-item-link {
+  align-items: center;
+  background: none;
+  color: inherit;
+  font: inherit;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  border-radius: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.stream-item-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-community);
+  color: #fff;
+}
+.stream-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stream-item-head {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.stream-item-title {
+  font-weight: 600;
+}
+.stream-item-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.upcoming-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.upcoming-due {
+  flex: none;
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.upcoming-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Classwork topics + student status ------------------------------------- */
+.topic-head {
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+}
+.topic-name {
+  font-size: 1rem;
+}
+/* Past-due and not handed in — Google Classroom's "Missing". */
+.chip-missing {
+  background: var(--status-bad);
+  color: #fff;
+  border-color: transparent;
+}
+
+/* --- Gradebook (teacher's Grades tab) -------------------------------------- */
+/* The matrix scrolls sideways inside the panel; the student column stays put. */
+.gradebook-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.gradebook {
+  border-collapse: collapse;
+  min-width: 100%;
+}
+.gradebook th,
+.gradebook td {
+  padding: 8px 10px;
+  text-align: center;
+  white-space: nowrap;
+  font-weight: 400;
+  border-bottom: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+}
+.gradebook thead th {
+  vertical-align: bottom;
+}
+.gradebook .gradebook-student {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--md-surface-container-high);
+  text-align: left;
+  max-width: 190px;
+}
+.gradebook-assignment {
+  display: block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+.gradebook-due {
+  display: block;
+  margin: 0;
+  font-size: 0.72rem;
+}
+.gradebook-averages th,
+.gradebook-averages td {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.gradebook-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gradebook-name-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.gradebook-graded {
+  font-weight: 600;
+}
+
 /* --- Assignment composer (teacher) ---------------------------------------- */
 /* A Google-Classroom-style card: an accent rail at the head, labelled fields,
    and an attach-a-piece control (in the brand's aged-brass/gold accent). */
@@ -8069,14 +8317,16 @@ html.dark {
   color: var(--md-on-surface-variant);
 }
 .composer-field input,
-.composer-field textarea {
+.composer-field textarea,
+.composer-field select {
   width: 100%;
   margin: 0;
 }
 /* The global form rule (§7) only reaches text/search/email/number inputs, so the
-   composer's textarea and date field would keep the raw UA look. Give them the
-   same tonal box as every other textbox in the app. */
+   composer's textarea, date field and topic select would keep the raw UA look.
+   Give them the same tonal box as every other textbox in the app. */
 .composer-field textarea,
+.composer-field select,
 .composer-field input[type="date"] {
   -webkit-appearance: none;
   appearance: none;
