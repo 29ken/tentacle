@@ -337,6 +337,40 @@ export function fitSpreadContain(
 }
 
 /**
+ * WHICH reading fit a surface gets — and, first, whether it may measure the HEIGHT at all.
+ *
+ * Every contain fit above divides by `availHeightPx`. That is only a legitimate input where the
+ * reader owns a scrollport of its own, which is the immersive (fullscreen) reader and nothing
+ * else. The INLINE surfaces — the scales sheet, the play-along sheet — are auto-height: their box
+ * is exactly as tall as the engraving inside it, so there the height is an OUTPUT of the fit, not
+ * an input to it. Feeding it back in has no fixed point: a smaller fit makes a shorter box makes a
+ * smaller fit, and since each pass re-measures, it re-enters a few pixels shorter every time until
+ * React tears the tree down with "Maximum update depth exceeded" — the Scales screen's "Something
+ * went wrong". Inline therefore fits the WIDTH and lets the box scroll, which is exactly what it
+ * did before the whole-page reading fit arrived (and what that fix, aimed at "1.5 pages" in the
+ * READER, never meant to change).
+ *
+ * A named function with a test, rather than a conditional buried in a resize handler, for the
+ * reason `liveStageScale` gives: buried, it was possible to get wrong and impossible to notice.
+ */
+export function readingFitScale(
+  surface: { immersive: boolean; spread: boolean; horizontal: boolean },
+  availWidthPx: number,
+  availHeightPx: number,
+  units: number = FROZEN_PAGE_WIDTH_UNITS,
+): number | null {
+  // Inline: the width is the only honest measure — see above.
+  if (!surface.immersive) return fitPageScale(availWidthPx, units);
+  // Immersive landscape, spread ON: one whole ROW, two pages, an open book.
+  if (surface.spread) return fitSpreadContain(availWidthPx, availHeightPx, units);
+  // Immersive landscape, spread OFF: HALF PAGE — fill the width and scroll down it. Sideways
+  // turns are the exception (the turn gate would claim every drag), so those contain instead.
+  if (availWidthPx > availHeightPx && !surface.horizontal) return fitPageScale(availWidthPx, units);
+  // Immersive portrait: ONE WHOLE PAGE — the "1.5 pages" fix.
+  return fitPageContain(availWidthPx, availHeightPx, units);
+}
+
+/**
  * The transform scale at which the DRAWN CONTENT fills the section — the live-stage fit.
  *
  * Content, not page, and that distinction is the whole reason this is a separate function. A

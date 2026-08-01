@@ -76,13 +76,12 @@ import {
   OSMD_UNIT_PX,
   clampView,
   fitContentScale,
-  fitPageContain,
   fitPageScale,
-  fitSpreadContain,
   FROZEN_PAGE_ASPECT,
   frozenPageWidthPx,
   frozenStaffSpacePx,
   liveStageScale,
+  readingFitScale,
   scrollForZoom,
   unitsToFit,
   viewPercent,
@@ -1027,12 +1026,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       setSpreadActive(wantSpread);
       return;
     }
-    // Reading fit, three ways:
-    //  - portrait (and every inline surface bar the preview above): ONE WHOLE PAGE — the
-    //    "1.5 pages" fix;
-    //  - immersive landscape, spread ON: one whole ROW — two pages, an open book;
-    //  - immersive landscape, spread OFF: HALF PAGE — fill the width and scroll, portrait's
-    //    scaling carried over (the Newzik-style alternative the toggle offers).
+    // The reading fit — one rule, stated and tested in `readingFitScale`: the immersive reader
+    // contains a whole page (or a spread, or fills the width sideways-turning); every INLINE
+    // surface fits the WIDTH, because an inline box's height is the sheet's own output and
+    // measuring it feeds the fit its own result (see that function — it is what crashed Scales).
     //
     // The half-page fit is VERTICAL-ONLY. It deliberately makes the page taller than the glass and
     // relies on a one-finger drag scrolling freely DOWN it (`turnHalfPageActive`), with only a
@@ -1041,11 +1038,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // claimed as a turn, and the bottom of a too-tall page can never be reached. Sideways therefore
     // fits the WHOLE page: one screen, one page, nothing stranded below the fold.
     const readFit =
-      (wantSpread
-        ? fitSpreadContain(availW, availH, effectiveUnits)
-        : immersive && availW > availH && !horizontal
-          ? pageFit
-          : fitPageContain(availW, availH, effectiveUnits)) ?? pageFit;
+      readingFitScale(
+        { immersive, spread: wantSpread, horizontal },
+        availW,
+        availH,
+        effectiveUnits,
+      ) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
     // The slot: one scrollport along the turn axis at this fit — see `slotAlongRef`. Guarded so a
