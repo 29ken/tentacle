@@ -20,15 +20,28 @@ import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { markScoreId } from "./layout/readerGeometry.ts";
 import {
+  ENGRAVING_SIZES,
   FROZEN_PAGE_ASPECT,
-  nextEngravingSize,
   unitsForSize,
   type EngravingSizeKey,
 } from "./layout/frozenLayout.ts";
+import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import {
+  MenuSegmented,
+  MenuToggle,
+  menuActionLabelStyle,
+  menuActionRowStyle,
+  menuBackRowStyle,
+  menuChevronStyle,
+  menuDividerStyle,
+  menuHintStyle,
+  menuPanelStyle,
+} from "./reader/readerMenu.tsx";
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { syncPenModeForOpen } from "./layout/penPresence.ts";
 import { TOUCH_TARGET_PX, type PenStyle } from "./annot/StampPalette.tsx";
@@ -50,12 +63,19 @@ import type { Anchor, StampSymbol } from "./annot/types.ts";
  * `ScoreView` does not: the immersive shell, and the playback transport.
  *
  * THE CHROME COPIES `PdfReader`, deliberately. Same top bar (close · title + page counter ·
- * actions), same bottom banner anchored to the bottom edge with a tap-to-jump filmstrip, same
- * tap-anywhere-to-toggle with the same 3s auto-hide and the same 200ms opacity fade — so the two
- * kinds of sheet music in the library read as ONE reader with one habit set. What is different
- * is exactly what a score can do that a picture cannot: the bottom banner carries a playback
- * transport (play/pause + scrubber on the performance clock, a part picker for multi-part
- * scores, and Play along into live grading).
+ * bookmarks · write · record · ⚙), same settings menu hanging off that ⚙ (`reader/readerMenu.tsx`,
+ * shared so the two can't drift), same bottom banner anchored to the bottom edge with a
+ * tap-to-jump filmstrip, same tap-anywhere-to-toggle with the same 3s auto-hide and the same
+ * 200ms opacity fade — so the two kinds of sheet music in the library read as ONE reader with one
+ * habit set. Warm paper, the mini page preview, the hidden status bar and performance mode are
+ * that reader's too, off the same prefs (`useReaderPrefs`), because how a player likes to read is
+ * a property of the player and not of which kind of file is open.
+ *
+ * What is different is exactly what a score can do that a picture cannot: the bottom banner
+ * carries a playback transport (play/pause + scrubber on the performance clock, a part picker for
+ * multi-part scores, and Play along into live grading), and the menu carries the re-engraving
+ * choices — note size, per-page sizing, page turns, the MusicXML back out — where the scan
+ * reader's carries crop, page organizing and PDF export.
  *
  * TAPS TOGGLE CHROME, NOT SEEK — the one behavior that departs from the inline reader. Both
  * gestures want the same tap, and this surface resolves it the way every PDF/video surface the
@@ -198,9 +218,19 @@ export function FullscreenScore({
   const scoreId = markScoreId(listen.target);
   const openRecordings = useRecordings((s) => s.open);
   const recordingCount = useRecordings((s) => (s.scoreId === scoreId ? s.list.length : 0));
+  /**
+   * Bookmarked pages — the PDF reader's store and its ★, on a score. Keyed by the same `scoreId`
+   * the marks and the takes use, so everything a player leaves on a piece is filed together.
+   * `bookmarks.ts` counts pages from ONE (it is the number printed in the bar); this reader counts
+   * from zero internally, which is what `pageNum`/`goToPage` below translate between.
+   */
+  const bookmarks = useBookmarks((s) => s.pages);
+  const openBookmarks = useBookmarks((s) => s.open);
+  const toggleBookmark = useBookmarks((s) => s.toggle);
   useEffect(() => {
     openRecordings(scoreId);
-  }, [scoreId, openRecordings]);
+    openBookmarks(scoreId);
+  }, [scoreId, openRecordings, openBookmarks]);
 
   const [perPage, setPerPage] = useState(
     () =>
@@ -218,6 +248,76 @@ export function FullscreenScore({
   const tapTimerRef = useRef(0);
   useEffect(() => () => window.clearTimeout(tapTimerRef.current), []);
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
+
+  /**
+   * The ⚙ menu — `PdfReader`'s, down to the two pages (a main list, and a Display sub-panel for
+   * how the sheet is drawn).
+   *
+   * WHY THE SCORE READER NEEDED IT. Its top bar had grown to eight unlabelled glyphs — a letter
+   * that cycled note sizes, ⧉, ▤, ⤵, ⤓ — while the scan reader put the same KINDS of choice
+   * behind ⚙ with words beside them. Two readers of the same library, two vocabularies. The bar
+   * now carries what the PDF reader's carries (leave · where you are · mark your place · write ·
+   * record) and everything else moved in here, where it can say what it does.
+   */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  /**
+   * Performance mode: while it is on, a tap on the sheet no longer toggles the chrome, so a
+   * player turning pages mid-piece can't summon the bars over the music by accident. The one way
+   * out is the floating ✕ (`perfExitStyle`), which is deliberately always visible.
+   */
+  const [performanceMode, setPerformanceMode] = useState(false);
+  const performanceModeRef = useRef(false);
+  performanceModeRef.current = performanceMode;
+  useEffect(() => {
+    if (performanceMode) setChrome(false);
+  }, [performanceMode]);
+
+  /**
+   * Page-turn axis — device-global, shared with the PDF reader and Settings (`useSheetPrefs`).
+   * Both score readers already lay their pages out along it; this is just the place to change it
+   * without leaving the piece, exactly as the PDF reader's menu offers.
+   */
+  const direction = useSheetPrefs((s) => s.direction);
+  const setDirection = useSheetPrefs((s) => s.setDirection);
+  /**
+   * Display prefs, the SAME store the PDF reader reads (`useReaderPrefs`) — warm paper, the mini
+   * page preview and the iOS status bar are properties of how this player likes to read, not of
+   * which kind of file is open, so a scan and a score must not disagree about them.
+   */
+  const warmColors = useReaderPrefs((s) => s.warmColors);
+  const miniPreview = useReaderPrefs((s) => s.miniPreview);
+  const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
+  const setWarmColors = useReaderPrefs((s) => s.setWarmColors);
+  const setMiniPreview = useReaderPrefs((s) => s.setMiniPreview);
+  const setHideStatusBar = useReaderPrefs((s) => s.setHideStatusBar);
+
+  // Hide the native iOS status bar while reading, if the player asked for it — `PdfReader`'s
+  // effect verbatim, including the cleanup that shows it again whether the toggle went off or the
+  // reader unmounted, so a full-bleed page never leaks out of the reader.
+  useEffect(() => {
+    if (!hideStatusBar) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const { StatusBar } = await import("@capacitor/status-bar");
+        if (alive) await StatusBar.hide();
+      } catch {
+        /* not on a native shell — nothing to hide */
+      }
+    })();
+    return () => {
+      alive = false;
+      void (async () => {
+        try {
+          const { StatusBar } = await import("@capacitor/status-bar");
+          await StatusBar.show();
+        } catch {
+          /* not on a native shell */
+        }
+      })();
+    };
+  }, [hideStatusBar]);
 
   // --- landscape mode (the Newzik fork: two-page spread vs half-page width-fill) --------
   const landscapeSpread = useSheetPrefs((s) => s.landscapeSpread);
@@ -485,9 +585,20 @@ export function FullscreenScore({
     setTextDraft("");
   }, [size, perPage]);
 
-  const cycleSize = () => {
+  /**
+   * Re-engrave the piece at a note-size preset — a true re-flow, so it remounts the reader.
+   *
+   * Was a top-bar button that CYCLED S→M→L→XL with the current size as its only label; it is now
+   * the menu's segmented row, where the four presets are visible and reachable in one tap. The
+   * guards below are unchanged, because they are about the ink and the page turns, not about how
+   * the size is picked.
+   */
+  const applySize = (next: EngravingSizeKey) => {
     // Until the marks doc has loaded we cannot know whether the score is locked — don't guess.
     if (!annotReady) return;
+    // Tapping the size it is already engraved at means nothing — EXCEPT while the size is fitted
+    // to custom page turns ("Fit"), where it means "let the preset drive the turns again".
+    if (next === size && !(isAutoSize && !perPage)) return;
     if (sizeLocked) {
       /**
        * The unlock ceremony. Pixel ink is exact only against the layout it was drawn on, so
@@ -541,7 +652,6 @@ export function FullscreenScore({
       }
       scoreRef.current?.clearBreakOverrides();
     }
-    const next = nextEngravingSize(size);
     saveScoreSize(scoreId, next); // this score keeps its size…
     setEngravingSize(next); // …and the choice becomes the default for unsized scores
     setSize(next);
@@ -576,7 +686,10 @@ export function FullscreenScore({
     // a resting palm drew, and the finger lost its pan/turn. From here it is the ✐ toggle's alone.
     syncPenModeForOpen();
     setAnnotating(true);
-    setChrome(true); // marking needs the top bar (✎/✕); it is pinned while the mode is on
+    // Marking needs the top bar (✎/✕), and it is pinned while the mode is on — so a performance
+    // mode still running would be a setting with nothing left to do but confuse the next tap.
+    setPerformanceMode(false);
+    setChrome(true);
     setTool((t) => (t === "select" ? WRITER_DEFAULT_TOOL : t));
   };
   const exitAnnotating = () => {
@@ -619,7 +732,9 @@ export function FullscreenScore({
     // panel they opened (recordings) or a note they are typing, either of which would otherwise
     // fade out from under them three seconds in.
     if (annotating || scrubbing || scrub != null || saveBusy) return;
-    if (recordingsOpen || pendingText) return;
+    // The settings menu hangs off the top bar, so fading the bar would take the menu with it
+    // mid-choice — `PdfReader` pins for the same reason.
+    if (recordingsOpen || pendingText || settingsOpen) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
   }, [
@@ -630,6 +745,7 @@ export function FullscreenScore({
     saveBusy,
     recordingsOpen,
     pendingText,
+    settingsOpen,
     playing,
     pageInfo,
     stripTick,
@@ -639,6 +755,19 @@ export function FullscreenScore({
   /** Fade-and-disarm, the PDF reader's `hide()` — the bars stay mounted so layout never jumps. */
   const hide = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
+
+  /** The page the bar prints and the bookmark store speaks: ONE-BASED. (Internally this reader
+   *  counts from zero — `pageInfo.current`.) */
+  const pageNum = pageInfo.current + 1;
+  /**
+   * Jump to a 1-based page — a bookmark hop or a filmstrip tap. Stops playback first: the cursor's
+   * auto-follow would yank the jump straight back, so without this the tap looks like it did
+   * nothing. Whichever reader is mounted takes it.
+   */
+  const goToPage = (n: number): void => {
+    if (playingRef.current) listenRef.current?.stop();
+    (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1);
+  };
 
   // --- filmstrip thumbnails ------------------------------------------------------------
   /**
@@ -783,7 +912,9 @@ export function FullscreenScore({
       if (!annotating && !confirmSizeLock()) return;
       setTool(t);
       setAnnotating(true);
-      setChrome(true); // the same pin `enterAnnotating` applies — a Pencil entry must not differ
+      // The same pins `enterAnnotating` applies — a Pencil entry must not differ.
+      setPerformanceMode(false);
+      setChrome(true);
     },
     // Present only while marking — their presence is what makes `ScoreView` render the palette.
     penStyle,
@@ -907,7 +1038,9 @@ export function FullscreenScore({
           }
           tapTimerRef.current = window.setTimeout(() => {
             tapTimerRef.current = 0;
-            setChrome((c) => !c);
+            // Performance mode's whole point: a tap on the music does NOT bring the bars back
+            // (the floating ✕ is the way out). The double-tap zoom above still works.
+            if (!performanceModeRef.current) setChrome((c) => !c);
           }, DOUBLE_TAP_MS);
         }}
       >
@@ -954,6 +1087,26 @@ export function FullscreenScore({
         )}
       </div>
 
+      {/* Warm-paper tint over the pages, under the chrome — `PdfReader`'s amber multiply layer,
+          which warms the white ground while the black notation stays black. */}
+      {warmColors && <div style={warmOverlayStyle} aria-hidden />}
+
+      {/* Performance mode's one way out — always visible, even with the chrome hidden. */}
+      {performanceMode && (
+        <button
+          aria-label="Exit performance mode"
+          title="Exit performance mode"
+          style={perfExitStyle}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPerformanceMode(false);
+            setChrome(true);
+          }}
+        >
+          ✕
+        </button>
+      )}
+
       {/* Headless playback engine. OUTSIDE the banner so hiding chrome or entering marking mode
           can never unmount it mid-song. NOT passed a `timeline` prop: ListenButton's effect
           depends on it and its cleanup STOPS playback, so handing it one mid-song would cut the
@@ -977,7 +1130,9 @@ export function FullscreenScore({
           }}
           onPlayingChange={(p) => {
             setPlaying(p);
-            if (!p) setChrome(true); // stopping is when you reach for the controls
+            // Stopping is when you reach for the controls — unless the player asked for the bars
+            // to stay away for the whole piece (performance mode).
+            if (!p && !performanceModeRef.current) setChrome(true);
           }}
           onTimeline={setTimeline}
         />
@@ -1031,106 +1186,33 @@ export function FullscreenScore({
         <RecordingsPanel
           scoreId={scoreId}
           // ONE-BASED, matching the panel's contract (it prints `p.N` and treats 0 as "no page", so
-          // a take on the first page would lose its jump chip). This reader counts pages from 0
-          // internally — hence the +1 here and the -1 on the way back.
-          page={pageInfo.current + 1}
-          onJumpToPage={(n) =>
-            (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1)
-          }
+          // a take on the first page would lose its jump chip) — which is `pageNum`, the same
+          // number the bar prints and the bookmarks are keyed by.
+          page={pageNum}
+          onJumpToPage={goToPage}
           onClose={() => setRecordingsOpen(false)}
         />
       )}
 
-      {/* ---- top bar — PdfReader's, with the score's own actions ---- */}
+      {/* ---- top bar ----------------------------------------------------------------
+              `PdfReader`'s, and now the same SHAPE as well as the same styling: leaving, where
+              you are, marking your place, writing, recording, and settings. What used to live
+              here as a row of bare glyphs — a letter that cycled note sizes, ⧉, ▤, ⤵, ⤓ — is
+              behind ⚙ below, where each one can say what it does. ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
-        <button aria-label="Close" style={barBtnStyle(false)} onClick={onClose}>
+        <button aria-label="Close" title="Close" style={barBtnStyle(false)} onClick={onClose}>
           ✕
         </button>
+
         <div style={topBarTitleStyle}>
           <span style={topBarNameStyle}>{listen.title}</span>
           {pageInfo.count > 1 && (
             <span style={topBarPageStyle}>
-              {pageInfo.current + 1} / {pageInfo.count}
+              {pageNum} / {pageInfo.count}
             </span>
           )}
         </div>
-        {/* Engraving size — cycles S→M→L→XL→S, a true re-flow via remount. Dimmed once pixel
-            ink exists: pixel-exact markings survive only the layout they were drawn on, so a
-            tap then runs the unlock ceremony (warn → migrate the marks onto the music →
-            change anyway) instead of cycling silently. Not aria-disabled: the button still
-            does something — the dim is a "this will ask first" cue, not a dead control. */}
-        {/* "Fit" while the size is auto-derived from custom page turns — a tap then clears them
-            (size drives turns again) rather than cycling. Otherwise the preset letter, cycling
-            S→M→L→XL. Dimmed once pixel ink locks the layout (a tap runs the unlock ceremony). */}
-        <button
-          aria-label={isAutoSize ? "Note size (fitted to your page turns)" : "Note size"}
-          title={
-            isAutoSize
-              ? "Size is fitted to your page turns — tap to let size set the turns again"
-              : "Note size"
-          }
-          style={{
-            ...barBtnStyle(false),
-            fontWeight: 700,
-            ...(sizeLocked ? { opacity: 0.5 } : {}),
-          }}
-          onClick={cycleSize}
-        >
-          {isAutoSize && !perPage ? "Fit" : size}
-        </button>
-        {/* Landscape view toggle — the Newzik fork: two-page spread ⇄ half-page width-fill.
-            Only shown when it means anything (the device is sideways). */}
-        {landscape && (
-          <button
-            aria-label={
-              landscapeSpread ? "Switch to half-page view" : "Switch to two-page spread"
-            }
-            aria-pressed={landscapeSpread}
-            title={landscapeSpread ? "Two-page spread" : "Half page"}
-            style={barBtnStyle(landscapeSpread)}
-            onClick={() => setLandscapeSpread(!landscapeSpread)}
-          >
-            ⧉
-          </button>
-        )}
-        {/* Per-page sizing: override the default this piece opened with (custom page turns → on).
-            A quiet pressed-state glyph now, not the loud amber beta pill — both readers carry the
-            same features, and the marks store is shared by scoreId, so switching keeps marking mode
-            and the strokes are the same in either. Pixel ink is the one thing that is layout-exact,
-            so it is disabled once any exists rather than silently re-placing the drawings. */}
-        <button
-          aria-label="Size every page to fill itself"
-          aria-pressed={perPage}
-          title={
-            sizeLocked
-              ? "Your drawings are pinned to this layout — erase them to change it"
-              : perPage
-                ? "Every page sized to fill itself"
-                : "Size every page to fill itself"
-          }
-          style={{
-            ...barBtnStyle(perPage),
-            fontSize: 15,
-            opacity: sizeLocked || !annotReady ? 0.35 : 1,
-          }}
-          // Also held until the marks doc has loaded — `cycleSize` below refuses to guess for the
-          // same reason. Before it lands `marks` is empty, so `sizeLocked` reads FALSE on a piece
-          // that does carry ink: a tap in that window would switch the layout its drawings are
-          // pinned to AND record that choice, which outranks the ink correction for good.
-          disabled={sizeLocked || !annotReady}
-          onClick={() =>
-            setPerPage((v) => {
-              const next = !v;
-              // Record it against the PIECE: the next open must land in the same layout, or ink
-              // drawn here would come back shifted. This also pins the choice ahead of the
-              // custom-turns default for good (`resolveReaderMode` reads storage first).
-              saveReaderMode(scoreId, next ? "perPage" : "single");
-              return next;
-            })
-          }
-        >
-          ▤
-        </button>
+
         {/* The preview's one CTA: save from right here, without leaving the reader. The
             parent flipping `saved` dismisses it and brings ✎ / Play along in live. */}
         {!saved && onSave && (
@@ -1155,49 +1237,55 @@ export function FullscreenScore({
             {saveBusy ? "Saving…" : saveFailed ? "Retry save" : "＋ Save to library"}
           </button>
         )}
-        <a
-          aria-label="Download"
-          title="Download MusicXML"
-          style={{ ...barBtnStyle(false), textDecoration: "none" }}
-          href={downloadUrl}
-          target="_blank"
-          rel="noreferrer"
-          download
+
+        {/* Jump to the previous/next bookmarked page. Rendered only once something is bookmarked,
+            so the bar stays quiet for the common case of a piece with no marks in it yet. */}
+        {bookmarks.length > 0 && (
+          <>
+            <button
+              aria-label="Previous bookmark"
+              title="Previous bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, pageNum, -1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, pageNum, -1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ‹
+            </button>
+            <button
+              aria-label="Next bookmark"
+              title="Next bookmark"
+              style={barBtnStyle(false)}
+              disabled={nextBookmark(bookmarks, pageNum, 1) === null}
+              onClick={() => {
+                const to = nextBookmark(bookmarks, pageNum, 1);
+                if (to !== null) goToPage(to);
+              }}
+            >
+              ›
+            </button>
+          </>
+        )}
+
+        {/* Mark your place. A score re-flows, so a bookmarked page is only as stable as the
+            layout — which is exactly why the reader already forgets a take's page when the
+            pagination changes; a bookmark is one tap to recreate and worth the same trade. */}
+        <button
+          aria-label={bookmarks.includes(pageNum) ? "Remove bookmark" : "Bookmark this page"}
+          title={bookmarks.includes(pageNum) ? "Remove bookmark" : "Bookmark this page"}
+          aria-pressed={bookmarks.includes(pageNum)}
+          style={barBtnStyle(bookmarks.includes(pageNum))}
+          onClick={() => toggleBookmark(pageNum)}
         >
-          ⤓
-        </a>
-        {/* Page turns and mark-up now work in BOTH readers — whichever is mounted gets the tap. In
-            the per-page reader a turn edit re-slices its pages live, and ✎ marks up with per-page
-            ink (locked to the layout it was drawn on, exactly as the immersive reader). */}
-        {saved && (
-          <button
-            aria-label="Page turns"
-            title="Page turns"
-            style={barBtnStyle(false)}
-            onClick={() => (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns()}
-          >
-            ⤵
-          </button>
-        )}
-        {/* Record or play a performance against this sheet — the PDF reader's 🎙, on a score.
-            A preview owns no takes (nothing to record against until the piece is yours). */}
-        {saved && (
-          <button
-            aria-label="Recordings"
-            title="Recordings"
-            aria-pressed={recordingsOpen}
-            style={barBtnStyle(recordingsOpen)}
-            onClick={() => setRecordingsOpen((v) => !v)}
-          >
-            🎙
-            {recordingCount > 0 && (
-              <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
-            )}
-          </button>
-        )}
+          {bookmarks.includes(pageNum) ? "★" : "☆"}
+        </button>
+
         {saved && (
           <button
             aria-label={annotating ? "Finish marking up" : "Mark up"}
+            title={annotating ? "Finish marking up" : "Mark up"}
             aria-pressed={annotating}
             style={barBtnStyle(annotating)}
             onClick={() => (annotating ? exitAnnotating() : enterAnnotating())}
@@ -1205,7 +1293,208 @@ export function FullscreenScore({
             ✎
           </button>
         )}
+
+        {/* Record or play a performance against this sheet — the PDF reader's 🎙, on a score.
+            A preview owns no takes (nothing to record against until the piece is yours). Shares
+            the top-right with settings, so opening one closes the other. */}
+        {saved && (
+          <button
+            aria-label="Recordings"
+            title="Recordings"
+            aria-pressed={recordingsOpen}
+            style={barBtnStyle(recordingsOpen)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setRecordingsOpen((v) => !v);
+            }}
+          >
+            🎙
+            {recordingCount > 0 && (
+              <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
+            )}
+          </button>
+        )}
+
+        <button
+          aria-label="Reader settings"
+          title="Reader settings"
+          aria-pressed={settingsOpen}
+          style={barBtnStyle(settingsOpen)}
+          onClick={() => {
+            setRecordingsOpen(false);
+            setSettingsOpen((v) => !v);
+            setSettingsView("main");
+          }}
+        >
+          ⚙
+        </button>
       </div>
+
+      {/* Settings. A small MENU under the bar rather than a route — the PDF reader's two pages
+          (a main list, and a Display sub-panel for how the sheet is drawn), because these are
+          things you change BECAUSE of the page in front of you. The rows that are NOT in the scan
+          reader's menu are exactly what an engraved score can do that a picture cannot: re-engrave
+          at another note size, re-slice its own pages, hand back its MusicXML. Correspondingly it
+          has no Crop or Organize pages — a score has no pixels to crop and no leaves to shuffle. */}
+      {settingsOpen && chrome && settingsView === "main" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          {/* Page-turn axis — device-global and shared with the PDF reader and Settings
+              (`useSheetPrefs`); both score readers already lay their pages out along it. */}
+          <MenuSegmented
+            label="Page turn"
+            value={direction}
+            options={
+              [
+                ["vertical", "↕"],
+                ["horizontal", "↔"],
+              ] as const
+            }
+            onChange={setDirection}
+          />
+
+          <div style={menuDividerStyle} />
+
+          {/* Note size — a TRUE re-flow: the reader remounts and re-paginates at the new page
+              width. The old bar button showed one letter and cycled S→M→L→XL, so the presets were
+              neither visible nor directly reachable; here they are both. The guards are unchanged
+              (pixel ink is exact only against the layout it was drawn on, so a change runs the
+              unlock ceremony — warn, migrate the marks onto the music, then re-flow). */}
+          <MenuSegmented<EngravingSizeKey | "fit">
+            label="Note size"
+            hint={
+              isAutoSize && !perPage
+                ? "fitted to your page turns"
+                : sizeLocked
+                  ? "changing it moves your markings"
+                  : undefined
+            }
+            // While the size is FITTED to page turns the user set, no preset is what you are
+            // looking at — so none is lit. Tapping one hands the size back to the presets.
+            value={isAutoSize && !perPage ? "fit" : size}
+            options={ENGRAVING_SIZES.map((s) => [s.key, s.key] as const)}
+            // Only the four presets are rendered, so the value can only ever be one of them.
+            onChange={(v) => applySize(v as EngravingSizeKey)}
+            stacked
+            disabled={!annotReady}
+          />
+
+          {/* Per-page sizing: each page engraved at its OWN note size, so every page fills itself.
+              Held until the marks doc has loaded — before it lands `marks` is empty, so `sizeLocked`
+              reads FALSE on a piece that does carry ink, and a tap in that window would switch the
+              layout its drawings are pinned to AND record that choice for good. */}
+          <MenuToggle
+            label="Fill every page"
+            hint={
+              sizeLocked
+                ? "your drawings are pinned to this layout"
+                : "size each page to its own music"
+            }
+            on={perPage}
+            disabled={sizeLocked || !annotReady}
+            onChange={(next) => {
+              // Record it against the PIECE: the next open must land in the same layout, or ink
+              // drawn here would come back shifted. This also pins the choice ahead of the
+              // custom-turns default for good (`resolveReaderMode` reads storage first).
+              saveReaderMode(scoreId, next ? "perPage" : "single");
+              setPerPage(next);
+            }}
+          />
+
+          <div style={menuDividerStyle} />
+
+          <button
+            style={menuActionRowStyle}
+            onClick={() => {
+              setSettingsOpen(false);
+              setPerformanceMode(true);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Performance mode</span>
+            <span style={menuHintStyle}>taps won’t show the bars</span>
+          </button>
+
+          {/* Where the pages break. The scan reader's structural editors (Crop, Organize) have no
+              meaning here; this is the score's — and it re-slices the pages live in either reader. */}
+          {saved && (
+            <button
+              style={menuActionRowStyle}
+              onClick={() => {
+                setSettingsOpen(false);
+                (perPage ? perPageRef.current : scoreRef.current)?.openPageTurns();
+              }}
+            >
+              <span style={menuActionLabelStyle}>Page turns…</span>
+              <span style={menuChevronStyle}>›</span>
+            </button>
+          )}
+
+          {/* The score's answer to "Export PDF": the piece's own MusicXML, back out. */}
+          <a
+            style={{ ...menuActionRowStyle, textDecoration: "none" }}
+            href={downloadUrl}
+            target="_blank"
+            rel="noreferrer"
+            download
+            onClick={() => setSettingsOpen(false)}
+          >
+            <span style={menuActionLabelStyle}>Download MusicXML</span>
+            <span style={menuChevronStyle}>↗</span>
+          </a>
+
+          <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
+            <span style={menuActionLabelStyle}>Display settings</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+        </div>
+      )}
+
+      {settingsOpen && chrome && settingsView === "display" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <button style={menuBackRowStyle} onClick={() => setSettingsView("main")}>
+            <span style={menuChevronStyle}>‹</span>
+            <span style={menuActionLabelStyle}>Display settings</span>
+          </button>
+
+          <div style={menuDividerStyle} />
+
+          {/* The Newzik fork, and this reader's counterpart to the scan reader's "Two-page
+              spread": a sideways screen either opens the book (two printed-size pages) or keeps
+              filling its width, showing the top half of one page. It only bites in landscape —
+              said out loud rather than hiding the row, so the setting is still findable while the
+              iPad is upright (hiding it is what made the old ⧉ glyph appear from nowhere). */}
+          <MenuSegmented
+            label="Sideways view"
+            hint={landscape ? undefined : "when you turn the device"}
+            value={landscapeSpread ? ("spread" as const) : ("half" as const)}
+            options={
+              [
+                ["spread", "Two pages"],
+                ["half", "Half page"],
+              ] as const
+            }
+            onChange={(v) => setLandscapeSpread(v === "spread")}
+          />
+
+          <MenuToggle
+            label="Warm colours"
+            hint="tint the paper warmer"
+            on={warmColors}
+            onChange={setWarmColors}
+          />
+          <MenuToggle
+            label="Mini page preview"
+            hint="the strip along the bottom"
+            on={miniPreview}
+            onChange={setMiniPreview}
+          />
+          <MenuToggle
+            label="Hide status bar"
+            hint="clock, date, battery"
+            on={hideStatusBar}
+            onChange={setHideStatusBar}
+          />
+        </div>
+      )}
 
       {/* Marks the current layout could not place — never silent (a missing bowing is
           indistinguishable from one the app lost). */}
@@ -1306,8 +1595,9 @@ export function FullscreenScore({
 
           {/* The filmstrip — PdfReader's tap-to-jump, over the engraved pages. A tile whose
               thumbnail has not landed (or never will — past MAX_THUMB_PAGES) shows its page
-              number instead; it jumps all the same. */}
-          {pageInfo.count > 1 && (
+              number instead; it jumps all the same. Off when the player has turned the mini
+              preview off in ⚙ (the same pref, and the same derived rule, as the scan reader). */}
+          {pageInfo.count > 1 && miniPreview && (
             <div ref={stripRef} style={stripStyle} onScroll={onStripScroll}>
               {Array.from({ length: pageInfo.count }, (_, i) => (
                 <button
@@ -1316,12 +1606,9 @@ export function FullscreenScore({
                   aria-label={`Go to page ${i + 1}`}
                   aria-current={i === pageInfo.current}
                   style={thumbTileStyle(i === pageInfo.current)}
-                  onClick={() => {
-                    // A jump mid-playback would be yanked straight back by the cursor follow —
-                    // stopping first makes the tap mean what it says. Same as grabbing the line.
-                    if (playingRef.current) listenRef.current?.stop();
-                    (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(i);
-                  }}
+                  // `goToPage` stops playback first: a jump mid-playback would be yanked straight
+                  // back by the cursor follow, so the tap would look like it did nothing.
+                  onClick={() => goToPage(i + 1)}
                 >
                   {thumbs[i] ? (
                     <img src={thumbs[i]} alt="" style={thumbImgStyle} draggable={false} />
@@ -1479,6 +1766,41 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   cursor: "pointer",
   flex: "0 0 auto",
 });
+
+/** Floating exit button for performance mode — always visible, even with the chrome hidden.
+ *  `PdfReader`'s, so the way out of the mode is in the same place in both readers. */
+const perfExitStyle: CSSProperties = {
+  position: "absolute",
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  right: "calc(env(safe-area-inset-right, 0px) + 12px)",
+  zIndex: 1004,
+  width: 40,
+  height: 40,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: "rgba(0,0,0,.5)",
+  color: "#fff",
+  fontSize: 18,
+  lineHeight: 1,
+  cursor: "pointer",
+};
+
+/**
+ * The warm-paper tint, `PdfReader`'s verbatim: an amber layer in `multiply` blend, so white paper
+ * is multiplied toward cream while black notation stays black (×amber = black). Above the
+ * engraving and below the chrome, and transparent to pointers so it never eats a tap.
+ */
+const warmOverlayStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  pointerEvents: "none",
+  background: "#ffe7bf",
+  mixBlendMode: "multiply",
+};
 
 const bottomStyle: CSSProperties = {
   position: "absolute",

@@ -1,12 +1,20 @@
 import { create } from "zustand";
 
 /**
- * PDF reader display preferences — device-local, like `useSheetPrefs`.
+ * Sheet reader display preferences — device-local, like `useSheetPrefs`.
  *
  * These change how the sheet is DRAWN and how it PAGES, not what the document is, so they
  * are the player's per-device taste rather than document data: a big iPad wants a two-page
  * spread and a warm tint at night; a phone does not. They live in localStorage, unsynced,
  * and are read by `PdfReader` (and honoured on export where they change pixels).
+ *
+ * SHARED BY BOTH READERS. `warmColors`, `miniPreview` and `hideStatusBar` are also read by
+ * `FullscreenScore`, the engraved-score reader — how this player likes to read is a property of
+ * the player, not of which kind of file is open, so a scan and a score must not disagree about
+ * them. The rest are still the scan reader's alone, because they describe things only a raster
+ * document has: `spreadMode`/`coverAlone` pair up FIXED pages (a score re-flows, and pairs its
+ * own via `useSheetPrefs.landscapeSpread`), and `pageAnim` drives PdfReader's synthetic
+ * page-turn navigator, which the score readers do not have.
  *
  *  - `warmColors`: tint the paper toward warm cream instead of stark white (an amber
  *    multiply layer over the pages — see PdfReader's warm overlay — so black notation stays
