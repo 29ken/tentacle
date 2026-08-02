@@ -19,6 +19,7 @@ import {
   frozenStaffSpacePx,
   liveStageScale,
   nextEngravingSize,
+  readingFitScale,
   scrollForZoom,
   unionBox,
   unitsForSize,
@@ -142,6 +143,80 @@ describe("fitPageContain", () => {
     expect(fitPageContain(0, 500)).toBeNull();
     expect(fitPageContain(500, 0)).toBeNull();
     expect(fitPageContain(Number.NaN, 500)).toBeNull();
+  });
+});
+
+describe("readingFitScale", () => {
+  const pageW = frozenPageWidthPx();
+  const pageH = pageW * FROZEN_PAGE_ASPECT;
+  const inline = { immersive: false, spread: false, horizontal: false };
+  const reader = { immersive: true, spread: false, horizontal: false };
+
+  it("measures WIDTH ONLY on an inline surface — its height is the sheet's own output", () => {
+    // The scales / play-along sheets are auto-height boxes: as tall as the engraving in them.
+    // Whatever height is reported, the fit must be the same — the width fit.
+    for (const availH of [120, 400, 2000]) {
+      expect(readingFitScale(inline, 430, availH)).toBeCloseTo(fitPageScale(430)!, 10);
+    }
+  });
+
+  it("does not shrink when its own output is fed back in as the height — the Scales crash", () => {
+    // Exactly the loop that took the screen down: fit the sheet, let the box become as tall as
+    // the sheet now is, re-fit against THAT, and round-trip it. A height-measuring fit walks
+    // down forever (React gave up at ~50 nested updates with "Maximum update depth exceeded");
+    // the width fit is a fixed point on the first pass.
+    const availW = 430;
+    let fit = readingFitScale(inline, availW, 200)!;
+    const first = fit;
+    for (let pass = 0; pass < 50; pass++) {
+      const boxH = pageH * fit; // the box is exactly as tall as the sheet it contains
+      fit = readingFitScale(inline, availW, boxH)!;
+    }
+    expect(fit).toBe(first);
+
+    // And the contrast that makes the point: under the same feedback a height-measuring fit has
+    // no fixed point at all — every pass is strictly smaller than the one before, forever. That
+    // is why an inline surface must never use one, and why this is about termination, not taste.
+    let bad = fitPageContain(availW, 200)!;
+    for (let pass = 0; pass < 50; pass++) {
+      const next = fitPageContain(availW, pageH * bad)!;
+      expect(next).toBeLessThan(bad);
+      bad = next;
+    }
+    expect(bad).toBeLessThan(first);
+  });
+
+  it("contains one whole page in the immersive reader, upright — the '1.5 pages' fix holds", () => {
+    const s = readingFitScale(reader, 1000, 1333)!;
+    expect(pageW * s).toBeLessThanOrEqual(1000);
+    expect(pageH * s).toBeLessThanOrEqual(1333);
+    expect(s).toBe(fitPageContain(1000, 1333));
+  });
+
+  it("fills the width in immersive landscape with vertical turns — the half-page read", () => {
+    expect(readingFitScale(reader, 1366, 950)).toBe(fitPageScale(1366));
+  });
+
+  it("contains the page in immersive landscape when turns go SIDEWAYS", () => {
+    // Sideways the turn gate claims every drag, so a page taller than the glass would strand
+    // its bottom half; landscape therefore contains instead.
+    const sideways = { immersive: true, spread: false, horizontal: true };
+    expect(readingFitScale(sideways, 1366, 950)).toBe(fitPageContain(1366, 950));
+  });
+
+  it("fits a whole ROW when the spread is open", () => {
+    const spread = { immersive: true, spread: true, horizontal: false };
+    expect(readingFitScale(spread, 1366, 950)).toBe(fitSpreadContain(1366, 950));
+  });
+
+  it("carries the engraving size through, and refuses a container it cannot measure", () => {
+    expect(readingFitScale(inline, 430, 900, 140)).toBe(fitPageScale(430, 140));
+    expect(readingFitScale(reader, 1000, 1333, 140)).toBe(fitPageContain(1000, 1333, 140));
+    expect(readingFitScale(inline, 0, 900)).toBeNull();
+    expect(readingFitScale(reader, 0, 900)).toBeNull();
+    // A container with no HEIGHT yet is a mount-time transient, not an unmeasurable box: the
+    // width fit answers it (as it always did) and the resize observer refits once it has one.
+    expect(readingFitScale(reader, 1000, 0)).toBe(fitPageScale(1000));
   });
 });
 
