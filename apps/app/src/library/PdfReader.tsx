@@ -61,6 +61,20 @@ import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.t
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
+  MenuToggle,
+  menuActionLabelStyle,
+  menuActionRowStyle,
+  menuBackRowStyle,
+  menuChevronStyle,
+  menuDividerStyle,
+  menuHintStyle,
+  menuLabelStyle,
+  menuPanelStyle,
+  menuRowStyle,
+  segBtnStyle,
+  segGroupStyle,
+} from "./reader/readerMenu.tsx";
+import {
   fingerDrawLock,
   fingerGesture,
   isPenPointer,
@@ -5077,37 +5091,6 @@ export function PdfReader({
   );
 }
 
-/** A labelled on/off switch row in the reader settings menu. */
-function MenuToggle({
-  label,
-  hint,
-  on,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  on: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <div style={menuRowStyle}>
-      <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-        <span style={menuLabelStyle}>{label}</span>
-        {hint && <span style={menuHintStyle}>{hint}</span>}
-      </span>
-      <button
-        role="switch"
-        aria-checked={on}
-        aria-label={label}
-        style={switchTrackStyle(on)}
-        onClick={() => onChange(!on)}
-      >
-        <span style={switchKnobStyle(on)} />
-      </button>
-    </div>
-  );
-}
-
 /**
  * The marks on one raster page, as an SVG laid over its canvas.
  *
@@ -5703,142 +5686,10 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
 });
 
 // --- reader settings menu ----------------------------------------------------
-// A small dark card hanging off the ⚙ button. Column of rows, its own scroll if it
-// outgrows the viewport, so the Display sub-panel never runs off the bottom on a phone.
-const menuPanelStyle: CSSProperties = {
-  position: "absolute",
-  top: `calc(env(safe-area-inset-top, 0px) + ${TOUCH_TARGET_PX + 24}px)`,
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
-  zIndex: 1003,
-  width: 268,
-  maxWidth: "calc(100vw - 20px)",
-  maxHeight: "calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 120px)",
-  overflowY: "auto",
-  display: "flex",
-  flexDirection: "column",
-  padding: 8,
-  borderRadius: 16,
-  background: "rgba(24,24,26,.96)",
-  color: "#fff",
-  boxShadow: "0 12px 40px rgba(0,0,0,.5)",
-  WebkitOverflowScrolling: "touch",
-};
-
-/** A settings row with a label on the left and a control on the right. */
-const menuRowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 10,
-  padding: "8px 8px",
-  minHeight: 40,
-};
-
-/** A full-width tappable row (opens a sub-panel or runs an action). */
-const menuActionRowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 10,
-  padding: "10px 8px",
-  minHeight: 44,
-  width: "100%",
-  border: "none",
-  background: "transparent",
-  color: "#fff",
-  cursor: "pointer",
-  textAlign: "left",
-  borderRadius: 10,
-};
-
-const menuBackRowStyle: CSSProperties = {
-  ...menuActionRowStyle,
-  justifyContent: "flex-start",
-  gap: 6,
-  fontWeight: 600,
-};
-
-const menuLabelStyle: CSSProperties = {
-  fontSize: 14,
-  color: "rgba(255,255,255,.92)",
-};
-
-const menuActionLabelStyle: CSSProperties = {
-  fontSize: 14,
-  color: "#fff",
-};
-
-const menuHintStyle: CSSProperties = {
-  fontSize: 11,
-  color: "rgba(255,255,255,.45)",
-  flex: "0 0 auto",
-};
-
-const menuChevronStyle: CSSProperties = {
-  fontSize: 16,
-  color: "rgba(255,255,255,.55)",
-  flex: "0 0 auto",
-};
-
-const menuDividerStyle: CSSProperties = {
-  height: 1,
-  background: "rgba(255,255,255,.1)",
-  margin: "4px 6px",
-};
-
-/** A segmented control (page-turn axis, spread, animation). */
-const segGroupStyle: CSSProperties = {
-  display: "flex",
-  gap: 4,
-  padding: 3,
-  borderRadius: 10,
-  background: "rgba(255,255,255,.08)",
-  flex: "0 0 auto",
-};
-
-const segBtnStyle = (on: boolean): CSSProperties => ({
-  minWidth: 40,
-  height: 30,
-  padding: "0 10px",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  borderRadius: 8,
-  border: "none",
-  background: on ? "#fff" : "transparent",
-  color: on ? "#111" : "rgba(255,255,255,.85)",
-  fontSize: 14,
-  fontWeight: on ? 600 : 400,
-  lineHeight: 1,
-  cursor: "pointer",
-  flex: "1 1 auto",
-});
-
-/** The little iOS-style switch used for the boolean display prefs. */
-const switchTrackStyle = (on: boolean): CSSProperties => ({
-  position: "relative",
-  width: 44,
-  height: 26,
-  borderRadius: 999,
-  border: "none",
-  padding: 0,
-  flex: "0 0 auto",
-  cursor: "pointer",
-  background: on ? "#34c759" : "rgba(255,255,255,.22)",
-  transition: "background .15s",
-});
-
-const switchKnobStyle = (on: boolean): CSSProperties => ({
-  position: "absolute",
-  top: 3,
-  left: on ? 21 : 3,
-  width: 20,
-  height: 20,
-  borderRadius: "50%",
-  background: "#fff",
-  transition: "left .15s",
-  boxShadow: "0 1px 2px rgba(0,0,0,.4)",
-});
+// The card itself, its rows and its switches live in `reader/readerMenu.tsx` — the SCORE reader
+// hangs the same menu off its own ⚙, and one implementation is what keeps the two readers' menus
+// from drifting apart. Only the contents differ here (a scan crops and re-orders; a score
+// re-engraves), which is the difference between the documents, not between the readers.
 
 /** Floating exit button for performance mode — always visible, even with the chrome hidden. */
 const perfExitStyle: CSSProperties = {

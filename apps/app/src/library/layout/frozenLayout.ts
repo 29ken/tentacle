@@ -228,10 +228,12 @@ export const frozenStaffSpacePx = (): number =>
  * any device is about two bars — the working distance for writing in a fingering. The old
  * viewer capped manual zoom at a fixed 2.0 because each step cost a full re-layout and going
  * further was unusable; a transform costs nothing, so the cap can be set by what is useful.
- * Under 0.5 the staff is smaller than the printed page and nothing is legible, which is the
- * only reason there is a lower bound at all.
+ * The floor is the FIT itself — 1.0, never smaller than the page as laid out (Ken, matching the
+ * PDF reader, whose pages cannot be pinched below their reading fit). Sub-fit zoom only ever
+ * showed an illegible page floating in grey; the PDF reader never allowed it and the two readers
+ * should not disagree about what the smallest useful view is.
  */
-export const MIN_VIEW_FACTOR = 0.5;
+export const MIN_VIEW_FACTOR = 1;
 export const MAX_VIEW_FACTOR = 4;
 
 /** A rectangle in pixels. Structurally what OSMD hands back and what the snapshot stores. */
@@ -335,6 +337,40 @@ export function fitSpreadContain(
 }
 
 /**
+ * WHICH reading fit a surface gets — and, first, whether it may measure the HEIGHT at all.
+ *
+ * Every contain fit above divides by `availHeightPx`. That is only a legitimate input where the
+ * reader owns a scrollport of its own, which is the immersive (fullscreen) reader and nothing
+ * else. The INLINE surfaces — the scales sheet, the play-along sheet — are auto-height: their box
+ * is exactly as tall as the engraving inside it, so there the height is an OUTPUT of the fit, not
+ * an input to it. Feeding it back in has no fixed point: a smaller fit makes a shorter box makes a
+ * smaller fit, and since each pass re-measures, it re-enters a few pixels shorter every time until
+ * React tears the tree down with "Maximum update depth exceeded" — the Scales screen's "Something
+ * went wrong". Inline therefore fits the WIDTH and lets the box scroll, which is exactly what it
+ * did before the whole-page reading fit arrived (and what that fix, aimed at "1.5 pages" in the
+ * READER, never meant to change).
+ *
+ * A named function with a test, rather than a conditional buried in a resize handler, for the
+ * reason `liveStageScale` gives: buried, it was possible to get wrong and impossible to notice.
+ */
+export function readingFitScale(
+  surface: { immersive: boolean; spread: boolean; horizontal: boolean },
+  availWidthPx: number,
+  availHeightPx: number,
+  units: number = FROZEN_PAGE_WIDTH_UNITS,
+): number | null {
+  // Inline: the width is the only honest measure — see above.
+  if (!surface.immersive) return fitPageScale(availWidthPx, units);
+  // Immersive landscape, spread ON: one whole ROW, two pages, an open book.
+  if (surface.spread) return fitSpreadContain(availWidthPx, availHeightPx, units);
+  // Immersive landscape, spread OFF: HALF PAGE — fill the width and scroll down it. Sideways
+  // turns are the exception (the turn gate would claim every drag), so those contain instead.
+  if (availWidthPx > availHeightPx && !surface.horizontal) return fitPageScale(availWidthPx, units);
+  // Immersive portrait: ONE WHOLE PAGE — the "1.5 pages" fix.
+  return fitPageContain(availWidthPx, availHeightPx, units);
+}
+
+/**
  * The transform scale at which the DRAWN CONTENT fills the section — the live-stage fit.
  *
  * Content, not page, and that distinction is the whole reason this is a separate function. A
@@ -370,8 +406,10 @@ export function fitContentScale(
  * "Only ever ENLARGES" is the rule, and it is the one the previous `fitToSection` documented
  * and this rewrite lost. `fitContentScale` takes the MINIMUM of the width and height terms, so
  * for any real piece — where the first page is a full page of music taller than a live stage —
- * the height term wins and the sheet is scaled DOWN, to the clamp floor of half page-fit: the
- * score shrinks to half the stage width the moment the user presses play, mid-performance.
+ * the height term wins and the sheet would be scaled DOWN below reading size the moment the
+ * user presses play, mid-performance. (clampView's floor — now the page fit itself,
+ * MIN_VIEW_FACTOR = 1 — forbids that shrink too; the Math.max here keeps the only-enlarges rule
+ * stated at the site that owns it rather than leaning on the caller's clamp.)
  *
  * Shrinking is never the right answer here. A score too tall for the stage is simply long, and
  * the correct behaviour for a long score is to stay at reading size and SCROLL, cursor-followed

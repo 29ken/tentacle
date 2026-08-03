@@ -26,10 +26,11 @@
  * every iOS system font carries. If a real player says the glyphs read wrong, this table is
  * the one place to change — which is why it is a table.
  */
-import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
+import type { InkMark, Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
 import { staffSpacePxAt } from "../annot/anchors.ts";
 import { hitTest, toPath } from "../annot/inkGeom.ts";
+import { fountainOutline } from "../annot/fountain.ts";
 
 /**
  * What each palette symbol prints.
@@ -86,7 +87,18 @@ export const STAMP_SIZE_STAFF_SPACES = 2.2;
  * above. Both are defaults the caller may override per mark; they exist so a new stroke has a
  * defensible width without every call site inventing one.
  */
-export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3 } as const;
+export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3, fountain: 0.6 } as const;
+
+/**
+ * Tape width, in staff spaces.
+ *
+ * Both new widths keep `PdfReader`'s PROPORTIONS, expressed in this surface's own unit: on the
+ * raster surface the fountain runs 2.4x the pen (0.006 vs 0.0025 of the page) and the tape
+ * ~1.56x the highlighter (0.028 vs 0.018), so here the fountain is 0.25 x 2.4 = 0.6 staff
+ * spaces and the tape ~4.5 — a strip wide enough to blot out a printed fingering or bowing in
+ * one pass, exactly what it covers on the PDF.
+ */
+export const TAPE_WIDTH_STAFF_SPACES = 4.5;
 
 /** Highlighter opacity. Ink you can read the notes through, which is the whole point of it. */
 export const HIGHLIGHTER_OPACITY = 0.35;
@@ -146,6 +158,10 @@ const TEXT_WIDTH_PER_CHAR = 0.6;
 export interface DrawnStamp {
   kind: "stamp";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   x: number;
   y: number;
   glyph: string;
@@ -155,16 +171,28 @@ export interface DrawnStamp {
 export interface DrawnInk {
   kind: "ink";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   /** SVG path data already in host pixels. */
   d: string;
   color: string;
   widthPx: number;
   opacity: number;
+  /** True for a fountain stroke: `d` is a closed variable-width OUTLINE to be FILLED with
+   *  `color` (SVG cannot vary a stroke's width along its length), not a centreline to stroke.
+   *  `widthPx` is then unused by the renderer but kept for the hit-test's reach. */
+  fill?: boolean;
 }
 
 export interface DrawnText {
   kind: "text";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   x: number;
   y: number;
   text: string;
@@ -259,6 +287,11 @@ export function drawMarks(
 ): DrawResult {
   const out: DrawnMark[] = [];
   const skipped: Mark[] = [];
+  // Render order is DOCUMENT (chronological) order, exactly as the array arrives — the raster
+  // surface's rule ("No per-kind sorting", PdfReader.marksByPage): laying tape covers whatever
+  // was already there, and a pen stroke drawn AFTER the tape lands on top of it. A tape-first
+  // sort was tried on the raster surface and reverted as backwards — tape could then never
+  // cover the user's own earlier ink, its primary use.
   for (const { item, point } of placed) {
     const p = place(point, g);
     if (!p) {
@@ -269,6 +302,7 @@ export function drawMarks(
       out.push({
         kind: "stamp",
         id: item.id,
+        page: point.page,
         x: p.x,
         y: p.y,
         glyph: STAMP_GLYPHS[item.symbol] ?? "?",
@@ -281,17 +315,40 @@ export function drawMarks(
       out.push({
         kind: "text",
         id: item.id,
+        page: point.page,
         x: p.x,
         y: p.y,
         text: item.text,
         fontPx: item.size * p.scaleY,
       });
-    } else if (item.kind === "ink") {
+    } else if (item.kind === "ink" || item.kind === "tape") {
       // Stroke points are stored RELATIVE to the anchor origin, in the anchor's units — so the
       // resolved point is the stroke's origin, not one of its samples.
       const pts: MarkPt[] = Array.isArray(item.points)
         ? item.points.map((q) => ({ x: p.x + q.x * p.scaleX, y: p.y + q.y * p.scaleY }))
         : [];
+      const widthPx = item.width * p.scaleX;
+      // A fountain stroke with pressures renders as a FILLED variable-width outline — the same
+      // dispatch `PdfReader.MarkShape` makes. Without pressures (an older mark, a region-anchor
+      // fallback) it degrades to the constant-width centreline below.
+      if (item.kind === "ink" && item.tool === "fountain" && Array.isArray(item.pressures)) {
+        const d = fountainOutline(pts, item.pressures, widthPx);
+        if (!d) {
+          skipped.push(item);
+          continue;
+        }
+        out.push({
+          kind: "ink",
+          id: item.id,
+          page: point.page,
+          d,
+          color: item.color,
+          widthPx,
+          opacity: 1,
+          fill: true,
+        });
+        continue;
+      }
       const d = toPath(pts);
       if (!d) {
         skipped.push(item);
@@ -300,10 +357,13 @@ export function drawMarks(
       out.push({
         kind: "ink",
         id: item.id,
+        page: point.page,
         d,
         color: item.color,
-        widthPx: item.width * p.scaleX,
-        opacity: item.tool === "highlighter" ? HIGHLIGHTER_OPACITY : 1,
+        widthPx,
+        // Tape is a fully-opaque cover-up strip, drawn exactly like fat ink (round caps read as
+        // torn tape ends — `MarkShape`'s presentation, kept).
+        opacity: item.kind === "ink" && item.tool === "highlighter" ? HIGHLIGHTER_OPACITY : 1,
       });
     } else {
       // A kind from a newer build. Preserved in storage, not drawn here — see above.
@@ -370,6 +430,12 @@ export function hitMarkEngraved(mark: Mark, p: MarkPt, radius: number): boolean 
   if (mark.kind === "ink") {
     if (!Array.isArray(mark.points)) return false;
     return hitTest(mark, p, r);
+  }
+  if (mark.kind === "tape") {
+    // The same centreline-plus-width distance test as ink: `hitTest` reads only `points` and
+    // `width`, both of which a tape mark carries in the same units.
+    if (!Array.isArray(mark.points)) return false;
+    return hitTest(mark as unknown as InkMark, p, r);
   }
   if (mark.kind === "stamp") {
     // The glyph is drawn centred on the anchor, so its box is symmetric about the origin.

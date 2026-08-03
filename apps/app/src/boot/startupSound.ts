@@ -12,6 +12,11 @@
  * play may be silenced by the browser. We resume the context on any gesture and
  * again before each play, so replays (the boot animation re-fires when the app
  * returns to the foreground) sound even after iOS has taken the session away.
+ *
+ * The chime and the ink-in animation are one event, so this module never plays
+ * on its own schedule: a resume that only lands after the animation has washed
+ * away is DROPPED (see cancelStartupSound), and the caller can hold the intro
+ * until the audio is back with waitForStartupSound.
  */
 import { gatedDestination } from "../audio/silentGate.ts";
 
@@ -73,10 +78,16 @@ const PARTIALS: [number, number, number][] = [
 ];
 const INHARMONICITY = 0.0007; // gentle string stretch, for warmth
 
+// Each play request gets a number so a resume that settles late can tell whether it is
+// still the one the animation is waiting for.
+let playGen = 0;
+let droppedGen = 0;
+
 /** Play the signature piano. Safe to call anytime; a no-op if audio is blocked. */
 export function playStartupSound(): void {
   const c = getCtx();
   if (!c) return;
+  const gen = ++playGen;
   if (c.state === "running") {
     render(c);
     return;
@@ -89,9 +100,41 @@ export function playStartupSound(): void {
   void c
     .resume()
     .then(() => {
+      // iOS only hands the session back at didBecomeActive, which can be seconds after
+      // the webview turned visible — long enough for the whole intro to have played and
+      // lifted. Chiming then is worse than staying quiet: the sound arrives over a bare
+      // home screen with nothing to belong to. The caller drops us if that's happened.
+      if (gen <= droppedGen || gen !== playGen) return;
       if (c.state === "running") render(c);
     })
     .catch(() => {});
+}
+
+/** Abandon a play whose resume hasn't landed yet — the moment it stops being in step
+ *  with the animation it was meant to accompany. Already-sounding notes ring on. */
+export function cancelStartupSound(): void {
+  droppedGen = playGen;
+}
+
+/** Best effort: bring a parked context back, resolving once it is running or `capMs`
+ *  has passed. Lets the intro hold its blank veil for the beat iOS needs to return the
+ *  audio session after a sleep, so the chime and the ink-in still start together.
+ *  Only worth calling on a REPLAY: that context has been unlocked by earlier gestures,
+ *  so it will come back on its own — a cold launch's suspended context may be waiting
+ *  on a first gesture that never arrives, and holding the intro for it would stall. */
+export function waitForStartupSound(capMs: number): Promise<void> {
+  const c = getCtx();
+  if (!c || c.state === "running" || c.state === "closed") return Promise.resolve();
+  void c.resume().catch(() => {});
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const poll = window.setInterval(() => {
+      if (c.state === "running" || Date.now() - started >= capMs) {
+        window.clearInterval(poll);
+        resolve();
+      }
+    }, 50);
+  });
 }
 
 function render(c: AudioContext): void {

@@ -303,11 +303,31 @@ export function applyPageMargins(osmd: OpenSheetMusicDisplay): void {
 }
 
 /**
- * The playback line: type 1 = CursorType.ThinLeft, a thin vertical LINE at the play
- * position rather than a highlight box. follow:false — the caller turns the pages; OSMD's
- * own follow calls scrollIntoView on every cursor update and fights that logic.
+ * What playback draws on the sheet — OSMD builds one cursor per entry here (see its
+ * `enableOrDisableCursors`), and `osmd.cursor` is always the FIRST, so the line stays [0]:
+ * it is the one the readers hit-test for a drag-to-seek and scroll the page by.
+ *
+ *   [0] the play LINE — type 1 = CursorType.ThinLeft, a thin vertical line at the play
+ *       position rather than a highlight box.
+ *   [1] the BAR the music is in — type 3 = CursorType.CurrentArea, which OSMD sizes to the
+ *       whole current measure (its box x/width, the system's full staff height). A light-blue
+ *       wash, so the player can see which bar is sounding without hunting for the line.
+ *
+ * follow:false on both — the caller turns the pages; OSMD's own follow calls scrollIntoView on
+ * every cursor update and fights that logic.
  */
-export const CURSOR_OPTIONS = [{ type: 1, color: "#2563eb", alpha: 1, follow: false }];
+export const CURSOR_OPTIONS = [
+  { type: 1, color: "#2563eb", alpha: 1, follow: false },
+  { type: 3, color: "#93c5fd", alpha: 0.5, follow: false },
+];
+
+/**
+ * z-index for the bar wash, one below the cursors' own (`Cursor.wantedZIndex` = "-2" for a
+ * follow:false cursor). Both cursor images are absolutely-positioned children of the same
+ * container at the same layer, so the one appended LAST — the wash — would paint over the
+ * line and dull it. Re-asserted after every `show()`, which restores OSMD's default.
+ */
+const BAR_WASH_Z_INDEX = "-3";
 
 /** Re-assert the cursor style. Like the margins, it must run after every `setOptions` —
  * see the guarded setOptions inside renderProgressively for why. */
@@ -654,6 +674,32 @@ function entryAtOrBefore(beats: number[], beat: number): number | undefined {
 }
 
 /**
+ * Re-draw the extra cursors (the bar wash) wherever the line just landed.
+ *
+ * Each OSMD cursor owns an iterator, and walking a second one per placement would pay the whole
+ * entry walk above twice for no new information — the wash marks the bar the LINE is standing
+ * in, nothing else. So they SHARE the primary's iterator object, the same handover OSMD itself
+ * does when it restores a cursor across a re-render (`enableOrDisableCursors`). `update()` only
+ * reads it (its EndReached/FrontReached branches step and step back), so the two cannot drift.
+ *
+ * Re-assigned on every placement rather than once, because a backward seek calls `reset()` on
+ * the primary and that swaps in a FRESH iterator — a reference taken earlier would then be left
+ * pointing at the abandoned walk, and the wash would stick to the bar it was on.
+ */
+function syncExtraCursors(osmd: OpenSheetMusicDisplay, primary: any): void {
+  const cursors: any[] = (osmd as any).cursors ?? [];
+  const iterator = primary.Iterator ?? primary.iterator;
+  for (let i = 1; i < cursors.length; i++) {
+    const extra = cursors[i];
+    if (!extra || extra === primary) continue;
+    if (iterator) extra.iterator = iterator;
+    extra.show(); // sets hidden=false, then draws at the shared position
+    const el: HTMLElement | undefined = extra.cursorElement;
+    if (el) el.style.zIndex = BAR_WASH_Z_INDEX; // after show(): its adjustToBackgroundColor resets it
+  }
+}
+
+/**
  * Position OSMD's playback cursor (the vertical line) at a beat — quarter notes
  * from the top, the unit the scoring timeline uses. OSMD's iterator timestamps
  * are in whole notes, so beat = RealValue * 4. Best-effort across OSMD versions.
@@ -725,16 +771,21 @@ export function placeCursorAtBeat(
       el.style.cursor = "ew-resize";
       if (scroll) el.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
+    // The wash follows the line, so it costs DOM work only when the line itself moved —
+    // everything above already returned for a beat that is still on the same entry.
+    syncExtraCursors(osmd, cursor);
   } catch {
     /* cursor is decorative — never break rendering over it */
   }
 }
 
-/** Hide OSMD's cursor line (best-effort; safe across versions). */
+/** Hide OSMD's playback cursors — the line AND the bar wash (best-effort; safe across versions). */
 export function hideCursor(osmd: OpenSheetMusicDisplay): void {
   try {
     const cursor = (osmd as any).cursor;
     cursor?.hide();
+    // Every cursor, not just the primary: a stopped transport must leave no bar highlighted.
+    for (const extra of ((osmd as any).cursors ?? []) as any[]) extra?.hide?.();
     if (cursor) {
       cursor.__tentacleBeat = undefined;
       // A hidden line is no longer drawn where the memo says it is — clear it, or the next

@@ -131,8 +131,10 @@ export interface InkMark extends MarkBase {
 
 /**
  * A strip of opaque "tape" laid over the page to cover something up — a wrong bowing, an editor's
- * fingering — that ink can then be written on top of. Rendered BELOW every ink/stamp/text mark
- * (see the render-order sort) so a pen stroke placed afterwards sits on the tape, not under it.
+ * fingering — that ink can then be written on top of. Rendered in DOCUMENT (chronological) order
+ * like every other mark: laying tape covers whatever was already there, and a pen stroke placed
+ * afterwards sits on the tape, not under it. (A tape-below-everything sort was tried and reverted
+ * as backwards — it made tape unable to cover the user's own earlier ink, its primary use.)
  */
 export interface TapeMark extends MarkBase {
   kind: "tape";

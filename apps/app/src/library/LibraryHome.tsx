@@ -23,10 +23,13 @@ import {
   type FolderColor,
   type LibraryFolder,
 } from "../state/useLibraryFolders.ts";
+import { useLibraryView, type LibraryView } from "../state/useLibraryView.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useImports } from "../state/useImports.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { BookIcon, SearchIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
@@ -69,6 +72,11 @@ type GridItem =
  * where you want it (or use its ⋯ menu). Dropping onto the middle of a folder files the
  * dragged tile into it instead — a document is shelved there, a folder nests inside it
  * (see folderNest.ts); the order is persisted per view (see libraryOrder.ts).
+ *
+ * The same items draw two ways — the board of covers, or a compact one-per-row list (see
+ * useLibraryView; the toggle sits beside "New folder"). It is one sequence and one set of
+ * gestures either way: the list is the board's tiles re-shaped by CSS, so a drag files and
+ * re-sorts exactly as it does on the board.
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const { docs, loading, refresh } = useLibraryDocs();
@@ -79,6 +87,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const assign = useLibraryFolders((s) => s.assign);
   const moveFolder = useLibraryFolders((s) => s.moveFolder);
   const reorder = useLibraryFolders((s) => s.reorder);
+  // Board of covers, or the compact one-per-row list — a saved, device-local preference.
+  const view = useLibraryView((s) => s.view);
+  const setView = useLibraryView((s) => s.setView);
 
   // Which folder is open (null = the library root, showing folders + loose docs).
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -189,15 +200,21 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // Press and hold a tile to drag it: onto the middle of a folder to file it there — a
   // document is shelved, a folder nests (or onto the "←" breadcrumb, registered as the
   // root target, to move it up a level) — or anywhere else in the grid to re-sort it.
-  const drag = useFolderDrag(itemIds, {
-    onFile: (itemId, targetId) => {
-      const dest = targetId === ROOT_TARGET ? upId : folderIdOf(targetId);
-      const draggedFolder = folderIdOf(itemId);
-      if (draggedFolder) moveFolder(draggedFolder, dest);
-      else assign(itemId, dest);
+  const drag = useFolderDrag(
+    itemIds,
+    {
+      onFile: (itemId, targetId) => {
+        const dest = targetId === ROOT_TARGET ? upId : folderIdOf(targetId);
+        const draggedFolder = folderIdOf(itemId);
+        if (draggedFolder) moveFolder(draggedFolder, dest);
+        else assign(itemId, dest);
+      },
+      onReorder: (itemId, index) => reorder(scope, moveWithin(orderedIds, itemIds, itemId, index)),
     },
-    onReorder: (itemId, index) => reorder(scope, moveWithin(orderedIds, itemIds, itemId, index)),
-  });
+    // Rows stack downward, so a drop lands above or below the row under the finger —
+    // not left or right of it, the way the board's covers read.
+    view === "list" ? "list" : "grid",
+  );
   const setRootTarget = useCallback(
     (n: HTMLElement | null) => drag.setTarget(ROOT_TARGET, n),
     [drag.setTarget],
@@ -364,6 +381,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           </div>
         </div>
         <div className="library-home-actions">
+          <ViewToggle view={view} onChange={setView} />
           <button className="tonal" onClick={onNewFolder}>
             New folder
           </button>
@@ -384,7 +402,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       )}
 
       {empty ? (
-        <EmptyState
+        <LibraryEmpty
           inFolder={!!current}
           filtered={!!q}
           onAdd={() => setNewMode("choose")}
@@ -393,11 +411,13 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       ) : (
         // One grid for both kinds, in the user's own order — a folder can sit between two
         // scores. Every tile is draggable (press and hold), and the caret classes show
-        // where a dragged tile would land.
-        <div className="library-grid">
+        // where a dragged tile would land. In list view the same tiles re-shape into
+        // full-width rows (`is-row`), so nothing about the order or the gestures changes.
+        <div className={["library-grid", view === "list" ? "is-list" : ""].filter(Boolean).join(" ")}>
           {items.map((item, i) => {
             const chrome: TileChrome = {
               itemId: item.id,
+              view,
               setTile: drag.setTile,
               dragging: drag.item?.id === item.id,
               insert:
@@ -517,6 +537,8 @@ async function removeDoc(doc: LibraryDoc, refresh: () => void): Promise<void> {
 interface TileChrome {
   /** Grid-order identity — a doc key, or `folder:<id>`. */
   itemId: string;
+  /** Draw as a cover on the board, or as a full-width row in the list. */
+  view: LibraryView;
   setTile: (id: string, node: HTMLElement | null) => void;
   /** This tile is the one being carried (its ghost is under the finger). */
   dragging: boolean;
@@ -528,23 +550,36 @@ interface TileChrome {
 }
 
 /** The tile's outer box: grid classes, the drop caret, and the rect the reorder gesture
- *  measures against. Shared by folders and documents so both sort the same way. */
+ *  measures against. Shared by folders and documents so both sort the same way — and by
+ *  both views, since a row is the same tile under `is-row` (see the list-view CSS).
+ *
+ *  `onNode` gets the same element as the reorder gesture does, so a folder in list view
+ *  can claim the whole row as its drop target. */
 function TileShell({
   chrome,
   extra,
+  onNode,
   children,
 }: {
   chrome: TileChrome;
   extra?: string;
+  onNode?: (node: HTMLElement | null) => void;
   children: ReactNode;
 }) {
   const { setTile, itemId } = chrome;
-  const ref = useCallback((node: HTMLDivElement | null) => setTile(itemId, node), [setTile, itemId]);
+  const ref = useCallback(
+    (node: HTMLDivElement | null) => {
+      setTile(itemId, node);
+      onNode?.(node);
+    },
+    [setTile, itemId, onNode],
+  );
   return (
     <div
       ref={ref}
       className={[
         "lib-tile",
+        chrome.view === "list" ? "is-row" : "",
         chrome.dragging ? "dragging" : "",
         chrome.insert ? `insert-${chrome.insert}` : "",
         extra ?? "",
@@ -554,6 +589,33 @@ function TileShell({
     >
       {children}
     </div>
+  );
+}
+
+/** The tile's name. On the board it's a caption under the cover, which is already the tap
+ *  target; in a row the cover shrinks to a 46px chip, so the name earns its own tap —
+ *  it opens and lifts exactly like the face, which is what makes a row feel like a row. */
+function TileName({
+  list,
+  label,
+  onOpen,
+  onLift,
+}: {
+  list: boolean;
+  label: string;
+  onOpen: () => void;
+  onLift: (e: ReactPointerEvent) => void;
+}) {
+  if (!list)
+    return (
+      <span className="lib-name" title={label}>
+        {label}
+      </span>
+    );
+  return (
+    <button className="lib-name lib-name-btn" title={label} onClick={onOpen} onPointerDown={onLift}>
+      {label}
+    </button>
   );
 }
 
@@ -618,16 +680,30 @@ function FolderTile({
   const toggleFav = useLibraryFolders((s) => s.toggleFavorite);
   const remove = useLibraryFolders((s) => s.remove);
 
-  // Register the folder face as a drop target so a dragged document can be filed here.
   const itemId = chrome.itemId;
+  const list = chrome.view === "list";
+  const lift = (e: ReactPointerEvent) =>
+    onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color });
+
+  // Where a dragged tile has to be released to be filed in here. On the board that's the
+  // cover's centre (its outer band belongs to reordering — see DRAG.FOLDER_CORE). In a row
+  // the cover is only 46px, which would be a mean target on a moving finger, so the whole
+  // row takes the job: same centred-core rule, applied to a box you can actually hit.
   const faceRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (list) return; // the row registers itself below
     setTarget(itemId, faceRef.current);
     return () => setTarget(itemId, null);
-  }, [itemId, setTarget]);
+  }, [itemId, setTarget, list]);
+  const onNode = useCallback(
+    (node: HTMLElement | null) => {
+      if (list) setTarget(itemId, node);
+    },
+    [list, itemId, setTarget],
+  );
 
   return (
-    <TileShell chrome={chrome} extra={dropOver ? "drop-over" : ""}>
+    <TileShell chrome={chrome} extra={dropOver ? "drop-over" : ""} onNode={onNode}>
       <span className="lib-slot">
         <button
           ref={faceRef}
@@ -636,9 +712,7 @@ function FolderTile({
           onClick={onOpen}
           // A folder is draggable too — between two tiles it reorders (it shares one
           // sequence with the documents), and onto another folder's centre it nests.
-          onPointerDown={(e) =>
-            onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color })
-          }
+          onPointerDown={lift}
           aria-label={`Open folder ${folder.name}`}
         >
           <FolderArt hasPapers={count > 0} />
@@ -646,9 +720,7 @@ function FolderTile({
         </button>
       </span>
       <div className="lib-cap">
-        <span className="lib-name" title={folder.name}>
-          {folder.name}
-        </span>
+        <TileName list={list} label={folder.name} onOpen={onOpen} onLift={lift} />
         <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
           ⋯
         </button>
@@ -727,15 +799,20 @@ function DocTile({
   onMove: () => void;
   onRemove: () => void;
 }) {
+  const list = chrome.view === "list";
+  const lift = (e: ReactPointerEvent) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind });
+  // A row's cover is too small to carry the "Scan"/"Score" and "Offline" corner tags the
+  // board paints on it (the CSS hides them), so the subtitle says it in words instead.
+  const sub = list
+    ? [doc.kind === "pdf" ? "Scan" : "Score", doc.composer, doc.offline ? "Offline" : null]
+        .filter(Boolean)
+        .join(" · ")
+    : doc.composer;
+
   return (
     <TileShell chrome={chrome}>
       <span className="lib-slot">
-        <button
-          className="lib-face lib-doc"
-          data-kind={doc.kind}
-          onClick={onOpen}
-          onPointerDown={(e) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind })}
-        >
+        <button className="lib-face lib-doc" data-kind={doc.kind} onClick={onOpen} onPointerDown={lift}>
           <span className="lib-doc-cover" aria-hidden="true">
             {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
           </span>
@@ -744,14 +821,12 @@ function DocTile({
         </button>
       </span>
       <div className="lib-cap">
-        <span className="lib-name" title={doc.title}>
-          {doc.title}
-        </span>
+        <TileName list={list} label={doc.title} onOpen={onOpen} onLift={lift} />
         <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
           ⋯
         </button>
       </div>
-      {doc.composer && <span className="lib-sub">{doc.composer}</span>}
+      {sub && <span className="lib-sub">{sub}</span>}
 
       {menuOpen && (
         <div className="lib-menu" role="menu">
@@ -768,6 +843,39 @@ function DocTile({
         </div>
       )}
     </TileShell>
+  );
+}
+
+/**
+ * Board ⇄ list, sitting to the left of "New folder". Two icon buttons in one segmented
+ * pill: covers on a board, or one row per item. Icons rather than words because this shares
+ * a header row with two text buttons on a phone-width screen — each carries its name in
+ * `aria-label`/`title`, and the pressed state is announced.
+ */
+function ViewToggle({ view, onChange }: { view: LibraryView; onChange: (v: LibraryView) => void }) {
+  return (
+    <div className="library-view-toggle" role="group" aria-label="Library layout">
+      <button
+        type="button"
+        className={["library-view-btn", view === "board" ? "on" : ""].filter(Boolean).join(" ")}
+        aria-pressed={view === "board"}
+        aria-label="Board view"
+        title="Board view"
+        onClick={() => onChange("board")}
+      >
+        <BoardGlyph />
+      </button>
+      <button
+        type="button"
+        className={["library-view-btn", view === "list" ? "on" : ""].filter(Boolean).join(" ")}
+        aria-pressed={view === "list"}
+        aria-label="List view"
+        title="List view"
+        onClick={() => onChange("list")}
+      >
+        <ListGlyph />
+      </button>
+    </div>
   );
 }
 
@@ -893,7 +1001,13 @@ function NewMusicChoice({
   );
 }
 
-function EmptyState({
+/**
+ * Which of the three empty libraries you're looking at: a filter that matched
+ * nothing, an empty folder, or a library with nothing in it yet. Renamed off
+ * `EmptyState` so the shared block from ui/ can keep that name — this is the
+ * chooser, that's the presentation.
+ */
+function LibraryEmpty({
   inFolder,
   filtered,
   onAdd,
@@ -904,29 +1018,37 @@ function EmptyState({
   onAdd: () => void;
   onNewFolder: () => void;
 }) {
-  if (filtered) return <p className="hint library-empty">Nothing matches that filter.</p>;
+  if (filtered)
+    return (
+      <EmptyState className="library-empty" icon={<SearchIcon />}>
+        Nothing matches that filter.
+      </EmptyState>
+    );
   if (inFolder)
     return (
-      <p className="hint library-empty">
+      <EmptyState className="library-empty" icon={<BookIcon />}>
         This folder is empty. Back in the library, press and hold a document and drag it onto this folder — or open
         its ⋯ menu and choose <strong>Move to folder…</strong>.
-      </p>
+      </EmptyState>
     );
   return (
-    <div className="library-empty">
-      <p className="hint">
-        Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
-        MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
-      </p>
-      <div className="library-empty-actions">
-        <button className="primary" onClick={onAdd}>
-          + New Music
-        </button>
-        <button className="tonal" onClick={onNewFolder}>
-          New folder
-        </button>
-      </div>
-    </div>
+    <EmptyState
+      className="library-empty"
+      icon={<BookIcon />}
+      actions={
+        <>
+          <button className="primary" onClick={onAdd}>
+            + New Music
+          </button>
+          <button className="tonal" onClick={onNewFolder}>
+            New folder
+          </button>
+        </>
+      }
+    >
+      Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
+      MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+    </EmptyState>
   );
 }
 
@@ -947,6 +1069,28 @@ function PageGlyph() {
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" opacity="0.9" />
       <path d="M14 3v4h4" fill="none" stroke="var(--md-surface-container-low)" strokeWidth="1.4" />
+    </svg>
+  );
+}
+// The two layouts, drawn as what they are: a 2×2 board of covers, and stacked rows each
+// with a leading chip (the small cover) and a line of text.
+function BoardGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="8" height="8" rx="1.6" />
+      <rect x="13" y="3" width="8" height="8" rx="1.6" />
+      <rect x="3" y="13" width="8" height="8" rx="1.6" />
+      <rect x="13" y="13" width="8" height="8" rx="1.6" />
+    </svg>
+  );
+}
+function ListGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="4" width="5" height="5" rx="1.4" />
+      <rect x="3" y="14" width="5" height="5" rx="1.4" />
+      <rect x="10" y="5" width="11" height="2.2" rx="1.1" />
+      <rect x="10" y="15" width="11" height="2.2" rx="1.1" />
     </svg>
   );
 }

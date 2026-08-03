@@ -386,7 +386,12 @@ h1 {
   transform: scale(0.92);
 }
 
-/* Notifications inbox — empty state */
+/* Empty states. The notifications inbox worked this out first — a centred
+   column under a round icon chip — and it's the only one in the app that reads
+   as designed rather than as missing text, so it's the shared shape now.
+   `.notif-empty` stays in the selector list rather than being renamed: it is
+   the same rule, and NotificationsView lives on another section branch. */
+.empty-state,
 .notif-empty {
   display: flex;
   flex-direction: column;
@@ -396,6 +401,7 @@ h1 {
   text-align: center;
 }
 
+.empty-state-icon,
 .notif-empty-icon {
   display: grid;
   place-items: center;
@@ -404,6 +410,22 @@ h1 {
   border-radius: var(--shape-full);
   background: var(--md-surface-container-high);
   color: var(--md-on-surface-variant);
+}
+
+/* The copy carries its own centring, so callers stop hand-rolling
+   `style={{ margin: 0 }}` on the paragraph. */
+.empty-state .hint {
+  margin: 0;
+  max-width: 42ch;
+}
+
+/* Actions sit under the copy, wrapping on narrow screens rather than
+   squeezing the buttons below their 44px touch target. */
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 /* The gear at the right edge of a section's app bar */
@@ -1067,13 +1089,23 @@ html.dark button.tonal {
   font-size: 0.85rem;
   font-weight: 600;
   border-radius: var(--shape-full);
-  transition: background 140ms;
+  transition: background 140ms, border-radius 240ms var(--spring), transform 240ms var(--spring);
 }
 
 @media (hover: hover) {
   .text-btn:hover {
     background: color-mix(in srgb, var(--md-primary) 8%, transparent);
   }
+}
+
+/* The app's most-used button was also its only silent one: the tint above sits
+   behind `hover: hover`, which never matches on iOS, so on the device a text
+   button did nothing at all when pressed. Same scale + shape morph as .primary
+   and .tonal, over a press-weight state layer (12% to hover's 8%). */
+.text-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  transform: scale(0.97);
+  border-radius: var(--shape-l);
 }
 
 .zoom-btn,
@@ -1132,6 +1164,7 @@ html.dark button.tonal {
    as M3 components. */
 select,
 .select-trigger,
+textarea,
 input[type="search"],
 input[type="text"],
 input[type="email"],
@@ -1146,6 +1179,15 @@ input[type="number"] {
   border-radius: var(--shape-s);
   font-size: 0.9rem;
   transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
+}
+
+/* A textarea sized by `cols` would sit narrow inside a panel, and WebKit's
+   default handle lets it be dragged wider than its container. Every multi-line
+   box in the app is a full-width block that only grows downward. */
+textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
 }
 
 /* The select keeps its affordance via a theme-tinted chevron */
@@ -1174,6 +1216,7 @@ select:active,
 
 select:focus,
 .select-trigger:focus-visible,
+textarea:focus,
 input[type="search"]:focus,
 input[type="text"]:focus,
 input[type="email"]:focus,
@@ -6030,6 +6073,32 @@ button.chip:active {
   padding: 0;
 }
 
+/* --- White-page tabs ------------------------------------------------------
+   Home reads as a white canvas that warm beige cards pop off (see .home-bento);
+   Community, Library and Account follow it. Karaoke is deliberately left out —
+   the practice tools keep the beige surface. Painted on the shell rather than
+   <main> so a page shorter than the screen is still white down to the nav bar,
+   and scoped to light mode: dark has no beige to replace. */
+html:not(.dark) .app-shell.shell-community,
+html:not(.dark) .app-shell.shell-library,
+html:not(.dark) .app-shell.shell-account {
+  background: #ffffff;
+}
+
+/* .panel's sheen opens on a translucent stop, which composites to near-white on
+   a white page and loses the card's top edge. On these tabs the card takes the
+   opaque warm tones plus a hairline, so it still reads as a card. */
+html:not(.dark) .app-shell.shell-community .panel,
+html:not(.dark) .app-shell.shell-library .panel,
+html:not(.dark) .app-shell.shell-account .panel {
+  background: linear-gradient(
+    180deg,
+    var(--md-surface-container-high),
+    var(--md-surface-container-low)
+  );
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+
 /* --- Bottom tab bar --- */
 .bottom-nav {
   position: fixed;
@@ -6393,56 +6462,32 @@ button.chip:active {
    a dark ink hero with Inky over the "sound rings", then a warm bento of rooms
    you tap to open the studio in that visibility.
    ========================================================================== */
+/* One integrated ink page: the hero *is* the door — motivation (Inky, daily
+   motto, streak/time chips) centred up top, "Start Studio" pinned at the foot.
+   Fully full-screen: the bottom nav is hidden on the Karaoke tab (App.tsx) and
+   the tab frame is dropped here, so the ink runs edge to edge — under the
+   status bar and home indicator too — with no beige showing anywhere. */
+.tab-main:has(.studio-door) {
+  max-width: none;
+  padding: 0;
+  background: var(--md-primary); /* any overscroll gap reads as ink, not beige */
+}
 .studio-door {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding-bottom: 16px;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
-
-/* top row: just the back arrow (isolation — no bottom nav to lean on) */
-.studio-door-top {
-  display: flex;
-}
-.studio-door-back {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border: none;
-  border-radius: var(--shape-full);
-  background: transparent;
-  color: var(--md-on-surface);
-  cursor: pointer;
-  transition: background 160ms, transform 120ms;
-}
-@media (hover: hover) {
-  .studio-door-back:hover {
-    background: var(--md-surface-container);
-  }
-}
-.studio-door-back:active {
-  transform: scale(0.94);
-}
-.studio-door-back svg {
-  width: 24px;
-  height: 24px;
-}
-
-/* — dark ink hero: the home screen's focal motif, reused as the studio's face — */
 .studio-door-hero {
   position: relative;
   overflow: hidden;
+  flex: 1;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 176px;
-  padding: 22px;
-  border-radius: var(--shape-xl);
+  flex-direction: column;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 20px
+    calc(18px + env(safe-area-inset-bottom, 0px));
   background: var(--grad-primary);
   color: var(--md-on-primary);
-  box-shadow: var(--elev-2);
 }
 .studio-door-rings {
   position: absolute;
@@ -6454,13 +6499,50 @@ button.chip:active {
     color-mix(in srgb, var(--md-on-primary) 8%, transparent) 26px 28px
   );
 }
-.studio-door-hero-body {
+
+/* top row: the back arrow, restyled for the ink surface it now sits on */
+.studio-door-top {
   position: relative;
   z-index: 1;
   display: flex;
+}
+.studio-door-back {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 10%, transparent);
+  color: var(--md-on-primary);
+  cursor: pointer;
+  transition: background 160ms, transform 120ms;
+}
+@media (hover: hover) {
+  .studio-door-back:hover {
+    background: color-mix(in srgb, var(--md-on-primary) 18%, transparent);
+  }
+}
+.studio-door-back:active {
+  transform: scale(0.94);
+}
+.studio-door-back svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* — the motivation block, centred in the leftover height — */
+.studio-door-main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 22ch;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 0 24px;
+  text-align: center;
 }
 .studio-door-kicker {
   font-size: 0.7rem;
@@ -6470,21 +6552,98 @@ button.chip:active {
   color: color-mix(in srgb, var(--md-on-primary) 68%, transparent);
 }
 .studio-door-title {
-  font-size: 2.4rem;
-  line-height: 0.98;
+  max-width: 14ch;
+  font-size: 2.5rem;
+  line-height: 1.02;
   font-weight: 800;
   letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 .studio-door-sub {
-  font-size: 0.9rem;
+  max-width: 32ch;
+  font-size: 0.95rem;
   color: color-mix(in srgb, var(--md-on-primary) 82%, transparent);
 }
 .studio-door-mascot {
+  margin: 2px 0;
+}
+
+/* — streak / practice-time chips — */
+.studio-door-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-door-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--md-on-primary) 16%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-on-primary) 9%, transparent);
+}
+.studio-door-stat b {
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+.studio-door-stat em {
+  font-style: normal;
+  font-size: 0.78rem;
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
+}
+.studio-door-stat .streak-flame {
+  display: flex;
+  align-self: center;
+  margin: -4px -1px -4px -4px;
+}
+
+/* — the foot: one big Start Studio (or the room bento when social is on) —
+   width-capped and centred so the CTA stays a button, not a plank, on iPad */
+.studio-door-start {
   position: relative;
   z-index: 1;
-  flex: none;
-  align-self: flex-end;
-  margin: 0 -2px -6px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: center;
+  width: min(100%, 520px);
+  gap: 10px;
+}
+.studio-door-start-hint {
+  font-size: 0.85rem;
+  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
+}
+.studio-door-start-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 58px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-on-primary);
+  color: var(--md-primary);
+  font-size: 1.1rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: var(--elev-2);
+  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph);
+}
+@media (hover: hover) {
+  .studio-door-start-btn:hover {
+    transform: translateY(-2px);
+  }
+}
+.studio-door-start-btn:active {
+  transform: scale(0.97);
+}
+.studio-door-start-btn svg {
+  width: 20px;
+  height: 20px;
 }
 /* The base .mascot hard-sets its own ink colour on the element, which wins over
    the wrapper — override it directly so Inky reads cream on the dark hero
@@ -6504,19 +6663,21 @@ button.chip:active {
   stroke: var(--md-primary);
 }
 
-/* — section label — */
+/* — section label (social rooms, when the flag is back on) — */
 .studio-door-label {
-  margin: 4px 2px 0;
+  align-self: flex-start;
+  margin: 0 2px;
   font-size: 1.18rem;
   font-weight: 800;
   letter-spacing: -0.01em;
 }
 
-/* — the bento of rooms: two tiles up top, one wide row below — */
+/* — the bento of rooms: translucent tiles on the ink page (flag-gated) — */
 .studio-door-rooms {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  width: 100%;
 }
 .studio-room-tile {
   display: flex;
@@ -6524,20 +6685,18 @@ button.chip:active {
   align-items: flex-start;
   gap: 8px;
   padding: 16px;
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid color-mix(in srgb, var(--md-on-primary) 16%, transparent);
   border-radius: var(--shape-l);
-  background: var(--md-surface-container);
-  color: var(--md-on-surface);
+  background: color-mix(in srgb, var(--md-on-primary) 9%, transparent);
+  color: var(--md-on-primary);
   text-align: left;
   cursor: pointer;
-  box-shadow: var(--elev-1);
-  transition: transform 240ms var(--spring), box-shadow 240ms var(--emph),
-    border-color 200ms;
+  transition: transform 240ms var(--spring), background 200ms, border-color 200ms;
 }
 @media (hover: hover) {
   .studio-room-tile:hover {
     transform: translateY(-3px);
-    border-color: var(--md-on-surface);
+    border-color: color-mix(in srgb, var(--md-on-primary) 40%, transparent);
   }
 }
 .studio-room-tile:active {
@@ -6546,7 +6705,6 @@ button.chip:active {
 .studio-room-tile:disabled {
   opacity: 0.5;
   cursor: default;
-  box-shadow: none;
 }
 .studio-room-tile.wide {
   grid-column: 1 / -1;
@@ -6561,8 +6719,8 @@ button.chip:active {
   height: 46px;
   flex: none;
   border-radius: 14px;
-  background: var(--md-primary); /* ink chip — ties tiles to the hero */
-  color: var(--md-on-primary);
+  background: var(--md-on-primary); /* cream chip — pops on the ink page */
+  color: var(--md-primary);
 }
 .studio-room-ico svg {
   width: 24px;
@@ -6581,19 +6739,19 @@ button.chip:active {
 }
 .studio-room-desc {
   font-size: 0.85rem;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
 }
 .studio-room-tile.wide > svg {
   flex: none;
   width: 20px;
   height: 20px;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 72%, transparent);
 }
 
 .studio-door-hint {
-  margin: 2px 2px 0;
+  margin: 0 2px;
   font-size: 0.85rem;
-  color: var(--md-on-surface-variant);
+  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
 }
 
 /* --- Account header --- */
@@ -8322,11 +8480,8 @@ html.dark {
   width: 100%;
   margin: 0;
 }
-/* The global form rule (§7) only reaches text/search/email/number inputs, so the
-   composer's textarea, date field and topic select would keep the raw UA look.
-   Give them the same tonal box as every other textbox in the app. */
-.composer-field textarea,
-.composer-field select,
+/* The global form rule (§7) enumerates the types it styles, and `date` is not
+   one of them — it would keep the raw UA look. Give it the same tonal box. */
 .composer-field input[type="date"] {
   -webkit-appearance: none;
   appearance: none;
@@ -8338,16 +8493,10 @@ html.dark {
   border-radius: var(--shape-s);
   font-size: 0.9rem;
   transition: box-shadow 140ms, background-color 140ms, border-radius 240ms var(--spring);
-}
-.composer-field textarea {
-  resize: vertical;
-}
-/* WebKit top-aligns the date text inside a padded box — flex centres it. */
-.composer-field input[type="date"] {
+  /* WebKit top-aligns the date text inside a padded box — flex centres it. */
   display: inline-flex;
   align-items: center;
 }
-.composer-field textarea:focus,
 .composer-field input[type="date"]:focus {
   outline: none;
   box-shadow: 0 0 0 2px var(--md-primary);
@@ -8600,6 +8749,11 @@ button.assignment-piece:active {
     background: color-mix(in srgb, var(--md-error) 10%, transparent);
   }
 }
+/* Re-tint the press layer: .text-btn:active is mint, and a delete button that
+   flashes the primary colour reads as the wrong kind of action. */
+.text-btn.danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error) 14%, transparent);
+}
 
 /* ============================================================================
    16. LITTLE FLOURISHES — small, palette-preserving touches for more life.
@@ -8682,10 +8836,8 @@ html.dark body::before {
     var(--hb-bg);
 }
 html.dark .home-bento {
-  --hb-bg: var(--md-surface); /* dark mode stays on the near-black surface */
-  background:
-    radial-gradient(70% 30% at 50% 0%, var(--glow-hero), transparent 72%) top / 100% 320px no-repeat,
-    var(--hb-bg);
+  --hb-bg: var(--md-surface); /* dark mode stays on the near-black surface — flat, no hero glow */
+  background: var(--hb-bg);
 }
 .home-bento .home-widgets {
   margin-bottom: 0;
@@ -10413,9 +10565,48 @@ html.dark {
 }
 .library-home-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+/* Board ⇄ list, to the left of "New folder" (see ViewToggle). A segmented pill of two
+   icon buttons — icons because this row already carries two text buttons on a phone.
+   Track and chip use the same tokens as `.segmented` / `.segment-active`, which is the
+   one pairing that stays legible in both themes (several `--md-*-container` values
+   collide with each other in light). Flat fill — no gradient, no glow. */
+.library-view-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container);
+}
+.library-view-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  cursor: pointer;
+  transition:
+    background 160ms var(--emph),
+    color 160ms var(--emph);
+}
+.library-view-btn.on {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+@media (hover: hover) {
+  .library-view-btn:not(.on):hover {
+    background: var(--md-surface-container-highest);
+    color: var(--md-on-surface);
+  }
 }
 .library-home-filter {
   width: 100%;
@@ -10844,6 +11035,165 @@ html.dark {
 }
 .lib-tile.insert-after .lib-slot::after {
   right: -8px;
+}
+
+/* ---------------------------------------------------------------------------------
+   List view — the same tiles, re-shaped into full-width rows (see useLibraryView).
+
+   This is a layout, not a second library: identical items, identical hand-sorted order,
+   identical gestures. A row is still a `.lib-tile`, laid out as face | name/subtitle | ⋯,
+   with the caption wrapper going `display: contents` so its name and menu button become
+   cells of the row grid directly instead of a block under a cover.
+   -------------------------------------------------------------------------------- */
+.library-grid.is-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-top: 10px;
+}
+
+.lib-tile.is-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "face name menu"
+    "face sub  menu";
+  align-items: center;
+  column-gap: 12px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.library-grid.is-list .lib-tile:last-child {
+  border-bottom: none;
+}
+
+/* The cover shrinks to a chip beside the name. Both faces drop their portrait / landscape
+   aspect ratios for one shared box, so every row is the same height however the folders
+   and documents are interleaved. */
+.lib-tile.is-row .lib-slot {
+  grid-area: face;
+  width: 46px;
+  height: 42px;
+  aspect-ratio: auto;
+  justify-content: center;
+}
+.lib-tile.is-row .lib-face {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+.lib-tile.is-row .lib-doc {
+  border-radius: var(--shape-s);
+}
+/* At 42px the cover's furniture stops being legible — the staff lines smudge into a grey
+   band and the corner tags don't fit. The glyph shrinks and the tags move into the
+   subtitle as words (see DocTile). */
+.lib-tile.is-row .lib-doc::before {
+  display: none;
+}
+.lib-tile.is-row .lib-doc-cover svg {
+  width: 21px;
+  height: 21px;
+}
+.lib-tile.is-row .lib-kindtag,
+.lib-tile.is-row .lib-badge {
+  display: none;
+}
+.lib-tile.is-row .lib-star {
+  top: 32%;
+  right: 5%;
+  font-size: 0.62rem;
+}
+.lib-tile.is-row .lib-folder {
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.16)); /* a chip casts a smaller shadow */
+}
+
+/* The caption hands its children straight to the row grid. */
+.lib-tile.is-row .lib-cap {
+  display: contents;
+}
+.lib-tile.is-row .lib-name {
+  grid-area: name;
+}
+.lib-tile.is-row .lib-sub {
+  grid-area: sub;
+  margin-top: 0;
+}
+.lib-tile.is-row .lib-menu-btn {
+  grid-area: menu;
+  width: 34px;
+  height: 34px;
+}
+
+/* In a row the name is a button — it opens and lifts like the cover does, because a 46px
+   chip is not the whole tap target a row looks like. Strip the chrome so it still reads
+   as a title. */
+.lib-name-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+
+/* Nothing lifts off the page here — there is no cover to raise, so hover tints the row. */
+.lib-tile.is-row .lib-face:hover,
+.lib-tile.is-row .lib-face:active {
+  transform: none;
+}
+@media (hover: hover) {
+  .lib-tile.is-row:hover {
+    background: var(--md-surface-container);
+    border-radius: var(--shape-s);
+  }
+}
+
+/* Filing into a folder lights the whole row, because in list view the row IS the drop
+   target (see FolderTile) — the board's cover-only glow would point at the wrong box. */
+.lib-tile.is-row.drop-over {
+  background: var(--md-primary-container);
+  border-radius: var(--shape-s);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+/* The caption sets its own colours, so the tinted row has to hand them down explicitly or
+   the name keeps on-surface ink over a mint fill. */
+.lib-tile.is-row.drop-over .lib-name,
+.lib-tile.is-row.drop-over .lib-sub {
+  color: var(--md-on-primary-container);
+}
+.lib-tile.is-row.drop-over .lib-folder {
+  transform: none;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.16));
+}
+
+/* Rows stack downward, so the "it lands here" caret is a rule ACROSS the row rather than a
+   bar beside the cover — the board's slot-anchored carets switch off. */
+.lib-tile.is-row.insert-before .lib-slot::before,
+.lib-tile.is-row.insert-after .lib-slot::after {
+  content: none;
+}
+.lib-tile.is-row.insert-before::before,
+.lib-tile.is-row.insert-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 9px var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+.lib-tile.is-row.insert-before::before {
+  top: -2px;
+}
+.lib-tile.is-row.insert-after::after {
+  bottom: -2px;
 }
 
 /* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc

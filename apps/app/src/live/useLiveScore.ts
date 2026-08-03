@@ -32,6 +32,7 @@ import {
 } from "./liveMetrics.ts";
 import { countInBeatsFor, soundingHzsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
 
 /** Default count-in length when a piece's bar length is unknown. The real count
  *  is one bar less any pickup (see `countInBeatsFor`) — 4 beats in 4/4, 3 in 3/4,
@@ -716,6 +717,11 @@ export function useLiveScore(): UseLiveScore {
         expressive?: boolean;
       },
     ) => {
+      // Every graded run is practice: if no studio session is open, quietly
+      // start an ambient one so this take counts toward the practice clock —
+      // no trip through the studio door first. No-op mid-session, and when
+      // "Automatic practice sessions" is switched off in Settings.
+      useStudioSession.getState().ensureAmbient();
       timelineRef.current = timeline;
       expressiveRef.current = opts?.expressive ?? false;
       beatMsRef.current = 60000 / timeline.bpm;
