@@ -386,7 +386,12 @@ h1 {
   transform: scale(0.92);
 }
 
-/* Notifications inbox — empty state */
+/* Empty states. The notifications inbox worked this out first — a centred
+   column under a round icon chip — and it's the only one in the app that reads
+   as designed rather than as missing text, so it's the shared shape now.
+   `.notif-empty` stays in the selector list rather than being renamed: it is
+   the same rule, and NotificationsView lives on another section branch. */
+.empty-state,
 .notif-empty {
   display: flex;
   flex-direction: column;
@@ -396,6 +401,7 @@ h1 {
   text-align: center;
 }
 
+.empty-state-icon,
 .notif-empty-icon {
   display: grid;
   place-items: center;
@@ -404,6 +410,22 @@ h1 {
   border-radius: var(--shape-full);
   background: var(--md-surface-container-high);
   color: var(--md-on-surface-variant);
+}
+
+/* The copy carries its own centring, so callers stop hand-rolling
+   `style={{ margin: 0 }}` on the paragraph. */
+.empty-state .hint {
+  margin: 0;
+  max-width: 42ch;
+}
+
+/* Actions sit under the copy, wrapping on narrow screens rather than
+   squeezing the buttons below their 44px touch target. */
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 /* The gear at the right edge of a section's app bar */
@@ -1067,13 +1089,23 @@ html.dark button.tonal {
   font-size: 0.85rem;
   font-weight: 600;
   border-radius: var(--shape-full);
-  transition: background 140ms;
+  transition: background 140ms, border-radius 240ms var(--spring), transform 240ms var(--spring);
 }
 
 @media (hover: hover) {
   .text-btn:hover {
     background: color-mix(in srgb, var(--md-primary) 8%, transparent);
   }
+}
+
+/* The app's most-used button was also its only silent one: the tint above sits
+   behind `hover: hover`, which never matches on iOS, so on the device a text
+   button did nothing at all when pressed. Same scale + shape morph as .primary
+   and .tonal, over a press-weight state layer (12% to hover's 8%). */
+.text-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  transform: scale(0.97);
+  border-radius: var(--shape-l);
 }
 
 .zoom-btn,
@@ -8716,6 +8748,11 @@ button.assignment-piece:active {
   .text-btn.danger:hover {
     background: color-mix(in srgb, var(--md-error) 10%, transparent);
   }
+}
+/* Re-tint the press layer: .text-btn:active is mint, and a delete button that
+   flashes the primary colour reads as the wrong kind of action. */
+.text-btn.danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error) 14%, transparent);
 }
 
 /* ============================================================================
