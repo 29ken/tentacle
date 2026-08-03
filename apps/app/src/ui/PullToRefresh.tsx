@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { impactMedium } from "./haptics.ts";
 
 /**
  * Swipe-down-to-refresh, like a native feed. Wrap a tab's content; when the page
@@ -39,11 +40,17 @@ export function PullToRefresh({
     const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
     let startY = 0;
     let active = false;
+    // True once this pull has gone past THRESHOLD. Drives the one haptic that
+    // matters here: the moment releasing would actually refresh. Without it the
+    // threshold is invisible — you either guess or watch the spinner. Latched so
+    // it ticks once per crossing, not on every touchmove past the line.
+    let armed = false;
 
     const onStart = (e: TouchEvent) => {
       if (refreshingRef.current || e.touches.length !== 1 || !atTop()) return;
       startY = e.touches[0].clientY;
       active = true;
+      armed = false;
     };
 
     const onMove = (e: TouchEvent) => {
@@ -52,12 +59,24 @@ export function PullToRefresh({
       if (dy <= 0 || !atTop()) {
         if (active) {
           active = false;
+          armed = false;
           setPull(0);
         }
         return;
       }
       e.preventDefault(); // suppress native overscroll while we own the gesture
-      setPull(Math.min(MAX_PULL, dy * DAMP));
+      const p = Math.min(MAX_PULL, dy * DAMP);
+      // Tick on the way in only. Dragging back below re-arms silently, so
+      // hovering on the line can't machine-gun the taptic engine.
+      if (p >= THRESHOLD) {
+        if (!armed) {
+          armed = true;
+          impactMedium();
+        }
+      } else {
+        armed = false;
+      }
+      setPull(p);
     };
 
     const onEnd = () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BookIcon, HomeIcon, MicIcon, PeopleIcon, PersonIcon } from "./icons.tsx";
-import { impactMedium, selectionChanged, selectionEnd, selectionStart } from "./haptics.ts";
+import { impactMedium, selectionChanged, selectionEnd, selectionStart, tapLight } from "./haptics.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { levelFromXp } from "../state/quests.ts";
@@ -17,9 +17,9 @@ interface NavItem {
 
 const ITEMS: NavItem[] = [
   { id: "home", label: "Home", icon: (f) => <HomeIcon filled={f} /> },
-  { id: "community", label: "Community", icon: () => <PeopleIcon /> },
+  { id: "community", label: "Community", icon: (f) => <PeopleIcon filled={f} /> },
   { id: "karaoke", label: "Karaoke", icon: (f) => <MicIcon filled={f} /> },
-  { id: "library", label: "Library", icon: () => <BookIcon /> },
+  { id: "library", label: "Library", icon: (f) => <BookIcon filled={f} /> },
   { id: "account", label: "Account", icon: (f) => <PersonIcon filled={f} /> },
 ];
 
@@ -210,7 +210,15 @@ export function BottomNav({
               on ? "active" : "",
               hovered ? "scrub-hover" : "",
             ].join(" ")}
-            onClick={() => onSelect(it.id)}
+            onClick={() => {
+              // Only when the tab actually changes: re-tapping the tab you're
+              // already on moves nothing, and a tick with no motion behind it
+              // reads as a phantom press. (A scrub's synthesized click never
+              // reaches here — onClickCapture swallows it — so this can't
+              // double up with selectionEnd.)
+              if (!on) tapLight();
+              onSelect(it.id);
+            }}
           >
             <span
               className={["bottom-nav-icon", ringed ? "bottom-nav-level" : ""].join(" ")}

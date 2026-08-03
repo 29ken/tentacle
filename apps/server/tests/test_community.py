@@ -2637,3 +2637,185 @@ def test_deleting_own_content_survives_deferral(client, monkeypatch):
     _defer_feed(monkeypatch)
     assert client.delete(f"/community/comments/{cid}", headers=auth).status_code == 200
     assert client.delete(f"/community/posts/{pid}", headers=auth).status_code == 200
+
+
+# --- Classroom structure (topics / stream / gradebook) -----------------------
+
+def _enrolled_class(client, auth_t, *student_auths_and_names):
+    """A class with the given students joined + approved; returns its detail."""
+    cls = _make_class(client, auth_t)
+    for auth_s, name in student_auths_and_names:
+        _join(client, auth_s, cls["code"])
+        _approve(client, auth_t, cls["id"], name)
+    return cls
+
+
+def test_topics_group_classwork(client):
+    """Topics are the Classwork headings: the teacher adds one, files an
+    assignment under it, and deleting the topic keeps the assignment (it just
+    falls back to no topic)."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _enrolled_class(client, auth_t, (auth_s, "student"))
+    cid = cls["id"]
+
+    detail = client.post(
+        f"/community/classrooms/{cid}/topics", json={"name": "Scales"}, headers=auth_t
+    ).json()
+    assert [t["name"] for t in detail["topics"]] == ["Scales"]
+    tid = detail["topics"][0]["id"]
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "G major, two octaves", "topic_id": tid},
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["assignments"][0]["topic_id"] == tid
+
+    # The student sees the same grouping.
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()
+    assert [t["name"] for t in s_view["topics"]] == ["Scales"]
+    assert s_view["assignments"][0]["topic_id"] == tid
+
+    # Deleting the topic keeps the assignment, heading gone.
+    gone = client.delete(f"/community/classrooms/{cid}/topics/{tid}", headers=auth_t).json()
+    assert gone["topics"] == []
+    assert gone["assignments"][0]["topic_id"] is None
+    assert gone["assignments"][0]["title"] == "G major, two octaves"
+
+
+def test_topics_are_teacher_only_and_deduped(client):
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _enrolled_class(client, auth_t, (auth_s, "student"))
+    cid = cls["id"]
+
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/topics", json={"name": "Nope"}, headers=auth_s
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/topics", json={"name": "Scales"}, headers=auth_t
+        ).status_code
+        == 200
+    )
+    # Same heading again (case-insensitively) is refused, not duplicated.
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/topics", json={"name": "scales"}, headers=auth_t
+        ).status_code
+        == 400
+    )
+    # An assignment can't file under another class's topic.
+    other = _make_class(client, auth_t, name="Other Class")
+    other_topic = client.post(
+        f"/community/classrooms/{other['id']}/topics", json={"name": "Elsewhere"}, headers=auth_t
+    ).json()["topics"][0]["id"]
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/assignments",
+            json={"title": "Misfiled", "topic_id": other_topic},
+            headers=auth_t,
+        ).status_code
+        == 400
+    )
+
+
+def test_stream_announcements(client):
+    """The Stream: the teacher announces; students read but can't post; the
+    teacher can take an announcement down."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _enrolled_class(client, auth_t, (auth_s, "student"))
+    cid = cls["id"]
+
+    detail = client.post(
+        f"/community/classrooms/{cid}/posts",
+        json={"body": "Recital is Friday — bring your bows."},
+        headers=auth_t,
+    ).json()
+    assert len(detail["posts"]) == 1
+    post = detail["posts"][0]
+    assert post["body"] == "Recital is Friday — bring your bows."
+    assert post["author"]["username"] == "teacher"
+
+    # Students read the stream…
+    s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()
+    assert [p["body"] for p in s_view["posts"]] == ["Recital is Friday — bring your bows."]
+    # …but can't write to it.
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/posts", json={"body": "hi all"}, headers=auth_s
+        ).status_code
+        == 403
+    )
+
+    removed = client.delete(
+        f"/community/classrooms/{cid}/posts/{post['id']}", headers=auth_t
+    ).json()
+    assert removed["posts"] == []
+
+
+def test_gradebook_matrix(client):
+    """The Grades tab: students × assignments, cells carry the best turned-in
+    score (or the done tick on a checkbox assignment), averages run over the
+    turned-in scores, and only the teacher can read it."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_a, _ = register(client, "ada", display_name="Ada")
+    auth_b, _ = register(client, "ben", display_name="Ben")
+    cls = _enrolled_class(client, auth_t, (auth_a, "ada"), (auth_b, "ben"))
+    cid = cls["id"]
+
+    piece_aid = _piece_assignment(client, auth_t, cid)
+    tick = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Practise 20 minutes"},
+        headers=auth_t,
+    )
+    tick_aid = tick.json()["assignments"][0]["id"]
+
+    # Ada turns in a take on the piece; Ben only practises it. Ben ticks the
+    # checkbox assignment; Ada doesn't.
+    assert _take(client, cid, piece_aid, auth_a, score=88.0).status_code == 200
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/assignments/{piece_aid}/runs",
+            json={"score": 61.0},
+            headers=auth_b,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/community/classrooms/{cid}/assignments/{tick_aid}/done", headers=auth_b
+        ).status_code
+        == 200
+    )
+
+    grades = client.get(f"/community/classrooms/{cid}/grades", headers=auth_t)
+    assert grades.status_code == 200, grades.text
+    book = grades.json()
+    # Columns newest-assignment-first; rows alphabetical by display name.
+    assert [a["id"] for a in book["assignments"]] == [tick_aid, piece_aid]
+    assert [a["requires_recording"] for a in book["assignments"]] == [False, True]
+    assert [s["user"]["username"] for s in book["students"]] == ["ada", "ben"]
+
+    ada, ben = book["students"]
+    ada_piece = ada["cells"][1]
+    assert ada_piece["score"] == 88.0 and ada_piece["submitted"] is True
+    assert ada["average"] == 88.0
+    ben_piece = ben["cells"][1]
+    # Practice shows up as attempts, never as a grade.
+    assert ben_piece["score"] is None and ben_piece["attempts"] == 1
+    assert ben_piece["best_score"] == 61.0 and ben_piece["submitted"] is False
+    assert ben["cells"][0]["done"] is True and ben["average"] is None
+    assert ada["cells"][0]["done"] is False
+    # The class average on the piece counts only the turned-in grade.
+    assert book["assignments"][1]["average"] == 88.0
+
+    # Students can't open the gradebook.
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403

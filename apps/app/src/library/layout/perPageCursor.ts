@@ -27,15 +27,24 @@ export interface CursorRect {
   yBottom: number;
 }
 
+/** The whole bar the cursor stands in, on `page`, in the same page-local coordinates. */
+export interface MeasureRect {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 const EPS = 1e-6;
 
 /** All measure boxes sharing a measure number span every staff of that system — the cursor line's
- *  vertical extent (a grand staff gets a full-height line, a single staff its one box). */
-function measureSpan(
-  measures: readonly MeasureBox[],
-  measure: number,
-): { page: number; yTop: number; yBottom: number } | null {
+ *  vertical extent (a grand staff gets a full-height line, a single staff its one box), and the
+ *  bar wash's whole rectangle. */
+function measureSpan(measures: readonly MeasureBox[], measure: number): MeasureRect | null {
   let page: number | null = null;
+  let xLeft = Infinity;
+  let xRight = -Infinity;
   let yTop = Infinity;
   let yBottom = -Infinity;
   for (const m of measures) {
@@ -44,26 +53,23 @@ function measureSpan(
     // line never straddles two pages.
     if (page === null) page = m.page;
     if (m.page !== page) continue;
+    xLeft = Math.min(xLeft, m.x);
+    xRight = Math.max(xRight, m.x + m.width);
     yTop = Math.min(yTop, m.y);
     yBottom = Math.max(yBottom, m.y + m.height);
   }
-  return page === null ? null : { page, yTop, yBottom };
+  return page === null ? null : { page, x: xLeft, y: yTop, width: xRight - xLeft, height: yBottom - yTop };
 }
 
 /**
- * The cursor rectangle for a written `beat`, or null if nothing can be placed (no beat-carrying
- * notes, or the note's measure box is missing).
+ * The note the cursor stands on for a written `beat`, or null when nothing can carry it.
  *
- * Placement mirrors OSMD's iterator: the line sits at the first note whose beat is at/after the
- * cursor (the note that is sounding-or-next), falling back to the last note when the beat is past
- * the end. `onBeat` reports exact note beats, so in playback this is an exact hit; the `>=` only
- * decides the in-between case a drag preview can ask for.
+ * Mirrors OSMD's iterator: the first note whose beat is at/after the cursor (the note that is
+ * sounding-or-next), falling back to the last note when the beat is past the end. `onBeat` reports
+ * exact note beats, so in playback this is an exact hit; the `>=` only decides the in-between case
+ * a drag preview can ask for.
  */
-export function cursorRectForBeat(
-  notes: readonly NoteBox[],
-  measures: readonly MeasureBox[],
-  beat: number,
-): CursorRect | null {
+function noteAtBeat(notes: readonly NoteBox[], beat: number): NoteBox | null {
   if (!Number.isFinite(beat)) return null;
   let target: NoteBox | null = null;
   let last: NoteBox | null = null;
@@ -75,14 +81,41 @@ export function cursorRectForBeat(
       if (target === null || n.beat < target.beat!) target = n;
     }
   }
-  const note = target ?? last;
+  return target ?? last;
+}
+
+/**
+ * The cursor rectangle for a written `beat`, or null if nothing can be placed (no beat-carrying
+ * notes, or the note's measure box is missing).
+ */
+export function cursorRectForBeat(
+  notes: readonly NoteBox[],
+  measures: readonly MeasureBox[],
+  beat: number,
+): CursorRect | null {
+  const note = noteAtBeat(notes, beat);
   if (!note) return null;
   const span = measureSpan(measures, note.measure);
   // No measure box for the note's measure — cannot know its page, so place nothing rather than guess
   // a page-0 line. Unreachable via `mergePerPageSnapshot` (it drops notes whose measure box is gone),
   // but honest: the contract is null when the note can't be located.
   if (!span) return null;
-  return { page: span.page, x: note.x, yTop: span.yTop, yBottom: span.yBottom };
+  return { page: span.page, x: note.x, yTop: span.y, yBottom: span.y + span.height };
+}
+
+/**
+ * The BAR the cursor is in, for the light-blue wash the immersive reader gets from OSMD's second
+ * cursor (`osmdView.CURSOR_OPTIONS`, type CurrentArea). Same note→measure resolution as the line,
+ * so the two can never disagree about which bar is sounding; null under exactly the same
+ * conditions. Widened to every staff of the bar, so a grand staff is washed whole.
+ */
+export function measureRectForBeat(
+  notes: readonly NoteBox[],
+  measures: readonly MeasureBox[],
+  beat: number,
+): MeasureRect | null {
+  const note = noteAtBeat(notes, beat);
+  return note ? measureSpan(measures, note.measure) : null;
 }
 
 /**

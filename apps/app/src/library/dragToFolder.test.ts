@@ -128,4 +128,34 @@ describe("insertionIndex", () => {
   it("puts the first tile of an empty grid at index 0", () => {
     expect(insertionIndex(50, 50, [])).toBe(0);
   });
+
+  describe("list axis", () => {
+    // Three full-width 56px rows, stacked — the list view's layout.
+    const rows: GridTile[] = [
+      { id: "a", rect: rect(0, 0, 360, 56) },
+      { id: "b", rect: rect(0, 56, 360, 112) },
+      { id: "c", rect: rect(0, 112, 360, 168) },
+    ];
+
+    it("splits a row across its middle, so a drop lands above or below it", () => {
+      expect(insertionIndex(180, 10, rows, "list")).toBe(0); // top half of 'a'
+      expect(insertionIndex(180, 46, rows, "list")).toBe(1); // bottom half of 'a'
+      expect(insertionIndex(180, 66, rows, "list")).toBe(1); // top half of 'b'
+      expect(insertionIndex(180, 160, rows, "list")).toBe(3); // past 'c' — end of the list
+    });
+
+    it("ignores which side of a row the finger is on", () => {
+      // A row spans the screen, so the board's left/right rule would put the seam in the
+      // middle of the title — same y must give the same answer either side.
+      expect(insertionIndex(10, 10, rows, "list")).toBe(0);
+      expect(insertionIndex(350, 10, rows, "list")).toBe(0);
+      expect(insertionIndex(10, 46, rows, "list")).toBe(1);
+      expect(insertionIndex(350, 46, rows, "list")).toBe(1);
+    });
+
+    it("leaves the board's left/right rule alone", () => {
+      expect(insertionIndex(350, 10, rows)).toBe(1); // right half of 'a', grid axis
+      expect(insertionIndex(10, 10, rows)).toBe(0);
+    });
+  });
 });

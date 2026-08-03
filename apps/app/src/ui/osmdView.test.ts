@@ -260,23 +260,28 @@ function fakeCursor(entryBeats: number[], { sheet = true }: { sheet?: boolean } 
     scrolls: 0,
     cursorElement: el as unknown as HTMLElement,
   };
+  /** A fresh walk, as `manager.getIterator()` hands OSMD's cursor on every `reset()` — the
+   *  identity matters: anything holding the OLD one is left on an abandoned walk. */
+  const makeIterator = () => ({
+    get EndReached() {
+      return state.index >= entryBeats.length;
+    },
+    get currentTimeStamp() {
+      return { RealValue: entryBeats[Math.min(state.index, entryBeats.length - 1)] / 4 };
+    },
+    moveToNext: () => {
+      state.index++;
+    },
+  });
+  let iterator = makeIterator();
   const cursor = {
     get Iterator() {
-      return {
-        get EndReached() {
-          return state.index >= entryBeats.length;
-        },
-        get currentTimeStamp() {
-          return { RealValue: entryBeats[Math.min(state.index, entryBeats.length - 1)] / 4 };
-        },
-        moveToNext: () => {
-          state.index++;
-        },
-      };
+      return iterator;
     },
     reset: () => {
       state.resets++;
       state.index = 0;
+      iterator = makeIterator();
     },
     update: () => {
       state.updates++;
@@ -300,9 +305,28 @@ function fakeCursor(entryBeats: number[], { sheet = true }: { sheet?: boolean } 
       },
     ],
   };
+  /**
+   * The second cursor OSMD builds from `CURSOR_OPTIONS` — the bar wash. It owns no walk of its
+   * own: the placement hands it the line's iterator and re-draws it, which is what these fields
+   * record. Its element is separate, so the z-order fix can be checked.
+   */
+  const washEl = { style: {} as Record<string, string>, isConnected: true };
+  const wash = {
+    iterator: null as unknown,
+    shows: 0,
+    hides: 0,
+    show() {
+      wash.shows++;
+    },
+    hide() {
+      wash.hides++;
+    },
+    cursorElement: washEl as unknown as HTMLElement,
+  };
   /** The quarter-note beat of the entry the line is standing on. */
   const at = () => entryBeats[Math.min(state.index, entryBeats.length - 1)];
-  return { osmd: (sheet ? { cursor, Sheet } : { cursor }) as never, state, at, el };
+  const osmd = sheet ? { cursor, Sheet, cursors: [cursor, wash] } : { cursor };
+  return { osmd: osmd as never, state, at, el, wash, washEl };
 }
 
 describe("placeCursorAtBeat", () => {
@@ -371,6 +395,43 @@ describe("placeCursorAtBeat", () => {
     const { osmd, at } = fakeCursor([0, 2, 3]);
     placeCursorAtBeat(osmd, 2.99, false);
     expect(at()).toBe(2);
+  });
+
+  it("re-draws the bar wash on the line's own iterator, only when the line moves", () => {
+    const { osmd, wash, state } = fakeCursor(TIED);
+
+    placeCursorAtBeat(osmd, 0, false);
+    expect(wash.shows).toBe(1);
+    // Shared, not walked twice: the wash marks the bar the LINE is in, so it must be reading the
+    // same iterator rather than one of its own that nothing advances.
+    expect(wash.iterator).toBe((osmd as never as { cursor: { Iterator: unknown } }).cursor.Iterator);
+
+    for (let b = 0; b < 1.9; b += 0.03) placeCursorAtBeat(osmd, b, false); // ~30 Hz, same entry
+    expect(wash.shows).toBe(1); // no per-tick DOM work, exactly like the line
+    expect(state.updates).toBe(1);
+
+    placeCursorAtBeat(osmd, 2.02, false); // next entry — both move
+    expect(wash.shows).toBe(2);
+  });
+
+  it("keeps the wash under the line (OSMD would paint the later cursor over it)", () => {
+    const { osmd, washEl } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 0, false);
+    expect(Number(washEl.style.zIndex)).toBeLessThan(-2); // below Cursor.wantedZIndex for follow:false
+  });
+
+  it("hides the wash with the line, so a stopped transport highlights no bar", () => {
+    const { osmd, wash } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 0, false);
+    hideCursor(osmd);
+    expect(wash.hides).toBe(1);
+  });
+
+  it("re-points the wash at the fresh iterator a backward seek creates", () => {
+    const { osmd, wash } = fakeCursor(TIED);
+    placeCursorAtBeat(osmd, 3.1, false);
+    placeCursorAtBeat(osmd, 0.2, false); // rewind → cursor.reset() swaps the iterator
+    expect(wash.iterator).toBe((osmd as never as { cursor: { Iterator: unknown } }).cursor.Iterator);
   });
 
   it("still places on a build whose source measures cannot be read", () => {

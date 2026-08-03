@@ -1,5 +1,7 @@
 import { track } from "./analytics/track.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Capacitor } from "@capacitor/core";
+import { App as CapApp } from "@capacitor/app";
 import { Tuner } from "./tuner/Tuner.tsx";
 import { StudentProfileView } from "./student/StudentProfileView.tsx";
 import { LessonsView } from "./lessons/LessonsView.tsx";
@@ -51,7 +53,7 @@ import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
-import { playStartupSound } from "./boot/startupSound.ts";
+import { playStartupSound, cancelStartupSound, waitForStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
@@ -121,6 +123,10 @@ const BOOT_REVEAL_MS = 1800; // veil fade (matches .boot-hide's 1.8s transition)
  *  in the background — a fresh "open the app" feel, not on every quick switch. */
 const REPLAY_AFTER_MS = 180_000; // 3 minutes
 
+/** How long the blank veil may be held past BOOT_BLANK_MS while waiting for iOS to hand
+ *  the audio session back after a sleep, so the chime still starts with the ink-in. */
+const BOOT_AUDIO_WAIT_MS = 1500;
+
 /**
  * App shell — Material 3 Expressive. A persistent bottom tab bar (Home ·
  * Community · Karaoke · Library · Account) is the primary navigation; tools and
@@ -163,9 +169,16 @@ export function App() {
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
   // "Lock into practice" (Settings): while a session is live, drive the device
-  // lock (Assessment Mode / Guided Access) plus a screen wake lock.
+  // lock (Assessment Mode / Guided Access) plus a screen wake lock. Ambient
+  // sessions (auto-started by a graded run — see ensureAmbient) don't engage
+  // it: locking the device is the deliberate studio's contract, not a side
+  // effect of tapping a scale. Walking into the room adopts the session and
+  // arms the lock from then on.
+  const studioAdopted = useStudioSession(
+    (s) => s.session !== null && s.session.origin !== "ambient",
+  );
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
-  useStudioLock(studioActive && lockDuringPractice);
+  useStudioLock(studioAdopted && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
   // The Library tab was opened from inside the studio ("Play a piece") rather than
   // from the nav — it then belongs to the studio flow and hides the tab bar.
@@ -208,19 +221,42 @@ export function App() {
   const [bootPhase, setBootPhase] = useState<"blank" | "draw" | "reveal" | "done">(
     reduceMotion ? "done" : "blank",
   );
+  // This run of the intro is a replay (the app came back), not the first launch.
+  const replaying = useRef(false);
   useEffect(() => {
     if (bootPhase === "done") return;
     const next = bootPhase === "blank" ? "draw" : bootPhase === "draw" ? "reveal" : "done";
     const ms =
       bootPhase === "blank" ? BOOT_BLANK_MS : bootPhase === "draw" ? BOOT_DRAW_MS : BOOT_REVEAL_MS;
-    const t = window.setTimeout(() => setBootPhase(next), ms);
-    return () => window.clearTimeout(t);
+    let live = true;
+    const advance = () => {
+      if (live) setBootPhase(next);
+    };
+    const t = window.setTimeout(() => {
+      // Waking from sleep, iOS may not have given the audio session back yet. Hold the
+      // blank veil a moment longer — it's a still, empty screen, so the wait doesn't
+      // show — rather than ink the mark in and leave the chime to trail behind it.
+      if (bootPhase === "blank" && replaying.current) {
+        void waitForStartupSound(BOOT_AUDIO_WAIT_MS).then(advance);
+      } else {
+        advance();
+      }
+    }, ms);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
   }, [bootPhase]);
 
   // The signature chime sounds the moment the mark starts inking in — on first
-  // launch and on every intro replay.
+  // launch and on every intro replay. The two are one event: if the audio session
+  // only comes back after the mark has finished drawing, the chime is dropped
+  // rather than sounded over a screen with no animation left on it.
   useEffect(() => {
-    if (bootPhase === "draw") playStartupSound();
+    if (bootPhase !== "draw") return;
+    replaying.current = false;
+    playStartupSound();
+    return () => cancelStartupSound();
   }, [bootPhase]);
 
   // Replay the whole intro (animation + chime) when the app comes back to the
@@ -228,15 +264,33 @@ export function App() {
   const hiddenAt = useRef<number | null>(null);
   useEffect(() => {
     if (reduceMotion) return;
+    const left = () => {
+      hiddenAt.current ??= Date.now();
+    };
+    const arrived = () => {
+      const at = hiddenAt.current;
+      if (at == null) return;
+      hiddenAt.current = null;
+      if (Date.now() - at < REPLAY_AFTER_MS) return;
+      replaying.current = true;
+      // Only when not already mid-boot, to avoid restarting a running intro.
+      setBootPhase((p) => (p === "done" ? "blank" : p));
+    };
+    // On iOS the webview turns "visible" as the app enters the foreground — which can be
+    // while the unlock UI is still covering it, and before didBecomeActive, where the
+    // audio session is reclaimed (ios/App/App/AppDelegate.swift). An intro armed there
+    // draws behind the lock screen and chimes late. Capacitor's appStateChange IS
+    // didBecomeActive, so on device the intro starts only once the app is really on
+    // screen with its audio back; the browser keeps visibilitychange.
+    if (Capacitor.isNativePlatform()) {
+      const handle = CapApp.addListener("appStateChange", ({ isActive }) =>
+        isActive ? arrived() : left(),
+      );
+      return () => void handle.then((l) => l.remove()).catch(() => {});
+    }
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        hiddenAt.current = Date.now();
-      } else if (document.visibilityState === "visible" && hiddenAt.current != null) {
-        const away = Date.now() - hiddenAt.current;
-        hiddenAt.current = null;
-        // Only when not already mid-boot, to avoid restarting a running intro.
-        if (away >= REPLAY_AFTER_MS) setBootPhase((p) => (p === "done" ? "blank" : p));
-      }
+      if (document.visibilityState === "hidden") left();
+      else if (document.visibilityState === "visible") arrived();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
@@ -610,16 +664,18 @@ export function App() {
   // way back. Guarded on a live session: if the studio ends while you're
   // browsing, the nav returns rather than leaving you with no chrome at all.
   const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
-  // Once you're *in* a studio the Karaoke tab becomes that room (StudioView), a
-  // focused practice space with its own "Leave studio" control — so the nav gets
-  // out of the way. The door itself (no session yet) is an ordinary root tab like
-  // Home or Community and keeps its tab bar.
-  const studioRoom = tab === "karaoke" && studioActive;
-  const hideNav = studioRoom || studioLibrary;
+  // The Karaoke tab is full-screen end to end: the door is an edge-to-edge ink
+  // page with its own back arrow, and once a studio is open it becomes the room
+  // (StudioView) with its own "Leave studio" control — so the nav stays out of
+  // the way for the whole tab.
+  const hideNav = tab === "karaoke" || studioLibrary;
   return (
     <>
       {veil}
-      <div className={["app-shell", studioLibrary ? "no-nav" : ""].join(" ")}>
+      {/* The shell carries the tab too, not just <main>: the page tone is painted
+          on the shell so it fills the viewport even when the tab's content is
+          shorter than the screen (see .app-shell.shell-* in styles.css). */}
+      <div className={["app-shell", `shell-${tab}`, studioLibrary ? "no-nav" : ""].join(" ")}>
         <OfflineBar />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
@@ -631,9 +687,9 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* The nav shows on every root tab, the Karaoke door included — it hides
-            only once a studio is open (see studioRoom), and on the studio's own
-            trip to the Library, where the mini-bar pins to the bottom instead. */}
+        {/* The nav shows on every root tab except Karaoke (a full-screen flow,
+            door included) and on the studio's own trip to the Library, where
+            the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />

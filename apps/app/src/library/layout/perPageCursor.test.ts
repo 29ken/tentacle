@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beatAtPagePoint, cursorRectForBeat } from "./perPageCursor.ts";
+import { beatAtPagePoint, cursorRectForBeat, measureRectForBeat } from "./perPageCursor.ts";
 import type { MeasureBox, NoteBox } from "../annot/anchors.ts";
 
 const note = (measure: number, beat: number, x: number, extra: Partial<NoteBox> = {}): NoteBox => ({
@@ -75,6 +75,42 @@ describe("cursorRectForBeat", () => {
   it("returns null when the note's measure has no box (honest contract, not a page-0 guess)", () => {
     // A beat-bearing note whose measure (9) is absent from the measure list.
     expect(cursorRectForBeat([note(9, 0, 20, { measure: 9 })], measures, 0)).toBeNull();
+  });
+});
+
+describe("measureRectForBeat", () => {
+  const measures = [mBox(1, 0), mBox(2, 0, { x: 200, width: 150 }), mBox(3, 1)];
+  const notes = [note(1, 0, 20), note(1, 1, 60), note(2, 2, 220, { measure: 2 }), note(3, 4, 20, { measure: 3 })];
+
+  it("washes the whole bar the cursor stands in, not the note", () => {
+    expect(measureRectForBeat(notes, measures, 1)).toEqual({ page: 0, x: 0, y: 80, width: 200, height: 60 });
+  });
+
+  it("moves to the next bar with the line (same note→measure rule)", () => {
+    // beat 1.5 snaps to the beat-2 note, which lives in measure 2 — the bar starting at x200.
+    expect(measureRectForBeat(notes, measures, 1.5)).toEqual({ page: 0, x: 200, y: 80, width: 150, height: 60 });
+    expect(cursorRectForBeat(notes, measures, 1.5)?.page).toBe(0);
+  });
+
+  it("unions every staff of a grand-staff bar", () => {
+    const grand = [mBox(1, 0), mBox(1, 0, { staff: 1, y: 160, height: 60 })];
+    expect(measureRectForBeat([note(1, 0, 20)], grand, 0)).toEqual({
+      page: 0,
+      x: 0,
+      y: 80,
+      width: 200,
+      height: 140,
+    });
+  });
+
+  it("reports the correct page for a bar on a later page", () => {
+    expect(measureRectForBeat(notes, measures, 4)?.page).toBe(1);
+  });
+
+  it("returns null exactly where the line does", () => {
+    expect(measureRectForBeat(notes, measures, Number.NaN)).toBeNull();
+    expect(measureRectForBeat([{ ...note(1, 0, 20), beat: undefined }], measures, 0)).toBeNull();
+    expect(measureRectForBeat([note(9, 0, 20, { measure: 9 })], measures, 0)).toBeNull();
   });
 });
 
