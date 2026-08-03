@@ -303,6 +303,29 @@ def movements_of_work(conn: sqlite3.Connection, work_uid: str) -> list[dict]:
     return [dict(r) for r in cur.fetchall()]
 
 
+def set_work_grouping(
+    conn: sqlite3.Connection, updates: list[tuple[str, int, str, str]]
+) -> int:
+    """Attach rows to a work: ``(work_uid, movement_number, title, uid)`` each.
+
+    Used by ``backfill_works`` for sets that arrived as separate uploads — the
+    intra-file splitter writes these columns at ingest instead. The title is
+    rewritten alongside because the client derives a movement's label from it.
+    """
+    conn.executemany(
+        "UPDATE scores SET work_uid = ?, movement_number = ?, title = ? WHERE uid = ?",
+        updates,
+    )
+    conn.commit()
+    return len(updates)
+
+
+def rows_for_source(conn: sqlite3.Connection, source: str) -> list[dict]:
+    """Every row of one source, unpaginated — for offline passes over the catalog."""
+    cur = conn.execute("SELECT * FROM scores WHERE source = ?", (source,))
+    return [dict(r) for r in cur.fetchall()]
+
+
 def get(conn: sqlite3.Connection, uid: str) -> dict | None:
     key: tuple | None
     try:
