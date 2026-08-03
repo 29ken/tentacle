@@ -15,6 +15,8 @@ import {
 } from "./accompanimentParts.ts";
 import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
+import { PerformStage } from "./PerformStage.tsx";
+import { markScoreId } from "../library/layout/readerGeometry.ts";
 import { LiveSettingsBar, useLiveSettings, type PartChoice } from "./LiveSettings.tsx";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
@@ -104,6 +106,12 @@ export function PlayAlong({
   // Where the recording playback currently is, in full-score beats — drives the
   // cursor on the annotated sheet while you "hear your take". null = not playing.
   const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
+  /**
+   * Is the full-screen sheet (`PerformStage`) showing? Opened by pressing Play — a take is
+   * played ON the sheet, not on the setup screen — and by the preview, so the piece can also
+   * just be READ full screen before anything is graded.
+   */
+  const [stageOpen, setStageOpen] = useState(false);
   const onRunDoneRef = useRef(onRunDone);
   onRunDoneRef.current = onRunDone;
   const onStartedRef = useRef(onStarted);
@@ -312,6 +320,26 @@ export function PlayAlong({
     [settings.accompaniment, accompanimentFull, play, live, expressive],
   );
 
+  /**
+   * Press Play: put the sheet on screen and start the count-in.
+   *
+   * `setStageOpen` first and `startRun` still SYNCHRONOUS in the gesture — a React state set
+   * does not await, so the AudioContext is still born inside the tap. (An await here is the
+   * recurring iOS gotcha: a context created outside the gesture is allowed to exist but not to
+   * make sound, and the count-in would play late or silent.)
+   */
+  const beginRun = useCallback(() => {
+    if (!play) return;
+    setStageOpen(true);
+    startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm });
+  }, [play, bpm, startRun]);
+
+  // A finished take hands the screen back to the report below — unless Loop is on, when the
+  // sheet stays up for the next pass through the selection.
+  useEffect(() => {
+    if (live.phase === "done" && !loop) setStageOpen(false);
+  }, [live.phase, loop]);
+
   // Loop: when a run completes with Loop on, play the selection again after a
   // breath. Stop exits via phase "idle", so it can never re-trigger.
   useEffect(() => {
@@ -491,9 +519,9 @@ export function PlayAlong({
       live={live}
       title={title}
       wrapperClass={wrapperClass}
-      // Piece play-along (it has notation): the moment you press Play live the
-      // sheet + metronome take over the screen so you don't scroll to find them.
-      stageOnPlay={Boolean(musicXmlUrl || musicXml)}
+      // The take is played on the full-screen sheet, so bring the result back into view when
+      // that closes.
+      scrollToScoreOnDone={Boolean(musicXmlUrl || musicXml)}
       headerRight={
         <label className="a-ref">
           A4
@@ -507,8 +535,13 @@ export function PlayAlong({
       }
       controls={
         <>
-          {/* Once the deep report loads, drop the live follow-along sheet so only
-              the graded annotated sheet remains — no two sheets stacked. */}
+          {/* The sheet on the SETUP screen is now a preview — one line of music, at reading
+              size, that opens the real thing. Reading (and playing) happens full screen on
+              `PerformStage`, which is where a page of music can actually be a page. A preview
+              never pays the whole-score layout, so the setup screen stays cheap while the
+              engraving that matters warms up behind it.
+              Once the deep report loads, both give way to the graded annotated sheet — no two
+              sheets stacked. */}
           {(musicXmlUrl || musicXml) && !fullReport && (
             <div className="play-notation">
               <Suspense
@@ -521,25 +554,45 @@ export function PlayAlong({
                 <ScoreView
                   musicXmlUrl={musicXml ? undefined : musicXmlUrl}
                   musicXml={musicXml}
-                  // While the run takes over the screen (`.live-stage`), fill the
-                  // now-tall notation section: scale the sheet up so it's large and
-                  // readable instead of sitting small at the top. Collapses back to
-                  // the manual zoom when the run ends.
-                  autoFit={active}
-                  // Follow the player on the notation. The current note's beat is
-                  // mapped from the (possibly sliced) play timeline back onto the
-                  // full score via the slice offset.
-                  cursorBeat={
-                    active && play && live.index >= 0
-                      ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
-                      : null
-                  }
+                  previewOnly
+                  onRequestFullscreen={() => setStageOpen(true)}
                 />
               </Suspense>
             </div>
           )}
-          {/* Setup ("the conditions" — tempo, practice bars, accompaniment).
-              Hidden once the run takes over the screen (see `.live-stage`). */}
+
+          {/* The screen a take is actually played on: the library reader, with the count-in and
+              metronome over the page. Mounted as soon as there is a sheet (not on Play) so the
+              engraving is ready on the beat — see `PerformStage`. */}
+          {(musicXmlUrl || musicXml) && !fullReport && (
+            <PerformStage
+              live={live}
+              musicXmlUrl={musicXmlUrl}
+              musicXml={musicXml}
+              title={title}
+              subtitle={play?.sliceTag ?? subtitle}
+              scoreId={target ? markScoreId(target) : undefined}
+              open={stageOpen || active}
+              onClose={() => setStageOpen(false)}
+              onPlay={beginRun}
+              canPlay={Boolean(timeline)}
+              // Follow the player on the notation. The current note's beat is mapped from the
+              // (possibly sliced) play timeline back onto the full score via the slice offset.
+              cursorBeat={
+                active && play && live.index >= 0
+                  ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
+                  : null
+              }
+              idleExtra={
+                <span className="mono" style={{ fontSize: "0.78rem", opacity: 0.85 }}>
+                  {noteCount} notes · {bpm ?? (timeline ? Math.round(timeline.bpm) : "—")} bpm
+                </span>
+              }
+            />
+          )}
+          {/* Setup ("the conditions" — tempo, practice bars, accompaniment). This whole page is
+              the SETUP now: once a run starts it is covered by `PerformStage`, so there is
+              nothing left to hide by hand. */}
           <div className="play-setup">
           {timeline && bpm !== null && (
             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
@@ -622,13 +675,18 @@ export function PlayAlong({
                 )}
               </div>
             ) : (
-              <button
-                className="primary"
-                disabled={!timeline}
-                onClick={() => play && void startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm })}
-              >
-                Play live
-              </button>
+              <div className="row" style={{ gap: 8 }}>
+                {/* Read the piece full screen without grading anything — the same sheet the
+                    take is played on, just with nothing running on it yet. */}
+                {(musicXmlUrl || musicXml) && !fullReport && (
+                  <button className="tonal" onClick={() => setStageOpen(true)}>
+                    Open the sheet
+                  </button>
+                )}
+                <button className="primary" disabled={!timeline} onClick={beginRun}>
+                  Play live
+                </button>
+              </div>
             )}
           </div>
           {/* Post-run results (hear-your-take, full coaching report, annotated
@@ -651,7 +709,9 @@ export function PlayAlong({
                   className="tonal"
                   onClick={() => {
                     setBpm(advice.bpm);
-                    if (play) void startRun({ ...play.tl, bpm: advice.bpm });
+                    if (!play) return;
+                    setStageOpen(true);
+                    startRun({ ...play.tl, bpm: advice.bpm });
                   }}
                 >
                   Go again at {advice.bpm}
