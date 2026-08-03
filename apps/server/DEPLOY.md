@@ -54,6 +54,46 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.
 
+## Push notifications (APNs)
+
+The notification **inbox** (`/community/notifications`) works with none of this —
+rows are written whenever something happens to you, and the app reads them. What
+the variables below add is **delivery to a closed app**: an OS banner on the lock
+screen. With any of them missing, `app/community/push.py` reports
+`is_configured() == False` and every send is a silent no-op.
+
+| Var | Purpose |
+|-----|---------|
+| `TENTACLE_APNS_KEY` | the .p8 private key's PEM text (`\n` escapes accepted) |
+| `TENTACLE_APNS_KEY_FILE` | …or a path to read it from instead |
+| `TENTACLE_APNS_KEY_ID` | the key's 10-character Key ID |
+| `TENTACLE_APNS_TEAM_ID` | your 10-character Apple Team ID |
+| `TENTACLE_APNS_TOPIC` | the app's bundle id (APNs calls this the "topic") |
+| `TENTACLE_APNS_ENV` | `production` (default) or `sandbox` |
+
+The key is a secret → SSM SecureString, like the others.
+
+**Getting the key** (once, in the Apple Developer portal — a *paid* membership;
+free provisioning can't do push):
+
+1. Certificates, Identifiers & Profiles → **Keys** → ➕ → tick **Apple Push
+   Notifications service (APNs)** → Continue → Register.
+2. **Download the .p8** — Apple lets you download it exactly once. Note the Key ID
+   shown next to it, and the Team ID in the top-right of the portal.
+3. Identifiers → your App ID → tick **Push Notifications** → Save.
+
+**Which host to point at.** A locally-signed build carries
+`aps-environment: development` (see `App.entitlements`) and so registers against
+the APNs **sandbox** — set `TENTACLE_APNS_ENV=sandbox` to reach a device you
+deployed from Xcode. TestFlight/App Store builds are `production`, the default.
+The same .p8 works for both; only the host differs. Get this pair wrong and APNs
+answers `BadDeviceToken`, which the sender treats as a dead token and prunes — so
+if pushes silently stop after a build-type change, this is the first thing to check.
+
+**The two optional wheels** (`cryptography`, `h2`) are in `requirements.txt`; the
+Docker image installs them. Push stays off if they are ever absent rather than
+failing to boot.
+
 ## Database
 
 Aurora Serverless v2 Postgres (auto-pauses to 0 ACU when idle). The **community,
