@@ -428,6 +428,130 @@ h1 {
   gap: 8px;
 }
 
+/* --- Notifications inbox ---------------------------------------------------
+   The list behind the bell. A row is avatar · text · age, and the whole row is
+   the hit target (a notification that only opens from its avatar is a row you
+   have to aim at). Rows that arrived since you last looked carry a tonal wash
+   plus a dot; opening the inbox clears the BADGE but leaves the marks up for
+   the visit, so you can still see what was new. NotificationsView lives on the
+   community branch — same split as `.notif-empty` above. */
+.notif-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.notif-row + .notif-row {
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+.notif-hit {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 8px;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.notif-hit {
+  cursor: pointer;
+}
+
+button.notif-hit:active {
+  background: var(--md-surface-container-high);
+}
+
+/* The unread wash sits on the row (not the button) so it also covers the
+   rows that have nothing to open and render as a plain span. */
+.notif-row.unread {
+  background: var(--md-secondary-container);
+  border-radius: var(--shape-m);
+}
+
+.notif-row.unread + .notif-row.unread {
+  border-top-color: transparent;
+}
+
+/* The dot: drawn on the text block's leading edge, so it reads as belonging to
+   the message rather than to the face beside it. */
+.notif-row.unread .notif-title::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  vertical-align: middle;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+}
+
+.notif-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0; /* lets the two lines below actually truncate */
+  flex: 1;
+}
+
+.notif-title {
+  font-size: 0.95rem;
+  line-height: 1.3;
+}
+
+/* The supporting line (a comment, an assignment title) is one line — the inbox
+   is a list of what happened, not the content itself. */
+.notif-detail {
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notif-when {
+  flex: none;
+  align-self: flex-start;
+  padding-top: 2px;
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- The bell's badge -------------------------------------------------------
+   A count on the Home header's bell. `.corner-btn` is the button; the badge is
+   absolutely placed against it, so the button needs the positioning context. */
+.corner-btn.has-badge {
+  position: relative;
+}
+
+.notif-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border-radius: var(--shape-full);
+  background: var(--md-error);
+  /* Literal white, not a token: the palette has no --md-on-error, and both
+     themes' --md-error are saturated reds that white reads cleanly on. */
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
 /* The gear at the right edge of a section's app bar */
 .bar-gear {
   color: var(--md-on-surface-variant);
@@ -4539,7 +4663,7 @@ input[type="password"]:focus {
   display: flex;
   flex-direction: column;
   padding: 6px;
-  border-radius: var(--shape-md, 12px);
+  border-radius: var(--shape-m);
   background: var(--md-surface);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
   border: 1px solid var(--md-outline-variant, rgba(0, 0, 0, 0.12));
@@ -4602,7 +4726,7 @@ input[type="password"]:focus {
 .cropper-stage {
   position: relative;
   overflow: hidden;
-  border-radius: var(--shape-md, 12px);
+  border-radius: var(--shape-m);
   background: #000;
   touch-action: none; /* we handle pan/zoom ourselves */
   cursor: grab;
@@ -4985,7 +5109,7 @@ input[type="password"]:focus {
   gap: 12px;
   margin-top: 12px;
   padding: 10px 12px;
-  border-radius: var(--shape-md, 12px);
+  border-radius: var(--shape-m);
   background: var(--md-surface-container);
 }
 
@@ -5073,7 +5197,7 @@ input[type="password"]:focus {
   gap: 2px;
   margin-top: 14px;
   padding: 16px 14px 12px;
-  border-radius: var(--shape-md, 12px);
+  border-radius: var(--shape-m);
   background: var(--mint-container);
   color: var(--on-mint-container);
   text-align: center;
