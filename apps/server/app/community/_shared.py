@@ -559,6 +559,9 @@ class AssignmentNew(BaseModel):
     # The Classwork topic to file this under (one of the class's topics), or None
     # for no topic. Checked against the class server-side.
     topic_id: int | None = None
+    # Ask for a recorded take of something the Library doesn't have. Only meaningful
+    # with no piece attached — with one, a take is already how it's turned in.
+    needs_recording: bool = False
 
 
 class AssignmentEdit(BaseModel):
@@ -582,6 +585,7 @@ class AssignmentEdit(BaseModel):
     # Replaces the whole attached list when present (the picker always sends the
     # full set). Absent leaves the pieces alone; an empty list detaches them all.
     pieces: list[AssignmentPieceIn] | None = None
+    needs_recording: bool | None = None
 
 
 class ClassroomEdit(BaseModel):
@@ -1315,7 +1319,7 @@ def _assignments_payload(
     rows = conn.execute(
         "SELECT a.id, a.title, a.body, a.piece_title, a.due_at, a.created_at, "
         "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
-        "a.piece_kind, a.piece_musicxml_url, a.topic_id, "
+        "a.piece_kind, a.piece_musicxml_url, a.topic_id, a.needs_recording, "
         "u.username, u.display_name, u.instrument, u.avatar "
         "FROM assignments a JOIN users u ON u.id = a.author_id "
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
@@ -1476,10 +1480,15 @@ def _assignments_payload(
             # "source:ext_id" of each attached piece YOU have a graded run of —
             # the per-piece tick on a multi-piece assignment.
             "played_pieces": sorted(my_played.get(r["id"], ())),
-            # An assignment with a piece is turned in by SUBMITTING a graded take
-            # (recording + score together), not by ticking a box — the client
+            # Turned in by SUBMITTING a take rather than ticking a box — true for
+            # an assignment with a piece (graded automatically) AND for a
+            # piece-less one the teacher asked for a recording of. The client
             # shows the checkbox only when this is false.
-            "requires_recording": bool(attached.get(r["id"])),
+            "requires_recording": bool(attached.get(r["id"]) or r["needs_recording"]),
+            # No piece to grade against: the take is evidence, and the teacher's
+            # hand mark is the only grade it will ever have.
+            "needs_recording": bool(r["needs_recording"]),
+            "ungraded": bool(r["needs_recording"] and not attached.get(r["id"])),
             "submitted": r["id"] in my_submissions,
             "submitted_count": submitted_counts.get(r["id"], 0),
             "submitted_best": (

@@ -484,6 +484,17 @@ def init_db(conn: db_pg.Conn) -> None:
         ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_note TEXT;
         ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_by INTEGER;
         ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_at TEXT;
+        -- "Turn in a recording" with no catalog piece attached: the teacher asks for
+        -- a take of something the Library doesn't have (the recital piece, a school
+        -- part, four bars of a bowing they demonstrated). Set only on a piece-less
+        -- assignment; with a piece attached, a recording is already how it's turned in.
+        ALTER TABLE assignments ADD COLUMN IF NOT EXISTS
+            needs_recording BOOLEAN NOT NULL DEFAULT FALSE;
+        -- A take of something the engine can't grade has NO automatic score — the
+        -- teacher's hand mark is the grade. So the column stops being mandatory;
+        -- NULL now means "turned in, not yet marked". Idempotent: dropping a NOT NULL
+        -- that is already dropped is a no-op.
+        ALTER TABLE assignment_runs ALTER COLUMN score DROP NOT NULL;
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

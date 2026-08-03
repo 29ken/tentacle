@@ -413,8 +413,8 @@ def add_assignment(
         "INSERT INTO assignments "
         "(classroom_id, author_id, title, body, piece_title, "
         "piece_source, piece_ext_id, piece_composer, piece_instrument, "
-        "piece_kind, piece_musicxml_url, due_at, topic_id, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "piece_kind, piece_musicxml_url, due_at, topic_id, needs_recording, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             class_id,
             user["id"],
@@ -424,6 +424,9 @@ def add_assignment(
             *piece_ref,
             due,
             topic_id,
+            # Only meaningful with nothing attached — with a piece, a take is
+            # already how the assignment is turned in.
+            bool(body.needs_recording) and not attached,
             cdb.utcnow_iso(),
         ),
     )
@@ -498,6 +501,9 @@ def edit_assignment(
                 raise HTTPException(status_code=400, detail="that topic isn't in this class")
         sets.append("topic_id = ?")
         params.append(body.topic_id)
+    if "needs_recording" in sent:
+        sets.append("needs_recording = ?")
+        params.append(bool(body.needs_recording))
     attached = _parse_pieces(list(body.pieces)) if "pieces" in sent else None
     if attached is not None:
         # Keep the denormalised first piece on the assignment row in step, so a
@@ -662,6 +668,11 @@ def mark_assignment_done(
         raise HTTPException(
             status_code=400,
             detail="play the piece and turn in the take — this one can't be ticked off",
+        )
+    if assignment["needs_recording"]:
+        raise HTTPException(
+            status_code=400,
+            detail="record it and turn the take in — this one can't be ticked off",
         )
     conn.execute(
         "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?) "
@@ -851,7 +862,7 @@ def submit_assignment_take(
     class_id: int,
     assignment_id: int,
     audio: UploadFile = File(...),
-    score: float = Form(...),
+    score: float | None = Form(None),
     notes_hit: int | None = Form(None),
     notes_total: int | None = Form(None),
     duration_s: float | None = Form(None),
@@ -871,9 +882,13 @@ def submit_assignment_take(
     _require_member(conn, class_id, user)
     assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
     attached = _attached_pieces(conn, assignment)
-    if not attached:
+    if not attached and not assignment["needs_recording"]:
         raise HTTPException(status_code=400, detail="this assignment has no piece to play")
-    if not 0 <= score <= 100:
+    if attached and score is None:
+        # A take OF a set piece is graded by the engine, so its score travels with
+        # it; only a piece-less recording arrives unmarked.
+        raise HTTPException(status_code=400, detail="that take is missing its score")
+    if score is not None and not 0 <= score <= 100:
         raise HTTPException(status_code=400, detail="that isn't a score")
     mime = normalize_audio_mime(audio.content_type)
     if mime is None:
@@ -925,6 +940,10 @@ def submit_assignment_take(
         (assignment_id, user["id"], now),
     )
     who = user["display_name"] or user["username"]
+    # A piece-less take arrives with no score at all, so the notification says what
+    # happened without inventing a number — "score" is simply absent, and the
+    # renderer already drops meta it doesn't find.
+    graded = score is not None
     notifications.notify_many(
         conn,
         _class_teacher_ids(conn, class_id),
@@ -934,9 +953,13 @@ def submit_assignment_take(
         meta={
             "class_id": class_id,
             "title": assignment["title"],
-            "score": round(score),
+            **({"score": round(score)} if graded else {}),
         },
-        push_text=("Homework turned in", f"{who} submitted {assignment['title']} · {round(score)}"),
+        push_text=(
+            "Homework turned in",
+            f"{who} submitted {assignment['title']}"
+            + (f" · {round(score)}" if graded else " — ready to mark"),
+        ),
     )
     stats = _run_stats(conn, assignment_id, user["id"])
     return {
@@ -945,7 +968,10 @@ def submit_assignment_take(
         "verified": True,
         "submitted": True,
         "submission_id": run_id,
+        # None on a piece-less take: nothing has graded it yet, and the teacher's
+        # hand mark is the only grade it will get.
         "score": score,
+        "ungraded": score is None,
         "attempts": stats["attempts"],
         "best_score": stats["best"],
         "pieces_played": stats["pieces"],
@@ -1323,8 +1349,11 @@ def assignment_progress(
             "pieces_total": len(attached),
             "due_at": assignment["due_at"],
             "due_state": _due_state(assignment["due_at"], done=False),
-            # With a piece attached, turning in means submitting a take.
-            "requires_recording": bool(attached),
+            # Turned in as a take — with a piece (engine-graded) or without one
+            # (yours to mark).
+            "requires_recording": bool(attached) or bool(assignment["needs_recording"]),
+            "needs_recording": bool(assignment["needs_recording"]),
+            "ungraded": bool(assignment["needs_recording"]) and not attached,
         },
         "students": rows,
         "counts": {
@@ -1337,6 +1366,124 @@ def assignment_progress(
             # teacher's actual to-do list for this assignment.
             "awaiting_reply": sum(
                 1 for r in rows if r["submitted"] and not r["replied"]
+            ),
+        },
+    }
+
+
+@router.get("/classrooms/{class_id}/me/grades")
+def my_grades(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Your OWN record in this class, assignment by assignment (any member).
+
+    The gradebook is the teacher's and stays teacher-only — a student has no
+    business reading the class's marks. But until this existed a student could see
+    a chip on each card and nothing else: no way to look at their own term, spot
+    the two things they never turned in, or watch a score climb. That's the half
+    of the feedback loop that belongs to the person doing the work.
+
+    Deliberately no class average and no ranking: this is a student's own arc, not
+    their standing against classmates."""
+    _require_member(conn, class_id, user)
+    uid = user["id"]
+    assignments = conn.execute(
+        "SELECT id, title, due_at, topic_id, piece_source, piece_musicxml_url, "
+        "needs_recording, created_at FROM assignments WHERE classroom_id = ? ORDER BY id DESC",
+        (class_id,),
+    ).fetchall()
+    with_pieces = {
+        r["assignment_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT p.assignment_id FROM assignment_pieces p "
+            "JOIN assignments a ON a.id = p.assignment_id WHERE a.classroom_id = ?",
+            (class_id,),
+        )
+    }
+    done_ids = {
+        r["assignment_id"]
+        for r in conn.execute(
+            "SELECT ad.assignment_id FROM assignment_done ad "
+            "JOIN assignments a ON a.id = ad.assignment_id "
+            "WHERE a.classroom_id = ? AND ad.user_id = ?",
+            (class_id, uid),
+        )
+    }
+    stats = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT ar.assignment_id, COUNT(*) AS attempts, MAX(ar.score) AS best, "
+            "MAX(COALESCE(ar.override_score, ar.score)) "
+            "  FILTER (WHERE ar.submitted_at IS NOT NULL) AS submitted_best, "
+            "MAX(ar.score) FILTER (WHERE ar.submitted_at IS NOT NULL) AS engine_best, "
+            "COUNT(*) FILTER (WHERE ar.override_score IS NOT NULL) AS overrides, "
+            "COUNT(*) FILTER (WHERE ar.submitted_at IS NOT NULL) AS submissions, "
+            "MIN(ar.submitted_at) AS first_submitted_at "
+            "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
+            "WHERE a.classroom_id = ? AND ar.user_id = ? GROUP BY ar.assignment_id",
+            (class_id, uid),
+        )
+    }
+    comments = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT c.assignment_id, COUNT(*) AS n, "
+            "COUNT(*) FILTER (WHERE c.author_id <> ?) AS from_others "
+            "FROM assignment_comments c JOIN assignments a ON a.id = c.assignment_id "
+            "WHERE a.classroom_id = ? AND c.student_id = ? GROUP BY c.assignment_id",
+            (uid, class_id, uid),
+        )
+    }
+    rows = []
+    for a in assignments:
+        by_take = (
+            a["id"] in with_pieces
+            or bool(a["piece_musicxml_url"] and a["piece_source"])
+            or bool(a["needs_recording"])
+        )
+        run = stats.get(a["id"])
+        submitted = run is not None and run["submissions"] > 0
+        done = a["id"] in done_ids
+        rows.append(
+            {
+                "id": a["id"],
+                "title": a["title"],
+                "due_at": a["due_at"],
+                "due_state": _due_state(a["due_at"], done=(done or submitted)),
+                "topic_id": a["topic_id"],
+                "created_at": a["created_at"],
+                "requires_recording": by_take,
+                # No piece to grade against, so it stays unscored until the teacher
+                # marks it — which is a different thing from "not handed in".
+                "ungraded": bool(a["needs_recording"]) and a["id"] not in with_pieces,
+                "score": run["submitted_best"] if run is not None else None,
+                "engine_score": run["engine_best"] if run is not None else None,
+                "overridden": run is not None and bool(run["overrides"]),
+                "best_score": run["best"] if run is not None else None,
+                "attempts": run["attempts"] if run is not None else 0,
+                "submitted": submitted,
+                "late": run is not None and _is_late(a["due_at"], run["first_submitted_at"]),
+                "done": done,
+                "comment_count": comments[a["id"]]["n"] if a["id"] in comments else 0,
+                "comments_from_others": (
+                    comments[a["id"]]["from_others"] if a["id"] in comments else 0
+                ),
+            }
+        )
+    graded = [r["score"] for r in rows if r["score"] is not None]
+    return {
+        "assignments": rows,
+        "average": (sum(graded) / len(graded)) if graded else None,
+        "counts": {
+            "assignments": len(rows),
+            "turned_in": sum(1 for r in rows if r["submitted"] or r["done"]),
+            "overdue": sum(1 for r in rows if r["due_state"] == "overdue"),
+            "graded": len(graded),
+            # Handed in and waiting on the teacher to mark it.
+            "awaiting_mark": sum(
+                1 for r in rows if r["submitted"] and r["score"] is None
             ),
         },
     }
@@ -1355,8 +1502,8 @@ def class_grades(
     Students sort by display name, assignments newest first (matching Classwork)."""
     _require_teacher(conn, class_id, user)
     assignments = conn.execute(
-        "SELECT id, title, due_at, topic_id, piece_source, piece_musicxml_url "
-        "FROM assignments WHERE classroom_id = ? ORDER BY id DESC",
+        "SELECT id, title, due_at, topic_id, piece_source, piece_musicxml_url, "
+        "needs_recording FROM assignments WHERE classroom_id = ? ORDER BY id DESC",
         (class_id,),
     ).fetchall()
     with_pieces = {
@@ -1370,8 +1517,13 @@ def class_grades(
 
     def _requires_recording(a: sqlite3.Row) -> bool:
         # Same fallback as _attached_pieces: a pre-multi-piece row keeps its one
-        # piece on the assignment itself.
-        return a["id"] in with_pieces or bool(a["piece_musicxml_url"] and a["piece_source"])
+        # piece on the assignment itself. A piece-less "turn in a recording" also
+        # counts — it too is handed in as a take, just an ungraded one.
+        return (
+            a["id"] in with_pieces
+            or bool(a["piece_musicxml_url"] and a["piece_source"])
+            or bool(a["needs_recording"])
+        )
 
     students = conn.execute(
         "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
