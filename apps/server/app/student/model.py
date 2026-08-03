@@ -352,6 +352,7 @@ class Recommendation:
     status: str = "open"                 # "open" | "done" | "dismissed"
     created_at: str = ""
     completed_at: str = ""               # set when marked "done" — the feedback-loop clock
+    closed_at: str = ""                  # last transition out of "open" — the cool-down clock
     engine: str = ""
 
     def to_dict(self) -> dict:

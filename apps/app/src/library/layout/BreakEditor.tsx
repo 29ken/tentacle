@@ -49,6 +49,14 @@ export interface BreakEditorProps {
   /** Persist and re-paginate. The caller owns storage; this component owns nothing. */
   onChange: (overrides: BreakOverrides) => void;
   onClose: () => void;
+  /**
+   * Editing is disabled because re-paginating would move the music out from under page-anchored
+   * ink the user has drawn. The list is still shown (so they can see where the turns are), but
+   * every control that changes them is disabled with `lockedReason` explaining why. Read-only,
+   * not hidden — the same honesty as the un-removable publisher rows below.
+   */
+  locked?: boolean;
+  lockedReason?: string;
 }
 
 /** How each origin is described to a player, and the colour of its chip. */
@@ -66,7 +74,14 @@ const SOURCE_TEXT: Record<BreakSource, { label: string; note: string; color: str
   yours: { label: "Yours", note: "you set this", color: "#2563eb" },
 };
 
-export function BreakEditor({ context, overrides, onChange, onClose }: BreakEditorProps) {
+export function BreakEditor({
+  context,
+  overrides,
+  onChange,
+  onClose,
+  locked = false,
+  lockedReason,
+}: BreakEditorProps) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -83,6 +98,7 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
   const publisherIsEngraved = base === "publisher";
 
   const submit = (): void => {
+    if (locked) return;
     const measure = Number.parseInt(draft.trim(), 10);
     const r = addBreak(overrides, context, measure);
     if (!r.ok) {
@@ -95,6 +111,7 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
   };
 
   const drop = (measure: number): void => {
+    if (locked) return;
     const r = removeBreak(overrides, context, measure);
     if (!r.ok) {
       setError(r.error);
@@ -120,6 +137,15 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
         Measures {context.first}–{context.last}.
       </p>
 
+      {locked && (
+        <p
+          role="note"
+          style={{ ...noteStyle, opacity: 1, color: "#fca5a5" }}
+        >
+          {lockedReason ?? "Page turns are locked because you’ve drawn on this score."}
+        </p>
+      )}
+
       {entries.length === 0 ? (
         <p style={noteStyle}>The whole piece fits one page.</p>
       ) : (
@@ -139,9 +165,9 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
                 <button
                   type="button"
                   aria-label={`Remove the page turn at measure ${e.measure}`}
-                  title={blocked ?? "Remove this page turn"}
-                  style={{ ...iconBtn, opacity: blocked ? 0.35 : 1 }}
-                  disabled={blocked !== null}
+                  title={locked ? (lockedReason ?? "Locked") : (blocked ?? "Remove this page turn")}
+                  style={{ ...iconBtn, opacity: locked || blocked ? 0.35 : 1 }}
+                  disabled={locked || blocked !== null}
                   onClick={() => drop(e.measure)}
                 >
                   ✕
@@ -173,7 +199,8 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
           value={draft}
           placeholder={String(Math.min(context.last, context.first + 8))}
           aria-label="Measure number"
-          style={inputStyle}
+          disabled={locked}
+          style={{ ...inputStyle, opacity: locked ? 0.5 : 1 }}
           onChange={(e) => {
             setDraft(e.target.value);
             setError(null);
@@ -182,7 +209,12 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
             if (e.key === "Enter") submit();
           }}
         />
-        <button type="button" style={primaryBtn} onClick={submit} disabled={draft.trim() === ""}>
+        <button
+          type="button"
+          style={primaryBtn}
+          onClick={submit}
+          disabled={locked || draft.trim() === ""}
+        >
           Add
         </button>
       </div>
@@ -200,7 +232,7 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
         <button
           type="button"
           style={secondaryBtn}
-          disabled={!publisherIsEngraved || !dirty}
+          disabled={locked || !publisherIsEngraved || !dirty}
           title={
             publisherIsEngraved
               ? "Drop your edits and follow the printed edition"
@@ -216,7 +248,7 @@ export function BreakEditor({ context, overrides, onChange, onClose }: BreakEdit
         <button
           type="button"
           style={secondaryBtn}
-          disabled={publisherIsEngraved || !dirty}
+          disabled={locked || publisherIsEngraved || !dirty}
           title={
             publisherIsEngraved
               ? "This edition’s own page turns are engraved into the file, so they can’t be replaced yet."

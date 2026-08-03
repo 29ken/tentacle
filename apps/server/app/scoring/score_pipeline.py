@@ -736,7 +736,42 @@ def _get_repeat_segments_uncached(
         else:
             segments.append([s, e])
 
+    _trim_anacrusis_on_repeat(segments, musicxml_path, file_mtime)
     return tuple((s, e) for s, e in segments)
+
+
+def _trim_anacrusis_on_repeat(
+    segments: list[list[float]], musicxml_path: str, file_mtime: float
+) -> None:
+    """Drop the replayed pickup from a repeat that returns to the top of the piece, in
+    place — but only when doing so is metrically correct.
+
+    music21's ``expandRepeats`` sends a repeat back to the PHYSICAL top of the piece:
+    offset 0, i.e. the anacrusis (pickup) note. When the bar just before the repeat is
+    INCOMPLETE, that is exactly right — it plus the pickup make one full bar straddling
+    the repeat (the standard way an upbeat is engraved with a repeat), and the pickup
+    must sound again. But when that bar is already FULL, replaying the pickup wedges an
+    extra beat into the seam: a piece that opens on an upbeat hiccups on every repeat,
+    playing the pickup's beat one time too many. Common in library/uploaded scores whose
+    final bar wasn't shortened to match the anacrusis.
+
+    We tell the two apart by the downbeat phase — real downbeats sit at ``pickup + k*bar``
+    — of the beat the previous pass ended on. On a downbeat, the last bar was full, so the
+    returning pass is re-pointed from the top (0) to the first downbeat (``pickup``); off a
+    downbeat, the final bar was partial and the pickup is left to complete it. Per pass, so
+    a multi-repeat piece is fixed at every seam; a pickup-free piece is never touched.
+    """
+    bar_len, pickup = _get_meter_uncached(musicxml_path, file_mtime)
+    if pickup <= 1e-6 or bar_len <= 1e-6:
+        return
+    for i in range(1, len(segments)):
+        start, end = segments[i]
+        if abs(start) > 1e-6:  # this pass doesn't return to the top — no pickup to shed
+            continue
+        phase = (segments[i - 1][1] - pickup) % bar_len
+        on_downbeat = phase < 1e-6 or bar_len - phase < 1e-6
+        if on_downbeat and end - pickup > 1e-6:
+            segments[i][0] = pickup
 
 
 if __name__ == "__main__":

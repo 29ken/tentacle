@@ -1,6 +1,6 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { track } from "../analytics/track.ts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
@@ -23,6 +23,9 @@ import { Select } from "../ui/Select.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
+import { useStudioPrefs } from "../state/useStudioPrefs.ts";
+import { useDiagnostic } from "../state/useDiagnostic.ts";
+import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
 import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
 
 const MODES: { id: ThemeMode; key: MsgKey }[] = [
@@ -714,9 +717,56 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
 }
 
 /**
+ * Start the cold-start skill check from Settings, any time.
+ *
+ * The always-on banner (onboarding/Diagnostic) only nudges until the check is
+ * done, and it can be swiped away — so without a permanent entry point a user
+ * who dismissed it can't get back to it. This row launches the same guided
+ * runner on demand, and once complete offers a re-take to refresh the skill
+ * map. Rendered only when the server actually offers a diagnostic (signed in,
+ * supported build); the runner is its own full-screen overlay.
+ */
+function SkillCheckRow() {
+  const info = useDiagnostic((s) => s.info);
+  const refresh = useDiagnostic((s) => s.refresh);
+  const [running, setRunning] = useState(false);
+
+  // The banner fetches at app root / on auth change; pull fresh status when the
+  // user lands on Settings so the label and "complete" state match the server.
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  if (!info || info.probes.length === 0) return null;
+  const done = info.is_complete;
+
+  return (
+    <>
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Skill check</span>
+          <span className="settings-row-sub">
+            {done
+              ? "You've done it. Re-take the ~3-minute check to refresh your skill map."
+              : "A ~3-minute check so practice targets your real weak spots."}
+          </span>
+        </div>
+        <button className="tonal" onClick={() => setRunning(true)}>
+          {done ? "Re-take" : "Start"}
+        </button>
+      </div>
+      {running && (
+        <DiagnosticRunner probes={info.probes} onClose={() => setRunning(false)} />
+      )}
+    </>
+  );
+}
+
+/**
  * App settings. Today: appearance (System/Light/Dark), the player's instrument,
- * Sound Check, the per-device latency calibration, the practice-server address,
- * replaying the guided tour, notification opt-ins, and the account (sign out).
+ * Sound Check, the skill check, the per-device latency calibration, the
+ * practice-server address, replaying the guided tour, notification opt-ins, and
+ * the account (sign out).
  */
 export function SettingsView({
   onRunSoundCheck,
@@ -736,6 +786,8 @@ export function SettingsView({
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
+  const autoSession = useStudioPrefs((s) => s.autoSession);
+  const setAutoSession = useStudioPrefs((s) => s.setAutoSession);
   const colorblind = useTheme((s) => s.colorblind);
   const setColorblind = useTheme((s) => s.setColorblind);
   const textScale = useTheme((s) => s.textScale);
@@ -866,6 +918,7 @@ export function SettingsView({
             </button>
           </div>
         )}
+        <SkillCheckRow />
         <div className="settings-row">
           <div className="settings-row-text">
             <span className="settings-row-title">Audio latency</span>
@@ -874,6 +927,21 @@ export function SettingsView({
             </span>
           </div>
           <CalibrateLatencyButton />
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Automatic practice sessions</span>
+            <span className="settings-row-sub">
+              Starting a graded activity — scales, a piece, an assignment — quietly opens a
+              practice session in the background, so the time counts without opening the Studio
+              first.
+            </span>
+          </div>
+          <Toggle
+            checked={autoSession}
+            onChange={setAutoSession}
+            label="Automatic practice sessions"
+          />
         </div>
         <div className="settings-row">
           <div className="settings-row-text">

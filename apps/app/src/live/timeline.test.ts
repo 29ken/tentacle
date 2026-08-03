@@ -3,6 +3,7 @@ import {
   countInBeatsFor,
   drillToTimeline,
   effectiveTempoMap,
+  makeNotationBeat,
   makePerfClock,
   makePerfSeek,
   mergeTimelines,
@@ -328,6 +329,37 @@ describe("makePerfClock", () => {
     expect(clock(0)).toBe(0);
     expect(clock(2)).toBeCloseTo(2, 6); // slow span done
     expect(clock(6)).toBeCloseTo(4, 6); // + fast span
+  });
+});
+
+describe("makeNotationBeat (performance clock \u2192 where the cursor belongs)", () => {
+  it("without repeats the two clocks are the same number", () => {
+    const notation = makeNotationBeat(tlWith({ totalBeats: 8 }));
+    expect(notation(0)).toBe(0);
+    expect(notation(5.4)).toBeCloseTo(5.4, 6);
+  });
+
+  it("sends the cursor back to the repeated bar while the performance runs on", () => {
+    // 4 written beats played twice. Performance beat 5 is the second pass\u2019s beat 1 \u2014
+    // the cursor belongs on written beat 1, not off the end of the page.
+    const notation = makeNotationBeat(tlWith({ totalBeats: 4, segments: [[0, 4], [0, 4]] }));
+    expect(notation(3.5)).toBeCloseTo(3.5, 6);
+    expect(notation(4)).toBeCloseTo(0, 6);
+    expect(notation(5)).toBeCloseTo(1, 6);
+  });
+
+  it("follows an ending that jumps into a different span", () => {
+    // Play [0,4), then [6,8) (a second ending): performance beat 4 is written beat 6.
+    const notation = makeNotationBeat(tlWith({ totalBeats: 8, segments: [[0, 4], [6, 8]] }));
+    expect(notation(4)).toBeCloseTo(6, 6);
+    expect(notation(5.5)).toBeCloseTo(7.5, 6);
+  });
+
+  it("keeps counting past the end rather than snapping back", () => {
+    // The last tick of playback can land a hair past the final beat; it must stay AT the
+    // end of the music, not wrap to the top of the score.
+    const notation = makeNotationBeat(tlWith({ totalBeats: 4, segments: [[0, 4], [0, 4]] }));
+    expect(notation(8.05)).toBeGreaterThan(3.9);
   });
 });
 

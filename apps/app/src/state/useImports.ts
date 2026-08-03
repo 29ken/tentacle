@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
+import { base64FromBytes, bytesFromBase64 } from "./base64.ts";
+import { dropDocPages } from "../library/pageStore.ts";
 
 /**
  * Imported score files a player pulled into the app — Stage 1 is PDF scans brought
@@ -49,24 +51,11 @@ export interface SavedImport {
 
 // --- pure, testable helpers -------------------------------------------------
 
-/** Base64 of raw bytes, chunked so a multi-MB PDF doesn't overflow the argument
- *  stack of String.fromCharCode(...). */
-export function base64FromBytes(bytes: Uint8Array): string {
-  let bin = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(bin);
-}
-
-/** Raw bytes from a base64 string. */
-export function bytesFromBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
+/** Re-exported from `state/base64.ts`, which the reader's page cache shares (it stores its
+ *  page JPEGs through the same Capacitor Filesystem base64 path). Kept exported here so every
+ *  existing caller — and this module's own tests — keep importing them from where they have
+ *  always lived. */
+export { base64FromBytes, bytesFromBase64 };
 
 /** Content hash of the bytes (SHA-256 hex where WebCrypto is available — Capacitor's
  *  custom scheme is a secure context — else a fast FNV-1a fallback). Used as the id,
@@ -176,6 +165,10 @@ interface ImportsState {
    *  bytes couldn't be stored (so the caller can report a real failure). Re-adding
    *  an existing id just moves it to the front (content-addressed dedup). */
   add: (meta: Omit<SavedImport, "addedAt">, base64: string) => Promise<SavedImport | null>;
+  /** Rename a saved scan. The title is trimmed; an empty result is a no-op so a doc can
+   *  never lose its name. No-op too if the id isn't present. Persists + notifies subscribers,
+   *  so the library grid and any open reader re-derive the new name. */
+  rename: (id: string, title: string) => void;
   remove: (id: string) => Promise<void>;
   /** The imported file's bytes as base64 for a reader (pdf.js), or null if missing. */
   readBase64: (id: string) => Promise<string | null>;
@@ -195,8 +188,24 @@ export const useImports = create<ImportsState>((set, get) => ({
     return row;
   },
 
+  rename: (id, title) => {
+    const next = title.trim();
+    if (!next) return;
+    const cur = get().list;
+    const idx = cur.findIndex((d) => d.id === id);
+    // Missing id, or the name is already what was asked for — no new array, no re-render.
+    if (idx < 0 || cur[idx].title === next) return;
+    const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
+    saveList(list);
+    set({ list });
+  },
+
   remove: async (id) => {
     await deletePinned(id);
+    // The reader caches this scan's rendered pages on disk (tens of MB for a big one), keyed by
+    // this same content hash. Deleting the score has to take them with it, or the pixels of a
+    // document nobody can open any more sit there until the cache's own budget evicts them.
+    await dropDocPages(id);
     const list = get().list.filter((d) => d.id !== id);
     saveList(list);
     set({ list });

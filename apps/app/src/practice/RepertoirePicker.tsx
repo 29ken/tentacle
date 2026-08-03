@@ -99,13 +99,11 @@ export function RepertoirePicker({ onPick, onClose }: RepertoirePickerProps) {
         </div>
 
         {!user && (
-          <p className="hint">Sign in (Account tab) and save pieces from the Library to build your repertoire.</p>
+          <p className="hint">Sign in (Account tab) to see your repertoire.</p>
         )}
         {user && items === null && !error && <p className="hint">Loading…</p>}
         {user && items?.length === 0 && (
-          <p className="hint">
-            Nothing saved yet. Find a piece in the Library and tap “Add to repertoire”.
-          </p>
+          <p className="hint">Nothing saved yet.</p>
         )}
 
         {items && items.length > 0 && (

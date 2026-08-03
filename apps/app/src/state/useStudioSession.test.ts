@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
 
 import { recordStudioSession } from "../api/student.ts";
 import { feedStudioPitch } from "./studioListener.ts";
+import { dayKey } from "./studioTime.ts";
+import { useStudioPrefs } from "./useStudioPrefs.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const mockedRecord = vi.mocked(recordStudioSession);
@@ -13,10 +15,14 @@ beforeEach(() => {
   useStudioSession.setState({
     session: null,
     onBreak: false,
+    breakManual: false,
+    breakSince: null,
     activeTool: "",
     sessionMs: 0,
     sessionTools: [],
     sessionEvents: [],
+    sessionBreakMs: 0,
+    summary: null,
   });
 });
 
@@ -83,6 +89,134 @@ describe("useStudioSession — per-session tracking", () => {
   });
 });
 
+describe("useStudioSession — break mode", () => {
+  it("stamps when a break began and clears it on resume", () => {
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().breakSince).toBeNull();
+
+    useStudioSession.getState().setBreak(true);
+    const s = useStudioSession.getState();
+    expect(s.onBreak).toBe(true);
+    expect(s.breakManual).toBe(false); // the idle detector's doing
+    expect(s.breakSince).toBeGreaterThan(0);
+
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: false, breakSince: null });
+  });
+
+  it("holds a chosen break against the idle detector until resume", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().startBreak();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: true, breakManual: true });
+
+    // The ticker sees the player make a sound and tries to restart the clock.
+    useStudioSession.getState().setBreak(false);
+    expect(useStudioSession.getState().onBreak).toBe(true);
+
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: false, breakManual: false });
+  });
+
+  it("taking over an idle break keeps its start time and adds no second event", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBreak(true);
+    const since = useStudioSession.getState().breakSince;
+    useStudioSession.getState().startBreak();
+
+    const s = useStudioSession.getState();
+    expect(s.breakManual).toBe(true);
+    expect(s.breakSince).toBe(since); // away since the detector tripped, not since the tap
+    expect(s.sessionEvents.map((e) => e.kind)).toEqual(["break_start"]);
+  });
+
+  it("ignores a chosen break outside a session", () => {
+    useStudioSession.getState().startBreak();
+    expect(useStudioSession.getState().onBreak).toBe(false);
+  });
+});
+
+describe("useStudioSession — leave summary", () => {
+  beforeEach(() => vi.useFakeTimers({ now: Date.parse("2026-07-29T10:00:00.000Z") }));
+  afterEach(() => vi.useRealTimers());
+
+  it("reports session, today and break time for the visit that just ended", () => {
+    useStudioSession.setState({ totals: { daily: {}, lifetimeMs: 0 } });
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000); // 10 min practised
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(120_000); // 2 min away
+    useStudioSession.getState().resume();
+    useStudioSession.getState().accrue(300_000); // 5 more min
+    vi.advanceTimersByTime(1_000);
+    useStudioSession.getState().leave();
+
+    const s = useStudioSession.getState().summary!;
+    expect(s.sessionMs).toBe(900_000);
+    expect(s.todayMs).toBe(900_000); // this session is all of today so far
+    expect(s.breakMs).toBe(120_000);
+    expect(s.wallMs).toBeGreaterThanOrEqual(900_000);
+  });
+
+  it("separates this session from the rest of today", () => {
+    // An earlier session already banked 20 minutes into today's bucket.
+    useStudioSession.setState({ totals: { daily: { [dayKey()]: 1_200_000 }, lifetimeMs: 1_200_000 } });
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(300_000);
+    useStudioSession.getState().leave();
+
+    const s = useStudioSession.getState().summary!;
+    expect(s.sessionMs).toBe(300_000);
+    expect(s.todayMs).toBe(1_500_000); // 20 + 5 min
+  });
+
+  it("counts a break still running when the player walks out", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(90_000);
+    useStudioSession.getState().leave(); // straight out from the break screen
+
+    expect(useStudioSession.getState().summary!.breakMs).toBe(90_000);
+  });
+
+  it("adds up several breaks across the session", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().setBreak(true);
+    vi.advanceTimersByTime(30_000);
+    useStudioSession.getState().setBreak(false);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(45_000);
+    useStudioSession.getState().resume();
+    useStudioSession.getState().leave();
+
+    expect(useStudioSession.getState().summary!.breakMs).toBe(75_000);
+  });
+
+  it("stays silent for a visit too short to be worth reporting", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(5_000);
+    useStudioSession.getState().leave();
+    expect(useStudioSession.getState().summary).toBeNull();
+  });
+
+  it("clears on dismiss, and a new session clears a stale one", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().leave();
+    expect(useStudioSession.getState().summary).not.toBeNull();
+
+    useStudioSession.getState().dismissSummary();
+    expect(useStudioSession.getState().summary).toBeNull();
+
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().leave();
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().summary).toBeNull();
+  });
+});
+
 describe("useStudioSession — passive session journal", () => {
   it("records tool changes and break transitions stamped with the active clock", () => {
     useStudioSession.getState().enter();
@@ -111,6 +245,17 @@ describe("useStudioSession — passive session journal", () => {
     expect(useStudioSession.getState().sessionEvents).toEqual([]);
   });
 
+  it("journals a chosen break as manual, and resume ends it", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(300_000);
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().resume();
+
+    const events = useStudioSession.getState().sessionEvents;
+    expect(events.map((e) => e.kind)).toEqual(["break_start", "break_end"]);
+    expect(events[0]).toMatchObject({ detail: "manual", active_ms: 300_000 });
+  });
+
   it("caps the journal at 500 events, keeping the newest", () => {
     useStudioSession.getState().enter();
     for (let i = 0; i < 300; i++) {
@@ -120,5 +265,48 @@ describe("useStudioSession — passive session journal", () => {
     const events = useStudioSession.getState().sessionEvents;
     expect(events).toHaveLength(500);
     expect(events[499].detail).toBe("metronome"); // newest kept, oldest dropped
+  });
+});
+
+describe("useStudioSession — ambient (auto-started) sessions", () => {
+  beforeEach(() => {
+    useStudioPrefs.setState({ autoSession: true });
+  });
+
+  it("ensureAmbient starts a private background session", () => {
+    useStudioSession.getState().ensureAmbient();
+    const session = useStudioSession.getState().session;
+    expect(session).not.toBeNull();
+    expect(session!.origin).toBe("ambient");
+    expect(session!.visibility).toBe("private");
+  });
+
+  it("ensureAmbient never restarts a session that is already open", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(30_000);
+    useStudioSession.getState().ensureAmbient();
+    expect(useStudioSession.getState().sessionMs).toBe(30_000); // clock untouched
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+  });
+
+  it("ensureAmbient is a no-op when the settings switch is off", () => {
+    useStudioPrefs.setState({ autoSession: false });
+    useStudioSession.getState().ensureAmbient();
+    expect(useStudioSession.getState().session).toBeNull();
+  });
+
+  it("enter() opens a deliberate session; adopt() claims an ambient one", () => {
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+    useStudioSession.getState().leave();
+
+    useStudioSession.getState().ensureAmbient();
+    useStudioSession.getState().adopt();
+    expect(useStudioSession.getState().session!.origin).toBe("studio");
+  });
+
+  it("adopt() without a session is a no-op", () => {
+    useStudioSession.getState().adopt();
+    expect(useStudioSession.getState().session).toBeNull();
   });
 });

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { dynamicGain, gridFor, scheduleEventsFrom, voiceEnvelope } from "./melodyPlayer.ts";
+import {
+  chordVoiceScale,
+  durationLoudnessGain,
+  dynamicGain,
+  gridFor,
+  scheduleEventsFrom,
+  SYNTH_FALLBACK_MATCH,
+  vibratoDepthFor,
+  vibratoOnsetSec,
+  voiceDetunes,
+  voiceEnvelope,
+} from "./melodyPlayer.ts";
 import type { SampleGrid } from "./sampler.ts";
 import { buildPlayPlan, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 
@@ -152,5 +163,114 @@ describe("gridFor", () => {
     expect(gridFor({ piano: null }, "piano")).toBeNull();
     expect(gridFor(bank, "violin")).toBeNull();
     expect(gridFor(undefined, "piano")).toBeNull();
+  });
+
+  it("never samples a violin double stop — baked sample vibrato makes the interval wobble", () => {
+    const violin = { hz: [440], buffers: [] } as unknown as SampleGrid;
+    const both = { piano, violin };
+    expect(gridFor(both, "violin", 2)).toBeNull(); // dyad → pure synth
+    expect(gridFor(both, "violin", 1)).toBe(violin); // melody stays sampled
+    expect(gridFor(both, "piano", 2)).toBe(piano); // piano renders are steady — chords stay sampled
+  });
+});
+
+describe("chord voices are a beat-free tuning reference", () => {
+  it("a chord member is one pure saw; a solo note keeps the ±4c chorus pair", () => {
+    // Two saws ±4c apart guarantee ~2–4 Hz beating at an octave's coincident partial,
+    // which a string player hears as the octave being out of tune.
+    expect(voiceDetunes(true)).toEqual([0]);
+    expect(voiceDetunes(false)).toEqual([-4, 4]);
+  });
+
+  it("a chord vibrates with real, tasteful depth — coherent motion keeps the interval exact", () => {
+    // The earlier over-correction (3c) read as lifeless; because chord voices share one LFO
+    // rate and start together they shift by the identical cents, so the interval is preserved
+    // at any depth (measured ±0.5c at 8c) — no reason to starve the dyad of vibrato.
+    expect(vibratoDepthFor(true)).toBeGreaterThanOrEqual(7);
+    expect(vibratoDepthFor(true)).toBeLessThanOrEqual(vibratoDepthFor(false));
+    expect(vibratoDepthFor(false)).toBe(9);
+  });
+});
+
+describe("vibratoOnsetSec (vibrato speaks through the note, not only at its end)", () => {
+  it("establishes within ~150 ms even on a long note", () => {
+    expect(vibratoOnsetSec(2)).toBeLessThanOrEqual(0.18);
+  });
+
+  it("a quarter note reaches full vibrato well before its end", () => {
+    // 0.75 s note: full vibrato by ≤0.19 s → present for its whole middle and tail, not just
+    // the final 32nd (the "lower voice only audible at the very end" report).
+    expect(vibratoOnsetSec(0.75)).toBeLessThan(0.75 * 0.4);
+  });
+});
+
+describe("durationLoudnessGain (even perceived loudness across note lengths)", () => {
+  it("boosts a short note and leaves a long one alone", () => {
+    // A 0.12–0.2 s synth note renders 3.5–4 dB quieter than a held one; the boost closes it.
+    expect(durationLoudnessGain(0.15)).toBeGreaterThan(1.4); // ≈ +3.5 dB
+    expect(durationLoudnessGain(1.6)).toBeLessThan(1.05); // held note ≈ unchanged
+  });
+
+  it("is monotonic — the shorter the note, the bigger the boost, and it never runs away", () => {
+    expect(durationLoudnessGain(0.1)).toBeGreaterThan(durationLoudnessGain(0.3));
+    expect(durationLoudnessGain(0.3)).toBeGreaterThan(durationLoudnessGain(0.8));
+    expect(durationLoudnessGain(0)).toBeLessThanOrEqual(1.7); // capped
+  });
+});
+
+describe("chordVoiceScale (a double stop sits at single-note loudness)", () => {
+  it("leaves a single note completely alone", () => {
+    // Load-bearing: a melody, a scale and a drill are all monophonic, so this rule must be a
+    // no-op for them at every length — otherwise "fix the chords" quietly re-levels the app.
+    for (const dur of [0.08, 0.25, 0.5, 1, 4]) expect(chordVoiceScale(1, dur)).toBe(1);
+  });
+
+  it("ducks a chord further than equal power does", () => {
+    // 1/√n equalizes ENERGY, but the ear sums loudness across critical bands, so an
+    // equal-power dyad measured up to 3 dB louder than a single note. n^-0.7 is the
+    // measured centre; it must therefore sit below 1/√n.
+    expect(chordVoiceScale(2, 1)).toBeLessThan(1 / Math.sqrt(2));
+    expect(chordVoiceScale(3, 1)).toBeLessThan(1 / Math.sqrt(3));
+  });
+
+  it("ducks a bigger chord more", () => {
+    expect(chordVoiceScale(3, 1)).toBeLessThan(chordVoiceScale(2, 1));
+    expect(chordVoiceScale(2, 1)).toBeLessThan(chordVoiceScale(1, 1));
+  });
+
+  it("hands a short note ONE duration boost to split instead of one per voice", () => {
+    // durationLoudnessGain lifts short notes; charged per voice it compounded, which is why
+    // short chords were the worst offenders. A short dyad must therefore be ducked more than
+    // a long one, while a long note (no boost left to share) sits at the bare exponent.
+    expect(chordVoiceScale(2, 0.15)).toBeLessThan(chordVoiceScale(2, 1.5));
+    expect(chordVoiceScale(2, 4)).toBeCloseTo(Math.pow(2, -0.7), 2);
+  });
+
+  it("never inverts — a chord voice is quieter than the note's level, never louder", () => {
+    for (const n of [2, 3, 4, 6]) {
+      for (const dur of [0.06, 0.2, 1, 3]) {
+        expect(chordVoiceScale(n, dur)).toBeGreaterThan(0);
+        expect(chordVoiceScale(n, dur)).toBeLessThan(1);
+      }
+    }
+  });
+});
+
+describe("SYNTH_FALLBACK_MATCH (the synth stand-in matches the recordings)", () => {
+  it("is a large attenuation — the synth measured 9–15 dB over the samples", () => {
+    // −12 dB. If this ever drifts back toward 1, violin double stops jump out of the line
+    // again, which is the whole bug.
+    expect(20 * Math.log10(SYNTH_FALLBACK_MATCH)).toBeGreaterThan(-15);
+    expect(20 * Math.log10(SYNTH_FALLBACK_MATCH)).toBeLessThan(-9);
+  });
+
+  it("applies exactly where gridFor refuses a sampled dyad", () => {
+    // The case that made Ken's double stops loud: the violin grid loaded fine (so the piece's
+    // single notes ARE recordings), but gridFor sends the dyad to the synth anyway.
+    const grid = { hz: [440], buffers: [], gains: [1] } as unknown as SampleGrid;
+    const bank = { violin: grid };
+    expect(gridFor(bank, "violin", 1)).toBe(grid); // single note → recording
+    expect(gridFor(bank, "violin", 2)).toBeNull(); // double stop → synth, needs the match
+    expect(bank.violin).toBeTruthy(); // …and the piece is still "sampled", so it gets it
   });
 });

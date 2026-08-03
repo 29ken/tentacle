@@ -65,6 +65,22 @@ FMAX_HZ = 2800.0  # ~F7, just above the violin's top E7 (2637 Hz)
 PITCH_SR = 32000       # resample to this for pitch tracking (from e.g. 44.1/48 kHz)
 YIN_FMIN_HZ = 98.0     # ~G2, comfortably below the violin's open G (196 Hz)
 
+# Per-instrument YIN low-frequency config. The DEFAULT (violin/viola) uses YIN_FMIN_HZ
+# (98 Hz, ~G2) + a SHORT frame tuned for fast-note accuracy — but that floor cuts off
+# the cello's low C string (C2 = 65 Hz) and nearly all of the double bass (E1 = 41 Hz),
+# and a valid autocorrelation needs the frame to span ≥2 periods of the lowest note
+# (E1's 24 ms period needs a ~48 ms frame, far longer than the fast-note frame). Those
+# instruments therefore get a LOWER fmin and a LONGER frame. The longer frame slightly
+# smears very fast notes, so it is applied ONLY to the low instruments — violin/viola's
+# range sits entirely above 98 Hz, so they keep the fast config byte-for-byte and see
+# ZERO change. Verified on synthetic tones: with these constants cello (C2↑) and bass
+# (E1↑) both track 100% within-50¢ at ±3¢ (tests/test_instrument_range.py).
+# (instrument -> (fmin_hz, min_frame_samples @ PITCH_SR))
+_YIN_INSTRUMENT_CONFIG = {
+    "cello": (60.0, 1280),   # ~40 ms frame — spans ≥2 periods of C2 (65 Hz)
+    "bass": (36.0, 2048),    # ~64 ms frame — spans ≥2 periods of E1 (41 Hz)
+}
+
 # YIN analysis frame, in samples at PITCH_SR. librosa's default (2048 = 128 ms) is
 # far longer than a fast note: it averages the autocorrelation across note
 # boundaries, which both smears pitch (≈30¢ error and octave slips on 60 ms notes)
@@ -161,7 +177,7 @@ def _frame_periodicity(
     return np.clip(out, 0.0, 1.0)
 
 
-def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
+def _detect_yin(y: np.ndarray, sr: int, hop_length: int, instrument: str | None = None):
     """Fast monophonic f0 via librosa.yin + a periodicity voicing confidence.
 
     Resamples to PITCH_SR first (most of the speed win), then runs YIN with a short
@@ -173,6 +189,11 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
     crescendo's pp notes fell below the floor (the `dynamics` bench's weak 82% RPA).
     Periodicity is ~1 for a clean tone at any amplitude, so those notes now survive,
     and it is a REAL detector confidence (loudness never was).
+
+    ``instrument`` (violin/viola/cello/bass) selects the search range + frame: the
+    default (violin/viola, or None/unknown) keeps the fast high-fmin config unchanged;
+    cello/bass drop to a lower fmin + longer frame so their low strings are searchable
+    (see ``_YIN_INSTRUMENT_CONFIG``). Only cello/bass differ from the historical path.
     """
     import librosa
 
@@ -180,11 +201,14 @@ def _detect_yin(y: np.ndarray, sr: int, hop_length: int):
         y = librosa.resample(y, orig_sr=sr, target_sr=PITCH_SR)
         sr = PITCH_SR
     hop = int(sr * 10 / 1000)  # 10 ms frames (matches HOP_MS)
+    fmin, frame_floor = _YIN_INSTRUMENT_CONFIG.get(
+        (instrument or "").strip().lower(), (YIN_FMIN_HZ, YIN_FRAME)
+    )
     # Frame must still bracket the lowest searched period; clamp for safety on
     # pathologically short clips.
-    frame = max(YIN_FRAME, 2 * hop)
+    frame = max(frame_floor, 2 * hop)
     f0 = librosa.yin(
-        y, sr=sr, fmin=YIN_FMIN_HZ, fmax=FMAX_HZ, hop_length=hop, frame_length=frame,
+        y, sr=sr, fmin=fmin, fmax=FMAX_HZ, hop_length=hop, frame_length=frame,
     )
     periodicity = _frame_periodicity(y, np.nan_to_num(f0, nan=0.0), sr, frame, hop)
     rms = librosa.feature.rms(y=y, frame_length=2 * hop, hop_length=hop)[0]
@@ -243,11 +267,18 @@ def _detect_swiftf0(y: np.ndarray, sr: int, hop_length: int):
     return freqs, confs
 
 
-def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None):
+def detect_f0(
+    y: np.ndarray, sr: int, hop_length: int,
+    engine: str | None = None, instrument: str | None = None,
+):
     """Return ``(frequencies_hz, confidences)`` for the chosen engine.
 
     ``engine`` is an optional per-request override (e.g. the client's quality
     setting); when None the env-configured engine is used. Default is fast YIN.
+    ``instrument`` (violin/viola/cello/bass) selects YIN's low-frequency search
+    config so a cello/bass low string is trackable — see ``_detect_yin``. It applies
+    to the YIN path only (SwiftF0's model floor is 65 Hz, so it can't reach those
+    strings anyway, and it is a dormant cross-check that isn't installed in prod).
     Never raises for a missing optional engine: an unavailable or failing SwiftF0
     degrades to YIN so scoring always produces a result. The confidence scale
     differs per engine — use ``active_floor()`` to gate.
@@ -259,11 +290,11 @@ def detect_f0(y: np.ndarray, sr: int, hop_length: int, engine: str | None = None
                 return _detect_swiftf0(y, sr, hop_length)
             except Exception as e:  # noqa: BLE001 - optional engine must never hard-fail
                 log.warning("SwiftF0 pitch detection failed (%s); falling back to YIN", e)
-                return _detect_yin(y, sr, hop_length)
+                return _detect_yin(y, sr, hop_length, instrument)
         if choice == "swiftf0":
             log.warning(
                 "pitch engine 'swiftf0' requested but the 'swift-f0' package is not "
                 "installed; falling back to YIN. Install with: pip install swift-f0"
             )
-        return _detect_yin(y, sr, hop_length)
-    return _detect_yin(y, sr, hop_length)
+        return _detect_yin(y, sr, hop_length, instrument)
+    return _detect_yin(y, sr, hop_length, instrument)

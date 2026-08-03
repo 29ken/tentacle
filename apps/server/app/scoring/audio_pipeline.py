@@ -292,17 +292,20 @@ def write_lead_trimmed(wav_path: str, lead_ms: float) -> str:
     return out
 
 
-def detect_pitch(y: np.ndarray, sr: int, engine: str | None = None):
+def detect_pitch(
+    y: np.ndarray, sr: int, engine: str | None = None, instrument: str | None = None
+):
     """Return (frequencies_hz, confidences, hop_seconds).
 
     Delegates the actual f0 estimation to ``pitch_detectors`` so the engine is
     swappable (fast YIN by default; pYIN or CREPE when chosen + available).
-    ``engine`` is an optional per-request override. Everything downstream —
-    vibrato smoothing, octave fixing, alignment, chord analysis — consumes this
-    same shape unchanged.
+    ``engine`` is an optional per-request override; ``instrument`` selects YIN's
+    low-frequency config so a cello/bass low string is trackable (default keeps the
+    violin config). Everything downstream — vibrato smoothing, octave fixing,
+    alignment, chord analysis — consumes this same shape unchanged.
     """
     hop_length = int(sr * HOP_MS / 1000)
-    freqs, confs = detect_f0(y, sr, hop_length, engine)
+    freqs, confs = detect_f0(y, sr, hop_length, engine, instrument)
     hop_seconds = hop_length / sr
     return freqs, confs, hop_seconds
 
@@ -381,7 +384,7 @@ def _track_points(
 
 
 def analyze_audio_tracks(
-    wav_path: str, engine: str | None = None
+    wav_path: str, engine: str | None = None, instrument: str | None = None
 ) -> tuple[list[PitchPoint], list[PitchPoint]]:
     """Full pipeline returning BOTH contours: ``(smoothed, raw)``.
 
@@ -392,10 +395,13 @@ def analyze_audio_tracks(
     ``raw`` — the 150 ms grading median attenuates the very wobble they measure
     (a violin's 5-7 Hz vibrato has a 140-200 ms period, so rate survives the
     filter but extent is crushed).
+
+    ``instrument`` selects YIN's low-frequency config (cello/bass low strings);
+    the default keeps the violin config so every existing caller is unchanged.
     """
     y, sr = load_trimmed(wav_path)
 
-    freqs, confs, hop_seconds = detect_pitch(y, sr, engine)
+    freqs, confs, hop_seconds = detect_pitch(y, sr, engine, instrument)
     fixed = fix_octave_jumps(freqs)
     smoothed = smooth_vibrato(fixed)
 
@@ -406,13 +412,16 @@ def analyze_audio_tracks(
     )
 
 
-def analyze_audio(wav_path: str, engine: str | None = None) -> list[PitchPoint]:
+def analyze_audio(
+    wav_path: str, engine: str | None = None, instrument: str | None = None
+) -> list[PitchPoint]:
     """Full audio pipeline: load -> trim silence -> detect -> de-octave -> smooth.
 
     ``engine`` is an optional per-request detector override (the client's dropdown);
-    when None the env-configured engine is used.
+    when None the env-configured engine is used. ``instrument`` selects YIN's low-
+    frequency config (cello/bass); the default keeps the violin config.
     """
-    return analyze_audio_tracks(wav_path, engine)[0]
+    return analyze_audio_tracks(wav_path, engine, instrument)[0]
 
 
 def warmup() -> None:

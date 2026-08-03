@@ -21,6 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { SelectOption } from "./Select.tsx";
+import { tapLight } from "./haptics.ts";
 
 export interface MultiSelectProps {
   /** The selected option values. */
@@ -92,6 +93,8 @@ export function MultiSelect({
   // Toggle the option in/out of the set; the menu stays open for more picks.
   const toggle = useCallback(
     (opt: SelectOption) => {
+      // Light, because the menu stays open and people tick several in a row.
+      tapLight();
       onChange(
         isSelected(opt.value)
           ? values.filter((v) => v !== opt.value)

@@ -1,14 +1,20 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { bytesFromBase64, useImports } from "../state/useImports.ts";
+import { base64FromBytes, bytesFromBase64, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
+import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
+import { CropEditor } from "./reader/CropEditor.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { addMark, canRedo, canUndo, marksOnPage, removeMarks, useAnnot } from "./annot/markDoc.ts";
 import { simplify, toPath } from "./annot/inkGeom.ts";
 import {
   ERASE_RADIUS_FRACTION,
   exportAnnotatedPdf,
+  exportPageSize,
   EXPORT_JPEG_QUALITY,
+  EXPORT_LONG_EDGE_PX,
   HIGHLIGHTER_ALPHA,
   HIGHLIGHTER_COLOR,
   HIGHLIGHTER_WIDTH_FRACTION,
@@ -55,6 +61,20 @@ import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.t
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
+  MenuToggle,
+  menuActionLabelStyle,
+  menuActionRowStyle,
+  menuBackRowStyle,
+  menuChevronStyle,
+  menuDividerStyle,
+  menuHintStyle,
+  menuLabelStyle,
+  menuPanelStyle,
+  menuRowStyle,
+  segBtnStyle,
+  segGroupStyle,
+} from "./reader/readerMenu.tsx";
+import {
   fingerDrawLock,
   fingerGesture,
   isPenPointer,
@@ -64,9 +84,10 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
-import { usePenPresence, penModeNow, notePenPointer } from "./layout/penPresence.ts";
+import { usePenPresence, penModeNow, notePenPointer, syncPenModeForOpen } from "./layout/penPresence.ts";
 import {
   budgetedPages,
+  diskRestoreTargets,
   imgAttachTargets,
   isNear,
   KEEP_WINDOW,
@@ -76,6 +97,7 @@ import {
   PLACEHOLDER_SCALE,
   PLACEHOLDER_WINDOW,
   placeholderPx,
+  prerenderOrder,
   RASTER_CACHE_CAP,
   renderPlan,
   stalePages,
@@ -83,9 +105,13 @@ import {
   touchRaster,
   type HostState,
 } from "./layout/readerWindow.ts";
+import { openLayout, readPage, writePage } from "./pageStore.ts";
+import { firstPageOfScreen, screenOfPage, startsScreen } from "./layout/screenPairing.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import { RecordingsPanel } from "./RecordingsPanel.tsx";
+import { useRecordings } from "./recordings.ts";
 import {
   THUMB_CACHE_CAP,
   THUMB_MAX_PX,
@@ -252,6 +278,30 @@ const hostStateOf = (host: HTMLDivElement): HostState => {
  * an encode landing on a gesture, and losing it only costs one re-decode next visit.
  */
 const MAX_ENCODE_DEFERRALS = 8;
+/**
+ * How often the background prerender pass asks whether the reader has gone quiet.
+ *
+ * A quarter-second is short enough that a pass resumes within a page-turn of the reader
+ * settling, and long enough that waiting through a minute of continuous reading costs a few
+ * hundred no-op callbacks rather than a few thousand.
+ */
+const PRERENDER_POLL_MS = 250;
+/**
+ * How many cached pages may be read back from disk at once (see `pumpDiskRestores`).
+ *
+ * Three: enough to keep the read-ahead ahead of a fast flick, few enough that opening a fully
+ * cached score does not put a couple of dozen multi-megabyte decodes on the same frame.
+ */
+const MAX_DISK_READS_IN_FLIGHT = 3;
+/**
+ * How one page of the background walk ended.
+ *
+ * The distinction that matters is "failed" vs "not-now": a page that cannot be stored must
+ * leave the walk or it is retried for ever, while a page whose render was merely cancelled by a
+ * gesture must stay in it or a reader turning pages steadily would retire the document
+ * page by page without noticing.
+ */
+type PrerenderResult = "stored" | "not-now" | "failed";
 const idle = (fn: () => void): void => {
   const ric = (window as unknown as {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -412,23 +462,90 @@ export function PdfReader({
   /** Pages whose raster img is between `decode()` and its attach — so two reconcile passes
    *  can't build the same img twice. Always cleared when the decode settles, either way. */
   const imgPendingRef = useRef<Set<number>>(new Set());
+  /**
+   * THE SAME PIXELS, ON DISK — what makes reopening the app instant instead of blank.
+   *
+   * `rasterRef` is a heap map, and the heap does not survive the app going away: swipe Tentacle
+   * out of the app switcher, or let iOS discard the web content process under memory pressure,
+   * and every page has to be decoded from the PDF again from page one. So each finished page's
+   * JPEG is also written to the durable page store (`pageStore.ts`), and the next open reads it
+   * straight back.
+   *
+   * Three refs, one idea:
+   *  - `diskRef` — WHICH (document, layout) the cached page list below belongs to, or null when
+   *    nothing is addressable yet. Both halves matter, and it is re-checked on every async
+   *    completion. The layout half because a rotation mid-read means pixels read at the old
+   *    size must not be attached at the new one. The DOCUMENT half because `PdfReader` is
+   *    mounted without a React key (see `LibraryHome` / `LibraryDetail`), so `importId` can
+   *    change with no unmount — and the build effect that refreshes this only re-runs when the
+   *    page COUNT changes, so switching between two scans of equal length would otherwise leave
+   *    one score's page list pointed at the other's pixels. Nulled by the load effect, which is
+   *    the one effect keyed on `importId`, so the worst case is a cache miss, never wrong pages.
+   *  - `diskPagesRef` — which pages the store holds for that pair. Read once on open (one
+   *    directory listing), then maintained as pages are written.
+   *  - `diskPendingRef` — pages between "read requested" and "blob in hand", so two reconcile
+   *    passes can't issue the same read.
+   */
+  const diskRef = useRef<{ docId: string; key: string } | null>(null);
+  const diskPagesRef = useRef<Set<number>>(new Set());
+  const diskPendingRef = useRef<Set<number>>(new Set());
+  /**
+   * The background pass that renders the pages nobody has looked at yet, and the pages it gave
+   * up on.
+   *
+   * WHY: the reader used to rasterise a page only when it came into the live window, so opening
+   * a scan at page 1 left page 2 undrawn until you turned to it — every first turn cost a
+   * multi-hundred-millisecond pdf.js decode. The pass walks the whole document in the
+   * background (nearest page first, only while the reader is at rest) and writes each page to
+   * the disk store, so after one quiet pass every page of the score is instant, in this session
+   * and in every session after it.
+   *
+   * The token is how a rebuild/unmount stops a walk that may be sitting inside a render: the
+   * loop re-checks `stop` after every await. `prerenderFailedRef` holds pages whose pixels
+   * could not be stored (a full disk), so the loop moves on rather than retrying one page for
+   * ever — `prerenderOrder` would otherwise hand back the same uncached page every time.
+   */
+  const prerenderRef = useRef<{ stop: boolean } | null>(null);
+  const prerenderFailedRef = useRef<Set<number>>(new Set());
   // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
   const entryRef = useRef<ReaderCacheEntry | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
+  /**
+   * The page as of the last SETTLED rest — updated by the scroll watchdog's `done()`, never
+   * mid-turn. The annotation-overlay portals window on THIS, not on `page`: `page` flips at the
+   * exact MIDDLE of a turn, and windowing the portals on it mounted/unmounted React subtrees
+   * inside the scroll-snap container mid-momentum — a DOM commit at the precise moment WebKit is
+   * animating the snap, which it is known to answer by abandoning the snap and parking the
+   * scroller half on each page. Everything else in the container already waits for rest (see
+   * `reconcile`, `attachRasterImg`'s swap guard); this makes the portals do the same.
+   */
+  const [overlayPage, setOverlayPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
   // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
   // Geometry of the current layout, so the scroll handler can turn a scroll offset into
   // a page number without re-deriving the layout.
   const perScreenRef = useRef(1);
+  // Does page 1 stand alone in the spread (see `coverAlone` in useReaderPrefs)? Held as a ref
+  // beside `perScreenRef` because the page↔screen mapping is read from imperative scroll/gesture
+  // paths, and it is only true once the layout that honours it has actually been built.
+  const coverAloneRef = useRef(false);
   const screenSizeRef = useRef(1);
   const axisHorizontalRef = useRef(false);
   // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
   // encoding) is held back until it settles, so nothing can stall the gesture.
   const scrollingRef = useRef(false);
+  /**
+   * Render jobs that finished MID-TURN and are waiting for the scroller to rest before they swap
+   * their canvas into the container (see the wait in `renderPage`). Each entry resumes one parked
+   * job; `done()` flushes them at every rest, and the scroll effect's cleanup flushes them on a
+   * layout rebuild so no job can hang its page's queue for ever (the woken job re-checks
+   * `abandoned()` and discards against the superseded wrapper).
+   */
+  const settleWaitersRef = useRef<(() => void)[]>([]);
   /**
    * True for the whole life of a pinch/zoomed-pan gesture — set the instant it begins (two
    * pointers, or one while already zoomed) and cleared when it ends. While it is true, `reconcile`,
@@ -452,8 +569,66 @@ export function PdfReader({
    * automatically — picking up the Pencil IS the request.
    */
   const [toolsOpen, setToolsOpen] = useState(false);
-  /** The settings popover in the top bar (page-turn direction). */
+  /** The settings popover in the top bar. A small MENU now, not a single row — see the
+   *  menu block near the top bar. `settingsView` is which page of it is showing. */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  /**
+   * Performance mode: while it is on, a tap on the sheet no longer toggles the chrome, so the
+   * top bar and filmstrip stay OUT of the way for a performance/lesson. A single floating ✕
+   * (top-right, always visible) is the only way back — see the exit button. Mirrored into a ref
+   * so the synchronous pointer handlers, registered once for the mount, read the live value.
+   */
+  const [performanceMode, setPerformanceMode] = useState(false);
+  const performanceModeRef = useRef(false);
+  performanceModeRef.current = performanceMode;
+  /** The page number whose crop editor is open (null = closed). Crop is non-destructive: the
+   *  editor hands back a rect and `composeCopy` bakes it into a NEW PDF (shared or saved as a
+   *  copy) — the open document is never modified in place. */
+  const [cropPage, setCropPage] = useState<number | null>(null);
+  /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  /** The "book" page-flip leaf (a paper panel that turns over the destination page while the
+   *  scroll jumps instantly beneath it). Driven imperatively — a flip is transient chrome that
+   *  should never re-render the reader. See `playBookFlip`. */
+  const bookFlipRef = useRef<HTMLDivElement | null>(null);
+  const bookFlipTimerRef = useRef(0);
+  /**
+   * Inline rename of the open scan, tapped from the top-bar title.
+   *
+   * `docName` is the title actually shown. It mirrors the `title` prop but is held in state so a
+   * rename shows AT ONCE: the prop can't change under us — the reader is opened from a
+   * `SavedImport` snapshot in `useReaderSession`, and the rename updates `useImports`, not that
+   * snapshot — so the displayed name has to be ours to move. It re-seeds whenever the reader is
+   * pointed at a different scan (a new `importId`/`title`), since the same mount is reused across
+   * scans. `editingName` swaps the label for a text field; `nameDraft` is the in-progress text.
+   */
+  const [docName, setDocName] = useState(title);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(title);
+  useEffect(() => {
+    setDocName(title);
+    setEditingName(false);
+  }, [importId, title]);
+  /** Enter rename mode from the current name, ready to type over it. */
+  const beginRename = (): void => {
+    setNameDraft(docName);
+    setEditingName(true);
+  };
+  /**
+   * Commit the typed name: trim, ignore an empty or unchanged value, then persist to
+   * `useImports` (which re-titles the library tile too, since the grid reads that store) and
+   * reflect it in the bar at once. A blank entry is dropped rather than saved, so a scan can
+   * never end up nameless.
+   */
+  const commitRename = (): void => {
+    const next = nameDraft.trim();
+    setEditingName(false);
+    if (!next || next === docName) return;
+    setDocName(next);
+    useImports.getState().rename(importId, next);
+  };
   /**
    * Thumbnails for the page strip, as object URLs, capped and LRU-evicted (see `thumbs.ts`).
    * A ref, not state: it is written from async render jobs, and a Map in state would re-render
@@ -472,6 +647,14 @@ export function PdfReader({
   /** Bumped (rAF-coalesced) when the strip is scrolled, to re-run the thumbnail driver. */
   const [stripTick, setStripTick] = useState(0);
   const stripFrameRef = useRef(0);
+  /**
+   * Bumped by the scroll watchdog's `done()` — i.e. each time the READER's own scroller comes to
+   * rest. It exists so work that must not run mid-turn (the thumbnail driver below) can decline a
+   * pass while `scrollingRef` is up and still be guaranteed a re-run at rest: `page` flips at the
+   * MIDDLE of a turn, so an effect keyed on `page` alone fires exactly once, at the worst moment,
+   * and a declined pass would otherwise never come back.
+   */
+  const [settleTick, setSettleTick] = useState(0);
 
   // --- pinch-zoom state ---------------------------------------------------------
   /**
@@ -562,21 +745,12 @@ export function PdfReader({
   // showing — is what the user hit ("it writes even when the annotation tool isn't on"). Writing is
   // now gated on the annotation tools being explicitly opened (see `setTools`).
   const [tool, setTool] = useState<Tool>("select");
-  /**
-   * Has a Pencil touched this reader this session? State (for the bar to drop its ✋ and for the
-   * page container to keep scrolling under the pen) plus a ref (for the synchronous pointer
-   * routing, which runs inside a pointerdown before React commits). One-way, per-session — see
-   * `penRouting.ts` for the reasoning and the honest note on why there is no earlier signal.
-   */
   // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
-  // scan must not forget that a Pencil is in use and re-show the ✋ button.
-  //
-  // TWO facts, and they are not the same question. `penSeen` is "is there a Pencil in the room at
-  // all", and decides only whether the Pencil-mode toggle is worth showing. `penMode` is "is the
-  // Pencil the writing tool right now", and is what every ROUTING decision keys off — it starts
-  // true the first time a Pencil is seen and is the user's to turn off when they put it down,
-  // because no web API reports a Pencil leaving. Synchronous handlers read `penModeNow()`.
-  const penSeen = usePenPresence((s) => s.seen);
+  // scan must not forget that a Pencil is in use. `penMode` — "is the FINGER demoted to navigation
+  // right now (the Pencil writes)" — is what every ROUTING decision keys off; it is the INVERSE of
+  // the "Draw with finger" toggle, set when the tools open (`syncPenModeForOpen`) and by the user,
+  // never by a stray sighting, because no web API reports a Pencil connecting or leaving.
+  // Synchronous handlers read `penModeNow()`.
   const penMode = usePenPresence((s) => s.penMode);
   const setPenMode = usePenPresence((s) => s.setPenMode);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
@@ -728,6 +902,11 @@ export function PdfReader({
   const bookmarks = useBookmarks((s) => s.pages);
   const openBookmarks = useBookmarks((s) => s.open);
   const toggleBookmark = useBookmarks((s) => s.toggle);
+
+  // Performance recordings hang off the same content hash (see recordings.ts); opening the
+  // store here (idempotent) lets the top-bar 🎙 show a take count without mounting the panel.
+  const openRecordings = useRecordings((s) => s.open);
+  const recordingCount = useRecordings((s) => (s.scoreId === importId ? s.list.length : 0));
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
   /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
@@ -758,6 +937,9 @@ export function PdfReader({
    * move together, which is what keeps "is the pen allowed to write" answerable by one visible fact.
    */
   const setTools = (open: boolean): void => {
+    // Opening (re)sets the "Draw with finger" default from whether a Pencil is in hand right now;
+    // from then until the tools close it is the user's toggle alone (see `syncPenModeForOpen`).
+    if (open) syncPenModeForOpen();
     setToolsOpen(open);
     setTool(open ? WRITER_DEFAULT_TOOL : "select");
   };
@@ -772,6 +954,44 @@ export function PdfReader({
   // one screenful either way.
   const direction = useSheetPrefs((s) => s.direction);
   const horizontal = direction === "horizontal";
+  // Reader display prefs (device-local; see useReaderPrefs). These change how the sheet is
+  // DRAWN and PAGED, not what the document is.
+  const warmColors = useReaderPrefs((s) => s.warmColors);
+  const miniPreview = useReaderPrefs((s) => s.miniPreview);
+  const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
+  const spreadMode = useReaderPrefs((s) => s.spreadMode);
+  const coverAlone = useReaderPrefs((s) => s.coverAlone);
+  const pageAnim = useReaderPrefs((s) => s.pageAnim);
+  const setWarmColors = useReaderPrefs((s) => s.setWarmColors);
+  const setMiniPreview = useReaderPrefs((s) => s.setMiniPreview);
+  const setHideStatusBar = useReaderPrefs((s) => s.setHideStatusBar);
+  const setSpreadMode = useReaderPrefs((s) => s.setSpreadMode);
+  const setCoverAlone = useReaderPrefs((s) => s.setCoverAlone);
+  const setPageAnim = useReaderPrefs((s) => s.setPageAnim);
+  /** The bottom filmstrip is shown only when there is more than one page AND the player
+   *  hasn't turned the mini preview off. One derived fact so every strip-presence check agrees. */
+  const showStrip = numPages > 1 && miniPreview;
+  /** Scroll behaviour for a page turn the READER performs (arrows, bookmarks, filmstrip, the
+   *  settle at the end of a swipe). `instant` jumps; everything else animates. The drag itself
+   *  always tracks the finger — only the turn it commits to is animated. */
+  const turnBehavior: ScrollBehavior = pageAnim === "instant" ? "auto" : "smooth";
+  /**
+   * Does the reader have to drive the finger's page turn BY HAND for this animation setting?
+   *
+   * `slide` is what the native scroll-snap container already does — the finger drags the pages,
+   * WebKit's momentum carries them, and the snap glides onto the next page. That native turn is
+   * entirely the browser's: it emits `pointercancel` the moment it takes the gesture, so there is
+   * no release for us to intercept and nothing to animate differently. Which is why `book` and
+   * `instant` did nothing on a swipe (the only turn a reader actually makes in read mode) while
+   * `slide` looked right — they only ever reached `goToPage`'s filmstrip/bookmark jumps.
+   *
+   * So for those two the reader takes the turn over, using the SAME synthetic navigator an
+   * annotation session already runs on (`overlayNav*`, `fingerTurn.ts`): the drag still tracks the
+   * finger 1:1, and the release settles the way the setting asks — a jump for `instant`, a jump
+   * under the flip leaf for `book`. Left off for `slide`, so the default reading experience is the
+   * untouched native one.
+   */
+  const handTurn = pageAnim !== "slide";
   const [viewport, setViewport] = useState(() => ({
     w: typeof window === "undefined" ? 0 : window.innerWidth,
     h: typeof window === "undefined" ? 0 : window.innerHeight,
@@ -787,10 +1007,45 @@ export function PdfReader({
     };
   }, []);
 
+  // Hide the native iOS status bar while reading, if the player asked for it. The cleanup
+  // shows it again — whether the toggle went off or the reader unmounted — so a full-bleed
+  // page never leaks out of the reader. `import()` matches how the rest of the app reaches the
+  // plugin (main.tsx / useTheme.ts); on web the import rejects and we no-op.
+  useEffect(() => {
+    if (!hideStatusBar) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const { StatusBar } = await import("@capacitor/status-bar");
+        if (alive) await StatusBar.hide();
+      } catch {
+        /* not on a native shell — nothing to hide */
+      }
+    })();
+    return () => {
+      alive = false;
+      void (async () => {
+        try {
+          const { StatusBar } = await import("@capacitor/status-bar");
+          await StatusBar.show();
+        } catch {
+          /* not on a native shell */
+        }
+      })();
+    };
+  }, [hideStatusBar]);
+
   // --- load the document from the session cache or the local pin ----------------
   useEffect(() => {
     let cancelled = false;
     setRenderError(null);
+    // Retire the previous scan's disk bookkeeping HERE, in the one effect keyed on `importId`.
+    // The build effect that refills it re-runs on page COUNT, so two scans of equal length
+    // would otherwise share a page list — see `diskRef`.
+    diskRef.current = null;
+    diskPagesRef.current = new Set();
+    diskPendingRef.current.clear();
+    stopPrerender();
     // FAST PATH: this scan was decoded earlier this session and the store kept the doc alive
     // across the tab-bounce remount. Reuse it — no re-fetch, no JPEG2000 re-decode — and adopt
     // its surviving raster cache so every page already rendered comes back from a blob, not blank.
@@ -814,6 +1069,8 @@ export function PdfReader({
         // mount's DOM, so revoke now — a remount recreates them from the surviving blobs.
         tasksRef.current.forEach((t) => t.cancel());
         tasksRef.current.clear();
+        // The background walk holds `docRef` through its awaits — stop it before the doc goes.
+        stopPrerender();
         docRef.current = null;
         entryRef.current = null;
         renderedRef.current.clear();
@@ -859,6 +1116,9 @@ export function PdfReader({
       // The display URLs are this mount's own and are revoked with it (see rasterUrlRef).
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      // As on the fast path: the background walk holds `docRef` across its awaits, so stop it
+      // before the doc is taken away rather than letting it discover the loss a poll later.
+      stopPrerender();
       docRef.current = null;
       entryRef.current = null;
       renderedRef.current.clear();
@@ -921,13 +1181,17 @@ export function PdfReader({
 
     const hostW = host.clientWidth || viewport.w;
     const hostH = host.clientHeight || viewport.h;
-    const perScreen = pagesPerScreen(hostW > hostH);
+    // `single` forces one page even in landscape; otherwise a sideways screen is a spread.
+    const perScreen = spreadMode === "single" ? 1 : pagesPerScreen(hostW > hostH);
+    // Only a real spread can hold a lone cover: one page per screen already stands alone.
+    const cover = coverAlone && perScreen > 1;
     // Space one page may occupy once the gaps are removed. A page is fitted INSIDE this
     // slot preserving its aspect, so nothing is ever cropped or stretched.
     const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
     const slotH = hostH - PAGE_GAP * 2;
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     perScreenRef.current = perScreen;
+    coverAloneRef.current = cover;
     screenSizeRef.current = horizontal ? hostW : hostH;
     axisHorizontalRef.current = horizontal;
     dprRef.current = dpr;
@@ -938,19 +1202,63 @@ export function PdfReader({
     // size. A same-signature remount (leaving Library and coming back) keeps every blob, so those
     // pages restore instantly instead of re-decoding. First decode has layoutKey "" so this clears
     // an already-empty map and records the signature.
+    const layoutKey = layoutSignature(hostW, hostH, horizontal, dpr);
     const entry = entryRef.current;
     if (entry) {
-      const key = layoutSignature(hostW, hostH, horizontal, dpr);
-      if (entry.layoutKey !== key) {
+      if (entry.layoutKey !== layoutKey) {
         entry.rasters.clear();
         entry.rasterOrder.length = 0;
-        entry.layoutKey = key;
+        entry.layoutKey = layoutKey;
         // The display URLs point at those stale-resolution pixels, and every img that showed
         // them went down with the old wrappers above — revoke the lot. A same-signature
         // rebuild keeps them: the attach pass re-uses them for the same blobs.
         dropAllRasterUrls();
       }
     }
+
+    /**
+     * Point the DISK store at this layout, and ask it what it already holds.
+     *
+     * Keyed one notch finer than the memory cache: `spreadMode` decides whether a landscape
+     * screen shows one page or two, which halves the slot width — and therefore the resolution
+     * a page is rendered at — without changing the host box the signature is made from. The
+     * in-memory rasters tolerate that (an `<img>` scales), but these pixels are kept for
+     * months, so they are keyed by what they actually are rather than by what happened to
+     * share a signature.
+     *
+     * Issued HERE, before the wrapper loop, so the listing overlaps the per-page size reads
+     * below and has almost always resolved by the time the first reconcile wants it.
+     */
+    const diskKey = `${layoutKey}:p${perScreen}`;
+    const diskAt = { docId: importId, key: diskKey };
+    diskRef.current = diskAt;
+    diskPagesRef.current = new Set();
+    diskPendingRef.current.clear();
+    prerenderFailedRef.current.clear();
+    const storedPages = openLayout(importId, diskKey)
+      .then((stored) => {
+        // Adopt the listing the MOMENT it lands rather than waiting for the loop below to
+        // finish measuring the document, and start pulling the pages around the reader back
+        // into memory straight away. On a remount over a big scan the aspect probe below is N
+        // awaits long, and every one of them used to be a blank screen; now the pixels are
+        // decoded and waiting by the time there is a wrapper to put them in.
+        if (cancelled || diskRef.current !== diskAt) return stored;
+        diskPagesRef.current = stored;
+        for (const n of diskRestoreTargets(
+          pageRef.current,
+          doc.numPages,
+          KEEP_WINDOW,
+          (p) => stored.has(p),
+          (p) => rasterRef.current.has(p),
+          () => false,
+        ).slice(0, MAX_DISK_READS_IN_FLIGHT)) {
+          // Nearest-first, so this takes the page the reader is on and its immediate
+          // neighbours; every completion pumps the next (see `pumpDiskRestores`).
+          restoreFromDisk(n);
+        }
+        return stored;
+      })
+      .catch(() => new Set<number>());
 
     void (async () => {
       let screen: HTMLDivElement | null = null;
@@ -966,9 +1274,10 @@ export function PdfReader({
         }
         if (cancelled) return;
 
-        // Start a new screenful every `perScreen` pages. The SCREEN is the snap target,
-        // not the page, so sideways a swipe turns the whole spread at once.
-        if ((n - 1) % perScreen === 0) {
+        // Start a new screenful every `perScreen` pages — or, with a lone cover, after page 1 and
+        // then every `perScreen` (see `screenPairing`). The SCREEN is the snap target, not the
+        // page, so sideways a swipe turns the whole spread at once.
+        if (startsScreen(n, perScreen, cover)) {
           screen = document.createElement("div");
           Object.assign(screen.style, {
             // One full screenful, sized on the scroll axis so exactly one lands per
@@ -1053,11 +1362,43 @@ export function PdfReader({
         return Math.max(worst, Math.min(px, MAX_CANVAS_PX));
       }, 0);
 
+      /**
+       * ADOPT THE DISK INDEX BEFORE THE FIRST RECONCILE — this is the reopen fix.
+       *
+       * Reconcile decides between "attach the pixels we have" and "start a pdf.js render", and
+       * it can only prefer the first if it knows the store holds this page. Reconciling before
+       * the listing lands would set a fresh render going for the page you are looking at,
+       * which is the several-hundred-millisecond blank this whole cache exists to remove — and
+       * the render would then win the race and make the read pointless.
+       */
+      const onDisk = await storedPages;
+      if (cancelled) return;
+      diskPagesRef.current = onDisk;
       // Publish the geometry only once every host exists, so the overlays mount together
       // with a complete set of containers rather than racing the build loop.
       setPageGeom(geom);
+      /**
+       * KEEP THE READER'S PLACE ACROSS THE REBUILD.
+       *
+       * `host.replaceChildren()` at the top of this effect collapsed the scroller, so the offset
+       * is back at 0 — page 1 — while `pageRef` still holds the page the reader was actually on.
+       * Every rebuild is a display change (rotate, resize, spread on/off, the cover pairing), never
+       * a change of DOCUMENT, so the page you were reading is still the page you want; being
+       * thrown to the front of a 200-page scan for flipping a setting is not.
+       *
+       * Instant and BEFORE the reconcile below, so the pass draws the pages that are about to be
+       * on glass rather than page 1's; a fresh open has `pageRef` at 1 and skips it entirely.
+       */
+      const keep = pageRef.current;
+      const step = screenSizeRef.current;
+      if (keep > 1 && step > 0) {
+        const target = screenOfPage(keep, perScreen, cover) * step;
+        host.scrollTo(horizontal ? { left: target, behavior: "auto" } : { top: target, behavior: "auto" });
+      }
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
+      // Then fill in everything nobody has looked at yet, in the background.
+      startPrerender();
     })();
 
     return () => {
@@ -1082,11 +1423,15 @@ export function PdfReader({
        */
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      // The background walk renders into wrappers this teardown is about to orphan, and its
+      // pixels are keyed to a layout that is no longer the reader's. Stop it here; the rebuild
+      // starts a fresh walk against the new layout, skipping whatever the old one banked.
+      stopPrerender();
       discardCanvasesIn(host);
       paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h, horizontal]);
+  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode, coverAlone]);
 
   /**
    * The page currently on screen, computed from the live scroll offset.
@@ -1100,7 +1445,97 @@ export function PdfReader({
     if (!host) return pageRef.current;
     const step = screenSizeRef.current || 1;
     const pos = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
-    return Math.max(1, Math.round(pos / step) * perScreenRef.current + 1);
+    return firstPageOfScreen(Math.round(pos / step), perScreenRef.current, coverAloneRef.current);
+  };
+
+  /**
+   * Snap the scroller back onto a page when it has come to rest BETWEEN two of them.
+   *
+   * At rest the scroll offset should always be a whole number of screens: native
+   * `scroll-snap: mandatory` guarantees it for a plain reading swipe, and the hand-driven turn
+   * settles onto one explicitly (`overlayNavUp`). Two things defeat that and park the reader half
+   * on one page and half on the next — the "stuck in the middle, one more swipe finishes the turn"
+   * bug:
+   *
+   *   - A hand-driven turn (Pencil / finger-draw mode) whose `pointerup` WebKit dropped. The drag
+   *     stopped wherever the finger left it and no settle ran — and `overlayNavDown` had already set
+   *     `scroll-snap-type: none` for the drag, which only that missing `pointerup` would have
+   *     restored. So snapping stays OFF and every later swipe free-scrolls to an arbitrary stop too.
+   *     React cannot self-correct it: `pagesStyle` rewrites the property only when `scrollLocked`
+   *     flips, and at fit it never does — the imperative `none` survives every re-render. Turn
+   *     gestures also have no watchdog (unlike `scrollingRef` and the pinch/pan gesture), so nothing
+   *     else recovers it. This is the leak.
+   *   - A `reconcile` DOM mutation landing during a native flick's momentum, which WebKit is known
+   *     to answer by abandoning the in-progress snap.
+   *
+   * Called from the scroll watchdog `done()` — i.e. ONLY once motion has fully stopped — so
+   * re-snapping here cannot fight a live gesture (the hazard `onScroll`'s comment raises). The
+   * heal is ATOMIC: an INSTANT jump onto the nearest page, then mandatory snapping restored, in
+   * one synchronous pass. Both halves of that are load-bearing:
+   *
+   *   - INSTANT, not smooth. The first version of this glided (smooth `scrollTo`) with snapping
+   *     off and restored `mandatory` at the glide's own rest — and a finger landing MID-GLIDE
+   *     killed the animation but left the `none` behind, with no rest to restore it. Every
+   *     subsequent swipe then free-scrolled ("you can just scroll nonstop"), each off-grid rest
+   *     started another interruptible glide, and the state only healed when a swipe rammed the
+   *     document's end — the clamp being the one rest that lands exactly on the grid. An instant
+   *     jump has no window to interrupt: nothing can be left half-done.
+   *   - RESTORE AFTER THE JUMP, never before. Restoring `mandatory` on an off-grid scroller makes
+   *     WebKit start its OWN animated re-snap toward the nearest snap point; done before (or
+   *     instead of) moving, that animation is the "page frozen between two pages, creeping
+   *     across" the user watched. After the instant jump the offset IS a snap position, so the
+   *     property change has nothing to animate.
+   *
+   * The cost is a visible half-page pop on the rare rest that is genuinely parked mid-page —
+   * accepted deliberately: the pop is the recovery of an already-broken state, and every animated
+   * alternative has proven interruptible or fightable on WebKit.
+   *
+   * It must never fire while a finger is still on the glass (a reader deliberately holding a page
+   * mid-turn), so liveness is asked of the DOM, not of `pointersRef`: a dropped `pointerup` leaves a
+   * stale entry the element has already disowned (`hasPointerCapture` is false) — which is exactly
+   * the wedged turn we DO want to heal — while a real held finger still reports its capture.
+   */
+  const resnapIfParkedOffGrid = (): void => {
+    const host = hostRef.current;
+    if (!host) return;
+    // Zoomed / parked-above-fit owns an off-fit offset on purpose; a live pinch/pan is mid-gesture.
+    if (isZoomed(zoomRef.current) || gestureActiveRef.current) return;
+    const step = screenSizeRef.current || 0;
+    if (!(step > 0)) return;
+    // Any pointer the DOM still holds is a finger genuinely down — leave it be. A pointer we never
+    // captured (a native one-finger turn) is unjudgeable, so treat it as down too: its rest is
+    // native snapping's to resolve, not ours.
+    const pts = pointersRef.current;
+    for (const pid of pts.keys()) {
+      const el = captureElRef.current.get(pid);
+      if (!el) return; // uncaptured → cannot confirm gone → do not touch the scroller
+      if (el.isConnected && el.hasPointerCapture(pid)) return; // still down
+    }
+    // Every tracked pointer is gone; drop the stale bookkeeping a lost `pointerup` left behind so a
+    // fresh gesture starts clean.
+    pts.clear();
+    captureElRef.current.clear();
+    navDragRef.current = null;
+    const axisH = axisHorizontalRef.current;
+    const pos = axisH ? host.scrollLeft : host.scrollTop;
+    const maxScroll = axisH
+      ? host.scrollWidth - host.clientWidth
+      : host.scrollHeight - host.clientHeight;
+    const target = Math.min(Math.max(Math.round(pos / step) * step, 0), Math.max(0, maxScroll));
+    // Only when genuinely parked off a boundary. A normal rest is already on the grid, so every
+    // ordinary turn skips straight to the restore below and moves nothing.
+    if (Math.abs(target - pos) > 1) {
+      // Jump with snapping explicitly off: the abandoned-native-snap flavour of this parking
+      // leaves `mandatory` up, and even an instant scroll under live mandatory snapping invites
+      // WebKit to adjust the endpoint. The jump is synchronous, so the `none` lives for exactly
+      // the lines between here and the restore — there is no window for a finger to inherit.
+      host.style.scrollSnapType = "none";
+      host.scrollTo(axisH ? { left: target, behavior: "auto" } : { top: target, behavior: "auto" });
+    }
+    // On the grid (either it already was, or the jump above just put it there): restore snapping.
+    // This undoes any leaked `none`, and it matches what React's `pagesStyle` wants at fit, so
+    // the imperative write can never desync from React.
+    host.style.scrollSnapType = axisH ? "x mandatory" : "y mandatory";
   };
 
   /**
@@ -1228,18 +1663,60 @@ export function PdfReader({
    * settle is dropped first: it targets the page we are LEAVING, and letting it finish afterwards
    * would drag the reader straight back off the page just asked for.
    */
+  /**
+   * Play the "book" page-flip: a paper leaf hinged at the spine sweeps over the destination
+   * (which the scroll has already jumped to), so it reads as a page turning. Stylised, not a
+   * photoreal curl — a blank leaf over the real next page — but it's cheap, self-contained, and
+   * never touches the render pipeline. Restarted by clearing and re-setting the CSS animation.
+   */
+  const playBookFlip = (dir: "forward" | "back"): void => {
+    const el = bookFlipRef.current;
+    if (!el) return;
+    if (bookFlipTimerRef.current) window.clearTimeout(bookFlipTimerRef.current);
+    const axisH = axisHorizontalRef.current;
+    const name = axisH
+      ? dir === "forward"
+        ? "tnt-flip-fwd-h"
+        : "tnt-flip-back-h"
+      : dir === "forward"
+        ? "tnt-flip-fwd-v"
+        : "tnt-flip-back-v";
+    el.style.transformOrigin = axisH
+      ? dir === "forward"
+        ? "left center"
+        : "right center"
+      : dir === "forward"
+        ? "center top"
+        : "center bottom";
+    el.style.display = "block";
+    el.style.animation = "none";
+    void el.offsetWidth; // reflow so the animation restarts even on a rapid re-turn
+    el.style.animation = `${name} 440ms ease-in-out forwards`;
+    bookFlipTimerRef.current = window.setTimeout(() => {
+      bookFlipTimerRef.current = 0;
+      el.style.display = "none";
+      el.style.animation = "none";
+    }, 470);
+  };
+
   const goToPage = (n: number): void => {
     const host = hostRef.current;
     if (!host) return;
     settleTargetRef.current = null;
     const step = screenSizeRef.current || 0;
     if (!(step > 0)) return;
-    const screen = Math.round((Math.max(1, n) - 1) / (perScreenRef.current || 1));
+    const screen = screenOfPage(n, perScreenRef.current, coverAloneRef.current);
     const target = screen * step;
+    // A "book" flip plays over the top while the scroll itself jumps instantly underneath, so the
+    // page is already in place when the flip lands. Slide/Instant just scroll (smooth / auto).
+    // Nothing flips when the jump lands where we already are (tapping the current page's
+    // thumbnail): a leaf sweeping over a page that never turned reads as a glitch.
+    const at = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
+    const flip = pageAnim === "book" && Math.abs(target - at) > 1;
+    const behavior: ScrollBehavior = flip ? "auto" : turnBehavior;
+    if (flip) playBookFlip(target > at ? "forward" : "back");
     host.scrollTo(
-      axisHorizontalRef.current
-        ? { left: target, behavior: "smooth" }
-        : { top: target, behavior: "smooth" },
+      axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
   };
 
@@ -1321,6 +1798,100 @@ export function PdfReader({
     if (!hostShowsRasterImg(canvasHostsRef.current[n - 1])) dropRasterUrl(n);
     rasterRef.current.set(n, blob);
     bumpRaster(n);
+    // …and through to disk, so these pixels outlive the app process. Skipped when the store
+    // already holds this page — which is exactly the case when the blob CAME from the store.
+    keepOnDisk(n, blob);
+  };
+
+  /**
+   * Write a page's pixels through to the durable store.
+   *
+   * Fire-and-forget: the reader never waits on the disk, and a device that cannot store the
+   * page (full disk, no filesystem on the web tier) simply keeps the old behaviour of
+   * re-rendering it next time. `diskPagesRef` is only updated on a CONFIRMED write, so a
+   * failure can never leave the reader believing in pixels it would then fail to read back.
+   */
+  const keepOnDisk = (n: number, blob: Blob): void => {
+    const at = diskRef.current;
+    if (!at || diskPagesRef.current.has(n)) return;
+    void writePage(at.docId, at.key, n, blob).then((ok) => {
+      if (ok && diskRef.current === at) diskPagesRef.current.add(n);
+    });
+  };
+
+  /**
+   * Put a page's stored pixels back into the memory cache, and on the page.
+   *
+   * The cheap half of "never render the same page twice": a ~300KB JPEG read costs a few
+   * milliseconds against the several hundred a pdf.js decode of the same page costs, so any
+   * page the store holds is restored rather than re-rendered — whether it was rendered in an
+   * earlier session, by the background prerender pass, or dropped from memory by the LRU.
+   *
+   * Every guard here exists because the read is async and the reader may have moved on: the
+   * (document, layout) pair may have changed, a fresh render may have claimed the page, and a
+   * read that comes back empty means the file is gone — in which case the page is dropped from
+   * the index so the next pass renders it honestly instead of asking again for ever.
+   */
+  const restoreFromDisk = (n: number): void => {
+    const at = diskRef.current;
+    if (!at || diskPendingRef.current.has(n) || rasterRef.current.has(n)) return;
+    diskPendingRef.current.add(n);
+    void (async () => {
+      try {
+        const blob = await readPage(at.docId, at.key, n);
+        if (diskRef.current !== at) return; // rotated, or a different scan, while we read
+        if (!blob || blob.size === 0) {
+          diskPagesRef.current.delete(n);
+          return;
+        }
+        if (rasterRef.current.has(n)) return; // a render beat the read to it
+        putRaster(n, blob);
+        attachRasterImg(n);
+      } catch {
+        diskPagesRef.current.delete(n); // unreadable — let it re-render
+      } finally {
+        diskPendingRef.current.delete(n);
+        // A slot just freed up — start the next page of the read-ahead rather than waiting for
+        // the reader to scroll and trigger another reconcile.
+        pumpDiskRestores();
+      }
+    })();
+  };
+
+  /**
+   * READ AHEAD FROM DISK, a few pages at a time.
+   *
+   * The store holds the whole document; memory holds ~64 pages of it (`RASTER_CACHE_CAP`). This
+   * is the bridge between them: pages near the reader that exist on disk but not in memory are
+   * read back BEFORE they are needed, so a flick across them meets a full-res img already in
+   * the DOM rather than waiting even the few milliseconds a read costs.
+   *
+   * BOUNDED IN FLIGHT, which is the whole reason this is a pump and not a loop. The read-ahead
+   * window is 25 pages wide, and on a device each read crosses the Capacitor bridge as a
+   * ~400KB base64 string and ends in a ~5MP JPEG decode. Issuing all 25 at once — which is
+   * exactly what opening a cached score would do — is a burst of several megabytes of transient
+   * strings and a couple of dozen simultaneous decodes, on the frame the reader is trying to
+   * paint. Three at a time keeps the pipe full without the spike; each completion pumps the
+   * next, so the window still fills promptly and in nearest-first order.
+   */
+  const pumpDiskRestores = (): void => {
+    const total = wrappersRef.current.length;
+    if (!diskRef.current || !total) return;
+    let slots = MAX_DISK_READS_IN_FLIGHT - diskPendingRef.current.size;
+    if (slots <= 0) return;
+    for (const n of diskRestoreTargets(
+      currentPage(),
+      total,
+      PLACEHOLDER_WINDOW,
+      (p) => diskPagesRef.current.has(p),
+      (p) => rasterRef.current.has(p),
+      (p) =>
+        diskPendingRef.current.has(p) || inFlightRef.current.has(p) || renderedRef.current.has(p),
+    )) {
+      if (slots <= 0) break;
+      restoreFromDisk(n);
+      slots--;
+    }
   };
 
   const renderPage = (n: number): void => {
@@ -1346,6 +1917,7 @@ export function PdfReader({
       inFlightRef.current,
       rasterRef.current.has(n),
       hostStateOf(canvasHost),
+      diskPagesRef.current.has(n),
     );
     if (plan === "skip") return;
     if (plan === "bump-lru") {
@@ -1355,6 +1927,13 @@ export function PdfReader({
     if (plan === "attach-img") {
       attachRasterImg(n);
       bumpRaster(n);
+      return;
+    }
+    if (plan === "restore-disk") {
+      // These pixels already exist — reading them back is milliseconds against the several
+      // hundred a re-decode costs. No claim is taken: like the img path, a restored page holds
+      // no live canvas, so it must never enter the claim machinery (see `renderPlan`).
+      restoreFromDisk(n);
       return;
     }
     const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
@@ -1461,6 +2040,24 @@ export function PdfReader({
           discardCanvas(canvas);
           return;
         }
+        /**
+         * NEVER swap the canvas in while the scroller is moving. This was the one DOM write in
+         * the container that did not wait for rest (`reconcile` is gated, `attachRasterImg`'s
+         * swap declines and re-issues) — and a cold render finishing under a live page turn is a
+         * mid-momentum subtree swap, which WebKit answers by ABANDONING the snap animation: the
+         * turn froze half-way between two pages, at whatever moment the raster happened to land.
+         * Park instead: keep the finished canvas, wait for the watchdog's `done()` to wake this
+         * job at rest, then re-check the claim and attach. The page is still in `inFlightRef`
+         * while parked, so reconcile's self-heal leaves the claim alone, `renderPlan` refuses a
+         * duplicate job, and `release()` still cancels us through the claim check on wake.
+         */
+        while (scrollingRef.current) {
+          await new Promise<void>((wake) => settleWaitersRef.current.push(wake));
+          if (abandoned()) {
+            discardCanvas(canvas);
+            return;
+          }
+        }
         // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
         // page showed an empty white rectangle for as long as the scan took to decode.
         const outgoing = canvasHost.querySelector("canvas");
@@ -1521,6 +2118,233 @@ export function PdfReader({
         inFlightRef.current.delete(n);
       }
     });
+  };
+
+  /** Stop the background walk, if one is running. Idempotent; safe to call from any teardown. */
+  const stopPrerender = (): void => {
+    if (prerenderRef.current) prerenderRef.current.stop = true;
+    prerenderRef.current = null;
+  };
+
+  /**
+   * Wait until the reader is doing nothing that a page render would spoil.
+   *
+   * The whole pass is a background nicety, so it never competes: not while a swipe is moving
+   * (a rasterisation mid-scroll is the stutter `reconcile` refuses to cause), not during a
+   * pinch, not while the live window still has a render in flight (the page under the eye is
+   * always worth more than a page nobody has reached), and not while the app is in the
+   * background — where the work would be half-done at best and is exactly the memory pressure
+   * that gets a suspended app killed.
+   */
+  const prerenderQuiet = (token: { stop: boolean }): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const tick = (): void => {
+        if (token.stop) {
+          resolve();
+          return;
+        }
+        const busy =
+          scrollingRef.current ||
+          gestureActiveRef.current ||
+          inFlightRef.current.size > 0 ||
+          document.hidden;
+        if (!busy) {
+          resolve();
+          return;
+        }
+        window.setTimeout(tick, PRERENDER_POLL_MS);
+      };
+      tick();
+    });
+
+  /**
+   * Rasterise ONE page straight to the disk store, touching neither the DOM nor the memory
+   * cache.
+   *
+   * The two omissions are the point. Nothing is attached, so the pass cannot disturb what is on
+   * screen or spend a frame of layout; and nothing enters `rasterRef`, so a 200-page walk
+   * cannot evict the pages under the reader's eye out of an LRU that only holds 64 (nor attach
+   * 200 `<img>`s, which is what "keep every page in memory" would really mean — see
+   * `imgAttachTargets`). Disk is the complete copy of the document; memory stays the hot set
+   * over it.
+   *
+   * Sized exactly like `renderPage`, including the `MAX_CANVAS_PX` back-off, so the pixels it
+   * banks are the pixels the live path would have drawn — a restored page is indistinguishable
+   * from a freshly rendered one. Goes through `queue(n, …)` and registers its task in
+   * `tasksRef`, so it can never run alongside the live render of the same page and any gesture
+   * cancels it mid-flight (`cancelRenders`).
+   */
+  const prerenderPage = (n: number, token: { stop: boolean }): Promise<PrerenderResult> =>
+    new Promise<PrerenderResult>((resolve) => {
+      queue(n, async () => {
+        const at = diskRef.current;
+        const doc = docRef.current;
+        const wrapper = wrappersRef.current[n - 1];
+        // Anything that means "not now" — the walk re-derives what is left on its next turn.
+        if (token.stop || !at || !doc || !wrapper) {
+          resolve("not-now");
+          return;
+        }
+        // Someone else owns this page's pixels: the live renderer is drawing it (its own idle
+        // encode will cache it), or it is cached already.
+        if (renderedRef.current.has(n) || inFlightRef.current.has(n)) {
+          resolve("not-now");
+          return;
+        }
+        // And nothing at all while the live window is still drawing. `prerenderQuiet` already
+        // waited for that, but a job can sit on its page's chain for a while before reaching
+        // the head, and by then the reader may have settled somewhere new and started three
+        // fresh renders. This walk's canvas is ~20MB and sits OUTSIDE `LIVE_CANVAS_BUDGET_PX`;
+        // re-checking here keeps it from stacking on top of a full live window.
+        if (inFlightRef.current.size > 0) {
+          resolve("not-now");
+          return;
+        }
+        if (rasterRef.current.has(n) || diskPagesRef.current.has(n)) {
+          resolve("stored");
+          return;
+        }
+        let canvas: HTMLCanvasElement | null = null;
+        let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
+        try {
+          const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
+          const dpr = dprRef.current;
+          pg = await doc.getPage(n);
+          if (token.stop) {
+            resolve("not-now");
+            return;
+          }
+          // Same clean-slate requirement as the live path: pdf.js's decoded image objects do
+          // not survive a previous render, and a page drawn without this comes out white.
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          let scale = (cssW / base.width) * dpr;
+          const px = base.width * scale * (base.height * scale);
+          if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+          const vp = pg.getViewport({ scale });
+          canvas = document.createElement("canvas");
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("no 2d context");
+          const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+          tasksRef.current.set(n, task);
+          await task.promise;
+          if (token.stop || diskRef.current !== at) {
+            resolve("not-now");
+            return;
+          }
+          const blob = await new Promise<Blob | null>((done) =>
+            canvas!.toBlob((b) => done(b), "image/jpeg", 0.92),
+          );
+          if (!blob) {
+            resolve("failed"); // the encoder refused these pixels; it will refuse them again
+            return;
+          }
+          if (diskRef.current !== at) {
+            resolve("not-now");
+            return;
+          }
+          const ok = await writePage(at.docId, at.key, n, blob);
+          if (ok && diskRef.current === at) diskPagesRef.current.add(n);
+          resolve(ok ? "stored" : "failed");
+        } catch (e) {
+          // A gesture cancelled this render — the ordinary way the pass is interrupted, and not
+          // a failure: the walk comes back to the page once the reader is still again. Anything
+          // else is a page that will not rasterise, and asking again would spin the walk on it.
+          resolve(e instanceof Error && e.name === "RenderingCancelledException" ? "not-now" : "failed");
+        } finally {
+          tasksRef.current.delete(n);
+          // The full-page surface is ~20MB and iOS keeps a detached canvas charged until a GC
+          // that may arrive after the jetsam killer, so hand it back NOW (see `discardCanvas`),
+          // and hand pdf.js its decoded page image (~35MB) back with it. This is what makes
+          // walking a 200-page document cost one page of memory rather than the document's.
+          // Safe here, unlike at a bare call site: this IS the page's queue slot, so no render
+          // of the same page can be in flight to be blanked by it.
+          discardCanvas(canvas);
+          try {
+            pg?.cleanup();
+          } catch {
+            /* best effort — a page we cannot reach is a page we cannot leak */
+          }
+        }
+      });
+    });
+
+  /**
+   * RENDER THE WHOLE DOCUMENT, in the background.
+   *
+   * The reader used to rasterise a page only when it entered the live window, so a scan opened
+   * at page 1 had never so much as looked at page 2: every first turn to a page cost a
+   * multi-hundred-millisecond pdf.js decode, and the pages after the one you were on simply did
+   * not exist yet. This pass walks the rest of the document while the reader sits still and
+   * banks each page in the disk store, so the FIRST turn to any page is already as fast as the
+   * second — and stays that way in every later session, because the store outlives the process.
+   *
+   * Strictly one page at a time. `queue` only serialises per PAGE, so a loop that fired every
+   * page at once would start N concurrent cold JPEG2000 decodes; sequential is also what keeps
+   * the transient cost at one canvas rather than the document's worth.
+   *
+   * The order is re-derived from the reader's CURRENT page on every turn of the loop, so the
+   * walk follows the reader: jump to page 300 and the pass starts filling in around page 300
+   * rather than plodding on from page 4.
+   */
+  const startPrerender = (): void => {
+    stopPrerender();
+    const token = { stop: false };
+    prerenderRef.current = token;
+    void (async () => {
+      while (!token.stop) {
+        const total = wrappersRef.current.length;
+        if (!total || !docRef.current || !diskRef.current) return;
+        const next = prerenderOrder(
+          currentPage(),
+          total,
+          // "Already someone's job" rather than strictly "already cached". A page the live
+          // window has CLAIMED is being drawn for the screen and caches itself on the way out
+          // (the idle encode, then `cacheRasterThenDiscard` on release) — asking the walk to
+          // render it too would rasterise the same page twice, and because the claim outlives
+          // the render, the walk would otherwise hand back that same page on every turn of the
+          // loop for as long as the reader sat on it.
+          (n) =>
+            renderedRef.current.has(n) ||
+            rasterRef.current.has(n) ||
+            diskPagesRef.current.has(n) ||
+            prerenderFailedRef.current.has(n),
+        )[0];
+        if (next === undefined) {
+          /**
+           * Nothing the walk may render RIGHT NOW — two very different situations.
+           *
+           * The document is complete: every page is cached (or was tried and could not be), so
+           * the walk is finished and ends. Or the only pages left are ones the live window is
+           * holding: those come back into reach the moment the reader turns away from them, so
+           * the walk waits rather than ending — ending would leave a document one page short
+           * for the whole session, and it is precisely the page the reader opened on.
+           */
+          const cached = (n: number): boolean =>
+            rasterRef.current.has(n) ||
+            diskPagesRef.current.has(n) ||
+            prerenderFailedRef.current.has(n);
+          let outstanding = 0;
+          for (let n = 1; n <= total; n++) if (!cached(n)) outstanding++;
+          if (outstanding === 0) return;
+          await new Promise<void>((wake) => window.setTimeout(wake, PRERENDER_POLL_MS));
+          continue;
+        }
+        await prerenderQuiet(token);
+        if (token.stop) return;
+        const outcome = await prerenderPage(next, token);
+        if (token.stop) return;
+        // Only a page that was actually TRIED and could not be kept is retired. "not-now" (a
+        // gesture cancelled the render, the live path owns the page) leaves it in the walk, and
+        // `prerenderQuiet` makes the retry wait for the reader to be still again — otherwise a
+        // reader who turns pages steadily would slowly retire the document.
+        if (outcome === "failed") prerenderFailedRef.current.add(next);
+        // Hand the main thread back between pages, always — this is background work.
+        await new Promise<void>((wake) => idle(wake));
+      }
+    })();
   };
 
   /**
@@ -1887,6 +2711,12 @@ export function PdfReader({
     for (const n of imgAttachTargets(rasterRef.current.keys(), paintedRef.current, inFlightRef.current)) {
       attachRasterImg(n);
     }
+    // Read ahead from the disk store, a few pages at a time (see `pumpDiskRestores`). The
+    // window is deliberately the placeholder's width, not the live one: a disk read is cheap
+    // enough to spend on a page the reader MIGHT reach, and cheap enough that being wrong costs
+    // nothing. Wider would only churn the memory LRU, which is what bounds how many `<img>`s
+    // the document can have on the page at once.
+    pumpDiskRestores();
     for (const n of want) renderPage(n);
   };
 
@@ -1912,6 +2742,9 @@ export function PdfReader({
       const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));
+      // The portal window may follow immediately ONLY at rest (the mount-time call below, a
+      // rebuild): mid-scroll it waits for `done()`, so no portal mounts under a live turn.
+      if (!scrollingRef.current) setOverlayPage(n);
       // Re-derive what should be sharp on EVERY scroll. It is cheap when nothing
       // changed (renderPage returns at once for pages already rendered), and it is what
       // guarantees a page can never be left blank or stuck blurry: whatever state the
@@ -1930,7 +2763,27 @@ export function PdfReader({
       // The flick settle (if any) has landed, so there is nothing left for a new swipe to finish
       // early. See `settleTargetRef`.
       settleTargetRef.current = null;
+      // Motion has fully stopped: this is the one safe moment to re-snap. If a dropped `pointerup`
+      // on a hand-driven turn (or a mid-momentum DOM mutation) left the reader parked between two
+      // pages with snapping quietly off, put it right — instantly and atomically, see
+      // `resnapIfParkedOffGrid`. On an ordinary rest (already on the grid) it only restores
+      // snapping. Either way the scroller is at a genuine rest when it returns, so everything
+      // below is safe to run in the same pass.
+      resnapIfParkedOffGrid();
+      // Wake any render job that finished mid-turn and parked its canvas rather than swapping it
+      // into the container under a live snap animation (see the wait in `renderPage`). Resolved
+      // before `reconcile` so the attaches land as the very next microtasks; parked pages are
+      // still in `inFlightRef`, so reconcile's self-heal cannot mistake them for stale claims.
+      for (const wake of settleWaitersRef.current.splice(0)) wake();
+      // The overlay-portal window follows the SETTLED page, never the mid-turn one — see the
+      // portal render. This is the rest that publishes it.
+      setOverlayPage(pageRef.current);
       reconcile();
+      // Re-decide the resting layer promotion here rather than mid-turn — see `syncPromotion`'s
+      // scrolling guard. Its own effect fired at the page flip, i.e. mid-scroll, and declined.
+      syncPromotion();
+      // Release any pass that declined while the turn was live (the thumbnail driver).
+      setSettleTick((t) => t + 1);
     };
     /**
      * `scrollend` fires once scrolling AND the snap animation have finished, which is the only
@@ -1968,13 +2821,18 @@ export function PdfReader({
       if (frame) cancelAnimationFrame(frame);
       if (settle) clearTimeout(settle);
       scrollingRef.current = false;
+      // Wake every parked render job (see `settleWaitersRef`): this cleanup runs on rotation,
+      // page-count change, axis switch and unmount, and a waiter left behind would block its
+      // page's job queue for the life of the session. The woken jobs re-check `abandoned()` and
+      // discard against the superseded wrapper.
+      for (const wake of settleWaitersRef.current.splice(0)) wake();
       // This effect re-runs on a rotation, a page-count change or an axis switch — all of which
       // invalidate a recorded settle offset. See `settleTargetRef`.
       settleTargetRef.current = null;
       host.removeEventListener("scroll", onScroll);
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
-  }, [numPages, horizontal, viewport.w, viewport.h]);
+  }, [numPages, horizontal, viewport.w, viewport.h, spreadMode, coverAlone]);
 
   /**
    * Stop the native pan from sliding the page out from under a pinch (Bug B).
@@ -2124,6 +2982,13 @@ export function PdfReader({
    */
   useEffect(() => {
     if (!chrome || numPages === 0 || pageGeom.length === 0) return;
+    // Never START thumbnail work mid-turn. This effect is keyed on `page`, which flips at the
+    // MIDDLE of a turn — so with the strip up, a cold tile meant a full-resolution decode (or a
+    // pdf.js render) landing as a multi-hundred-ms main-thread block at the exact seam of the
+    // snap animation. That is the stall that lets the 260ms watchdog fire mid-motion and starves
+    // the settle into a crawl. A declined pass is not lost: `done()` bumps `settleTick`, so it
+    // re-runs the moment the reader is at rest.
+    if (scrollingRef.current) return;
     const strip = stripRef.current;
     if (!strip) return;
     const range = visibleThumbRange(
@@ -2147,7 +3012,7 @@ export function PdfReader({
     const slots = THUMB_CONCURRENCY - thumbPendingRef.current.size;
     for (const n of want.slice(0, Math.max(0, slots))) void makeThumb(n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick]);
+  }, [chrome, page, numPages, pageGeom, thumbTick, stripTick, settleTick]);
 
   /** Keep the current page's tile in view as the reader turns pages. */
   useEffect(() => {
@@ -2176,11 +3041,27 @@ export function PdfReader({
     // (`fingerDrawLock`), so it cannot also tap to bring the bars back, and auto-hiding would
     // strand the user with no visible close button. With a Pencil the finger is the navigator and
     // a tap toggles the bars (see `overlayNavUp`), so annotation there hides them freely.
-    if (settingsOpen || pendingText || fingerDrawLock(drawing, penMode)) return;
+    if (settingsOpen || recordingsOpen || pendingText || editingName || fingerDrawLock(drawing, penMode))
+      return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, drawing, pendingText, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, recordingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
+
+  // Performance mode hides the chrome and keeps it hidden: the only way it comes back is the
+  // floating ✕ (which exits the mode). A tap on the sheet, which normally toggles the bars, is
+  // suppressed while it is on (see the two toggle sites), so this is what puts them away.
+  useEffect(() => {
+    if (performanceMode) setChrome(false);
+  }, [performanceMode]);
+
+  // Drop the book-flip timer if the reader unmounts mid-flip.
+  useEffect(
+    () => () => {
+      if (bookFlipTimerRef.current) window.clearTimeout(bookFlipTimerRef.current);
+    },
+    [],
+  );
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -2218,7 +3099,9 @@ export function PdfReader({
     void openScore(importId);
     // Bookmarks are keyed by the same content hash, for the same reason — see `bookmarks.ts`.
     openBookmarks(importId);
-  }, [importId, openScore, openBookmarks]);
+    // Recordings too — same key, so a re-imported PDF inherits its takes.
+    openRecordings(importId);
+  }, [importId, openScore, openBookmarks, openRecordings]);
 
   /**
    * Apple Pencil double-tap → eraser, springing back on lift.
@@ -2233,6 +3116,10 @@ export function PdfReader({
       const { tool: cur, toolsOpen: wasOpen } = latestToolRef.current;
       if (cur === "eraser") return; // already erasing — nothing to toggle into
       eraserReturnToRef.current = { tool: cur, toolsOpen: wasOpen };
+      // A double-tap is unambiguous Pencil contact — refresh presence so an open it triggers
+      // defaults the finger to navigation (the Pencil is plainly in hand).
+      notePenPointer("pen");
+      if (!wasOpen) syncPenModeForOpen();
       setTool("eraser");
       setToolsOpen(true);
     });
@@ -2292,8 +3179,14 @@ export function PdfReader({
    */
   const syncPromotion = (forPage: number = pageRef.current): void => {
     if (gestureActiveRef.current) return;
+    // Nor mid-scroll: `page` flips at the MIDDLE of a turn, so the effect below lands this hint
+    // change with the snap animation still in flight — tearing down the outgoing screen's
+    // compositor layer while it is half on glass is a compositing rebuild under a live snap, the
+    // same class of mid-momentum disturbance `reconcile` refuses. The watchdog's `done()` calls
+    // this again once the turn has settled.
+    if (scrollingRef.current) return;
     const parked = isZoomed(zoomRef.current);
-    const idx = Math.round((forPage - 1) / (perScreenRef.current || 1));
+    const idx = screenOfPage(forPage, perScreenRef.current, coverAloneRef.current);
     const screen = parked ? null : screensRef.current[idx] ?? null;
     const prev = promotedScreenRef.current;
     if (prev && prev !== screen) prev.style.willChange = "";
@@ -2622,7 +3515,7 @@ export function PdfReader({
 
   /** The screen element currently under the reader, from the live scroll offset. */
   const screenOnView = (): HTMLDivElement | undefined =>
-    screensRef.current[Math.round((currentPage() - 1) / perScreenRef.current)];
+    screensRef.current[screenOfPage(currentPage(), perScreenRef.current, coverAloneRef.current)];
 
   /** A client point expressed in pdfZoom's frame: the client coordinate minus the screen's
    *  *untransformed* layout origin. With transform-origin 0 0, the transformed rect's top-left
@@ -2873,6 +3766,27 @@ export function PdfReader({
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
     if (fingerDrawLock(drawing, penMode)) return; // the finger IS the tool — zoom only in Read mode
+    // BELT-AND-BRACES for a leaked `scroll-snap-type: none`: whatever previously turned snapping
+    // off and failed to restore it (an interrupted settle, a dropped pointerup — every past leak
+    // has been a variant of "the restore was scheduled for a moment that never came"), the next
+    // touch is the moment it stops being theoretical, because THIS gesture's release will want to
+    // snap. touch-action must be declarative before a sequence starts, but snap-type is consulted
+    // at the gesture's release — a pointerdown write is early enough. Only at fit: zoomed, `none`
+    // is pagesStyle's own deliberate state.
+    {
+      const host = hostRef.current;
+      if (host && !isZoomed(zoomRef.current) && host.style.scrollSnapType === "none") {
+        host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
+      }
+    }
+    // `book` / `instant` want the reader to own the turn, so the whole gesture goes to the
+    // synthetic navigator instead of the native scroller (which `pagesStyle` has just frozen for
+    // this setting) — pinch, pan and turn alike, exactly as an annotation session routes them.
+    // Delegated rather than reimplemented so there is only ever ONE turn-settle in this file.
+    if (handTurn) {
+      overlayNavDown(e);
+      return;
+    }
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -2916,6 +3830,10 @@ export function PdfReader({
     // latch here, before the early return, to drop the ✋ as the pen approaches rather than on
     // first contact.
     if (isPenPointer(e.pointerType)) notePenPointer(e.pointerType);
+    if (handTurn) {
+      overlayNavMove(e); // the navigator owns this gesture — see onSurfacePointerDown
+      return;
+    }
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;
@@ -2937,6 +3855,10 @@ export function PdfReader({
   };
 
   const endSurfacePointer = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (handTurn) {
+      overlayNavUp(e); // settles the turn per the animation setting — see onSurfacePointerDown
+      return;
+    }
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -2996,7 +3918,7 @@ export function PdfReader({
     });
   };
 
-  // --- finger navigation ON the drawing overlay ---------------------------------
+  // --- synthetic finger navigation (the reader drives the scroller by hand) ------
   /**
    * Once a Pencil is in use the overlay is `touch-action: none` (so the pen's stroke can never be
    * cancelled mid-line), which also turns OFF the finger's native scroll/pinch there — and the
@@ -3005,6 +3927,10 @@ export function PdfReader({
    * pinch/pan/double-tap from the SAME zoom refs, PLUS the one thing native scroll-snap used to
    * give for free: a one-finger swipe at fit that turns the page. This is the GoodNotes split —
    * the pen writes, the finger navigates — for the raster reader.
+   *
+   * They serve a SECOND caller: with a `book`/`instant` page-turn animation the surface handlers
+   * delegate straight here (see `handTurn`), because those settings need a release we can act on
+   * and a native turn never gives one. Same navigator, same settle — only the entry point differs.
    */
   const navDragRef = useRef<{ start: number; startScroll: number } | null>(null);
   /**
@@ -3030,7 +3956,7 @@ export function PdfReader({
    */
   const settleTargetRef = useRef<{ target: number; axisHorizontal: boolean } | null>(null);
 
-  const overlayNavDown = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavDown = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gestureMaxPointersRef.current = Math.max(gestureMaxPointersRef.current, pts.size);
@@ -3077,7 +4003,7 @@ export function PdfReader({
     }
   };
 
-  const overlayNavMove = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavMove = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     const prev = pts.get(e.pointerId);
     if (!prev) return;
@@ -3107,7 +4033,7 @@ export function PdfReader({
     if (zoomGesture && !zoomFrameRef.current) zoomFrameRef.current = requestAnimationFrame(flushZoom);
   };
 
-  const overlayNavUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+  const overlayNavUp = (e: ReactPointerEvent<Element>): void => {
     const pts = pointersRef.current;
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
@@ -3178,7 +4104,9 @@ export function PdfReader({
           if (tapChromeTimerRef.current) window.clearTimeout(tapChromeTimerRef.current);
           tapChromeTimerRef.current = window.setTimeout(() => {
             tapChromeTimerRef.current = 0;
-            setChrome((c) => !c);
+            // Performance mode: a tap never brings the bars back (read the live ref — this
+            // handler is registered once for the mount).
+            if (!performanceModeRef.current) setChrome((c) => !c);
           }, 300);
         }
       }
@@ -3214,11 +4142,34 @@ export function PdfReader({
         // 260ms instead of being cleared.
         const at = axisH ? host.scrollLeft : host.scrollTop;
         settleTargetRef.current = target === at ? null : { target, axisHorizontal: axisH };
-        host.scrollTo(
-          axisH ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
-        );
+        if (target === at) {
+          // Nothing will move (a spring-back that never left, or a pre-layout step): no scroll
+          // event will ever fire, so no `done()` would run — snapping has to come back here.
+          restoreSnap();
+        } else {
+          // The drag was direct manipulation; this settle is the TURN, so it animates the way the
+          // display setting asks. `slide` glides, `instant` jumps, and `book` jumps under a flip
+          // leaf — but only when the swipe actually COMMITTED a turn: a spring-back onto the page
+          // you were already on is not a page turn and must not flip. Snapping stays OFF until
+          // this settle lands: restoring `mandatory` now, with the scroller mid-page, makes WebKit
+          // start its own re-snap toward the NEAREST page while this scroll animates toward the
+          // COMMITTED one — after a short flick those are OPPOSITE pages, and the two animators
+          // tugging at the scroller is the "page freezes between two pages, then creeps across"
+          // bug. The settle's rest runs `done()` → `resnapIfParkedOffGrid`, which restores
+          // mandatory once nothing is in flight.
+          const step = screenSizeRef.current || 0;
+          const turned =
+            step > 0 && Math.round(target / step) !== Math.round(nav.startScroll / step);
+          const flip = pageAnim === "book" && turned;
+          if (flip) playBookFlip(target > nav.startScroll ? "forward" : "back");
+          const behavior: ScrollBehavior = flip ? "auto" : turnBehavior;
+          host.scrollTo(
+            axisH ? { left: target, behavior } : { top: target, behavior },
+          );
+        }
+      } else {
+        restoreSnap();
       }
-      restoreSnap();
       return;
     }
     restoreSnap();
@@ -3229,7 +4180,195 @@ export function PdfReader({
     });
   };
 
-  // --- flattened export ----------------------------------------------------------
+  // --- page surgery (crop / organize) + flattened export -------------------------
+
+  /** Encode a canvas as JPEG bytes. */
+  const canvasToJpeg = (canvas: HTMLCanvasElement, quality: number): Promise<Uint8Array> =>
+    new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("couldn't encode a page"));
+            return;
+          }
+          blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject);
+        },
+        "image/jpeg",
+        quality,
+      );
+    });
+
+  /**
+   * Render one page to a real canvas at a target long edge, THROUGH the reader's per-page
+   * queue — the same reason `runExport` queues: a pdf.js render that runs concurrently with the
+   * on-screen render of the same page loses its decoded image objects and comes out blank.
+   */
+  const renderPageCanvas = (n: number, longEdgePx: number): Promise<HTMLCanvasElement> =>
+    new Promise((resolve, reject) => {
+      queue(n, async () => {
+        try {
+          const doc = docRef.current;
+          if (!doc) throw new Error("document closed");
+          const pg = await doc.getPage(n);
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          const box = exportPageSize(base.width, base.height, longEdgePx);
+          const canvas = document.createElement("canvas");
+          canvas.width = box.width;
+          canvas.height = box.height;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            const vp = pg.getViewport({ scale: box.width / base.width });
+            await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+          }
+          resolve(canvas);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+
+  /**
+   * Build a NEW PDF from a plan of source pages — reordered, duplicated, dropped, and/or
+   * cropped (see `PageOp`). Non-destructive: it never touches the open document, it produces
+   * bytes the caller shares or saves as a copy. Same rasterise-and-JPEG trade the annotated
+   * export makes (a scan is already a photograph, so nothing meaningful is lost), which is what
+   * buys page surgery with no PDF writer. One page at a time to bound memory on a phone.
+   */
+  const composeCopy = async (
+    ops: PageOp[],
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<Uint8Array> => {
+    if (ops.length === 0) throw new Error("no pages to export");
+    const pages: JpegPage[] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
+      const full = await renderPageCanvas(op.src, EXPORT_LONG_EDGE_PX);
+      let out = full;
+      const c = op.crop;
+      if (c && (c.w < 1 || c.h < 1 || c.x > 0 || c.y > 0)) {
+        const sx = Math.round(c.x * full.width);
+        const sy = Math.round(c.y * full.height);
+        const sw = Math.max(1, Math.round(c.w * full.width));
+        const sh = Math.max(1, Math.round(c.h * full.height));
+        const cropped = document.createElement("canvas");
+        cropped.width = sw;
+        cropped.height = sh;
+        const cctx = cropped.getContext("2d");
+        if (cctx) cctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+        full.width = 0; // release the full-page surface (iOS keeps it charged until GC)
+        full.height = 0;
+        out = cropped;
+      }
+      const jpeg = await canvasToJpeg(out, EXPORT_JPEG_QUALITY);
+      pages.push({ jpeg, width: out.width, height: out.height });
+      out.width = 0;
+      out.height = 0;
+      onProgress?.(i + 1, ops.length);
+    }
+    return jpegPagesToPdf(pages);
+  };
+
+  /**
+   * Deliver composed bytes: `share` hands the PDF to the OS sheet (Save to Files / mail /
+   * AirDrop — the user's "export to wherever"); `library` adds it as a NEW entry (a copy —
+   * the original is untouched, so page surgery is never destructive). Returns a status line.
+   */
+  const deliverComposed = async (
+    ops: PageOp[],
+    bytes: Uint8Array,
+    suffix: string,
+    mode: "share" | "library",
+  ): Promise<string> => {
+    if (mode === "share") {
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-${suffix}.pdf`, {
+        type: "application/pdf",
+      });
+      const how = await shareOrSaveFile(file);
+      return how === "shared" ? "Shared PDF" : "Saved PDF";
+    }
+    // Save a copy into the Library. Intrinsic size (PDF points) of the first output page is the
+    // annotation reference frame the copy will normalise against, so derive it from op 1.
+    const doc = docRef.current;
+    const first = ops[0];
+    let iw = 612;
+    let ih = 792;
+    if (doc && first) {
+      const vp = (await doc.getPage(first.src)).getViewport({ scale: 1 });
+      iw = vp.width * (first.crop?.w ?? 1);
+      ih = vp.height * (first.crop?.h ?? 1);
+    }
+    const id = await hashBytes(bytes);
+    const row = await useImports.getState().add(
+      {
+        id,
+        kind: "pdf",
+        title: `${docName} (edited)`,
+        source: "edit",
+        byteSize: bytes.length,
+        pageCount: ops.length,
+        intrinsicW: iw,
+        intrinsicH: ih,
+      },
+      base64FromBytes(bytes),
+    );
+    return row ? "Saved a copy to your Library" : "Couldn’t save the copy";
+  };
+
+  /** A small thumbnail of page `n` as a data URL, for the organizer gallery. */
+  const renderThumb = async (n: number): Promise<string | null> => {
+    try {
+      const c = await renderPageCanvas(n, 260);
+      const u = c.toDataURL("image/jpeg", 0.6);
+      c.width = 0;
+      c.height = 0;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
+  /** A larger preview of page `n` as a data URL, for the crop editor. */
+  const renderPreview = async (n: number): Promise<string | null> => {
+    try {
+      const c = await renderPageCanvas(n, 1500);
+      const u = c.toDataURL("image/jpeg", 0.82);
+      c.width = 0;
+      c.height = 0;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Compose + deliver a page plan, wiring the reader's progress indicator. Used by both modals. */
+  const exportPlan = async (
+    ops: PageOp[],
+    mode: "share" | "library",
+    onProgress: (done: number, total: number) => void,
+  ): Promise<string> => {
+    const bytes = await composeCopy(ops, onProgress);
+    return deliverComposed(ops, bytes, "pages", mode);
+  };
+
+  /** Crop-editor callback: build the page plan for the chosen scope, then compose + deliver. */
+  const exportCrop = async (
+    crop: { x: number; y: number; w: number; h: number },
+    scope: "page" | "document",
+    mode: "share" | "library",
+    onProgress: (done: number, total: number) => void,
+  ): Promise<string> => {
+    const target = cropPage ?? 1;
+    const ops: PageOp[] =
+      scope === "page"
+        ? [{ src: target, crop }]
+        : Array.from({ length: numPages }, (_, i) => ({
+            src: i + 1,
+            crop: i + 1 === target ? crop : undefined,
+          }));
+    const bytes = await composeCopy(ops, onProgress);
+    return deliverComposed(ops, bytes, "cropped", mode);
+  };
 
   /**
    * Rasterise + flatten this document and hand it to the OS share sheet.
@@ -3302,7 +4441,7 @@ export function PdfReader({
         quality: EXPORT_JPEG_QUALITY,
         onProgress: (done, total) => setExporting({ done, total }),
       });
-      const file = new File([new Uint8Array(bytes)], `${fileStem(title, "score")}-marked.pdf`, {
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-marked.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
@@ -3337,7 +4476,7 @@ export function PdfReader({
    * (a ref), which the tiles read but cannot subscribe to.
    */
   const filmstrip = useMemo(() => {
-    if (numPages <= 1 || loading || error) return null;
+    if (!showStrip || loading || error) return null;
     return (
       <div
         ref={stripRef}
@@ -3360,7 +4499,8 @@ export function PdfReader({
           // The whole SCREEN is current, not just one page: sideways, a screen is a two-page
           // spread and both of its tiles are what you are looking at (as in the reference).
           const per = perScreenRef.current || 1;
-          const onScreen = Math.floor((n - 1) / per) === Math.floor((page - 1) / per);
+          const cover = coverAloneRef.current;
+          const onScreen = screenOfPage(n, per, cover) === screenOfPage(page, per, cover);
           const url = thumbCacheRef.current.peek(n);
           return (
             <button
@@ -3383,7 +4523,7 @@ export function PdfReader({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
+  }, [showStrip, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
 
   return createPortal(
     <div
@@ -3397,28 +4537,65 @@ export function PdfReader({
           return;
         }
         // While a tool is armed the chrome is what you are aiming at — hiding it on a stray
-        // tap would take the palette away mid-annotation.
-        if (!drawing) setChrome((c) => !c);
+        // tap would take the palette away mid-annotation. In performance mode a tap never
+        // summons the bars (the ✕ is the only way back). And when the reader is hand-driving the
+        // turn (`handTurn`), the navigator's own tap branch owns the toggle — letting this fire
+        // too would toggle the bars twice for one tap, i.e. not at all.
+        if (!drawing && !handTurn && !performanceMode) setChrome((c) => !c);
       }}
     >
       <div
         ref={hostRef}
-        style={pagesStyle(horizontal, drawing, scrollLocked, penMode)}
+        style={pagesStyle(horizontal, drawing, scrollLocked, penMode, handTurn)}
         onPointerDown={onSurfacePointerDown}
         onPointerMove={onSurfacePointerMove}
         onPointerUp={endSurfacePointer}
         onPointerCancel={endSurfacePointer}
       />
 
+      {/* Warm-paper tint over the pages, under the chrome (see warmOverlayStyle). */}
+      {warmColors && <div style={warmOverlayStyle} aria-hidden />}
+
+      {/* The "book" page-flip leaf (display:none until a turn plays it). Its keyframes hinge at
+          whichever edge is the spine for the current axis/direction — set on `.transformOrigin`. */}
+      {pageAnim === "book" && (
+        <>
+          <style>{BOOK_FLIP_KEYFRAMES}</style>
+          <div ref={bookFlipRef} style={bookFlipStyle} aria-hidden />
+        </>
+      )}
+
+      {/* Performance mode's one way out — always visible, even with the chrome hidden. */}
+      {performanceMode && (
+        <button
+          aria-label="Exit performance mode"
+          title="Exit performance mode"
+          style={perfExitStyle}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPerformanceMode(false);
+            setChrome(true);
+          }}
+        >
+          ✕
+        </button>
+      )}
+
       {/*
         One SVG of marks per nearby page, portaled into that page's overlay host.
         Bounded to the same window the rasteriser keeps sharp: pages outside it are not on
         screen, and mounting an overlay for all of a 200-page IMSLP scan would put hundreds
         of subscribed React subtrees behind every edit for no visible benefit.
+
+        Windowed on `overlayPage` — the page at the last SETTLED rest — never on `page`, which
+        flips at the exact middle of a turn: committing portal mounts/unmounts inside the
+        scroll-snap container mid-momentum makes WebKit abandon the snap animation and park the
+        turn half-way (see `overlayPage`). The overlays for a newly-reached page therefore mount
+        at the turn's rest, which is also when its sharp pixels arrive.
       */}
       {pageGeom.map((box, i) => {
         const host = overlayHostsRef.current[i];
-        if (!host || !isNear(i + 1, page)) return null;
+        if (!host || !isNear(i + 1, overlayPage)) return null;
         return createPortal(
           <MarkOverlay
             key={i}
@@ -3484,7 +4661,34 @@ export function PdfReader({
         </button>
 
         <div style={topBarTitleStyle}>
-          <span style={topBarNameStyle}>{title}</span>
+          {/* Tap the name to rename the sheet. A button (not the old static span) so it's a real
+              tap target and reachable by keyboard; editing swaps it for a field that commits on
+              Enter or blur and abandons on Escape. */}
+          {editingName ? (
+            <input
+              autoFocus
+              value={nameDraft}
+              aria-label="Sheet music name"
+              style={topBarNameInputStyle}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename();
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditingName(false);
+                }
+              }}
+            />
+          ) : (
+            <button type="button" style={topBarNameBtnStyle} title="Rename" onClick={beginRename}>
+              {docName}
+            </button>
+          )}
           {numPages > 1 && (
             <span style={topBarPageStyle}>
               {page} / {numPages}
@@ -3543,40 +4747,239 @@ export function PdfReader({
           ✎
         </button>
 
+        {/* Record or play a performance against this sheet — ForScore/Newzik's audio-on-a-score.
+            Shares the top-right with settings, so opening one closes the other. */}
+        <button
+          aria-label="Recordings"
+          title="Recordings"
+          aria-pressed={recordingsOpen}
+          style={barBtnStyle(recordingsOpen)}
+          onClick={() => {
+            setSettingsOpen(false);
+            setRecordingsOpen((v) => !v);
+          }}
+        >
+          🎙
+          {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
+        </button>
+
         <button
           aria-label="Reader settings"
           title="Reader settings"
           aria-pressed={settingsOpen}
           style={barBtnStyle(settingsOpen)}
-          onClick={() => setSettingsOpen((v) => !v)}
+          onClick={() => {
+            setRecordingsOpen(false);
+            setSettingsOpen((v) => !v);
+            setSettingsView("main");
+          }}
         >
           ⚙
         </button>
       </div>
 
-      {/* Settings. A popover under the bar rather than a route: these are things you change
+      {/* Settings. A small MENU under the bar rather than a route: these are things you change
           BECAUSE of the page in front of you, so leaving the page to change them is the wrong
-          shape. Page-turn direction is device-global and shared with Settings (`useSheetPrefs`). */}
-      {settingsOpen && chrome && (
-        <div style={settingsPanelStyle} onClick={(e) => e.stopPropagation()}>
-          <span style={settingsLabelStyle}>Page turn</span>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              style={barBtnStyle(!horizontal)}
-              aria-pressed={!horizontal}
-              onClick={() => setDirection("vertical")}
-            >
-              ↕
-            </button>
-            <button
-              style={barBtnStyle(horizontal)}
-              aria-pressed={horizontal}
-              onClick={() => setDirection("horizontal")}
-            >
-              ↔
-            </button>
+          shape. Two pages: the main list, and a Display sub-panel for how the sheet is drawn. */}
+      {settingsOpen && chrome && settingsView === "main" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          {/* Page-turn axis — device-global and shared with Settings (`useSheetPrefs`). */}
+          <div style={menuRowStyle}>
+            <span style={menuLabelStyle}>Page turn</span>
+            <div style={segGroupStyle}>
+              <button
+                style={segBtnStyle(!horizontal)}
+                aria-pressed={!horizontal}
+                title="Turn pages up and down"
+                onClick={() => setDirection("vertical")}
+              >
+                ↕
+              </button>
+              <button
+                style={segBtnStyle(horizontal)}
+                aria-pressed={horizontal}
+                title="Turn pages left and right"
+                onClick={() => setDirection("horizontal")}
+              >
+                ↔
+              </button>
+            </div>
+          </div>
+
+          <div style={menuDividerStyle} />
+
+          <button
+            style={menuActionRowStyle}
+            onClick={() => {
+              setSettingsOpen(false);
+              setPerformanceMode(true);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Performance mode</span>
+            <span style={menuHintStyle}>taps won’t show the bars</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              setCropPage(page);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Crop page {numPages > 1 ? page : ""}…</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              setOrganizeOpen(true);
+            }}
+          >
+            <span style={menuActionLabelStyle}>Organize pages…</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
+          <button
+            style={menuActionRowStyle}
+            disabled={exporting !== null || numPages === 0}
+            onClick={() => {
+              setSettingsOpen(false);
+              void runExport();
+            }}
+          >
+            <span style={menuActionLabelStyle}>Export PDF</span>
+            <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "↗"}</span>
+          </button>
+
+          <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
+            <span style={menuActionLabelStyle}>Display settings</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+        </div>
+      )}
+
+      {settingsOpen && chrome && settingsView === "display" && (
+        <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
+          <button style={menuBackRowStyle} onClick={() => setSettingsView("main")}>
+            <span style={menuChevronStyle}>‹</span>
+            <span style={menuActionLabelStyle}>Display settings</span>
+          </button>
+
+          <div style={menuDividerStyle} />
+
+          {/* A two-page spread only materialises in landscape (portrait always shows one page);
+              `single` overrides that so a sideways screen stays one page too. */}
+          <div style={menuRowStyle}>
+            <span style={menuLabelStyle}>Two-page spread</span>
+            <div style={segGroupStyle}>
+              <button
+                style={segBtnStyle(spreadMode === "single")}
+                aria-pressed={spreadMode === "single"}
+                onClick={() => setSpreadMode("single")}
+              >
+                Single
+              </button>
+              <button
+                style={segBtnStyle(spreadMode === "auto")}
+                aria-pressed={spreadMode === "auto"}
+                onClick={() => setSpreadMode("auto")}
+              >
+                Double
+              </button>
+            </div>
+          </div>
+
+          {/* HOW the spread pairs up. Only meaningful while a spread can show, so it is hidden
+              under `single` rather than sitting there doing nothing. "Pages 1–2" is the original
+              behaviour (an odd count leaves the last page alone); "Page 1 alone" opens like a
+              printed book — a cover facing nothing, then 2–3, 4–5 … */}
+          {spreadMode === "auto" && (
+            <div style={menuRowStyle}>
+              <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                <span style={menuLabelStyle}>Start the spread on</span>
+                <span style={menuHintStyle}>
+                  {coverAlone ? "1 · 2–3 · 4–5 …" : "1–2 · 3–4 · 5–6 …"}
+                </span>
+              </span>
+              <div style={segGroupStyle}>
+                <button
+                  style={segBtnStyle(!coverAlone)}
+                  aria-pressed={!coverAlone}
+                  onClick={() => setCoverAlone(false)}
+                >
+                  Pages 1–2
+                </button>
+                <button
+                  style={segBtnStyle(coverAlone)}
+                  aria-pressed={coverAlone}
+                  onClick={() => setCoverAlone(true)}
+                >
+                  Page 1 alone
+                </button>
+              </div>
+            </div>
+          )}
+
+          <MenuToggle
+            label="Warm colours"
+            hint="tint the paper warmer"
+            on={warmColors}
+            onChange={setWarmColors}
+          />
+          <MenuToggle
+            label="Mini page preview"
+            hint="the strip along the bottom"
+            on={miniPreview}
+            onChange={setMiniPreview}
+          />
+          <MenuToggle
+            label="Hide status bar"
+            hint="clock, date, battery"
+            on={hideStatusBar}
+            onChange={setHideStatusBar}
+          />
+
+          <div style={menuDividerStyle} />
+
+          <div style={{ ...menuRowStyle, flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <span style={menuLabelStyle}>Page-turn animation</span>
+            <div style={segGroupStyle}>
+              {(
+                [
+                  ["slide", "Slide"],
+                  ["book", "Book"],
+                  ["instant", "Instant"],
+                ] as const
+              ).map(([value, text]) => (
+                <button
+                  key={value}
+                  style={segBtnStyle(pageAnim === value)}
+                  aria-pressed={pageAnim === value}
+                  onClick={() => setPageAnim(value)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
+      )}
+
+      {/* Recordings. Deliberately NOT gated on `chrome`: it stays mounted while open even after the
+          top bar auto-hides, because unmounting it would tear down the recorder and drop a take in
+          progress. It carries its own dark backdrop and ✕ (disabled mid-record), so it doesn't need
+          the bar to be visible. */}
+      {recordingsOpen && (
+        <RecordingsPanel
+          scoreId={importId}
+          page={page}
+          onJumpToPage={(n) => goToPage(n)}
+          onClose={() => setRecordingsOpen(false)}
+        />
       )}
 
       {/* Every page, side by side, tap to jump — the reference the user pointed at. Memoised in
@@ -3603,7 +5006,6 @@ export function PdfReader({
           onUndo={undoMarks}
           onRedo={redoMarks}
           allowText
-          penSeen={penSeen}
           penMode={penMode}
           onPenModeChange={setPenMode}
           penStyle={penStyle}
@@ -3618,7 +5020,7 @@ export function PdfReader({
           // The dock rides WITH the banners: when the bottom filmstrip is up it sits above it, and
           // when the banners hide (a tap, or the 3s auto-hide) it drops into the freed space; the
           // top bar does the same for a top-docked bar. Both collapse to 0 when the banner is gone.
-          bottomInset={chrome && numPages > 1 ? STRIP_H : 0}
+          bottomInset={chrome && showStrip ? STRIP_H : 0}
           topInset={chrome ? TOP_BAR_H : 0}
           extra={
             <button
@@ -3664,6 +5066,25 @@ export function PdfReader({
         <p style={hide(exportNoteStyle)} className="mono" onClick={(e) => e.stopPropagation()}>
           {exportNote}
         </p>
+      )}
+
+      {/* Page surgery — separate full-screen modals (their own portals), so the reader's delicate
+          gesture surface is never behind them. Both are non-destructive: they output a copy. */}
+      {organizeOpen && numPages > 0 && (
+        <PageOrganizer
+          pageCount={numPages}
+          renderThumb={renderThumb}
+          onExport={exportPlan}
+          onClose={() => setOrganizeOpen(false)}
+        />
+      )}
+      {cropPage !== null && (
+        <CropEditor
+          page={cropPage}
+          renderPreview={renderPreview}
+          onExport={exportCrop}
+          onClose={() => setCropPage(null)}
+        />
       )}
     </div>,
     document.body,
@@ -3950,6 +5371,7 @@ const pagesStyle = (
   drawing: boolean,
   scrollLocked: boolean,
   penSeen: boolean,
+  handTurn: boolean,
 ): CSSProperties => {
   // A finger-only user still needs the container FROZEN while a tool is armed, or a drawing
   // gesture and a page turn fight over the same drag (iOS gives it to the scroller). But once a
@@ -3965,6 +5387,11 @@ const pagesStyle = (
   // SNAP IS LEFT ON. It is not what steals the gesture — touch-action is — and keeping it means the
   // finger's manual drag (overlayNav writes scrollTop directly) still SNAPS to a page on release,
   // which is the page-turn feel worth protecting. Only a zoomed pan turns snapping off.
+  // `handTurn` freezes native panning for the same reason an armed tool does, but for the OTHER
+  // half of the split: with `book`/`instant` the reader owns the page turn (see `handTurn` in the
+  // component), so the native scroll must be out of the way or WebKit's momentum would run the
+  // turn before the synthetic navigator ever saw the release. Declarative for the same reason —
+  // touch-action is resolved when the touch STARTS.
   void penSeen; // the split now lives in touch-action alone; see above
   return {
   width: "100%",
@@ -3973,7 +5400,7 @@ const pagesStyle = (
   overflowX: horizontal ? "auto" : "hidden",
   overflowY: horizontal ? "hidden" : "auto",
   scrollSnapType: scrollLocked ? "none" : horizontal ? "x mandatory" : "y mandatory",
-  touchAction: drawing || scrollLocked ? "none" : "auto",
+  touchAction: drawing || scrollLocked || handTurn ? "none" : "auto",
   WebkitOverflowScrolling: "touch",
   userSelect: "none",
   WebkitUserSelect: "none",
@@ -4202,13 +5629,36 @@ const topBarTitleStyle: CSSProperties = {
   lineHeight: 1.2,
 };
 
-const topBarNameStyle: CSSProperties = {
+/** The name, as a tap-to-rename button styled to read as plain title text (no button chrome),
+ *  still truncating with an ellipsis when the title is long. */
+const topBarNameBtnStyle: CSSProperties = {
   maxWidth: "100%",
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
   fontSize: 14,
+  fontFamily: "inherit",
+  background: "transparent",
+  border: "none",
+  padding: 0,
+  margin: 0,
+  cursor: "pointer",
+};
+
+/** The rename field, shown in place of the name button while editing. */
+const topBarNameInputStyle: CSSProperties = {
+  maxWidth: "100%",
+  width: "min(60vw, 360px)",
+  color: "#fff",
+  fontSize: 14,
+  fontFamily: "inherit",
+  textAlign: "center",
+  padding: "1px 8px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,.55)",
+  background: "rgba(255,255,255,.14)",
+  outline: "none",
 };
 
 const topBarPageStyle: CSSProperties = {
@@ -4235,21 +5685,76 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   flex: "0 0 auto",
 });
 
-const settingsPanelStyle: CSSProperties = {
+// --- reader settings menu ----------------------------------------------------
+// The card itself, its rows and its switches live in `reader/readerMenu.tsx` — the SCORE reader
+// hangs the same menu off its own ⚙, and one implementation is what keeps the two readers' menus
+// from drifting apart. Only the contents differ here (a scan crops and re-orders; a score
+// re-engraves), which is the difference between the documents, not between the readers.
+
+/** Floating exit button for performance mode — always visible, even with the chrome hidden. */
+const perfExitStyle: CSSProperties = {
   position: "absolute",
-  top: `calc(env(safe-area-inset-top, 0px) + ${TOUCH_TARGET_PX + 24}px)`,
-  right: "calc(env(safe-area-inset-right, 0px) + 10px)",
-  zIndex: 1003,
+  top: "calc(env(safe-area-inset-top, 0px) + 10px)",
+  right: "calc(env(safe-area-inset-right, 0px) + 12px)",
+  zIndex: 1004,
+  width: 40,
+  height: 40,
   display: "flex",
   alignItems: "center",
-  gap: 10,
-  padding: "10px 14px",
-  borderRadius: 14,
-  background: "rgba(0,0,0,.88)",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: "rgba(0,0,0,.5)",
   color: "#fff",
+  fontSize: 18,
+  lineHeight: 1,
+  cursor: "pointer",
 };
 
-const settingsLabelStyle: CSSProperties = {
-  fontSize: 13,
-  color: "rgba(255,255,255,.8)",
+/**
+ * The warm-paper tint. A full-viewport amber layer in `multiply` blend: white paper is
+ * multiplied toward cream, black notation stays black (×amber = black), so it warms the
+ * ground without muddying the ink. Sits above the pages and below the chrome, taking no
+ * pointer events. Fixed to the viewport so it still covers a page mid-zoom.
+ */
+const warmOverlayStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  pointerEvents: "none",
+  background: "#ffe7bf",
+  mixBlendMode: "multiply",
 };
+
+// A single paper leaf that turns over the destination page for the "book" animation. The
+// content is deliberately blank paper (a full snapshot of the outgoing page would cost a
+// raster on the turn path); a blank leaf sweeping over the real next page reads as a turn.
+const bookFlipStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  display: "none",
+  pointerEvents: "none",
+  background: "linear-gradient(105deg, rgba(0,0,0,.16), rgba(255,255,255,0) 30%), #faf8f2",
+  boxShadow: "0 0 60px rgba(0,0,0,.28)",
+  backfaceVisibility: "hidden",
+  willChange: "transform, opacity",
+};
+
+const BOOK_FLIP_KEYFRAMES = `
+@keyframes tnt-flip-fwd-h {
+  from { transform: perspective(1800px) rotateY(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateY(-108deg); opacity: 0; }
+}
+@keyframes tnt-flip-back-h {
+  from { transform: perspective(1800px) rotateY(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateY(108deg); opacity: 0; }
+}
+@keyframes tnt-flip-fwd-v {
+  from { transform: perspective(1800px) rotateX(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateX(108deg); opacity: 0; }
+}
+@keyframes tnt-flip-back-v {
+  from { transform: perspective(1800px) rotateX(0deg); opacity: 1; }
+  to   { transform: perspective(1800px) rotateX(-108deg); opacity: 0; }
+}`;

@@ -8,6 +8,8 @@
  * the server sync (a later phase) reads the same day buckets.
  */
 
+import type { StudioTimelineEvent } from "../api/student.ts";
+
 /** Who can find and hop into a live studio. Time is tracked regardless. */
 export type StudioVisibility = "public" | "friends" | "private";
 
@@ -83,6 +85,82 @@ export function formatDuration(ms: number): string {
   const s = totalSec % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+/** How long one stretch lasted, for the session timeline: "20s", "4m", "1h 05m".
+ *  Coarser than formatDuration — a timeline row wants "4m", not "4:07". */
+export function formatSpan(ms: number): string {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h}h ${String(m).padStart(2, "0")}m` : `${h}h`;
+}
+
+/** Label for time in the studio outside any tool — playing to the room itself. */
+export const LOBBY_LABEL = "Free practice";
+
+/** One stretch of a finished session, as the leave summary lists it. */
+export interface StudioSegment {
+  kind: "lobby" | "tool" | "break";
+  /** The tool's name, or LOBBY_LABEL / "Break". */
+  label: string;
+  /** Wall ms from the session start to when this stretch began. */
+  atMs: number;
+  /** How long the stretch lasted, in wall ms. */
+  durationMs: number;
+}
+
+/**
+ * Fold the session journal into the contiguous stretches to show on leaving.
+ *
+ * The journal marks *transitions* (a tool opened, a break started/ended); a
+ * stretch runs from its marker to the next one, and the last runs to the end of
+ * the session. Three details make it read honestly:
+ *   • a session opens in the lobby, so that is the first stretch;
+ *   • ending a break returns you to wherever you were, not to a blank;
+ *   • zero-length stretches (tapping through tools) are dropped, and stretches
+ *     left adjacent by that are merged, so one visit reads as one row.
+ */
+export function buildStudioTimeline(
+  events: readonly StudioTimelineEvent[],
+  totalWallMs: number,
+): StudioSegment[] {
+  const total = Math.max(0, totalWallMs);
+  type Marker = Omit<StudioSegment, "durationMs">;
+  const start: Marker = { kind: "lobby", label: LOBBY_LABEL, atMs: 0 };
+  const markers: Marker[] = [start];
+  // Where the player was before the current break — restored when it ends.
+  let place: Marker = start;
+
+  for (const ev of events) {
+    const atMs = Math.min(Math.max(0, ev.at_ms), total);
+    if (ev.kind === "tool" && ev.detail) {
+      place = { kind: "tool", label: ev.detail, atMs };
+      markers.push(place);
+    } else if (ev.kind === "lobby") {
+      place = { kind: "lobby", label: LOBBY_LABEL, atMs };
+      markers.push(place);
+    } else if (ev.kind === "break_start") {
+      markers.push({ kind: "break", label: "Break", atMs });
+    } else if (ev.kind === "break_end") {
+      markers.push({ ...place, atMs });
+    }
+  }
+
+  const out: StudioSegment[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i];
+    const end = i + 1 < markers.length ? markers[i + 1].atMs : total;
+    const durationMs = end - m.atMs;
+    if (!(durationMs > 0)) continue; // a stretch nobody spent time in
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === m.kind && prev.label === m.label) prev.durationMs += durationMs;
+    else out.push({ ...m, durationMs });
+  }
+  return out;
 }
 
 /** Coarse total for profiles / the leaderboard: "45m", "3h", "12h 30m". Whole

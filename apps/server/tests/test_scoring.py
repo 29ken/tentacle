@@ -522,6 +522,57 @@ def test_builtin_minuet_in_g_repeats_both_sections():
     assert sum(end - start for start, end in segments) == 192.0
 
 
+def _anacrusis_repeat_xml(final_beats: int) -> str:
+    """A 4/4 tune opening on a 1-beat anacrusis (measure 0), then two full bars and a
+    final bar of ``final_beats`` quarter notes, the whole thing wrapped in a repeat
+    (lone backward barline). final_beats=4 is a FULL final bar; 3 makes pickup+final
+    add up to one bar straddling the repeat."""
+    note = lambda s, o: (
+        f'<note><pitch><step>{s}</step><octave>{o}</octave></pitch>'
+        f'<duration>1</duration><type>quarter</type></note>'
+    )
+    tail = "".join(note("B", 5) for _ in range(final_beats))
+    return f"""<?xml version="1.0"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="0" implicit="yes">
+      <attributes><divisions>1</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef></attributes>
+      {note("G", 4)}
+    </measure>
+    <measure number="1">{note("A", 4)}{note("B", 4)}{note("C", 5)}{note("D", 5)}</measure>
+    <measure number="2">{note("E", 5)}{note("F", 5)}{note("G", 5)}{note("A", 5)}</measure>
+    <measure number="3">{tail}
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+def test_repeat_does_not_replay_anacrusis_when_final_bar_is_full(tmp_path):
+    # A piece that opens on a 1-beat upbeat, then three FULL 4/4 bars, repeated.
+    # music21 sends the repeat to the physical top (offset 0 = the pickup), so it used
+    # to replay the pickup and wedge a 5th beat into the seam bar — the "auftakt makes
+    # the repeat play an extra beat" report. The last bar being full means the pickup
+    # must NOT sound again: the second pass starts on the first downbeat (beat 1).
+    path = tmp_path / "anacrusis_full.musicxml"
+    path.write_text(_anacrusis_repeat_xml(final_beats=4))
+    assert get_meter(str(path)) == (4.0, 1.0)
+    assert get_repeat_segments(str(path)) == [[0.0, 13.0], [1.0, 13.0]]
+
+
+def test_repeat_replays_anacrusis_when_final_bar_completes_it(tmp_path):
+    # The correctly-engraved counterpart: the final bar is SHORTENED to 3 beats so it
+    # plus the 1-beat pickup make one bar spanning the repeat. Here the pickup DOES
+    # belong to the repeat and must sound again — both passes start at the top (beat 0).
+    path = tmp_path / "anacrusis_partial.musicxml"
+    path.write_text(_anacrusis_repeat_xml(final_beats=3))
+    assert get_meter(str(path)) == (4.0, 1.0)
+    assert get_repeat_segments(str(path)) == [[0.0, 12.0], [0.0, 12.0]]
+
+
 def test_get_title_prefers_embedded_but_ignores_placeholder():
     # double_stops carries a real embedded title; the generated scale does not
     # (music21 stamps a placeholder we treat as "no title").

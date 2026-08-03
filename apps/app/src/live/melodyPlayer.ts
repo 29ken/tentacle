@@ -25,6 +25,7 @@ import {
 import type { PlayEvent, PlayTimeline, TempoChange } from "./timeline.ts";
 import {
   buildPlayPlan,
+  makeNotationBeat,
   makePerfClock,
   makePerfSeek,
   performanceBeats,
@@ -70,6 +71,20 @@ export interface MelodyOptions {
    *  off the audio clock. Monotonic: it keeps climbing through a repeat even as the
    *  cursor jumps back. Drives the transport's elapsed time and scrubber. */
   onTime?: (sec: number) => void;
+  /**
+   * Called continuously (~30 Hz, on the same tick as `onTime`) with the NOTATION beat now
+   * sounding — where the score cursor belongs. Jumps back on a repeat, where `onTime` does
+   * not.
+   *
+   * Continuous rather than once per note ON PURPOSE: a note can cover more than one written
+   * position. A tie is the plain case — two noteheads, one sustained sound, merged into a
+   * single long note before it ever reaches here — and a per-note beat can only ever name
+   * the first of them, leaving the cursor parked on the tie's head while the sound runs on
+   * under the second. A beat that keeps counting walks the cursor onto it. The viewer snaps
+   * whatever beat it gets to the score's own entries, so this need not be precise, only
+   * honest about where the music is.
+   */
+  onBeat?: (notationBeat: number) => void;
   /** Called once when the whole melody has finished. */
   onEnd?: () => void;
   /**
@@ -90,11 +105,21 @@ export type SampleBank = Partial<Record<SampleInstrument, SampleGrid | null>>;
  * generated timeline (a scale, a practice drill) carries no instrument, and must keep
  * sounding exactly as it always has. Defaulting those to a piano would quietly turn violin
  * scale practice into a piano.
+ *
+ * A violin DOUBLE STOP (`pitchCount` ≥ 2) is never sampled: the violin renders carry deep
+ * baked-in vibrato (measured ±20–50c within a note) — tolerable melodically, but two
+ * samples an octave apart wobble against each other by up to ±40c, audibly out of tune on
+ * the one kind of note that IS a tuning reference. Those sound as pure synth dyads instead
+ * (a chord voice is a beat-free single saw — see `voiceDetunes`), trading timbre for an
+ * interval that is actually in tune. The piano renders are steady (≤10c), so piano chords
+ * stay sampled.
  */
 export function gridFor(
   bank: SampleBank | undefined,
   instrument: SampleInstrument | undefined,
+  pitchCount = 1,
 ): SampleGrid | null {
+  if (instrument === "violin" && pitchCount > 1) return null;
   return instrument ? (bank?.[instrument] ?? null) : null;
 }
 
@@ -210,16 +235,116 @@ export function vibratoRateFor(hz: number): number {
 }
 
 /**
- * One bowed-string voice: two saws a few cents apart (the gentle beating of a
- * real string) through a pitch-tracking lowpass, a bow-grip noise transient and
- * fast-then-blooming attack so the note speaks on its beat, a brief flat-to-pitch
- * settle, a release, and vibrato that fades in once a held note settles.
+ * Saw detunes (cents) for one voice. A solo melodic note keeps the ±4c pair — the gentle
+ * chorus of a real string. A note inside a double stop / chord gets ONE pure saw: the
+ * pair's beating lands exactly on the interval's coincident partial (an octave's 2f beats
+ * at ~2–4 Hz), and a string player hears beats there as the interval being OUT OF TUNE —
+ * the very thing dyad practice tunes against. Measured: the pair leaves each voice
+ * wandering ±6c window-to-window; the single saw is flat to <1c.
+ */
+export function voiceDetunes(inChord: boolean): number[] {
+  return inChord ? [0] : [-4, 4];
+}
+
+/**
+ * Vibrato depth (cents) for a voice. A double stop gets nearly as much life as a solo line:
+ * the two voices share one LFO rate AND start together (`scheduleVoice`), so their pitch
+ * shifts by the IDENTICAL cents at every instant — the interval ratio is preserved exactly
+ * no matter how deep the vibrato (measured: octave error stays ±0.5c at 8c depth). So the
+ * old fear that vibrato widened the interval was wrong; the beating came from the ±4c chorus
+ * pair, which `voiceDetunes` already removes for chords. A dead-flat dyad reads as lifeless
+ * ("the notes are flat"), so give it a real, tasteful ±8c.
+ */
+export function vibratoDepthFor(inChord: boolean): number {
+  return inChord ? 8 : 9;
+}
+
+/**
+ * Seconds for vibrato to swell from none to full on a note of `dur` seconds. A real string's
+ * vibrato establishes within a cycle or two (~150 ms), not half the note: the old
+ * `min(0.4, dur*0.6)` meant a quarter note barely wobbled until its final third, so the
+ * movement (and, on a double stop, the lower voice it distinguishes) was "only audible at the
+ * very end." This gets the vibrato speaking through the middle of the note instead.
+ */
+export function vibratoOnsetSec(dur: number): number {
+  return Math.min(0.18, dur * 0.35);
+}
+
+/**
+ * Perceived-loudness compensation for a note of `dur` seconds, applied to the SYNTH voice.
+ *
+ * The ear integrates loudness over ~150–200 ms, and a short note's fixed attack/release
+ * transients eat a big fraction of its energy: measured, a 0.12–0.2 s synth note renders
+ * 3.5–4 dB quieter than a held one, which is exactly the "long notes loud, fast notes quiet"
+ * complaint. This boost (≈×1.6 at 120 ms, decaying to ×1 by ~1 s) evens the perceived level
+ * across durations; the limiter still guards the louder short-note peaks. Sampled notes are
+ * NOT compensated here — a short sample plays the recording's loud attack, so it needs the
+ * opposite, if anything.
+ */
+export function durationLoudnessGain(dur: number): number {
+  return Math.min(1.7, 1 + 0.9 * Math.exp(-Math.max(0, dur) / 0.32));
+}
+
+/**
+ * Level for ONE voice of a SYNTH note sounding `pitchCount` pitches at once, relative to the
+ * note's level — the rule that keeps a double stop at single-note loudness.
+ *
+ * Two corrections over the old `1/√n`, both measured by rendering this code offline and
+ * scoring it with a critical-band (Zwicker-style) loudness model rather than raw energy:
+ *
+ * - **`n^-0.7`, not `n^-0.5`.** `1/√n` equalizes *power*, and power is not loudness: the ear
+ *   sums loudness across critical bands, so two tones of equal total energy in different bands
+ *   sound LOUDER than one. Measured at equal power, a synth dyad ran +0.1 dB (an octave, whose
+ *   partials coincide) to +3.0 dB (a sixth, whose partials interleave into fresh bands) over a
+ *   single note. The 0.7 exponent centres the whole set — octave through triad — within ~1 dB.
+ * - **The duration boost is shared, not paid per voice.** `durationLoudnessGain` lifts short
+ *   notes so a fast passage doesn't fade; applied to every voice it compounded, which is why
+ *   the excess was worst on short chords. The `1/n − 1` exponent hands the note ONE boost to
+ *   split. A single note is untouched (`n = 1` ⇒ scale 1), so nothing changes for a melody.
+ *
+ * RECORDED notes are deliberately not scaled this way — see the sample level in `playMelody`.
+ */
+export function chordVoiceScale(pitchCount: number, durSec: number): number {
+  const n = Math.max(1, Math.floor(pitchCount));
+  if (n === 1) return 1;
+  return Math.pow(n, -0.7) * Math.pow(durationLoudnessGain(durSec), 1 / n - 1);
+}
+
+/**
+ * How far to pull the synth DOWN when it stands in for a recording mid-piece.
+ *
+ * The two generators read `level` on completely different scales: a sampled note is normalized
+ * to a target RMS (see sampler's `loudnessGain`), while a synth voice reaches `level` as a raw
+ * sawtooth amplitude and then picks up the body resonances on top. Rendered and measured, the
+ * synth came out **9–15 dB louder** than the sampled violin at the same `level`.
+ *
+ * That gap is inaudible in a piece sounded entirely one way — but a violin score is sounded
+ * BOTH ways, because `gridFor` sends every double stop to the synth (the violin renders' baked
+ * vibrato makes sampled dyads sour). So the single notes played back as quiet recordings and
+ * every double stop jumped ~11 dB: "double stops are louder than single notes". It is the same
+ * defect as the old "suddenly loud above C7" cliff (a pitch falling off the grid onto the
+ * synth), which was patched by widening the grid rather than by fixing the level.
+ *
+ * −12 dB is where a rendered synth note and a rendered sampled note measure the same loudness
+ * (mean Δ 0.14 dB over five pitches × three durations). Applied ONLY when recordings are
+ * actually in play: a generated scale or drill names no instrument and is all synth, so it
+ * keeps exactly the level it has always had, and so does an offline piece whose samples never
+ * arrived.
+ */
+export const SYNTH_FALLBACK_MATCH = 0.25;
+
+/**
+ * One bowed-string voice: saw(s) through a pitch-tracking lowpass, a bow-grip noise
+ * transient and fast-then-blooming attack so the note speaks on its beat, a brief
+ * flat-to-pitch settle, a release, and vibrato that fades in once a held note settles.
+ * A solo note is two saws a few cents apart (the gentle beating of a real string); a
+ * chord member is one pure saw so the interval itself can't beat (see `voiceDetunes`).
  *
  * `vibratoHz` pins the vibrato rate. Callers sounding a double stop / chord MUST pass one
- * shared rate for all its pitches: two same-rate LFOs started at the same time move in
- * lockstep, so the interval stays fixed in cents — one hand vibrating both strings. Left to
- * their own per-pitch rates, an octave's two voices each wander ±9 cents independently and
- * the interval visibly wobbles by up to ~18 cents, which the ear hears as out of tune.
+ * shared rate for all its pitches (and `inChord`): two same-rate LFOs started at the same
+ * time move in lockstep, so the interval stays fixed in cents — one hand vibrating both
+ * strings. Left to their own per-pitch rates, an octave's two voices each wander
+ * independently and the interval visibly wobbles, which the ear hears as out of tune.
  */
 export function scheduleVoice(
   ctx: AudioContext,
@@ -230,8 +355,14 @@ export function scheduleVoice(
   level: number,
   articulation: Articulation = "normal",
   vibratoHz?: number,
+  inChord = false,
 ): void {
   const { speak, bloom, release } = voiceEnvelope(dur, articulation);
+  const detunes = voiceDetunes(inChord);
+  // A single pure saw sums quieter than the incoherent ±4c pair — keep loudness parity.
+  // On top, even the perceived loudness across durations (short notes render quieter — see
+  // durationLoudnessGain) so a fast passage doesn't fade against held notes.
+  const amp = level * (detunes.length === 1 ? Math.SQRT2 : 1) * durationLoudnessGain(dur);
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
@@ -244,16 +375,16 @@ export function scheduleVoice(
 
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0, start);
-  gain.gain.linearRampToValueAtTime(level * 0.8, start + speak);
-  gain.gain.linearRampToValueAtTime(level, start + bloom);
-  gain.gain.setValueAtTime(level, start + Math.max(bloom, dur - release));
+  gain.gain.linearRampToValueAtTime(amp * 0.8, start + speak);
+  gain.gain.linearRampToValueAtTime(amp, start + bloom);
+  gain.gain.setValueAtTime(amp, start + Math.max(bloom, dur - release));
   gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
   filter.connect(gain).connect(out);
 
   const stopAt = start + dur + 0.05;
   // A string speaks a touch under pitch and centers as it settles.
   const settle = Math.min(0.05, dur * 0.3);
-  const oscs = [-4, 4].map((cents) => {
+  const oscs = detunes.map((cents) => {
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
     osc.frequency.value = hz;
@@ -275,7 +406,7 @@ export function scheduleVoice(
   scratch.type = "bandpass";
   scratch.frequency.value = Math.min(Math.max(hz * 2, 800), 3500);
   scratch.Q.value = 1.2;
-  const gripLevel = articulation === "legato" ? level * 0.12 : level * 0.5;
+  const gripLevel = articulation === "legato" ? amp * 0.12 : amp * 0.5;
   const scratchGain = ctx.createGain();
   scratchGain.gain.setValueAtTime(gripLevel, start);
   scratchGain.gain.exponentialRampToValueAtTime(0.0001, start + Math.max(speak * 3, 0.04));
@@ -283,14 +414,16 @@ export function scheduleVoice(
   noise.start(start);
   noise.stop(start + 0.08);
 
-  // Vibrato (cents on `detune`), held notes only. The rate varies a little from
-  // note to note (deterministically, by pitch) so a line doesn't pulse in lockstep.
-  if (dur > 0.45) {
+  // Vibrato (cents on `detune`) on any note long enough to sustain one — the rate varies a
+  // little from note to note (deterministically, by pitch) so a line doesn't pulse in
+  // lockstep, and swells in over ~150 ms (see vibratoOnsetSec) so the movement speaks
+  // through the middle of the note rather than only at its very end.
+  if (dur > 0.3) {
     const lfo = ctx.createOscillator();
     lfo.frequency.value = vibratoHz ?? vibratoRateFor(hz);
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(0, start);
-    depth.gain.linearRampToValueAtTime(9, start + Math.min(0.4, dur * 0.6));
+    depth.gain.linearRampToValueAtTime(vibratoDepthFor(inChord), start + vibratoOnsetSec(dur));
     lfo.connect(depth);
     for (const osc of oscs) depth.connect(osc.detune);
     lfo.start(start);
@@ -479,27 +612,41 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
                 ? Math.min(slot * 0.5, 0.22)
                 : slot * 0.97;
           dur = Math.max(0.06, dur);
-          // A double stop shares the bow: scale each pitch down so chords sit at
-          // single-note loudness instead of stacking up.
-          //
           // Loudness follows the score's dynamics when it has any (p is quieter than f);
           // an unmarked piece keeps the old fixed level, so nothing changes for the many
           // library scores that carry no marks at all.
-          const level = (BASE_LEVEL * dynamicGain(n.velocity)) / Math.sqrt(hzs.length);
+          const noteLevel = BASE_LEVEL * dynamicGain(n.velocity);
 
           // A real recording if we have one that covers this pitch; the oscillator synth if
           // not. Decided per PITCH, not per note, so the bottom of a wide chord falling off
-          // the end of the sample grid doesn't cost the whole chord its sampled sound.
-          const grid = gridFor(opts.samples, n.instrument);
+          // the end of the sample grid doesn't cost the whole chord its sampled sound —
+          // except violin double stops, which always take the synth (see gridFor).
+          const inChord = hzs.length > 1;
+          const grid = gridFor(opts.samples, n.instrument, hzs.length);
+          // Whether this piece is being sounded by RECORDINGS at all — which is not the same
+          // question as `grid`, because `gridFor` refuses a violin double stop even when the
+          // violin grid loaded fine. That refusal is exactly the case that needs the level
+          // match: single notes come out of the recordings, this note comes out of the synth,
+          // and the two must sit at the same loudness (see SYNTH_FALLBACK_MATCH).
+          const sampledPiece = n.instrument ? !!opts.samples?.[n.instrument] : false;
+
+          // A double stop shares the bow: scale each pitch down so a chord sits at single-note
+          // loudness rather than stacking up. The two generators need DIFFERENT rules —
+          // measured, sampled chords already land ~1 dB under a single note at equal power,
+          // while synth chords ran up to 3 dB over it (see chordVoiceScale).
+          const sampleLevel = noteLevel / Math.sqrt(hzs.length);
+          const synthLevel =
+            noteLevel * chordVoiceScale(hzs.length, dur) * (sampledPiece ? SYNTH_FALLBACK_MATCH : 1);
+
           // One vibrato rate for the whole note: a double stop's pitches must wobble
           // together or the interval itself wavers (see scheduleVoice).
           const vibrato = vibratoRateFor(hzs[0]);
           for (const hz of hzs) {
             if (grid) {
               sampleBus ??= buildSampleBus(ctx);
-              if (playSample(ctx, sampleBus, grid, hz, startAt, dur, level)) continue;
+              if (playSample(ctx, sampleBus, grid, hz, startAt, dur, sampleLevel)) continue;
             }
-            scheduleVoice(ctx, body, hz, startAt, dur, level, articulation, vibrato);
+            scheduleVoice(ctx, body, hz, startAt, dur, synthLevel, articulation, vibrato, inChord);
           }
         }
         next++;
@@ -527,7 +674,13 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
     // belongs at the repeated bar, but the elapsed time does not go back. This is monotonic
     // and continuous, on the performance clock, and self-correcting (it reads the audio clock
     // every frame rather than accumulating, so a stalled tab can't drift it).
-    if (opts.onTime) {
+    if (opts.onTime || opts.onBeat) {
+      // Seconds → where that lands on the written page, for the score cursor. Two hops
+      // because a repeat makes them different journeys: seconds resolve to a beat on the
+      // performance clock (which pass through the bar we are in), and that maps back to the
+      // notation beat being played (which pass it is, is not something the page knows).
+      const perfSeek = makePerfSeek(timeline, map);
+      const toNotation = makeNotationBeat(timeline);
       const TICK = 0.03; // ~30 Hz — smooth for a moving thumb, half the renders of every frame
       let sent = -1;
       const tick = () => {
@@ -535,7 +688,8 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
         const sec = Math.min(originSec + Math.max(0, ctx.currentTime - t0), totalSec);
         if (Math.abs(sec - sent) >= TICK) {
           sent = sec;
-          opts.onTime!(sec);
+          opts.onTime?.(sec);
+          opts.onBeat?.(toNotation(perfSeek(sec)));
         }
         raf = requestAnimationFrame(tick);
       };

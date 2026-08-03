@@ -235,9 +235,16 @@ export const sweepAction = (
  * The one-line truth the whole change hangs on: a page with a cached raster is NEVER
  * rendered again — its img either already shows ("bump-lru": just record the visit so the
  * LRU keeps pages under the eye resident) or is attached ("attach-img"). Only a page with
- * no raster at all pays for a fresh pdf.js render.
+ * no pixels ANYWHERE pays for a fresh pdf.js render.
+ *
+ * "restore-disk" is the third source of pixels, between the two: the page's JPEG is not in
+ * this session's memory cache but IS in the on-disk page store (`library/pageStore.ts`) —
+ * written by an earlier session, or by the background prerender pass, or evicted from memory
+ * by the LRU since. Reading it back is a few milliseconds against the few hundred a pdf.js
+ * decode costs, so it always wins. It ranks BELOW the memory raster (which needs no I/O at
+ * all) and ABOVE a fresh render.
  */
-export type RenderPlan = "skip" | "bump-lru" | "attach-img" | "fresh-render";
+export type RenderPlan = "skip" | "bump-lru" | "attach-img" | "restore-disk" | "fresh-render";
 
 export const renderPlan = (
   n: number,
@@ -245,10 +252,79 @@ export const renderPlan = (
   inFlight: ReadonlySet<number>,
   hasRaster: boolean,
   state: HostState,
+  hasDisk: boolean = false,
 ): RenderPlan => {
   if (claimed.has(n) || inFlight.has(n)) return "skip";
-  if (!hasRaster) return "fresh-render";
-  return state === "img" ? "bump-lru" : "attach-img";
+  if (hasRaster) return state === "img" ? "bump-lru" : "attach-img";
+  return hasDisk ? "restore-disk" : "fresh-render";
+};
+
+/**
+ * The pages to pull back off disk into the memory raster cache, nearest-first.
+ *
+ * WHY A WINDOW AND NOT THE WHOLE DOCUMENT: the disk store holds every page of the document,
+ * but the memory cache is bounded (`RASTER_CACHE_CAP`) and its entries are what the persistent
+ * `<img>`s display. Restoring all of a 200-page scan would simply thrash the LRU. So the disk
+ * is the complete copy and memory is the hot set over it: pages near the eye are restored
+ * ahead of time so a flick meets pixels already in the DOM, and anything further away is one
+ * disk read away when the reader actually gets there.
+ *
+ * Pages already in memory, already being read back (`pending`), or currently being rendered
+ * are skipped — restoring under a live render would fight it for the same host.
+ */
+export const diskRestoreTargets = (
+  current: number,
+  total: number,
+  window: number,
+  onDisk: (n: number) => boolean,
+  hasRaster: (n: number) => boolean,
+  busy: (n: number) => boolean,
+): number[] => {
+  if (total <= 0) return [];
+  const cur = Math.min(Math.max(current, 1), total);
+  const out: number[] = [];
+  for (let n = Math.max(1, cur - window); n <= Math.min(total, cur + window); n++) {
+    if (!onDisk(n) || hasRaster(n) || busy(n)) continue;
+    out.push(n);
+  }
+  return out.sort(byDistance(cur));
+};
+
+/**
+ * Nearest to `cur` first; on a tie the page AHEAD wins, because that is the one the reader is
+ * about to turn to. (`pagesToRender` does not bother: its window is five pages wide and every
+ * one of them is rendered within a frame or two of the others. These two orders span the whole
+ * document, so the tie is the difference between reading ahead and reading behind.)
+ */
+const byDistance =
+  (cur: number) =>
+  (a: number, b: number): number =>
+    Math.abs(a - cur) - Math.abs(b - cur) || b - a;
+
+/**
+ * The order the background pass renders the REST of the document in, nearest-first.
+ *
+ * WHY THE WHOLE DOCUMENT: the reader used to render a page only when you reached it, so every
+ * first turn to a page cost a pdf.js decode — a scan opened at page 1 had never even looked at
+ * page 2. The prerender pass walks this list in the background and writes each page's JPEG to
+ * the disk store, so after one quiet pass the entire document is instant, this session and
+ * every session after.
+ *
+ * Nearest-first because the reader is somewhere and the pages they are about to turn to are
+ * worth more than page 200; `cached` covers both sources of already-having-it (memory raster,
+ * disk store), so a reopened document only pays for what is genuinely missing and an
+ * interrupted pass resumes where it left off rather than starting over.
+ */
+export const prerenderOrder = (
+  current: number,
+  total: number,
+  cached: (n: number) => boolean,
+): number[] => {
+  if (total <= 0) return [];
+  const cur = Math.min(Math.max(current, 1), total);
+  const out: number[] = [];
+  for (let n = 1; n <= total; n++) if (!cached(n)) out.push(n);
+  return out.sort(byDistance(cur));
 };
 
 /**

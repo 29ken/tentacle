@@ -126,3 +126,17 @@ export const AddColorIcon = ({ size = 26 }: { size?: number }) => (
     <path d="M12 8v8M8 12h8" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
   </svg>
 );
+
+/**
+ * A raised hand — the "Draw with finger" toggle (GoodNotes' finger switch). Highlighted: the
+ * finger draws. Off: the finger navigates (pans/scrolls) and only the Pencil writes. Four fingers
+ * over a palm that curves down to the wrist, with a thumb on the left.
+ */
+export const HandIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M8.6 12V6.6a1.15 1.15 0 0 1 2.3 0V11" />
+    <path d="M10.9 11V5.4a1.15 1.15 0 0 1 2.3 0V11" />
+    <path d="M13.2 11V6.1a1.15 1.15 0 0 1 2.3 0V12.4" />
+    <path d="M15.5 12.4V8.9a1.15 1.15 0 0 1 2.3 0v4.6c0 3.5-2.4 6-5.7 6-2 0-3.4-.7-4.6-2.3l-2.3-3a1.2 1.2 0 0 1 1.9-1.45L8.6 14" />
+  </Icon>
+);

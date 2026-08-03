@@ -586,6 +586,21 @@ export async function postStudentSession(
   return (await res.json()) as StudentSessionOut;
 }
 
+/** DELETE /student/data — erase the caller's entire server-side student model:
+ *  every session, skill estimate, history point, goal and recommendation. This
+ *  is the server's privacy path; we surface it in Settings as a dev/testing
+ *  "wipe my skill stats" control so a clean cold-start can be re-tested. Skill
+ *  estimates live only on the server, so this DELETE is the whole reset — the
+ *  Home skills card and Your-playing screen refetch empty on next view. Throws
+ *  on any non-2xx so the caller can show an error. */
+export async function deleteStudentData(token: string): Promise<void> {
+  const res = await fetch(`${apiBaseUrl()}/student/data`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`student data wipe failed (${res.status})`);
+}
+
 export interface AnalyzedTake {
   report: PerformanceReport;
   source: "karaoke" | "practice" | "scales" | "tuner";
@@ -604,7 +619,9 @@ export interface StudioTimelineEvent {
   at_ms: number;
   /** Active (accrued) ms at that moment — the practice clock, breaks excluded. */
   active_ms: number;
-  kind: "tool" | "break_start" | "break_end";
+  /** "lobby" = back out of a tool, into the studio room itself. The server only
+   *  reads "break_start" today and ignores kinds it doesn't know. */
+  kind: "tool" | "lobby" | "break_start" | "break_end";
   /** The tool name for kind "tool". */
   detail?: string;
 }

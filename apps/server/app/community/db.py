@@ -285,8 +285,10 @@ def init_db(conn: db_pg.Conn) -> None:
         -- An assignment the teacher posts to a class. `piece_title` is the display
         -- name of an attached piece; when the teacher attaches one from the Library
         -- the `piece_*` reference columns let a student open its sheet music to
-        -- play along (legacy/free-text assignments leave them null). `due_at` is an
-        -- optional ISO date/time.
+        -- play along (legacy/free-text assignments leave them null). An assignment
+        -- can carry SEVERAL pieces (see assignment_pieces below) — these columns
+        -- then hold the FIRST of them, so older clients still see one piece.
+        -- `due_at` is an optional ISO date/time.
         CREATE TABLE IF NOT EXISTS assignments (
             id                 SERIAL PRIMARY KEY,
             classroom_id       INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
@@ -304,6 +306,40 @@ def init_db(conn: db_pg.Conn) -> None:
             created_at         TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_assignments_class ON assignments(classroom_id, id DESC);
+        -- The pieces attached to an assignment, in the order the teacher picked
+        -- them: one lesson often sets several (a scale, an etude, the repertoire),
+        -- so the piece reference lives in its own table rather than on the
+        -- assignment row. `position` is the teacher's ordering; (source, ext_id)
+        -- is the Library identity a student's play-through is matched against.
+        CREATE TABLE IF NOT EXISTS assignment_pieces (
+            id            SERIAL PRIMARY KEY,
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            position      INTEGER NOT NULL DEFAULT 0,
+            title         TEXT NOT NULL,
+            source        TEXT NOT NULL,
+            ext_id        TEXT NOT NULL,
+            composer      TEXT,
+            instrument    TEXT,
+            kind          TEXT,
+            musicxml_url  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignment_pieces_assignment
+            ON assignment_pieces(assignment_id, position, id);
+        -- Backfill: assignments posted before multi-piece keep their one piece in
+        -- the assignments row, so copy it in — every attached piece then lives in
+        -- one place and the read path has a single shape. The NOT EXISTS guard
+        -- makes this a no-op once settled, so it's safe on every process start.
+        INSERT INTO assignment_pieces
+            (assignment_id, position, title, source, ext_id,
+             composer, instrument, kind, musicxml_url)
+        SELECT a.id, 0, COALESCE(a.piece_title, ''), a.piece_source, a.piece_ext_id,
+               a.piece_composer, a.piece_instrument, a.piece_kind, a.piece_musicxml_url
+        FROM assignments a
+        WHERE COALESCE(a.piece_musicxml_url, '') <> ''
+          AND a.piece_source IS NOT NULL AND a.piece_ext_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM assignment_pieces p WHERE p.assignment_id = a.id
+          );
         -- A student's "done" tick on an assignment (turn-in is just a checkbox —
         -- one row per student per assignment, removed when they un-tick it).
         CREATE TABLE IF NOT EXISTS assignment_done (
@@ -312,6 +348,76 @@ def init_db(conn: db_pg.Conn) -> None:
             done_at       TEXT NOT NULL,
             PRIMARY KEY (assignment_id, user_id)
         );
+        -- A graded play-through of an assignment's attached piece: the client posts
+        -- the run's overall score when the student finishes it in the live view.
+        -- This is what makes a turn-in VERIFIED (vs the honor-system tick above) —
+        -- the teacher sees attempts + best score per student. Kept to the newest
+        -- MAX_RUNS_KEPT rows per (assignment, student); older ones are pruned.
+        -- `piece_source`/`piece_ext_id` say WHICH of the assignment's pieces the run
+        -- was of, so a multi-piece assignment can show how many of them a student
+        -- has actually played. Null on runs recorded before multi-piece (and when
+        -- the client doesn't say), which read as "played, piece unknown".
+        CREATE TABLE IF NOT EXISTS assignment_runs (
+            id            SERIAL PRIMARY KEY,
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            score         REAL NOT NULL,
+            notes_hit     INTEGER,
+            notes_total   INTEGER,
+            duration_s    REAL,
+            piece_source  TEXT,
+            piece_ext_id  TEXT,
+            created_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignment_runs_member
+            ON assignment_runs(assignment_id, user_id, id DESC);
+        -- Databases created before multi-piece get the run's piece columns in place.
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS piece_source TEXT;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS piece_ext_id TEXT;
+        -- Set when the student TURNS THE RUN IN — a run the teacher is meant to
+        -- hear, as opposed to the practice attempts that are logged automatically.
+        -- A submitted run always has a row in assignment_recordings.
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS submitted_at TEXT;
+        -- The audio of a turned-in run. Its own table, not a column on
+        -- assignment_runs, so no query over the run log ever drags megabytes of
+        -- audio along with it — the bytes are read only by the playback route.
+        -- Dropped with its run (cascade), and only the newest MAX_SUBMISSIONS_KEPT
+        -- per (assignment, student) are retained; the run row of a pruned
+        -- submission survives, so its score stays in the attempt history.
+        CREATE TABLE IF NOT EXISTS assignment_recordings (
+            run_id     INTEGER PRIMARY KEY REFERENCES assignment_runs(id) ON DELETE CASCADE,
+            audio      BYTEA NOT NULL,
+            mime       TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        -- A Classwork topic: the heading the teacher groups assignments under
+        -- ("Scales", "Week 3", …), mirroring Google Classroom's Classwork page.
+        -- `position` is the teacher's ordering, oldest heading first by default.
+        CREATE TABLE IF NOT EXISTS classroom_topics (
+            id           SERIAL PRIMARY KEY,
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            name         TEXT NOT NULL,
+            position     INTEGER NOT NULL DEFAULT 0,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_classroom_topics_class
+            ON classroom_topics(classroom_id, position, id);
+        -- Which topic an assignment files under; NULL = no topic. Deleting a topic
+        -- keeps its assignments — they just lose the heading (SET NULL).
+        ALTER TABLE assignments ADD COLUMN IF NOT EXISTS
+            topic_id INTEGER REFERENCES classroom_topics(id) ON DELETE SET NULL;
+        -- A Stream announcement the teacher posts to the class — the prose between
+        -- the assignments (which show up in the stream off their own created_at).
+        CREATE TABLE IF NOT EXISTS classroom_posts (
+            id           SERIAL PRIMARY KEY,
+            classroom_id INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+            author_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body         TEXT NOT NULL,
+            created_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_classroom_posts_class
+            ON classroom_posts(classroom_id, id DESC);
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

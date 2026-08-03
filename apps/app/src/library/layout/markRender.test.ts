@@ -2,14 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   ERASE_MAX_STAFF_SPACES,
   ERASE_RADIUS_CLIENT_PX,
+  PIXEL_INK_SIMPLIFY_TOLERANCE,
   STAMP_GLYPHS,
   drawMarks,
   hitMarkEngraved,
   pageAtPoint,
+  splitStrokeToPixelInk,
   toMarkUnits,
   type RenderGeometry,
 } from "./markRender.ts";
-import type { InkMark, Mark, StampMark } from "../annot/types.ts";
+import type { InkMark, Mark, MarkPt, StampMark } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
 import { hitTest } from "../annot/inkGeom.ts";
 
@@ -239,6 +241,148 @@ describe("pageAtPoint", () => {
     expect(pageAtPoint({ x: 10, y: 1500 }, G)).toBe(1);
     expect(pageAtPoint({ x: 10, y: 5000 }, G)).toBeNull();
     expect(pageAtPoint({ x: 5000, y: 10 }, G)).toBeNull();
+  });
+});
+
+describe("splitStrokeToPixelInk", () => {
+  it("frames a single-page stroke as one page-fraction segment", () => {
+    const segs = splitStrokeToPixelInk(
+      [
+        { x: 80, y: 100 },
+        { x: 480, y: 100 },
+      ],
+      G,
+    );
+    expect(segs).toHaveLength(1);
+    expect(segs[0].page).toBe(0);
+    // Anchor is the first sample as a fraction of the 800x1000 page.
+    expect(segs[0].anchor).toEqual({ x: 0.1, y: 0.1 });
+    // Points are relative to the anchor: the first is always the origin.
+    expect(segs[0].points[0]).toEqual({ x: 0, y: 0 });
+    expect(segs[0].points[1].x).toBeCloseTo(0.5, 6); // 400px / 800px page width
+    expect(segs[0].points[1].y).toBeCloseTo(0, 6);
+  });
+
+  // THE FIX: a region anchor would pin this whole stroke to one measure's page and `drawMarks`
+  // would clip the half on the other page. Page-framing puts each run on its OWN page instead.
+  it("splits a stroke that crosses a page turn into one segment per page", () => {
+    const segs = splitStrokeToPixelInk(
+      [
+        { x: 80, y: 900 }, // page 0
+        { x: 80, y: 1100 }, // page 1 (y 1000..2000)
+      ],
+      G,
+    );
+    expect(segs.map((s) => s.page)).toEqual([0, 1]);
+    expect(segs[0].anchor).toEqual({ x: 0.1, y: 0.9 });
+    expect(segs[1].anchor).toEqual({ x: 0.1, y: 0.1 }); // (1100-1000)/1000
+  });
+
+  it("carries a gap sample onto the last page instead of dropping the stroke", () => {
+    const segs = splitStrokeToPixelInk(
+      [
+        { x: 80, y: 100 }, // page 0
+        { x: 80, y: 5000 }, // off every page — carries page 0 forward
+        { x: 480, y: 100 }, // page 0
+      ],
+      G,
+    );
+    expect(segs).toHaveLength(1);
+    expect(segs[0].page).toBe(0);
+    expect(segs[0].points).toHaveLength(3);
+  });
+
+  it("returns nothing when the stroke touches no page, so the caller can fall back", () => {
+    expect(splitStrokeToPixelInk([{ x: 5000, y: 5000 }], G)).toEqual([]);
+    expect(
+      splitStrokeToPixelInk([{ x: 0, y: 0 }], { ...G, pageSizePx: { width: 0, height: 0 } }),
+    ).toEqual([]);
+  });
+
+  // The whole point: what `splitStrokeToPixelInk` stores, `drawMarks` must reconstruct to the
+  // exact host pixels the user drew — no cut-off, no drift.
+  it("round-trips through drawMarks back to the original host pixels", () => {
+    const host: MarkPt[] = [
+      { x: 80, y: 100 },
+      { x: 480, y: 100 },
+    ];
+    const [seg] = splitStrokeToPixelInk(host, G);
+    const mark: InkMark = {
+      kind: "ink",
+      id: "r1",
+      anchor: { kind: "pixel", page: seg.page, x: seg.anchor.x, y: seg.anchor.y },
+      layer: "student",
+      at: 0,
+      tool: "pen",
+      points: seg.points,
+      color: "#c12d23",
+      width: 0.01,
+    };
+    const [d] = drawMarks(
+      [{ item: mark, point: at(seg.page, seg.anchor.x, seg.anchor.y, "pageFraction") }],
+      G,
+    ).drawn;
+    if (d.kind !== "ink") throw new Error("expected ink");
+    expect(d.d).toContain("M 80 100");
+    expect(d.d).toContain("480 100");
+  });
+
+  it("pins a page-fraction tolerance small enough not to erase a stroke", () => {
+    // A staff-space tolerance (0.08) would swallow a whole normalised stroke, whose extent is ~1.
+    expect(PIXEL_INK_SIMPLIFY_TOLERANCE).toBeLessThan(0.01);
+  });
+});
+
+// The per-page reader supplies `staffSpacePxByPage` so a page rendered at its own note size scales
+// its marks by ITS staff space. Absent (the single-engraving reader), everything above uses the
+// scalar unchanged; present, every engraved conversion dispatches on the mark's page.
+describe("per-page staffSpacePx (staffSpacePxByPage)", () => {
+  const G2: RenderGeometry = {
+    staffSpacePx: 20,
+    staffSpacePxByPage: [20, 40], // page 1's notes are twice the size of page 0's
+    pageOrigins: [
+      { x: 0, y: 0 },
+      { x: 0, y: 1000 },
+    ],
+    pageSizePx: { width: 800, height: 1000 },
+  };
+
+  it("sizes a stamp glyph by its own page's staff space", () => {
+    const [p0] = drawMarks([{ item: stamp(), point: at(0, 100, 50) }], G2).drawn;
+    const [p1] = drawMarks([{ item: stamp(), point: at(1, 100, 50) }], G2).drawn;
+    if (p0.kind !== "stamp" || p1.kind !== "stamp") throw new Error("expected stamps");
+    expect(p0.fontPx).toBeCloseTo(2.2 * 20, 6); // STAMP_SIZE_STAFF_SPACES × page-0 ss
+    expect(p1.fontPx).toBeCloseTo(2.2 * 40, 6); // …× page-1 ss (the doubled page)
+  });
+
+  it("scales engraved ink stroke + width by the page it is on", () => {
+    const mark = ink([
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+    ]);
+    const [d] = drawMarks([{ item: mark, point: at(1, 100, 200) }], G2).drawn;
+    if (d.kind !== "ink") throw new Error("expected ink");
+    // Page 1 origin y = 1000; 2 staff spaces at 40px each = 80px along.
+    expect(d.d).toContain("M 100 1200");
+    expect(d.d).toContain("180 1200");
+    expect(d.widthPx).toBeCloseTo(0.25 * 40, 6); // width in page-1 staff spaces
+  });
+
+  it("caps and scales the eraser reach by the mark's own page's staff space", () => {
+    const local = toMarkUnits({ x: 180, y: 1050 }, at(1, 100, 50), G2, 1)!;
+    // Host offset (80, 0) at page-1 ss 40 → (2, 0) mark units.
+    expect(local.point).toEqual({ x: 2, y: 0 });
+    // 36 client px at scale 1, in page-1's 40px staff spaces (half the page-0 radius).
+    expect(local.radius).toBeCloseTo(36 / 40, 6);
+  });
+
+  it("still uses the scalar for a page with no per-page entry", () => {
+    const [d] = drawMarks([{ item: stamp(), point: at(5, 10, 10) }], {
+      ...G2,
+      pageOrigins: [...G2.pageOrigins, ...Array(6).fill({ x: 0, y: 0 })],
+    }).drawn;
+    if (d.kind !== "stamp") throw new Error("expected stamp");
+    expect(d.fontPx).toBeCloseTo(2.2 * 20, 6); // out-of-range page → scalar staffSpacePx
   });
 });
 

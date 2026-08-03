@@ -33,6 +33,9 @@ def client(pg_db, monkeypatch):
     # tested in isolation — but the job store is real Postgres now (pg_db gives a
     # clean schema; see conftest).
     monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
+    # Lessons ships deferred (off) pre-revenue; the pipeline/quota tests below
+    # exercise the feature itself, so turn it on. The gate has its own tests.
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", True)
     # A 13+/granted user by default (submit_lesson gates on consented_user, which
     # runs _require_consent on whatever current_user returns).
     main.app.dependency_overrides[current_user] = lambda: {
@@ -562,3 +565,54 @@ def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
     assert job.audio_seconds == pytest.approx(120.0), "we paid for it; it must be counted"
     submitted, minutes = jobs.usage_since(1, jobs.iso_days_ago(1))
     assert submitted == 1 and minutes == pytest.approx(2.0)
+
+
+# --- Feature gate: deferred pre-revenue --------------------------------------
+#
+# The two providers cost real money per lesson and there's no revenue yet, so the
+# feature ships OFF: /lessons/process 503s before any paid work, an allowlist keeps
+# internal/demo accounts on, and GET /lessons/enabled hands the client the same
+# verdict so it knows whether to show the entry point at all.
+
+
+def test_process_is_off_by_default_when_deferred(client, monkeypatch):
+    """Disabled + empty allowlist: everyone is turned away with a 503 before a
+    provider is ever touched."""
+    _stub_pipeline(monkeypatch)
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset())
+    r = _submit(client)
+    assert r.status_code == 503, r.text
+
+
+def test_allowlisted_account_keeps_access_while_deferred(client, monkeypatch):
+    """Internal/demo accounts stay on via the allowlist even when the feature is
+    globally off — that's how we keep dogfooding/demoing without exposing spend."""
+    _stub_pipeline(monkeypatch)
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset({"1"}))  # user id 1
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    assert _poll(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_enabled_endpoint_reflects_the_allowlist(client, monkeypatch):
+    """The client shows the Lessons UI only when this says so. Visibility only —
+    the paid POST enforces the same allowlist independently."""
+    from app.community.api import viewer
+
+    monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", False)
+    monkeypatch.setattr(lessons_api, "_LESSONS_ALLOWLIST", frozenset({"7"}))
+    main.app.dependency_overrides[viewer] = lambda: {"id": 7, "username": "insider"}
+    try:
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": True}
+        main.app.dependency_overrides[viewer] = lambda: {"id": 8, "username": "outsider"}
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": False}
+        # Global on ⇒ everyone true, allowlist or not.
+        monkeypatch.setattr(lessons_api, "LESSONS_ENABLED", True)
+        assert client.get("/lessons/enabled", headers=AUTH).json() == {"enabled": True}
+        # …but anonymous is always hidden, never an advertised paid path.
+        main.app.dependency_overrides[viewer] = lambda: None
+        assert client.get("/lessons/enabled").json() == {"enabled": False}
+    finally:
+        main.app.dependency_overrides.pop(viewer, None)

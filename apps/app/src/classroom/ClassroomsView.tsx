@@ -1,90 +1,21 @@
 /**
  * Classrooms: a teacher creates a class and shares its join code; students join
- * with the code and see the assignments the teacher posts (and tick them done).
+ * with the code and see the classwork the teacher posts.
  *
- * Lives inside the Community tab. `ClassroomsTab` is the list + create/join
- * surface; `ClassroomScreen` is the full-screen view of one class (its own back
- * control), mirroring how StudioRoomView opens over the Community tab.
+ * This file is the LIST surface inside the Community tab — a grid of class
+ * cards (mirroring Google Classroom's home) plus the create/join panel. One
+ * class opens full-screen as `ClassroomScreen` (ClassScreen.tsx), which is
+ * organised like a Google Classroom class: Stream / Classwork / People /
+ * Grades tabs.
  */
-import { useEffect, useState } from "react";
-import {
-  community,
-  type Assignment,
-  type AssignmentPiece,
-  type ClassroomDetail,
-  type ClassroomSummary,
-  type CommunityUser,
-  type PendingRequest,
-} from "../api/community.ts";
-import type { LibraryScore } from "../api/client.ts";
-import type { ScoreMode } from "../library/useActiveScore.ts";
+import { useState } from "react";
+import { community, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
-import { timeAgo } from "../community/timeago.ts";
-import { PiecePicker } from "./PiecePicker.tsx";
+import { CLASSES_KEY, ClassAvatar } from "./shared.tsx";
 
-/** A musical-note glyph — marks an attached piece, echoing the chip in the feed. */
-function NoteIcon({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
-    </svg>
-  );
-}
-
-/** Rebuild the LibraryScore an attached assignment piece references, so tapping it
- *  opens the same notation view as the Library tab (mirrors repertoireToScore). */
-function pieceToScore(piece: AssignmentPiece): LibraryScore {
-  return {
-    uid: `${piece.source}:${piece.ext_id}`,
-    source: piece.source,
-    ext_id: piece.ext_id,
-    title: piece.title,
-    composer: piece.composer,
-    instrument: piece.instrument,
-    kind: piece.kind === "external" ? "external" : piece.kind === "pdf" ? "pdf" : "musicxml",
-    musicxml_url: piece.musicxml_url,
-  };
-}
-
-/** Map a Library search result into the reference we attach to an assignment. */
-function scoreToPiece(score: LibraryScore): AssignmentPiece {
-  return {
-    source: score.source,
-    ext_id: score.ext_id,
-    title: score.title,
-    composer: score.composer ?? null,
-    instrument: score.instrument ?? null,
-    kind: score.kind ?? "musicxml",
-    musicxml_url: score.musicxml_url,
-  };
-}
-
-const CLASSES_KEY = "community:classrooms";
-
-/** Initial-letter tonal circle (the class views don't need avatar images). */
-function ClassAvatar({ name, size = 36, url }: { name: string; size?: number; url?: string }) {
-  const letter = (name.trim()[0] ?? "?").toUpperCase();
-  return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.44 }}>
-      {url ? <img src={url} alt="" className="avatar-img" /> : letter}
-    </span>
-  );
-}
-
-function UserRow({ user, role }: { user: CommunityUser; role: string }) {
-  return (
-    <div className="row" style={{ gap: 10, alignItems: "center" }}>
-      <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
-      <span className="post-names">
-        <span className="post-display">{user.display_name}</span>
-        <span className="post-handle mono">@{user.username}</span>
-      </span>
-      {role === "teacher" && <span className="chip">Teacher</span>}
-    </div>
-  );
-}
+export { ClassroomScreen } from "./ClassScreen.tsx";
 
 // --- The Community "Classes" tab: your classes + create / join ----------------
 
@@ -106,43 +37,49 @@ export function ClassroomsTab({
     <PullToRefresh onRefresh={classes.refresh}>
       <JoinOrCreate token={token} onChanged={classes.refresh} onOpen={onOpen} />
 
-      <div className="panel">
-        <div className="row">
-          <strong>Your classes</strong>
-        </div>
-        {classes.error && (
+      {classes.error && (
+        <div className="panel">
           <p className="hint" style={{ margin: 0 }}>
             Classes aren't available yet — check the server address in Settings.
           </p>
-        )}
-        {!classes.error && list.length === 0 && (
+        </div>
+      )}
+      {!classes.error && list.length === 0 && (
+        <div className="panel">
           <p className="hint" style={{ margin: 0 }}>
             You're not in any class yet. Create one to teach, or join with a code from your teacher.
           </p>
-        )}
+        </div>
+      )}
+      <div className="class-cards">
         {list.map((c) =>
           c.status === "pending" ? (
-            <PendingClassRow key={c.id} token={token} cls={c} onChanged={classes.refresh} />
+            <PendingClassCard key={c.id} token={token} cls={c} onChanged={classes.refresh} />
           ) : (
-            <button key={c.id} className="live-studio-row" onClick={() => onOpen(c.id)}>
-              <ClassAvatar name={c.name} size={40} />
-              <span className="post-names">
-                <span className="post-display">{c.name}</span>
-                <span className="post-handle mono">
-                  {c.role === "teacher" ? "You teach" : `${c.owner.display_name}`} ·{" "}
+            <button key={c.id} className="class-card" onClick={() => onOpen(c.id)}>
+              <span className="class-card-banner">
+                <span className="class-card-name">{c.name}</span>
+                <span className="class-card-owner">
+                  {c.role === "teacher" ? "You teach this class" : c.owner.display_name}
+                </span>
+              </span>
+              <span className="class-card-avatar" aria-hidden="true">
+                <ClassAvatar name={c.name} size={44} />
+              </span>
+              <span className="class-card-body">
+                <span className="hint" style={{ margin: 0 }}>
                   {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
                   {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
                 </span>
+                {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
+                  <span
+                    className="chip"
+                    style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+                  >
+                    {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
+                  </span>
+                )}
               </span>
-              {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
-                <span
-                  className="chip"
-                  style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
-                >
-                  {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
-                </span>
-              )}
-              {c.role === "teacher" && <span className="chip">Teacher</span>}
             </button>
           ),
         )}
@@ -152,8 +89,8 @@ export function ClassroomsTab({
 }
 
 /** A class you've asked to join but the teacher hasn't approved yet: it isn't
- *  openable, so it shows a waiting state with a way to withdraw the request. */
-function PendingClassRow({
+ *  openable, so its card shows a waiting state with a way to withdraw. */
+function PendingClassCard({
   token,
   cls,
   onChanged,
@@ -173,18 +110,22 @@ function PendingClassRow({
     }
   };
   return (
-    <div className="live-studio-row" style={{ opacity: 0.85 }}>
-      <ClassAvatar name={cls.name} size={40} />
-      <span className="post-names">
-        <span className="post-display">{cls.name}</span>
-        <span className="post-handle mono">
+    <div className="class-card class-card-pending">
+      <span className="class-card-banner">
+        <span className="class-card-name">{cls.name}</span>
+        <span className="class-card-owner">{cls.owner.display_name}</span>
+      </span>
+      <span className="class-card-avatar" aria-hidden="true">
+        <ClassAvatar name={cls.name} size={44} />
+      </span>
+      <span className="class-card-body">
+        <span className="hint" style={{ margin: 0, flex: 1 }}>
           Waiting for {cls.owner.display_name} to approve you
         </span>
+        <button className="text-btn danger" onClick={cancel} disabled={busy}>
+          {busy ? "…" : "Cancel"}
+        </button>
       </span>
-      <span className="chip">Pending</span>
-      <button className="text-btn danger" onClick={cancel} disabled={busy}>
-        {busy ? "…" : "Cancel"}
-      </button>
     </div>
   );
 }
@@ -281,6 +222,7 @@ function JoinOrCreate({
       {effectiveMode === "join" ? (
         <>
           <input
+            type="text"
             value={code}
             onChange={(e) => {
               setCode(e.target.value.toUpperCase());
@@ -307,6 +249,7 @@ function JoinOrCreate({
       ) : (
         <>
           <input
+            type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Class name (e.g. Tuesday Violin Studio)"
@@ -325,561 +268,6 @@ function JoinOrCreate({
           {busy ? "…" : effectiveMode === "join" ? "Ask to join" : "Create"}
         </button>
       </div>
-    </div>
-  );
-}
-
-// --- Full-screen view of one class -------------------------------------------
-
-export function ClassroomScreen({
-  token,
-  classId,
-  onBack,
-  onOpenUser,
-  onPlayScore,
-}: {
-  token: string;
-  classId: number;
-  onBack: () => void;
-  onOpenUser: (username: string) => void;
-  /** Open an attached piece's sheet music in the play view. */
-  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
-}) {
-  const [cls, setCls] = useState<ClassroomDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    community
-      .getClassroom(token, classId)
-      .then((c) => !cancelled && setCls(c))
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId]);
-
-  if (error) {
-    return (
-      <div className="panel">
-        <div className="row studio-room-bar">
-          <button className="text-btn" onClick={onBack}>
-            ‹ Back
-          </button>
-          <strong>Class</strong>
-        </div>
-        <p className="hint" style={{ margin: 0 }}>
-          {error}
-        </p>
-      </div>
-    );
-  }
-
-  if (!cls) {
-    return (
-      <div className="panel">
-        <div className="row studio-room-bar">
-          <button className="text-btn" onClick={onBack}>
-            ‹ Back
-          </button>
-          <strong>Class</strong>
-        </div>
-        <p className="hint" style={{ margin: 0 }}>
-          Loading…
-        </p>
-      </div>
-    );
-  }
-
-  const isTeacher = cls.role === "teacher";
-
-  return (
-    <>
-      <div className="panel">
-        <div className="row studio-room-bar">
-          <button className="text-btn" onClick={onBack}>
-            ‹ Back
-          </button>
-          <strong>{cls.name}</strong>
-        </div>
-        <CodeShare code={cls.code} />
-        <p className="hint" style={{ margin: 0 }}>
-          {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
-          {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
-        </p>
-      </div>
-
-      {isTeacher && (cls.pending?.length ?? 0) > 0 && (
-        <JoinRequests
-          token={token}
-          classId={cls.id}
-          pending={cls.pending}
-          onChanged={(updated) => setCls(updated)}
-        />
-      )}
-
-      {isTeacher && (
-        <AssignmentComposer
-          token={token}
-          classId={cls.id}
-          onPosted={(updated) => setCls(updated)}
-        />
-      )}
-
-      <div className="panel">
-        <div className="row">
-          <strong>Assignments</strong>
-        </div>
-        {cls.assignments.length === 0 && (
-          <p className="hint" style={{ margin: 0 }}>
-            {isTeacher
-              ? "No assignments yet — post the first one above."
-              : "No assignments yet. Check back soon!"}
-          </p>
-        )}
-        {cls.assignments.map((a) => (
-          <AssignmentCard
-            key={a.id}
-            assignment={a}
-            classId={cls.id}
-            token={token}
-            isTeacher={isTeacher}
-            onPlayScore={onPlayScore}
-            onChanged={(updated) => setCls(updated)}
-            onDoneToggled={(done) =>
-              setCls((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      assignments: prev.assignments.map((x) =>
-                        x.id === a.id
-                          ? { ...x, done, done_count: x.done_count + (done ? 1 : -1) }
-                          : x,
-                      ),
-                    }
-                  : prev,
-              )
-            }
-          />
-        ))}
-      </div>
-
-      <div className="panel">
-        <div className="row">
-          <strong>Members</strong>
-        </div>
-        {cls.members.map((m) => (
-          <button
-            key={m.user.username}
-            className="text-btn"
-            style={{ display: "block", textAlign: "left", width: "100%", padding: "6px 0" }}
-            onClick={() => onOpenUser(m.user.username)}
-          >
-            <UserRow user={m.user} role={m.role} />
-          </button>
-        ))}
-      </div>
-
-      <div className="panel">
-        <LeaveOrDelete
-          token={token}
-          classId={cls.id}
-          isTeacher={isTeacher}
-          onDone={onBack}
-        />
-      </div>
-    </>
-  );
-}
-
-/** Shows the join code with a tap-to-copy button. */
-function CodeShare({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard?.writeText(code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard blocked — the code is on screen to read anyway */
-    }
-  };
-  return (
-    <button
-      className="class-code"
-      onClick={copy}
-      aria-label="Copy the class join code"
-      style={{ margin: "10px 0" }}
-    >
-      <span className="hint" style={{ margin: 0 }}>
-        Class code
-      </span>
-      <span className="mono class-code-value">{code}</span>
-      <span className="chip">{copied ? "Copied!" : "Tap to copy"}</span>
-    </button>
-  );
-}
-
-/** Teacher-only: students who entered the code and are waiting to be let in. The
- *  teacher accepts (they join the roster) or denies (their request is dropped). */
-function JoinRequests({
-  token,
-  classId,
-  pending,
-  onChanged,
-}: {
-  token: string;
-  classId: number;
-  pending: PendingRequest[];
-  onChanged: (updated: ClassroomDetail) => void;
-}) {
-  // The username currently being approved/denied (disables just its two buttons).
-  const [busy, setBusy] = useState<string | null>(null);
-
-  const act = async (username: string, approve: boolean) => {
-    if (busy) return;
-    setBusy(username);
-    try {
-      const updated = approve
-        ? await community.approveMember(token, classId, username)
-        : await community.denyMember(token, classId, username);
-      onChanged(updated);
-    } catch {
-      setBusy(null); // leave the request in place so the teacher can retry
-    }
-  };
-
-  return (
-    <div className="panel">
-      <div className="row" style={{ gap: 8 }}>
-        <strong>Join requests</strong>
-        <span
-          className="chip"
-          style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
-        >
-          {pending.length}
-        </span>
-      </div>
-      {pending.map((p) => {
-        const working = busy === p.user.username;
-        return (
-          <div
-            key={p.user.username}
-            className="row"
-            style={{ gap: 8, alignItems: "center", padding: "6px 0" }}
-          >
-            <ClassAvatar name={p.user.display_name} size={32} url={p.user.avatar} />
-            <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-              <span className="post-display">{p.user.display_name}</span>
-              <span className="post-handle mono">@{p.user.username}</span>
-            </span>
-            <button
-              className="text-btn danger"
-              onClick={() => act(p.user.username, false)}
-              disabled={working}
-            >
-              Deny
-            </button>
-            <button
-              className="primary"
-              onClick={() => act(p.user.username, true)}
-              disabled={working}
-            >
-              {working ? "…" : "Accept"}
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/** Teacher's "post an assignment" form — a titled card with labelled fields and a
- *  Library piece you attach (not type), echoing Google Classroom's composer. */
-function AssignmentComposer({
-  token,
-  classId,
-  onPosted,
-}: {
-  token: string;
-  classId: number;
-  onPosted: (updated: ClassroomDetail) => void;
-}) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [piece, setPiece] = useState<LibraryScore | null>(null);
-  const [picking, setPicking] = useState(false);
-  const [due, setDue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const post = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await community.addAssignment(token, classId, {
-        title: title.trim(),
-        body: body.trim(),
-        piece: piece ? scoreToPiece(piece) : null,
-        due_at: due || null,
-      });
-      setTitle("");
-      setBody("");
-      setPiece(null);
-      setDue("");
-      onPosted(updated);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="panel">
-      <div className="composer-head">
-        <span className="composer-rail" aria-hidden="true" />
-        <strong>New assignment</strong>
-      </div>
-
-      <label className="composer-field">
-        <span className="composer-label">Title</span>
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="e.g. Practise the Minuet"
-          maxLength={120}
-        />
-      </label>
-
-      <label className="composer-field">
-        <span className="composer-label">Instructions (optional)</span>
-        <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder="Add details, goals, or what to focus on"
-          rows={3}
-          maxLength={2000}
-        />
-      </label>
-
-      <div className="composer-field">
-        <span className="composer-label">Piece to practise (optional)</span>
-        {piece ? (
-          <div className="composer-attachment">
-            <span className="composer-attachment-icon" aria-hidden="true">
-              <NoteIcon />
-            </span>
-            <span className="composer-attachment-text">
-              <span className="composer-attachment-title">{piece.title}</span>
-              <span className="composer-attachment-sub">
-                {[piece.composer, piece.instrument].filter(Boolean).join(" · ") || "From the Library"}
-              </span>
-            </span>
-            <button
-              className="composer-attachment-remove"
-              onClick={() => setPiece(null)}
-              aria-label="Remove the attached piece"
-            >
-              ✕
-            </button>
-          </div>
-        ) : (
-          <button className="composer-attach" onClick={() => setPicking(true)}>
-            <NoteIcon size={20} />
-            <span>Attach a piece from the Library</span>
-          </button>
-        )}
-      </div>
-
-      <label className="composer-field composer-field-due">
-        <span className="composer-label">Due date (optional)</span>
-        <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-      </label>
-
-      {error && <p className="form-error">{error}</p>}
-      <div className="composer-actions">
-        <button className="primary" disabled={busy || !title.trim()} onClick={post}>
-          {busy ? "Posting…" : "Post assignment"}
-        </button>
-      </div>
-
-      {picking && (
-        <PiecePicker
-          onPick={(score) => {
-            setPiece(score);
-            setPicking(false);
-          }}
-          onClose={() => setPicking(false)}
-        />
-      )}
-    </div>
-  );
-}
-
-function AssignmentCard({
-  assignment,
-  classId,
-  token,
-  isTeacher,
-  onChanged,
-  onDoneToggled,
-  onPlayScore,
-}: {
-  assignment: Assignment;
-  classId: number;
-  token: string;
-  isTeacher: boolean;
-  onChanged: (updated: ClassroomDetail) => void;
-  onDoneToggled: (done: boolean) => void;
-  onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-
-  const toggleDone = async () => {
-    if (busy) return;
-    setBusy(true);
-    const next = !assignment.done;
-    onDoneToggled(next); // optimistic
-    try {
-      await community.setAssignmentDone(token, classId, assignment.id, next);
-    } catch {
-      onDoneToggled(!next); // revert
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const updated = await community.deleteAssignment(token, classId, assignment.id);
-      onChanged(updated);
-    } catch {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="assignment-card">
-      <div className="assignment-row">
-        {!isTeacher && (
-          <input
-            type="checkbox"
-            className="assignment-check"
-            checked={assignment.done}
-            onChange={toggleDone}
-            disabled={busy}
-            aria-label={
-              assignment.done
-                ? `Mark "${assignment.title}" not done`
-                : `Mark "${assignment.title}" done`
-            }
-          />
-        )}
-        <div className="assignment-main">
-          <span className="assignment-title">{assignment.title}</span>
-          {assignment.body && <p className="assignment-body">{assignment.body}</p>}
-
-          {assignment.piece ? (
-            <button
-              className="assignment-piece"
-              onClick={() => onPlayScore(pieceToScore(assignment.piece!), "live")}
-              aria-label={`Open sheet music for ${assignment.piece.title}`}
-            >
-              <span className="assignment-piece-icon" aria-hidden="true">
-                <NoteIcon />
-              </span>
-              <span className="assignment-piece-text">
-                <span className="assignment-piece-title">{assignment.piece.title}</span>
-                <span className="assignment-piece-sub">
-                  {[assignment.piece.composer, assignment.piece.instrument]
-                    .filter(Boolean)
-                    .join(" · ") || "Tap to open & play along"}
-                </span>
-              </span>
-              <span className="assignment-piece-go" aria-hidden="true">
-                ›
-              </span>
-            </button>
-          ) : (
-            assignment.piece_title && (
-              <span className="assignment-piece assignment-piece-static">
-                <span className="assignment-piece-icon" aria-hidden="true">
-                  <NoteIcon />
-                </span>
-                <span className="assignment-piece-text">
-                  <span className="assignment-piece-title">{assignment.piece_title}</span>
-                </span>
-              </span>
-            )
-          )}
-
-          <span className="assignment-meta hint">
-            {assignment.due_at && <span className="chip">Due {assignment.due_at}</span>}
-            {isTeacher ? (
-              <span>{assignment.done_count} turned in</span>
-            ) : (
-              <span>{timeAgo(assignment.created_at)}</span>
-            )}
-          </span>
-        </div>
-        {isTeacher && (
-          <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
-            Delete
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Students leave; teachers delete (with a confirm). */
-function LeaveOrDelete({
-  token,
-  classId,
-  isTeacher,
-  onDone,
-}: {
-  token: string;
-  classId: number;
-  isTeacher: boolean;
-  onDone: () => void;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const act = async () => {
-    setBusy(true);
-    try {
-      if (isTeacher) await community.deleteClassroom(token, classId);
-      else await community.leaveClassroom(token, classId);
-      onDone();
-    } catch {
-      setBusy(false);
-      setConfirming(false);
-    }
-  };
-
-  if (!confirming) {
-    return (
-      <button className="text-btn danger" onClick={() => setConfirming(true)}>
-        {isTeacher ? "Delete this class" : "Leave this class"}
-      </button>
-    );
-  }
-  return (
-    <div className="row" style={{ gap: 8 }}>
-      <span className="hint" style={{ margin: 0, flex: 1 }}>
-        {isTeacher ? "Delete for everyone? This can't be undone." : "Leave this class?"}
-      </span>
-      <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
-        Cancel
-      </button>
-      <button className="text-btn danger" onClick={act} disabled={busy}>
-        {busy ? "…" : isTeacher ? "Delete" : "Leave"}
-      </button>
     </div>
   );
 }

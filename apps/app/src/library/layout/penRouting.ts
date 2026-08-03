@@ -34,10 +34,10 @@ import type { InkTool } from "../annot/types.ts";
 
 /** What the annotation surface is currently set to do. `select` is the read-only default.
  *  `tape` lays an opaque cover-up strip; it draws a stroke like the ink tools. */
-export type AnnotTool = "select" | "stamp" | InkTool | "tape" | "eraser";
+export type AnnotTool = "select" | "stamp" | "text" | InkTool | "tape" | "eraser";
 
 /** What a pointer stream should actually be treated as. */
-export type PointerAction = "stamp" | "draw" | "erase" | "pan";
+export type PointerAction = "stamp" | "text" | "draw" | "erase" | "pan";
 
 /**
  * Whether an unrecognised pointer type is trusted to draw.
@@ -84,20 +84,21 @@ export const penSeenForRouting = (latched: boolean, localRef: boolean): boolean 
 /**
  * Is the FINGER itself the drawing tool right now — so it must NOT also navigate (scroll/zoom)?
  *
- * Only in a finger-only session: a writer tool is armed (`drawing`, the surface's own
- * `tool !== "select"`) AND no Pencil has ever been seen. There a finger's drag is a stroke, so
- * the scroll container is frozen and the custom zoom gestures stand down or they'd fight the
- * stroke. The moment a Pencil is in use this is FALSE even with a writer armed: the pen draws on
- * the overlay (a captured, preventDefault-ed pointer that never scrolls) and the finger gets
- * navigation back — pan AND pinch/double-tap zoom, the GoodNotes split.
+ * True only when a writer tool is armed (`drawing`, the surface's own `tool !== "select"`) AND the
+ * finger is NOT demoted to navigation (`penMode` off — the "Draw with finger" toggle is ON). There
+ * a finger's drag is a stroke, so the scroll container is frozen and the custom zoom gestures stand
+ * down or they'd fight the stroke. The moment the finger navigates instead (`penMode` on, the
+ * Pencil writing) this is FALSE even with a writer armed: the pen draws on the overlay (a captured,
+ * preventDefault-ed pointer that never scrolls) and the finger gets navigation back — pan AND
+ * pinch/double-tap zoom, the GoodNotes split.
  *
- * WHY IT IS ITS OWN FUNCTION: after `penSeen` latches, the tool is permanently a writer (the ✋
- * read tool is removed, see `selectToolOffered`), so `drawing` alone is true for the rest of the
- * session. Gating zoom on bare `drawing` therefore left the finger able to pan but never zoom
- * once a Pencil had been seen. This predicate is the one the scroll lock and both zoom gates now
- * share, so they cannot drift apart again.
+ * WHY IT IS ITS OWN FUNCTION: `drawing` is true the whole time the tools are open (the bar always
+ * has a writer armed), so gating zoom on bare `drawing` left the finger able to pan but never zoom
+ * whenever the finger was set to navigate. This predicate is the one the scroll lock and both zoom
+ * gates share, so they cannot drift apart.
  */
-export const fingerDrawLock = (drawing: boolean, penSeen: boolean): boolean => drawing && !penSeen;
+export const fingerDrawLock = (drawing: boolean, fingerNavigates: boolean): boolean =>
+  drawing && !fingerNavigates;
 
 /** What the finger(s) currently on the glass are asking the surface to do. */
 export type FingerGesture = "pinch" | "pan" | "turn" | "none";
@@ -130,6 +131,10 @@ function actionFor(tool: AnnotTool): PointerAction {
   switch (tool) {
     case "stamp":
       return "stamp";
+    // A single tap that names WHERE the note goes; the surface then asks for the words. Same
+    // one-shot shape as a stamp, which is why it routes identically for pen vs finger.
+    case "text":
+      return "text";
     case "pen":
     case "fountain":
     case "highlighter":
@@ -177,21 +182,3 @@ export const isPenPointer = (pointerType: string | undefined): boolean => pointe
  * user has to undo before their first stroke means anything.
  */
 export const WRITER_DEFAULT_TOOL: InkTool = "pen";
-
-/**
- * Whether the bar offers the read-only ✋ ("Read") tool at all.
- *
- * It exists for EXACTLY ONE case: a surface with no palm-rejection signal — a phone, or an
- * iPad before any Pencil has touched the glass — where a finger is the only pointer there is,
- * so the user needs a manual toggle between drawing and navigating. Once a Pencil has been
- * seen, navigation is automatic (a finger pans; see `routePointer`), and a manual read mode is
- * then a dead button whose only effect is to strand the Pencil in a non-writing state — so it
- * is removed, which is what GoodNotes and Newzik do.
- *
- * HONEST LIMITATION, stated because it shapes the whole design: there is no web API in
- * WKWebView that reveals a paired Pencil BEFORE it touches the screen. So "a Pencil has been
- * seen" can only ever be the first-pen-contact latch (`isPenPointer`), not a capability query.
- * That is not a shortcut around a better API — it is the same thing GoodNotes effectively does,
- * because an app cannot know a Pencil exists until it draws with it.
- */
-export const selectToolOffered = (penSeen: boolean): boolean => !penSeen;

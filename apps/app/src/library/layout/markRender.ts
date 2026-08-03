@@ -26,9 +26,11 @@
  * every iOS system font carries. If a real player says the glyphs read wrong, this table is
  * the one place to change — which is why it is a table.
  */
-import type { Mark, MarkPt, StampSymbol } from "../annot/types.ts";
+import type { InkMark, Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
+import { staffSpacePxAt } from "../annot/anchors.ts";
 import { hitTest, toPath } from "../annot/inkGeom.ts";
+import { fountainOutline } from "../annot/fountain.ts";
 
 /**
  * What each palette symbol prints.
@@ -85,10 +87,33 @@ export const STAMP_SIZE_STAFF_SPACES = 2.2;
  * above. Both are defaults the caller may override per mark; they exist so a new stroke has a
  * defensible width without every call site inventing one.
  */
-export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3 } as const;
+export const INK_WIDTH_STAFF_SPACES = { pen: 0.25, highlighter: 3, fountain: 0.6 } as const;
+
+/**
+ * Tape width, in staff spaces.
+ *
+ * Both new widths keep `PdfReader`'s PROPORTIONS, expressed in this surface's own unit: on the
+ * raster surface the fountain runs 2.4x the pen (0.006 vs 0.0025 of the page) and the tape
+ * ~1.56x the highlighter (0.028 vs 0.018), so here the fountain is 0.25 x 2.4 = 0.6 staff
+ * spaces and the tape ~4.5 — a strip wide enough to blot out a printed fingering or bowing in
+ * one pass, exactly what it covers on the PDF.
+ */
+export const TAPE_WIDTH_STAFF_SPACES = 4.5;
 
 /** Highlighter opacity. Ink you can read the notes through, which is the whole point of it. */
 export const HIGHLIGHTER_OPACITY = 0.35;
+
+/**
+ * RDP tolerance for a stroke stored in NORMALISED page fractions (a `pixel` anchor), as opposed
+ * to `inkGeom.INK_SIMPLIFY_TOLERANCE`, which is in staff spaces. A page fraction is ~1e3 smaller
+ * than a staff space, so the staff-space tolerance would erase a whole stroke here.
+ *
+ * Deliberately duplicated from `exportPdf.PIXEL_INK_SIMPLIFY_TOLERANCE` (same value) rather than
+ * imported, for the same reason `TEXT_WIDTH_PER_CHAR` is: this module is on the pointer path and
+ * must stay importable by the overlay without dragging `exportPdf`'s Capacitor/pdf dependencies
+ * onto it. `exportPdf.test.ts` pins its copy; this one is pinned by `markRender.test.ts`.
+ */
+export const PIXEL_INK_SIMPLIFY_TOLERANCE = 0.0004;
 
 /**
  * How close the eraser reaches — a FINGERTIP, in client pixels, not a fixed distance in the
@@ -133,6 +158,10 @@ const TEXT_WIDTH_PER_CHAR = 0.6;
 export interface DrawnStamp {
   kind: "stamp";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   x: number;
   y: number;
   glyph: string;
@@ -142,16 +171,28 @@ export interface DrawnStamp {
 export interface DrawnInk {
   kind: "ink";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   /** SVG path data already in host pixels. */
   d: string;
   color: string;
   widthPx: number;
   opacity: number;
+  /** True for a fountain stroke: `d` is a closed variable-width OUTLINE to be FILLED with
+   *  `color` (SVG cannot vary a stroke's width along its length), not a centreline to stroke.
+   *  `widthPx` is then unused by the renderer but kept for the hit-test's reach. */
+  fill?: boolean;
 }
 
 export interface DrawnText {
   kind: "text";
   id: string;
+  /** The page the mark resolved onto — the overlay clips each mark to ITS page's rect,
+   *  `PdfReader`'s per-page-SVG behaviour: an unsplit stroke's overhang must not paint on the
+   *  neighbouring page (it is stored page-local and would move nonsensically on a relayout). */
+  page: number;
   x: number;
   y: number;
   text: string;
@@ -162,6 +203,13 @@ export type DrawnMark = DrawnStamp | DrawnInk | DrawnText;
 
 export interface RenderGeometry {
   staffSpacePx: number;
+  /**
+   * Per-PAGE pixels-per-staff-space — the per-page reader's addition, ABSENT on the single-engraving
+   * reader (where one transform means one scale everywhere and the scalar above is the whole answer,
+   * so every existing call site is unchanged). When present, `staffSpacePxAt(g, point.page)` is used
+   * for engraved (`px`) marks so a page rendered at its own note size scales its marks by ITS own
+   * staff space. Mirrors `LayoutSnapshot.staffSpacePxByPage`; the pair are built together. */
+  staffSpacePxByPage?: readonly number[];
   /** Each page's top-left inside the host, in host pixels. */
   pageOrigins: readonly { x: number; y: number }[];
   /** The frozen page box in host pixels — what `pageFraction` points multiply by. */
@@ -194,8 +242,12 @@ function place(point: ScreenPoint, g: RenderGeometry): Placed | null {
       scaleY: g.pageSizePx.height,
     };
   }
-  if (!(g.staffSpacePx > 0)) return null;
-  return { x: origin.x + point.x, y: origin.y + point.y, scaleX: g.staffSpacePx, scaleY: g.staffSpacePx };
+  // A staff space is this PAGE's staff space: the scalar on the single-engraving reader, the page's
+  // own value on the per-page reader (whose boxes are remapped to the same scale). Engraved marks
+  // are isotropic (staff spaces are square), so one value drives both axes.
+  const ss = staffSpacePxAt(g, point.page);
+  if (!(ss > 0)) return null;
+  return { x: origin.x + point.x, y: origin.y + point.y, scaleX: ss, scaleY: ss };
 }
 
 /**
@@ -235,6 +287,11 @@ export function drawMarks(
 ): DrawResult {
   const out: DrawnMark[] = [];
   const skipped: Mark[] = [];
+  // Render order is DOCUMENT (chronological) order, exactly as the array arrives — the raster
+  // surface's rule ("No per-kind sorting", PdfReader.marksByPage): laying tape covers whatever
+  // was already there, and a pen stroke drawn AFTER the tape lands on top of it. A tape-first
+  // sort was tried on the raster surface and reverted as backwards — tape could then never
+  // cover the user's own earlier ink, its primary use.
   for (const { item, point } of placed) {
     const p = place(point, g);
     if (!p) {
@@ -245,26 +302,53 @@ export function drawMarks(
       out.push({
         kind: "stamp",
         id: item.id,
+        page: point.page,
         x: p.x,
         y: p.y,
         glyph: STAMP_GLYPHS[item.symbol] ?? "?",
-        fontPx: STAMP_SIZE_STAFF_SPACES * g.staffSpacePx,
+        // `p.scaleX` IS this page's staff space for an engraved (`px`) anchor — which every stamp
+        // has (`pointToAnchor(..., "note")` never returns a pixel anchor) — so this is the scalar
+        // `staffSpacePx` on the normal reader and the page's own value on the per-page one.
+        fontPx: STAMP_SIZE_STAFF_SPACES * p.scaleX,
       });
     } else if (item.kind === "text") {
       out.push({
         kind: "text",
         id: item.id,
+        page: point.page,
         x: p.x,
         y: p.y,
         text: item.text,
         fontPx: item.size * p.scaleY,
       });
-    } else if (item.kind === "ink") {
+    } else if (item.kind === "ink" || item.kind === "tape") {
       // Stroke points are stored RELATIVE to the anchor origin, in the anchor's units — so the
       // resolved point is the stroke's origin, not one of its samples.
       const pts: MarkPt[] = Array.isArray(item.points)
         ? item.points.map((q) => ({ x: p.x + q.x * p.scaleX, y: p.y + q.y * p.scaleY }))
         : [];
+      const widthPx = item.width * p.scaleX;
+      // A fountain stroke with pressures renders as a FILLED variable-width outline — the same
+      // dispatch `PdfReader.MarkShape` makes. Without pressures (an older mark, a region-anchor
+      // fallback) it degrades to the constant-width centreline below.
+      if (item.kind === "ink" && item.tool === "fountain" && Array.isArray(item.pressures)) {
+        const d = fountainOutline(pts, item.pressures, widthPx);
+        if (!d) {
+          skipped.push(item);
+          continue;
+        }
+        out.push({
+          kind: "ink",
+          id: item.id,
+          page: point.page,
+          d,
+          color: item.color,
+          widthPx,
+          opacity: 1,
+          fill: true,
+        });
+        continue;
+      }
       const d = toPath(pts);
       if (!d) {
         skipped.push(item);
@@ -273,10 +357,13 @@ export function drawMarks(
       out.push({
         kind: "ink",
         id: item.id,
+        page: point.page,
         d,
         color: item.color,
-        widthPx: item.width * p.scaleX,
-        opacity: item.tool === "highlighter" ? HIGHLIGHTER_OPACITY : 1,
+        widthPx,
+        // Tape is a fully-opaque cover-up strip, drawn exactly like fat ink (round caps read as
+        // torn tape ends — `MarkShape`'s presentation, kept).
+        opacity: item.kind === "ink" && item.tool === "highlighter" ? HIGHLIGHTER_OPACITY : 1,
       });
     } else {
       // A kind from a newer build. Preserved in storage, not drawn here — see above.
@@ -311,7 +398,9 @@ export function toMarkUnits(
   // because that is the space the staff-space ceiling is expressed in.
   const v = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
   const wantedHostPx = ERASE_RADIUS_CLIENT_PX / v;
-  const maxHostPx = ERASE_MAX_STAFF_SPACES * g.staffSpacePx;
+  // The staff-space cap is this mark's PAGE's staff space (scalar on the normal reader), so the
+  // ceiling is the same fraction of the music on a big-note and a small-note page alike.
+  const maxHostPx = ERASE_MAX_STAFF_SPACES * staffSpacePxAt(g, anchorPoint.page);
   const hostPx = maxHostPx > 0 ? Math.min(wantedHostPx, maxHostPx) : wantedHostPx;
   return {
     point: { x: (hostPoint.x - p.x) / p.scaleX, y: (hostPoint.y - p.y) / p.scaleY },
@@ -341,6 +430,12 @@ export function hitMarkEngraved(mark: Mark, p: MarkPt, radius: number): boolean 
   if (mark.kind === "ink") {
     if (!Array.isArray(mark.points)) return false;
     return hitTest(mark, p, r);
+  }
+  if (mark.kind === "tape") {
+    // The same centreline-plus-width distance test as ink: `hitTest` reads only `points` and
+    // `width`, both of which a tape mark carries in the same units.
+    if (!Array.isArray(mark.points)) return false;
+    return hitTest(mark as unknown as InkMark, p, r);
   }
   if (mark.kind === "stamp") {
     // The glyph is drawn centred on the anchor, so its box is symmetric about the origin.
@@ -375,4 +470,63 @@ export function pageAtPoint(
     }
   }
   return null;
+}
+
+/**
+ * One run of a freehand stroke that lies on a single frozen page, expressed EXACTLY as an
+ * `InkMark` with a `pixel` anchor stores it: `anchor` is the run's first sample as a fraction of
+ * that page, and `points` are the run's samples as fractions RELATIVE to that anchor (so the
+ * first is always {0,0}). Feed straight to `simplify` and `onAdd`.
+ */
+export interface PixelInkSegment {
+  page: number;
+  anchor: MarkPt;
+  points: MarkPt[];
+}
+
+/**
+ * Turn a freehand stroke drawn over a FROZEN engraving into page-framed pixel ink.
+ *
+ * WHY INK ON THE ENGRAVED SURFACE IS ANCHORED TO THE PAGE, NOT A MEASURE. A `region` anchor pins
+ * a whole stroke to one measure's barline, and `drawMarks` then draws every sample on THAT
+ * measure's page (see `place`) — so a stroke drawn across several systems that straddle a page
+ * turn is clipped to the anchor's page, the "my bracket got cut off" failure. It also drops
+ * entirely when the first sample lands in a margin where `nearestMeasure` finds nothing. On a
+ * FROZEN engraving the page never reflows (zoom is a CSS transform), so a `pixel` anchor — a
+ * fraction of a fixed page, the same primitive `PdfReader` uses — is exact and cannot be clipped.
+ *
+ * This splits the stroke at page seams so each run lands on its OWN page: the common single-page
+ * stroke yields exactly one segment, unchanged. Samples in an inter-page gap (off every page box)
+ * carry the last page forward — a stroke that grazes a seam is kept, not dropped. A stroke that
+ * never touches any page returns [], so the caller can fall back to a region anchor. Only valid
+ * for a surface whose pages do not reflow; a reflow moves the music out from under fixed ink.
+ */
+export function splitStrokeToPixelInk(
+  hostPoints: readonly MarkPt[],
+  g: RenderGeometry,
+): PixelInkSegment[] {
+  const { width, height } = g.pageSizePx;
+  if (!(width > 0) || !(height > 0)) return [];
+  // Assign every sample to a page, filling gap samples from the last known page (a leading gap
+  // takes the first known page, since `last` starts there).
+  const raw = hostPoints.map((p) => pageAtPoint(p, g));
+  const firstKnown = raw.find((v): v is number => v !== null);
+  if (firstKnown === undefined) return [];
+  const segments: PixelInkSegment[] = [];
+  let last = firstKnown;
+  for (let i = 0; i < hostPoints.length; i++) {
+    const v = raw[i];
+    if (v !== null) last = v;
+    const origin = g.pageOrigins[last];
+    if (!origin) continue; // page not rendered this pass — skip rather than misplace
+    const nx = (hostPoints[i].x - origin.x) / width;
+    const ny = (hostPoints[i].y - origin.y) / height;
+    const seg = segments[segments.length - 1];
+    if (seg && seg.page === last) {
+      seg.points.push({ x: nx - seg.anchor.x, y: ny - seg.anchor.y });
+    } else {
+      segments.push({ page: last, anchor: { x: nx, y: ny }, points: [{ x: 0, y: 0 }] });
+    }
+  }
+  return segments;
 }

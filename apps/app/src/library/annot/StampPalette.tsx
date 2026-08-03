@@ -24,9 +24,10 @@
  * why some obvious alternative was not built:
  *   - Targets are `TOUCH_TARGET_PX` and the bar never becomes a scrolling strip of tiny icons,
  *     because a mis-tap while holding an instrument costs an undo and a re-aim.
- *   - The bar DOCKS, and the dock can be flipped top/bottom (`DOCK_SIDES`), because a fixed
- *     bottom bar sits exactly on top of the last system of a page — which is statistically the
- *     passage being marked, since that is where a page's music runs out.
+ *   - The bar DOCKS, and can be dragged to any of the four edges (`useDockDrag` — hold the bar
+ *     to lift it, drop it where it should sit), because a fixed bottom bar sits exactly on top
+ *     of the last system of a page — which is statistically the passage being marked, since
+ *     that is where a page's music runs out.
  *   - The stamp grid opens as a PANEL over the sheet and closes on pick. A permanently visible
  *     23-symbol grid would eat a third of the screen; a nested menu would cost two taps per
  *     mark. One tap to open, one to pick, and the bar remembers the pick so a run of the same
@@ -38,12 +39,13 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
-import { selectToolOffered, type AnnotTool } from "../layout/penRouting.ts";
+import { type AnnotTool } from "../layout/penRouting.ts";
 import {
   AddColorIcon,
   ChevronIcon,
   EraserIcon,
   FountainIcon,
+  HandIcon,
   HighlighterIcon,
   PenIcon,
   RedoIcon,
@@ -51,20 +53,23 @@ import {
   TextIcon,
   UndoIcon,
 } from "./ToolIcons.tsx";
+import type { DockSide } from "./dockDrag.ts";
+import { useDockDrag } from "./useDockDrag.ts";
 
 /** Which nib the pen button draws with — chosen in the pen's dropdown. */
 export type PenStyle = "ball" | "fountain";
 
 /**
- * The tools the bar can offer.
+ * The tools the bar can offer — every `penRouting.AnnotTool`, `text` included.
  *
- * A superset of `penRouting.AnnotTool` by exactly one member: `text`. Free text is only
- * placeable on a surface with a stable pixel page (a scan), because a text mark on engraved
- * notation needs a re-layout-proof anchor and a place to type that is not under the keyboard —
- * so `ScoreView` passes `allowText={false}` and the button is not rendered rather than being
- * rendered inert. Everything else routes straight through `penRouting.routePointer`.
+ * `text` was once palette-only, because free text needs a re-layout-proof anchor and a place to
+ * type that is not under the keyboard, and only a fixed raster page (a scan) offered both. The
+ * FROZEN engraving now offers the first (it is laid out once and zoomed by transform, so a pixel
+ * anchor holds) and the score shells dock a composer panel clear of the keyboard for the second —
+ * so the score readers pass `allowText` too. A surface that still wants it hidden omits the prop
+ * and the button is not rendered, rather than rendered inert.
  */
-export type PaletteTool = AnnotTool | "text";
+export type PaletteTool = AnnotTool;
 
 /**
  * Minimum tap target, in CSS pixels.
@@ -75,9 +80,8 @@ export type PaletteTool = AnnotTool | "text";
  */
 export const TOUCH_TARGET_PX = 48;
 
-/** Where the bar may sit. Ordered as the dock button cycles: round the four edges. */
-export const DOCK_SIDES = ["bottom", "top", "left", "right"] as const;
-export type DockSide = (typeof DOCK_SIDES)[number];
+/** Where the bar may sit — the geometry lives in `dockDrag`, the gesture in `useDockDrag`. */
+export { DOCK_SIDES, type DockSide } from "./dockDrag.ts";
 
 const isVertical = (side: DockSide): boolean => side === "left" || side === "right";
 
@@ -176,21 +180,10 @@ export interface StampPaletteProps {
   /** Chrome hidden by a tap on the page. Kept MOUNTED so the open panel and tool survive. */
   hidden?: boolean;
   /**
-   * Has a Pencil touched this surface this session? Drives ONE thing: whether the ✋ read tool
-   * is offered. Once a Pencil is in the room the finger navigates on its own (palm rejection,
-   * see `penRouting.routePointer`), so a manual read mode is a dead button and is dropped —
-   * matching GoodNotes/Newzik. Before that (a phone, or an iPad the Pencil has not touched) the
-   * finger is the only pointer and the button is the only way to switch between drawing and
-   * scrolling, so it stays. The container guarantees the armed tool is never the now-hidden
-   * `select` (it switches to a writer the instant the Pencil is first seen), so this can hide
-   * the button without ever leaving the bar with no live tool.
-   */
-  penSeen?: boolean;
-  /**
-   * Is the Pencil the writing tool right now? Drives whether the ✋ read tool is offered, and is
-   * the state of the Pencil toggle itself. See `penPresence.penMode` for why this is separate from
-   * `penSeen` — in one line: the app can detect a Pencil ARRIVING and can never detect it leaving,
-   * so the user gets a switch.
+   * Is the FINGER demoted to navigation right now — the Pencil writes, the finger pans/scrolls?
+   * The INVERSE of the "Draw with finger" toggle this bar renders (`penMode` on ⇔ Draw-with-finger
+   * off). See `penPresence.penMode`: the app can detect a Pencil arriving and never leaving, so the
+   * default is set when the tools open, and from then on this is the user's own switch.
    */
   penMode?: boolean;
   /**
@@ -220,13 +213,6 @@ export interface StampPaletteProps {
   onTapeStraightChange?: (straight: boolean) => void;
 }
 
-/**
- * Tool buttons, in the order they appear. `select` leads because reading is the resting state
- * for a finger-only user — but it is REMOVED from the bar the moment a Pencil is seen (see
- * `penMode` / `selectToolOffered`), because then navigation is automatic and a read button is
- * dead weight that only strands the Pencil out of writing. Turning the Pencil toggle OFF brings it
- * straight back — that is the whole point of the toggle.
- */
 /** Does this armed tool tint its bar icon with the ink colour (so the bar answers "what will this
  *  draw?" without opening the panel)? The pen and highlighter do; a stamp/eraser/text do not. */
 const inkTinted = (t: PaletteTool): boolean => t === "pen" || t === "fountain" || t === "highlighter";
@@ -247,7 +233,6 @@ export function StampPalette({
   allowText = false,
   extra,
   hidden = false,
-  penSeen = false,
   penMode = false,
   onPenModeChange,
   bottomInset = 0,
@@ -259,11 +244,15 @@ export function StampPalette({
   tapeStraight = false,
   onTapeStraightChange,
 }: StampPaletteProps) {
-  const [side, setSide] = useState<DockSide>("bottom");
   /** Which tool's dropdown is open, if any. Held rather than derived so the pen dropdown can stay
    *  open while you switch between ball and fountain inside it. Reset whenever the armed tool moves
    *  away from it, below, so it can never float over the wrong tool. */
   const [openFor, setOpenFor] = useState<PaletteTool | null>(null);
+
+  /** The bar itself is the drag handle: hold it (touch) or press-and-move (mouse/pen) to lift,
+   *  drop it at any edge. Lifting closes an open dropdown so the panel is not left floating at
+   *  the old edge while the bar travels. */
+  const { side, drag, startPress } = useDockDrag("bottom", () => setOpenFor(null));
 
   const isPen = tool === "pen" || tool === "fountain";
   const tapeOffered = onTapeColorChange != null;
@@ -478,9 +467,12 @@ export function StampPalette({
         </div>
       )}
 
-      <div style={dim(barStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="toolbar">
-        {selectToolOffered(penMode) &&
-          toolButton("select", "Read", <span style={{ fontSize: 18 }}>✋</span>, tool === "select", false)}
+      <div
+        style={dim(barStyle(side, bottomInset, topInset, drag))}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={startPress}
+        role="toolbar"
+      >
         {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
         {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
         {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
@@ -488,16 +480,26 @@ export function StampPalette({
         {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
         {toolButton("eraser", "Erase", <EraserIcon />, tool === "eraser", false)}
 
-        {penSeen && onPenModeChange && (
+        {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
+            old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only
+            what the FINGER does. Highlighted: the finger draws too. Off: the finger navigates and
+            only the Pencil writes. Its default is set when the tools open, from whether a Pencil is
+            in hand (see `penPresence.syncPenModeForOpen`); after that it is the user's alone. Shown
+            whenever the surface manages pen mode — it is the read/navigate switch even on a phone. */}
+        {onPenModeChange && (
           <button
             type="button"
-            aria-label={penMode ? "Apple Pencil mode on" : "Apple Pencil mode off"}
-            title={penMode ? "Pencil writes, finger navigates" : "Finger writes"}
-            aria-pressed={penMode}
-            style={buttonStyle(penMode)}
+            aria-label={penMode ? "Draw with finger off" : "Draw with finger on"}
+            title={
+              penMode
+                ? "Finger navigates — the Pencil writes. Tap to draw with the finger."
+                : "Finger draws. Tap so the finger navigates instead."
+            }
+            aria-pressed={!penMode}
+            style={buttonStyle(!penMode)}
             onClick={() => onPenModeChange(!penMode)}
           >
-            ✐
+            <HandIcon />
           </button>
         )}
 
@@ -508,19 +510,6 @@ export function StampPalette({
         </button>
         <button type="button" aria-label="Redo" title="Redo" style={buttonStyle(false)} disabled={!canRedo} onClick={onRedo}>
           <RedoIcon size={22} />
-        </button>
-
-        <span style={dividerStyle(side)} />
-
-        <button
-          type="button"
-          aria-label={`Move tools to the ${DOCK_SIDES[(DOCK_SIDES.indexOf(side) + 1) % DOCK_SIDES.length]}`}
-          title="Move the tool bar off the music"
-          style={buttonStyle(false)}
-          onClick={() => setSide((s) => DOCK_SIDES[(DOCK_SIDES.indexOf(s) + 1) % DOCK_SIDES.length] as DockSide)}
-        >
-          {/* The arrow points where the bar will GO next: bottom→top→left→right→bottom. */}
-          {side === "bottom" ? "↑" : side === "top" ? "←" : side === "left" ? "→" : "↓"}
         </button>
 
         {extra != null && (
@@ -632,22 +621,38 @@ const barPlacement = (side: DockSide, bottomInset: number, topInset: number): CS
   }
 };
 
-const barStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => ({
-  position: "absolute",
-  ...barPlacement(side, bottomInset, topInset),
-  zIndex: 1002,
-  display: "flex",
-  flexDirection: isVertical(side) ? "column" : "row",
-  alignItems: "center",
-  gap: 4,
-  padding: isVertical(side) ? "8px 6px" : "6px 8px",
-  borderRadius: 999,
-  background: "rgba(0,0,0,.78)",
-  ...(isVertical(side)
-    ? { maxHeight: "92vh", overflowY: "auto" }
-    : { maxWidth: "96vw", overflowX: "auto" }),
-  transition: "opacity .2s, top .25s, bottom .25s",
-});
+const barStyle = (
+  side: DockSide,
+  bottomInset = 0,
+  topInset = 0,
+  drag: { dx: number; dy: number } | null = null,
+): CSSProperties => {
+  const placement = barPlacement(side, bottomInset, topInset);
+  return {
+    position: "absolute",
+    ...placement,
+    zIndex: 1002,
+    display: "flex",
+    flexDirection: isVertical(side) ? "column" : "row",
+    alignItems: "center",
+    gap: 4,
+    padding: isVertical(side) ? "8px 6px" : "6px 8px",
+    borderRadius: 999,
+    background: "rgba(0,0,0,.78)",
+    ...(isVertical(side)
+      ? { maxHeight: "92vh", overflowY: "auto" }
+      : { maxWidth: "96vw", overflowX: "auto" }),
+    transition: "opacity .2s, top .25s, bottom .25s",
+    // Lifted for a drag: ride with the finger from the docked spot, visibly raised, with the
+    // dock transition off so tracking is 1:1 rather than eased. The scale + shadow is the
+    // "you have grabbed it" cue that answers the lift haptic.
+    ...(drag && {
+      transform: `${placement.transform ?? ""} translate(${drag.dx}px, ${drag.dy}px) scale(1.03)`,
+      boxShadow: "0 8px 28px rgba(0,0,0,.5)",
+      transition: "opacity .2s",
+    }),
+  };
+};
 
 /** The panel opens on the far side of the bar from its edge, so the bar is never covered. */
 const panelStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => {

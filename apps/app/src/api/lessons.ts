@@ -67,6 +67,29 @@ export interface LessonProgress {
 /** How often to poll the job status. */
 const POLL_INTERVAL_MS = 2_000;
 
+/**
+ * Whether the signed-in account may see the Lessons UI. Lessons is deferred
+ * pre-revenue (paid transcription + summary APIs, no revenue yet): the server
+ * turns it on globally (TENTACLE_LESSONS_ENABLED) or per internal/demo account
+ * (an allowlist), and the paid /lessons/process endpoint enforces the same check.
+ * Defaults to hidden on any error / old server / signed-out — never publicises
+ * the feature.
+ */
+export async function fetchLessonsEnabled(): Promise<boolean> {
+  const token = await getToken();
+  if (!token) return false;
+  try {
+    const res = await fetch(`${apiBaseUrl()}/lessons/enabled`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { enabled?: boolean };
+    return body.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
 async function detailOf(res: Response): Promise<string | undefined> {
   try {
     return ((await res.json()) as { detail?: string }).detail;

@@ -6,7 +6,8 @@ Tentacle in the share sheet's **top row**, next to AirDrop / GoodNotes / Gmail).
 per-machine (the `project.pbxproj` is git-ignored). So each clone wires the target in once.
 
 The heavy lifting is already done in code — `ShareViewController.swift`, `Info.plist`,
-`ShareExtension.entitlements`, plus the app-side `SharedImportPlugin.swift` and the JS in
+`ShareExtension.entitlements`, plus the app-side `SharedImportPlugin` (at the bottom of
+`App/TentacleViewController.swift`, so it needs no pbxproj change) and the JS in
 `state/useSharedImport.ts`. These steps just connect them and set signing.
 
 ## 1. Add the target

@@ -1,16 +1,10 @@
-import { useEffect, type ReactNode } from "react";
-import {
-  MetronomeIcon,
-  MicIcon,
-  ScoreIcon,
-  SearchIcon,
-  TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
-} from "../ui/icons.tsx";
+import { useEffect } from "react";
+import { PauseIcon } from "../ui/icons.tsx";
+import { TOOLS, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
@@ -22,28 +16,11 @@ export interface StudioViewProps {
   onOpenScales: () => void;
   onOpenBowcheck: () => void;
   onOpenPracticeSet: () => void;
-  /** Browse the library for a piece to play along to. */
+  /** Browse the library for a piece to play along to (stays inside the studio flow). */
   onFindMusic: () => void;
   /** Open the Lessons tool (record → transcribe → summarize). */
   onOpenLessons: () => void;
 }
-
-interface Tool {
-  label: string;
-  icon: ReactNode;
-  hue: string;
-  onOpen: keyof StudioViewProps;
-}
-
-const TOOLS: Tool[] = [
-  { label: "Tuner", icon: <TuneIcon />, hue: "violet", onOpen: "onOpenTuner" },
-  { label: "Metronome", icon: <MetronomeIcon />, hue: "cyan", onOpen: "onOpenMetronome" },
-  { label: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink", onOpen: "onOpenScales" },
-  { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
-  { label: "Daily practice set", icon: <ScoreIcon />, hue: "blue", onOpen: "onOpenPracticeSet" },
-  { label: "Find a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
-  { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
-];
 
 const VIS_LABEL: Record<StudioVisibility, string> = {
   public: "Public studio",
@@ -63,15 +40,26 @@ export function StudioView(props: StudioViewProps) {
   const onBreak = useStudioSession((s) => s.onBreak);
   const totals = useStudioSession((s) => s.totals);
   const leave = useStudioSession((s) => s.leave);
+  const startBreak = useStudioSession((s) => s.startBreak);
   const setActiveTool = useStudioSession((s) => s.setActiveTool);
+  const adopt = useStudioSession((s) => s.adopt);
   const room = useStudioRoom((s) => s.room);
   const token = useCommunityAuth((s) => s.token);
   const me = useCommunityAuth((s) => s.user);
+  // Lessons is deferred pre-revenue — the tile shows only for accounts the server
+  // allows (internal/demo). Everyone else never sees this entry point.
+  const lessonsOn = useLessonsEnabled((s) => s.enabled);
 
   // Showing the lobby = not inside a tool right now; clear what we report.
   useEffect(() => {
     setActiveTool("");
   }, [setActiveTool]);
+
+  // Standing in the room claims an ambient (auto-started) session — from here
+  // on the full studio experience applies (break screen, practice lock).
+  useEffect(() => {
+    adopt();
+  }, [adopt]);
 
   // Keep the practice clock running when the user plays in the lobby without
   // opening a tool: a lightweight loudness listener feeds the "is playing" signal
@@ -113,19 +101,28 @@ export function StudioView(props: StudioViewProps) {
           </span>
         </div>
         {onBreak ? (
+          /* Normally unseen — BreakScreen covers the lobby while the clock is
+             paused; kept so the header still reads right for that instant. */
           <p className="studio-break" role="status">
-            On a break — start playing to resume the clock.
+            On a break — the practice clock is paused.
           </p>
         ) : (
-          <p className="studio-live" role="status">
-            <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
-            practice
-          </p>
+          <>
+            <p className="studio-live" role="status">
+              <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
+              practice
+            </p>
+            {/* Step away on purpose, rather than waiting out the idle detector. */}
+            <button className="studio-break-btn" onClick={startBreak}>
+              <PauseIcon />
+              Take a break
+            </button>
+          </>
         )}
       </header>
 
       <div className="studio-tools">
-        {TOOLS.map((t) => (
+        {TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn).map((t) => (
           <button key={t.label} className={`studio-tool hue-${t.hue}`} onClick={() => launch(t)}>
             <span className="studio-tool-icon" aria-hidden="true">
               {t.icon}
