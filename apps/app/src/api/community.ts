@@ -234,10 +234,18 @@ export interface Assignment {
    *  multi-piece assignment ticks off one piece at a time. Absent from a server
    *  that predates multi-piece — read it through `playedPieceKeys`. */
   played_pieces?: string[];
-  /** True when this assignment sets a piece, which means it's turned in by
-   *  submitting a graded take — there's no checkbox to tick. Absent from a server
-   *  that predates submissions; read it through `requiresRecording`. */
+  /** True when this assignment is turned in by submitting a take rather than
+   *  ticking a box — either because it sets a piece (engine-graded) or because
+   *  the teacher asked for a recording of something not in the Library. Absent
+   *  from a server that predates submissions; read via `requiresRecording`. */
   requires_recording?: boolean;
+  /** The teacher asked for a recorded take of something the Library doesn't
+   *  have (the recital piece, a school part). Set only on a piece-less
+   *  assignment. */
+  needs_recording?: boolean;
+  /** Nothing can grade this automatically — the take is evidence and the
+   *  teacher's hand mark is the only score it will get. */
+  ungraded?: boolean;
   /** Whether YOU have turned in a take (recording + grade) on this. */
   submitted?: boolean;
   /** How many students have turned in a take (the teacher's count). */
@@ -461,6 +469,46 @@ export interface GradebookRow {
   cells: GradebookCell[];
 }
 
+/** One assignment on the student's own record (their half of the gradebook). */
+export interface MyGradeRow {
+  id: number;
+  title: string;
+  due_at: string | null;
+  due_state: DueState;
+  topic_id: number | null;
+  created_at: string;
+  requires_recording: boolean;
+  /** Handed in as a take that nothing can grade automatically — waiting on the
+   *  teacher's mark, which is NOT the same as not having handed it in. */
+  ungraded: boolean;
+  /** The effective mark: the teacher's where they set one, else the engine's. */
+  score: number | null;
+  engine_score: number | null;
+  overridden: boolean;
+  best_score: number | null;
+  attempts: number;
+  submitted: boolean;
+  late: boolean;
+  done: boolean;
+  comment_count: number;
+  comments_from_others: number;
+}
+
+/** A student's own arc through the class. Deliberately carries no class average
+ *  and no ranking — it's their record, not their standing against classmates. */
+export interface MyGrades {
+  assignments: MyGradeRow[];
+  average: number | null;
+  counts: {
+    assignments: number;
+    turned_in: number;
+    overdue: number;
+    graded: number;
+    /** Handed in and waiting on the teacher to mark it. */
+    awaiting_mark: number;
+  };
+}
+
 /** The teacher's Grades tab: every active student × every assignment. */
 export interface ClassGrades {
   assignments: {
@@ -488,6 +536,9 @@ export interface NewAssignment {
   due_at?: string | null;
   /** The Classwork topic to file it under (one of the class's topic ids). */
   topic_id?: number | null;
+  /** Ask for a recorded take of something the Library doesn't have. Only
+   *  meaningful with no pieces attached. */
+  needs_recording?: boolean;
 }
 
 /** The fields of a posted assignment a teacher can change. Presence is the
@@ -500,6 +551,7 @@ export interface AssignmentEdit {
   topic_id?: number | null;
   /** Replaces the whole attached set; `[]` detaches everything. */
   pieces?: AssignmentPiece[];
+  needs_recording?: boolean;
 }
 
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
@@ -1085,6 +1137,7 @@ export const community = {
         piece_title: a.piece_title ?? null,
         due_at: a.due_at ?? null,
         topic_id: a.topic_id ?? null,
+        needs_recording: a.needs_recording ?? false,
       },
     });
   },
@@ -1109,6 +1162,7 @@ export const community = {
     if ("due_at" in edit) body.due_at = edit.due_at;
     if ("topic_id" in edit) body.topic_id = edit.topic_id;
     if ("pieces" in edit) body.pieces = edit.pieces;
+    if ("needs_recording" in edit) body.needs_recording = edit.needs_recording;
     return request<ClassroomDetail>(
       `/community/classrooms/${id}/assignments/${assignmentId}`,
       token,
@@ -1243,6 +1297,13 @@ export const community = {
     return request<ClassGrades>(`/community/classrooms/${id}/grades`, token);
   },
 
+  /** YOUR own record in this class (any member) — every assignment, what you got,
+   *  what's overdue, what's still waiting to be marked. The class gradebook stays
+   *  teacher-only; this is the student's half of it. */
+  myGrades(token: string, id: number): Promise<MyGrades> {
+    return request<MyGrades>(`/community/classrooms/${id}/me/grades`, token);
+  },
+
   /** Remove an assignment (teacher only); returns the fresh class view. */
   deleteAssignment(token: string, id: number, assignmentId: number): Promise<ClassroomDetail> {
     return request<ClassroomDetail>(
@@ -1302,14 +1363,23 @@ export const community = {
     assignmentId: number,
     take: {
       audio: Blob;
-      score: number;
+      /** Omitted for a piece-less recording — nothing graded it, so there is no
+       *  score to send and the teacher's mark becomes the grade. */
+      score?: number;
       notes_hit?: number;
       notes_total?: number;
       duration_s?: number;
       piece_source?: string;
       piece_ext_id?: string;
     },
-  ): Promise<{ ok: boolean; done: boolean; submitted: boolean; submission_id: number; score: number }> {
+  ): Promise<{
+    ok: boolean;
+    done: boolean;
+    submitted: boolean;
+    submission_id: number;
+    score: number | null;
+    ungraded?: boolean;
+  }> {
     if (isCleartextBase()) guardCleartextAuth();
     const form = new FormData();
     // The extension only labels the part; the server reads the blob's type.
@@ -1345,7 +1415,8 @@ export const community = {
       done: boolean;
       submitted: boolean;
       submission_id: number;
-      score: number;
+      score: number | null;
+      ungraded?: boolean;
     }>;
   },
 
