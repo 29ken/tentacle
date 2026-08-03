@@ -1,0 +1,145 @@
+/**
+ * Record and turn in a take for an assignment that has NO piece attached — the
+ * recital piece, a school part, four bars of a bowing the teacher demonstrated.
+ * Anything the Library doesn't have.
+ *
+ * Nothing grades this: there's no score to compare a performance against, so the
+ * take goes up unmarked and the teacher's hand mark becomes its grade. That is
+ * the whole point of the flow, and it's why the button says "Turn in" rather
+ * than reporting a number.
+ *
+ * The recorder itself is library/usePerformanceRecorder — reused rather than
+ * copied a third time, because its constraints are exactly the ones wanted here:
+ * echo-cancellation, noise-suppression and auto-gain OFF, which are tuned for
+ * speech and wreck a performance (AGC pumps the dynamics, noise-suppression eats
+ * sustained tones and the quiet tail of a bow stroke).
+ */
+import { useEffect, useRef, useState } from "react";
+import { community } from "../api/community.ts";
+import { usePerformanceRecorder } from "../library/usePerformanceRecorder.ts";
+
+type Stage = "idle" | "recording" | "review" | "sending" | "sent";
+
+export function RecordTurnIn({
+  token,
+  classId,
+  assignmentId,
+  onTurnedIn,
+}: {
+  token: string;
+  classId: number;
+  assignmentId: number;
+  /** Called once the take is with the teacher, so the card can restate itself. */
+  onTurnedIn: () => void;
+}) {
+  const recorder = usePerformanceRecorder();
+  const [stage, setStage] = useState<Stage>("idle");
+  const [take, setTake] = useState<{ blob: Blob; durationS: number } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Revoked on unmount and whenever a re-record replaces it, so listening back
+  // to five attempts doesn't leak five blobs.
+  const urlRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    },
+    [],
+  );
+
+  const swapPreview = (blob: Blob | null) => {
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = blob ? URL.createObjectURL(blob) : null;
+    setPreviewUrl(urlRef.current);
+  };
+
+  const begin = async () => {
+    setError(null);
+    swapPreview(null);
+    setTake(null);
+    await recorder.start();
+    setStage("recording");
+  };
+
+  const finish = async () => {
+    const recorded = await recorder.stop();
+    if (!recorded) {
+      setError("Nothing was recorded — check the microphone and try again.");
+      setStage("idle");
+      return;
+    }
+    setTake({ blob: recorded.blob, durationS: recorded.durationS });
+    swapPreview(recorded.blob);
+    setStage("review");
+  };
+
+  const send = async () => {
+    if (!take) return;
+    setStage("sending");
+    setError(null);
+    try {
+      // No `score`: nothing graded this, and the server refuses to invent one.
+      await community.submitAssignmentTake(token, classId, assignmentId, {
+        audio: take.blob,
+        duration_s: take.durationS,
+      });
+      setStage("sent");
+      swapPreview(null);
+      onTurnedIn();
+    } catch (e) {
+      setError((e as Error).message);
+      setStage("review");
+    }
+  };
+
+  if (stage === "sent") {
+    return (
+      <p className="hint" style={{ margin: "6px 0 0" }}>
+        Turned in — your teacher will listen and mark it.
+      </p>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 6 }}>
+      {stage === "idle" && (
+        <button className="primary" onClick={() => void begin()}>
+          ● Record your take
+        </button>
+      )}
+
+      {stage === "recording" && (
+        <div className="row" style={{ gap: 8, alignItems: "center" }}>
+          <span className="chip chip-missing" aria-live="polite">
+            ● Recording {Math.floor(recorder.elapsedS / 60)}:
+            {String(recorder.elapsedS % 60).padStart(2, "0")}
+          </span>
+          <button className="primary" onClick={() => void finish()}>
+            Stop
+          </button>
+        </div>
+      )}
+
+      {stage !== "idle" && stage !== "recording" && previewUrl && (
+        <>
+          <audio controls src={previewUrl} style={{ width: "100%", marginTop: 4 }} />
+          <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+            <button className="primary" onClick={() => void send()} disabled={stage === "sending"}>
+              {stage === "sending" ? "Sending…" : "Turn in this take"}
+            </button>
+            <button
+              className="text-btn"
+              onClick={() => void begin()}
+              disabled={stage === "sending"}
+            >
+              Record again
+            </button>
+          </div>
+        </>
+      )}
+
+      {(error || recorder.error) && <p className="status-bad">{error ?? recorder.error}</p>}
+    </div>
+  );
+}

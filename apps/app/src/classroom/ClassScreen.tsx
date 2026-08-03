@@ -18,6 +18,7 @@ import { StreamTab } from "./StreamTab.tsx";
 import { ClassworkTab } from "./ClassworkTab.tsx";
 import { PeopleTab } from "./PeopleTab.tsx";
 import { GradesTab } from "./GradesTab.tsx";
+import { MyGradesTab } from "./MyGradesTab.tsx";
 
 type ClassTab = "stream" | "classwork" | "people" | "grades";
 
@@ -76,8 +77,10 @@ export function ClassroomScreen({
     ["classwork", "Classwork"],
     ["people", "People"],
   ];
-  // The gradebook is the teacher's — a student's grades live on their own cards.
-  if (isTeacher) tabs.push(["grades", "Grades"]);
+  // Both roles get a Grades tab, but they are different things: the teacher's is
+  // the class grid, the student's is their own record. The class's marks stay
+  // teacher-only either way.
+  tabs.push(["grades", isTeacher ? "Grades" : "Your work"]);
 
   return (
     <>
@@ -165,7 +168,12 @@ export function ClassroomScreen({
           onLeft={onBack}
         />
       )}
-      {tab === "grades" && isTeacher && <GradesTab token={token} classId={cls.id} />}
+      {tab === "grades" &&
+        (isTeacher ? (
+          <GradesTab token={token} classId={cls.id} />
+        ) : (
+          <MyGradesTab token={token} classId={cls.id} />
+        ))}
     </>
   );
 }

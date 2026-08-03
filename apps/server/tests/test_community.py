@@ -2105,10 +2105,16 @@ def test_graded_run_logs_practice_without_turning_it_in(client):
 
 
 def _take(client, cid, aid, auth, score=82.0, audio=b"fake-take-bytes", mime="audio/webm", **form):
-    """Turn in a take: the recording and its grade in one multipart request."""
+    """Turn in a take: the recording and its grade in one multipart request.
+
+    `score=None` omits the field entirely rather than sending "None" — that's how a
+    piece-less recording is turned in, with nothing having graded it yet."""
+    data = {k: str(v) for k, v in form.items()}
+    if score is not None:
+        data["score"] = str(score)
     return client.post(
         f"/community/classrooms/{cid}/assignments/{aid}/submissions",
-        data={"score": str(score), **{k: str(v) for k, v in form.items()}},
+        data=data,
         files={"audio": ("take.webm", audio, mime)},
         headers=auth,
     )
@@ -3246,3 +3252,153 @@ def test_assignment_can_set_a_scale(client):
         f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
     ).json()
     assert prog["students"][0]["submissions"][0]["piece_title"] == "G major, 2 octaves"
+
+
+# --- Recording-only assignments + the student's own record --------------------
+
+def _recording_assignment(client, auth_t, cid, title="Record your recital piece", **extra):
+    """A piece-less assignment turned in by recording something the Library
+    doesn't have."""
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": title, "needs_recording": True, **extra},
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    return posted.json()["assignments"][0]["id"]
+
+
+def test_teacher_can_ask_for_a_recording_with_no_piece(client):
+    """Not everything a teacher sets is in the Library — the recital piece, a
+    school part, four bars of a bowing they demonstrated. Those are turned in as a
+    take with no engine grade, and the teacher's own mark is the grade."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _recording_assignment(client, auth_t, cid)
+
+    view = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert view["needs_recording"] is True
+    # It's handed in by recording, so there's no honour-system checkbox…
+    assert view["requires_recording"] is True and view["ungraded"] is True
+    ticked = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_a
+    )
+    assert ticked.status_code == 400 and "record it" in ticked.json()["detail"]
+
+    # …and the take goes up with NO score, because nothing graded it.
+    turned = _take(client, cid, aid, auth_a, score=None)
+    assert turned.status_code == 200, turned.text
+    assert turned.json()["submitted"] is True and turned.json()["ungraded"] is True
+    assert turned.json()["score"] is None
+
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    take = prog["students"][0]["submissions"][0]
+    assert take["score"] is None and take["has_audio"] is True
+    assert prog["students"][0]["submitted"] is True
+
+    # The teacher's hand mark is what grades it.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{take['id']}/grade",
+        json={"score": 91.0, "note": "Lovely phrasing."},
+        headers=auth_t,
+    )
+    book = client.get(f"/community/classrooms/{cid}/grades", headers=auth_t).json()
+    assert book["students"][0]["cells"][0]["score"] == 91.0
+    assert book["assignments"][0]["requires_recording"] is True
+
+
+def test_a_take_of_a_set_piece_still_needs_its_score(client):
+    """Only a piece-less recording may arrive unmarked — a take OF a set piece is
+    engine-graded, so a client that drops the score is a bug, not a submission."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    missing = _take(client, cid, aid, auth_a, score=None)
+    assert missing.status_code == 400 and "score" in missing.json()["detail"]
+    # And a plain text assignment still can't take a recording at all.
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Practise 20 minutes"},
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+    assert _take(client, cid, plain, auth_a, score=None).status_code == 400
+    # …but it does still tick off, because there's nothing to hand in.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/done", headers=auth_a
+    ).status_code == 200
+
+
+def test_editing_can_turn_the_recording_request_on_and_off(client):
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    plain = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Practise 20 minutes"},
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+
+    edited = client.patch(
+        f"/community/classrooms/{cid}/assignments/{plain}",
+        json={"needs_recording": True},
+        headers=auth_t,
+    )
+    assert edited.status_code == 200, edited.text
+    assert {a["id"]: a for a in edited.json()["assignments"]}[plain]["needs_recording"] is True
+    back = client.patch(
+        f"/community/classrooms/{cid}/assignments/{plain}",
+        json={"needs_recording": False},
+        headers=auth_t,
+    )
+    assert {a["id"]: a for a in back.json()["assignments"]}[plain]["needs_recording"] is False
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{plain}/done", headers=auth_a
+    ).status_code == 200
+
+
+def test_a_student_can_read_their_own_record(client):
+    """The gradebook is the teacher's; this is the student's own arc — every
+    assignment, what they got, what's overdue, what's still unmarked."""
+    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    piece = _piece_assignment(client, auth_t, cid, title="Gavotte")
+    overdue = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Late one", "due_at": "2020-01-01"},
+        headers=auth_t,
+    ).json()["assignments"][0]["id"]
+    rec = _recording_assignment(client, auth_t, cid)
+
+    _take(client, cid, piece, auth_a, score=88.0)
+    _take(client, cid, rec, auth_a, score=None)
+
+    mine = client.get(f"/community/classrooms/{cid}/me/grades", headers=auth_a)
+    assert mine.status_code == 200, mine.text
+    body = mine.json()
+    by_id = {r["id"]: r for r in body["assignments"]}
+    assert by_id[piece]["score"] == 88.0 and by_id[piece]["submitted"] is True
+    # Turned in but nothing has marked it yet — not the same as "not handed in".
+    assert by_id[rec]["submitted"] is True and by_id[rec]["score"] is None
+    assert by_id[rec]["ungraded"] is True
+    assert by_id[overdue]["due_state"] == "overdue" and by_id[overdue]["submitted"] is False
+    assert body["counts"] == {
+        "assignments": 3,
+        "turned_in": 2,
+        "overdue": 1,
+        "graded": 1,
+        "awaiting_mark": 1,
+    }
+    # The average runs over graded work only.
+    assert body["average"] == 88.0
+
+    # It really is your OWN record: Ben's is empty, and it never leaks Anna's.
+    bens = client.get(f"/community/classrooms/{cid}/me/grades", headers=auth_b).json()
+    assert all(r["score"] is None for r in bens["assignments"])
+    assert bens["counts"]["turned_in"] == 0
+    # Students still can't open the class gradebook.
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+    # And a non-member gets nothing.
+    auth_out, _ = register(client, "outsider", role="student")
+    assert client.get(
+        f"/community/classrooms/{cid}/me/grades", headers=auth_out
+    ).status_code == 403

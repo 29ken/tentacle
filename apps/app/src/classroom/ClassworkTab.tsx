@@ -26,6 +26,7 @@ import {
 } from "../api/community.ts";
 import { armHomework } from "./homeworkReporter.ts";
 import { FeedbackThread } from "./Feedback.tsx";
+import { RecordTurnIn } from "./RecordTurnIn.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
@@ -327,6 +328,9 @@ function AssignmentComposer({
   );
   const [picking, setPicking] = useState(false);
   const [due, setDue] = useState(editing?.due_at ?? "");
+  // Ask for a recorded take of something the Library doesn't have. Only offered
+  // with nothing attached — with a piece, a take is already how it's turned in.
+  const [wantRecording, setWantRecording] = useState(editing?.needs_recording ?? false);
   const [topicId, setTopicId] = useState<number | null>(editing?.topic_id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -355,6 +359,7 @@ function AssignmentComposer({
             pieces: pieces.map(scoreToPiece),
             due_at: due || null,
             topic_id: topicId,
+            needs_recording: pieces.length === 0 && wantRecording,
           })
         : await community.addAssignment(token, classId, {
             title: title.trim(),
@@ -362,6 +367,7 @@ function AssignmentComposer({
             pieces: pieces.map(scoreToPiece),
             due_at: due || null,
             topic_id: topicId,
+            needs_recording: pieces.length === 0 && wantRecording,
           });
       if (!editing) {
         setTitle("");
@@ -369,6 +375,7 @@ function AssignmentComposer({
         setPieces([]);
         setDue("");
         setTopicId(null);
+        setWantRecording(false);
       }
       onDone(updated);
     } catch (e) {
@@ -455,6 +462,25 @@ function AssignmentComposer({
               </option>
             ))}
           </select>
+        </label>
+      )}
+
+      {pieces.length === 0 && (
+        <label className="composer-field">
+          <span className="row" style={{ gap: 8, alignItems: "center" }}>
+            <input
+              type="checkbox"
+              checked={wantRecording}
+              onChange={(e) => setWantRecording(e.target.checked)}
+            />
+            <span className="composer-label" style={{ margin: 0 }}>
+              Students turn in a recording
+            </span>
+          </span>
+          <span className="hint" style={{ margin: "2px 0 0" }}>
+            For work that isn't in the Library — the recital piece, a school part.
+            Nothing grades it automatically, so you listen and set the mark.
+          </span>
         </label>
       )}
 
@@ -714,12 +740,33 @@ function AssignmentCard({
           </span>
           {/* Say what turning this in takes, so the missing checkbox reads as a
               different flow rather than a broken one. */}
-          {!isTeacher && byRecording && !assignment.submitted && (
+          {!isTeacher && byRecording && !assignment.submitted && !assignment.needs_recording && (
             <span className="hint" style={{ display: "block", marginTop: 2 }}>
               {assignment.verified
                 ? "Play it again and turn in the take to hand this in."
                 : "Open the piece, play it, then turn in the take you want graded."}
             </span>
+          )}
+
+          {/* Nothing to open and nothing to grade: record it here, and the
+              teacher listens and sets the mark. */}
+          {!isTeacher && assignment.needs_recording && pieces.length === 0 && (
+            <>
+              {assignment.submitted ? (
+                <span className="hint" style={{ display: "block", marginTop: 2 }}>
+                  {assignment.submitted_best != null
+                    ? `Turned in · marked ${Math.round(assignment.submitted_best)}`
+                    : "Turned in — waiting for your teacher to mark it."}
+                </span>
+              ) : (
+                <RecordTurnIn
+                  token={token}
+                  classId={classId}
+                  assignmentId={assignment.id}
+                  onTurnedIn={() => onDoneToggled(true)}
+                />
+              )}
+            </>
           )}
 
           {!isTeacher && showFeedback && (
