@@ -1,0 +1,124 @@
+/**
+ * Turning a stored notification into words and a destination.
+ *
+ * The server deliberately stores FACTS (kind + actor + ref + meta) and never a
+ * sentence, so this is where the inbox gets its language — one place to localize,
+ * and one place that decides what tapping a row opens. Pure functions, no React,
+ * so both are testable without a DOM.
+ */
+
+import type { AppNotification } from "../api/community.ts";
+
+/** Where a notification leads. `null` = nothing to open (the row is just news). */
+export type NotificationTarget =
+  | { kind: "user"; username: string }
+  | { kind: "class"; classId: number }
+  | { kind: "post"; postId: number }
+  | null;
+
+/** The two lines an inbox row shows: who/what, then the detail. */
+export interface NotificationText {
+  /** The headline — normally "<who> <did what>". */
+  title: string;
+  /** The supporting line: the comment itself, the assignment title, the class
+   *  name. Empty when the headline says it all. */
+  detail: string;
+}
+
+function actorName(n: AppNotification): string {
+  return n.actor?.display_name || n.actor?.username || "Someone";
+}
+
+function str(meta: AppNotification["meta"], key: string): string {
+  const v = meta[key];
+  return typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+}
+
+export function notificationText(n: AppNotification): NotificationText {
+  const who = actorName(n);
+  switch (n.kind) {
+    case "follow":
+      return { title: `${who} started following you`, detail: "" };
+    case "like": {
+      const piece = str(n.meta, "piece");
+      return { title: `${who} liked your post`, detail: piece };
+    }
+    case "comment":
+      return { title: `${who} commented`, detail: str(n.meta, "text") };
+    case "assignment": {
+      const cls = str(n.meta, "class");
+      return {
+        title: cls ? `New homework in ${cls}` : "New homework",
+        detail: str(n.meta, "title"),
+      };
+    }
+    case "announcement": {
+      const cls = str(n.meta, "class");
+      return { title: cls ? `${who} posted to ${cls}` : `${who} posted an announcement`,
+        detail: str(n.meta, "text") };
+    }
+    case "submission": {
+      const score = str(n.meta, "score");
+      return {
+        title: `${who} turned in homework`,
+        detail: [str(n.meta, "title"), score && `scored ${score}`].filter(Boolean).join(" · "),
+      };
+    }
+    case "join_request": {
+      const cls = str(n.meta, "class");
+      return { title: `${who} wants to join`, detail: cls };
+    }
+    case "join_approved": {
+      const cls = str(n.meta, "class");
+      return { title: cls ? `You've joined ${cls}` : "Your join request was approved", detail: "" };
+    }
+    default:
+      // A kind this build doesn't know (newer server). Rendering nothing is what
+      // lets the caller drop the row rather than show an empty line.
+      return { title: "", detail: "" };
+  }
+}
+
+/**
+ * Parse the server's `ref` into something the app can open.
+ *
+ * The grammar is deliberately tiny and positional:
+ *   ""                              → the actor's profile
+ *   "post:<id>"                     → a community post
+ *   "class:<id>"                    → a classroom
+ *   "class:<id>:assignment:<id>"    → a classroom (opened at its Classwork)
+ *   "class:<id>:post:<id>"          → a classroom (opened at its Stream)
+ * Anything unrecognised resolves to `null` rather than throwing, so a newer
+ * server can add refs without breaking this build.
+ */
+export function notificationTarget(n: AppNotification): NotificationTarget {
+  return parseNotificationRef(n.ref ?? "", n.actor?.username);
+}
+
+/** `notificationTarget` for a bare ref — the shape a tapped push banner arrives
+ *  in, where there is no row, only the string the server put in the payload. */
+export function parseNotificationRef(ref: string, actorUsername?: string): NotificationTarget {
+  if (!ref) {
+    return actorUsername ? { kind: "user", username: actorUsername } : null;
+  }
+  const parts = ref.split(":");
+  if (parts[0] === "post") {
+    const id = Number(parts[1]);
+    return Number.isFinite(id) && id > 0 ? { kind: "post", postId: id } : null;
+  }
+  if (parts[0] === "class") {
+    const id = Number(parts[1]);
+    // The trailing `:assignment:<id>` / `:post:<id>` is not dropped by accident —
+    // the class screen has no per-row deep link yet, so every class ref lands on
+    // the class itself. The id stays in the ref so it can be honoured later
+    // without a server change.
+    return Number.isFinite(id) && id > 0 ? { kind: "class", classId: id } : null;
+  }
+  return null;
+}
+
+/** Whether this build knows how to show the row at all. The inbox filters on it
+ *  so an unknown kind from a newer server is skipped, not rendered blank. */
+export function isRenderable(n: AppNotification): boolean {
+  return notificationText(n).title !== "";
+}

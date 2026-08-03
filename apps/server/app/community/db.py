@@ -418,6 +418,72 @@ def init_db(conn: db_pg.Conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_classroom_posts_class
             ON classroom_posts(classroom_id, id DESC);
+        -- The notification inbox: one row per thing that happened TO you. Written by
+        -- notifications.notify() at the moment of the act (follow, like, comment, a
+        -- teacher posting homework), read by GET /notifications. Rendering is the
+        -- CLIENT's job — we store the structured facts (kind + actor + ref + meta)
+        -- rather than a sentence, so the app can localize and deep-link. `ref` is the
+        -- thing to open ("classroom:12", "post:7", "user:anna"); '' when there's
+        -- nothing to open. `meta` is a JSON object of extra render data (class name,
+        -- piece title). NULL read_at = unread.
+        CREATE TABLE IF NOT EXISTS notifications (
+            id         SERIAL PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            actor_id   INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            ref        TEXT NOT NULL DEFAULT '',
+            meta       TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            read_at    TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_notifications_user
+            ON notifications(user_id, id DESC);
+        -- Collapse repeats instead of stacking them: one row per (recipient, kind,
+        -- actor, ref), so unlike→relike or a second comment on the same post bumps
+        -- the existing row back to the top (and back to unread) rather than adding
+        -- another line to the inbox. `ref` is NOT NULL ('' for none) precisely so it
+        -- participates in this key — a NULL would defeat the UNIQUE.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedup
+            ON notifications(user_id, kind, actor_id, ref);
+        -- Where to deliver an OS push for the rows above. One row per install: the
+        -- APNs device token, who is signed in on it, and whether that person still
+        -- wants pushes (the app un-registers when the Notifications switch goes off).
+        -- The token is the primary key because Apple hands the SAME token to whoever
+        -- signs in next on that device — re-registering must MOVE it, not duplicate.
+        CREATE TABLE IF NOT EXISTS device_tokens (
+            token      TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            platform   TEXT NOT NULL DEFAULT 'ios',
+            enabled    INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            seen_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_tokens_user
+            ON device_tokens(user_id) WHERE enabled = 1;
+        -- The teacher's reply to one student's work: a private thread per
+        -- (assignment, student), like Google Classroom's private comments. NOT the
+        -- Stream — nobody else in the class can read it. `student_id` is whose
+        -- thread it is; `author_id` is who wrote the line, so the student can
+        -- answer back in the same thread ("bar 12 keeps slipping").
+        CREATE TABLE IF NOT EXISTS assignment_comments (
+            id            SERIAL PRIMARY KEY,
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            student_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            author_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body          TEXT NOT NULL,
+            created_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignment_comments_thread
+            ON assignment_comments(assignment_id, student_id, id);
+        -- The teacher's override of a turned-in take's automatic score. The engine
+        -- grade in `score` is never rewritten — the override sits beside it, so the
+        -- student always sees both numbers and what the teacher said about the gap.
+        -- That transparency is deliberate: an opaque adjustment is exactly the
+        -- distrust that dogs auto-assessment elsewhere. NULL = no override.
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_score REAL;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_note TEXT;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_by INTEGER;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_at TEXT;
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

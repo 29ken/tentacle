@@ -39,6 +39,7 @@ import { PROGRESS_ON_BY_DEFAULT, takeProgress } from "./progress.ts";
 import { timeAgo } from "./timeago.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useFeedEnabled } from "../state/useFeedEnabled.ts";
+import type { NotificationTarget } from "../notifications/render.ts";
 
 /**
  * Public/friends studios are deferred while we watch what the backend costs:
@@ -57,16 +58,28 @@ const LIVE_STUDIOS_ENABLED = false;
  */
 export function CommunityView({
   initialTab = "feed",
+  openTarget = null,
+  onTargetOpened,
   onSignIn,
   onPlayScore,
+  onOpenScales,
 }: {
   /** Opening tab — "profile" when arriving from the Account header. */
   initialTab?: "feed" | "people" | "profile";
+  /** Drill straight into a profile / class, when Community was opened by tapping
+   *  a notification (or an OS push banner). Consumed once — see the effect. */
+  openTarget?: NotificationTarget;
+  /** Told once `openTarget` has been acted on, so backing out of the drilled-in
+   *  screen returns to the tab instead of re-opening it. */
+  onTargetOpened?: () => void;
   /** Open the Welcome screen — the single join/sign-in surface for the app. */
   onSignIn: () => void;
   /** Open a library score in the play view — used when a repertoire piece is
    *  tapped through into its sheet music (Play along live / Score a recording). */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Open the Scales tool. A class assignment can set a scale, and a scale has
+   *  no sheet to open — the Scales tool is what generates and grades it. */
+  onOpenScales?: () => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
   const [tab, setTab] = useState<"feed" | "people" | "studios" | "classes" | "profile">(initialTab);
@@ -80,6 +93,20 @@ export function CommunityView({
   const [viewingStudio, setViewingStudio] = useState<string | null>(null);
   // Drill-in classroom (opening one of your classes). null = the tab view.
   const [viewingClass, setViewingClass] = useState<number | null>(null);
+
+  // A notification tapped elsewhere in the app hands us a target; open it, then
+  // report back so it's consumed. Signed out there is nothing to drill into, so
+  // it's dropped rather than queued — the sign-in screen is the right landing.
+  useEffect(() => {
+    if (!openTarget || !token) return;
+    if (openTarget.kind === "user") setViewing(openTarget.username);
+    else if (openTarget.kind === "class") {
+      setTab("classes");
+      setViewingClass(openTarget.classId);
+    } else if (openTarget.kind === "post") setTab("feed");
+    onTargetOpened?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTarget, token]);
 
   // Re-validate a restored session, but no more than once a minute — the tab
   // remounts on every visit, so an unconditional call here would hit the server
@@ -138,6 +165,7 @@ export function CommunityView({
         onBack={() => setViewingClass(null)}
         onOpenUser={openUser}
         onPlayScore={onPlayScore}
+        onOpenScales={onOpenScales}
       />
     );
   }
@@ -201,8 +229,9 @@ export function CommunityView({
   );
 }
 
-/** Profile picture when one is set, else an initial-letter tonal circle. */
-function Avatar({ name, size = 40, url }: { name: string; size?: number; url?: string }) {
+/** Profile picture when one is set, else an initial-letter tonal circle.
+ *  Exported because the notifications inbox shows the same faces. */
+export function Avatar({ name, size = 40, url }: { name: string; size?: number; url?: string }) {
   const letter = (name.trim()[0] ?? "?").toUpperCase();
   return (
     <span

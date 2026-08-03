@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403
-from . import auth, profile, studios, classroom, repertoire, social, posts
+from . import auth, profile, studios, classroom, repertoire, social, posts, notifications
 
 router = APIRouter(prefix="/community", tags=["community"])
 
@@ -20,5 +20,6 @@ for _sub in (auth.router,
              classroom.router,
              repertoire.router,
              social.router,
-             posts.router):
+             posts.router,
+             notifications.router):
     router.include_router(_sub)

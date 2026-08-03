@@ -50,6 +50,40 @@ export interface Profile extends CommunityUser {
   role?: ClassRole;
 }
 
+/** Everything the inbox knows how to render. The server stores the FACTS, not a
+ *  sentence — the app writes the words (see notifications/render.ts) so they can
+ *  be localized and deep-linked. An unrecognised kind is dropped rather than shown
+ *  blank, which is what lets the server add kinds an older app hasn't learned. */
+export type NotificationKind =
+  | "follow"
+  | "like"
+  | "comment"
+  | "assignment"
+  | "announcement"
+  | "submission"
+  | "join_request"
+  | "join_approved";
+
+/** One line of the inbox. `ref` is what tapping it should open — "" (the actor's
+ *  profile), "post:<id>", "class:<id>", "class:<id>:assignment:<id>" or
+ *  "class:<id>:post:<id>". `meta` carries the extra words a kind needs (class
+ *  name, assignment title, the comment itself). */
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  /** Who did it — null for anything the system raised on its own. */
+  actor: CommunityUser | null;
+  ref: string;
+  meta: Record<string, string | number>;
+  created_at: string;
+  read: boolean;
+}
+
+export interface NotificationPage {
+  notifications: AppNotification[];
+  unread: number;
+}
+
 /** One row of the practice-time leaderboard. */
 export interface LeaderboardEntry extends CommunityUser {
   /** Practised minutes in the requested window. */
@@ -208,10 +242,60 @@ export interface Assignment {
   submitted?: boolean;
   /** How many students have turned in a take (the teacher's count). */
   submitted_count?: number;
-  /** Your best score across the takes you turned in, or null before any. */
+  /** Your best score across the takes you turned in, or null before any. This is
+   *  the EFFECTIVE mark: the teacher's override where they set one. */
   submitted_best?: number | null;
+  /** What the grading engine itself scored, kept beside `submitted_best` so an
+   *  overridden grade shows both numbers instead of quietly changing. */
+  engine_best?: number | null;
+  /** Whether a teacher has hand-marked any of your takes on this. */
+  overridden?: boolean;
   /** When you last turned one in (ISO), or null. */
   submitted_at?: string | null;
+  /** Where this assignment stands against its deadline, for you. Computed
+   *  server-side so every surface agrees on what "soon" means. */
+  due_state?: DueState;
+  /** Whether your FIRST turn-in landed after the due day. */
+  late?: boolean;
+  /** Lines in the private feedback thread on YOUR work (a teacher sees their
+   *  own, which is nobody's — they read `comment_total` instead). */
+  comment_count?: number;
+  /** When the last line in your thread arrived (ISO), or null. */
+  comment_last_at?: string | null;
+  /** How many of those someone else wrote — i.e. a reply waiting for you. */
+  comments_from_others?: number;
+  /** Every feedback line on this assignment across the class (teacher's view). */
+  comment_total?: number;
+}
+
+/** How an assignment stands against its due date. `none` = no deadline set,
+ *  `done` = already turned in so the deadline no longer matters. */
+export type DueState = "none" | "done" | "overdue" | "today" | "soon" | "later";
+
+/** The `source` marking an attached item as a scale rather than a Library score.
+ *  A scale has no sheet-music URL — it's generated on the device — so the client
+ *  opens the Scales tool for it instead of the reader. */
+export const SCALE_SOURCE = "scale";
+
+/** Whether an attached item is a scale rather than a Library score. */
+export function isScalePiece(piece: AssignmentPiece): boolean {
+  return piece.source === SCALE_SOURCE;
+}
+
+/** One line in the private feedback thread on a student's work. */
+export interface AssignmentComment {
+  id: number;
+  body: string;
+  created_at: string;
+  author: CommunityUser;
+  /** Whether the teacher wrote it (vs the student whose thread this is). */
+  from_teacher: boolean;
+}
+
+/** A private feedback thread: whose work it's about, and what's been said. */
+export interface CommentThread {
+  student: CommunityUser;
+  comments: AssignmentComment[];
 }
 
 /** The Library identity of an attached piece — the key runs are matched on. */
@@ -248,7 +332,18 @@ export function requiresRecording(assignment: Assignment): boolean {
  *  back with `submissionAudio`. */
 export interface AssignmentSubmission {
   id: number;
+  /** The mark that counts — the teacher's override where they set one. */
   score: number;
+  /** What the grading engine scored, always. Differs from `score` only on an
+   *  overridden take, and is shown beside it rather than replaced. */
+  engine_score?: number;
+  /** The teacher's own mark, or null when they haven't set one. */
+  override_score?: number | null;
+  /** Why they moved it. */
+  override_note?: string | null;
+  override_at?: string | null;
+  /** Whether this take landed after the assignment's due day. */
+  late?: boolean;
   notes_hit: number | null;
   notes_total: number | null;
   duration_s: number | null;
@@ -279,6 +374,16 @@ export interface AssignmentProgressRow {
   /** Best score across those takes. */
   submitted_best?: number | null;
   submitted_at?: string | null;
+  /** Whether their FIRST turn-in was after the due day. */
+  late?: boolean;
+  /** Whether a teacher hand-marked any of their takes. */
+  overridden?: boolean;
+  /** Lines in the private feedback thread with this student. */
+  comment_count?: number;
+  comment_last_at?: string | null;
+  /** False when they've turned something in and you haven't written back —
+   *  the roster's "still owes a reply" signal. */
+  replied?: boolean;
 }
 
 /** The teacher's per-student view of one assignment: students who turned in a
@@ -293,10 +398,19 @@ export interface AssignmentProgress {
     piece_titles?: string[];
     pieces_total?: number;
     due_at: string | null;
+    due_state?: DueState;
     requires_recording?: boolean;
   };
   students: AssignmentProgressRow[];
-  counts: { students: number; verified: number; done: number; submitted?: number };
+  counts: {
+    students: number;
+    verified: number;
+    done: number;
+    submitted?: number;
+    late?: number;
+    /** Turned something in but not yet replied to — the teacher's to-do list. */
+    awaiting_reply?: number;
+  };
 }
 
 /** The full view of a class — roster + assignments (create/join/get all return this). */
@@ -325,8 +439,14 @@ export interface ClassroomDetail {
  *  `ClassGrades.assignments`. */
 export interface GradebookCell {
   assignment_id: number;
-  /** The grade in the book: their best turned-in score, or null. */
+  /** The grade in the book: their best turned-in score, or null. Effective —
+   *  the teacher's override where they set one. */
   score: number | null;
+  /** The engine's own best, so an overridden cell can show it was moved. */
+  engine_score?: number | null;
+  overridden?: boolean;
+  /** Whether their first turn-in was after the due day. */
+  late?: boolean;
   /** Best practice-run score (context for a not-yet-turned-in piece). */
   best_score: number | null;
   attempts: number;
@@ -347,6 +467,7 @@ export interface ClassGrades {
     id: number;
     title: string;
     due_at: string | null;
+    due_state?: DueState;
     topic_id: number | null;
     requires_recording: boolean;
     /** Class average of turned-in scores on this assignment, or null. */
@@ -367,6 +488,18 @@ export interface NewAssignment {
   due_at?: string | null;
   /** The Classwork topic to file it under (one of the class's topic ids). */
   topic_id?: number | null;
+}
+
+/** The fields of a posted assignment a teacher can change. Presence is the
+ *  signal — a key that isn't here is left alone, and `due_at: null` /
+ *  `topic_id: null` clear those fields rather than meaning "unchanged". */
+export interface AssignmentEdit {
+  title?: string;
+  body?: string;
+  due_at?: string | null;
+  topic_id?: number | null;
+  /** Replaces the whole attached set; `[]` detaches everything. */
+  pieces?: AssignmentPiece[];
 }
 
 /** A piece saved to a player's repertoire (a reference into the sheet-music library). */
@@ -956,6 +1089,125 @@ export const community = {
     });
   },
 
+  /** Change a posted assignment (teacher only), keeping every attempt and
+   *  turned-in take on it — the alternative used to be delete-and-repost, which
+   *  cascaded all of that away.
+   *
+   *  Only the keys PRESENT in `edit` are written, so a due-date change can't
+   *  clobber a body someone edited elsewhere. `due_at: null` and `topic_id: null`
+   *  clear those fields, which is why this builds the body key by key rather than
+   *  spreading a partial with undefineds in it. */
+  editAssignment(
+    token: string,
+    id: number,
+    assignmentId: number,
+    edit: AssignmentEdit,
+  ): Promise<ClassroomDetail> {
+    const body: Record<string, unknown> = {};
+    if ("title" in edit) body.title = edit.title;
+    if ("body" in edit) body.body = edit.body;
+    if ("due_at" in edit) body.due_at = edit.due_at;
+    if ("topic_id" in edit) body.topic_id = edit.topic_id;
+    if ("pieces" in edit) body.pieces = edit.pieces;
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/assignments/${assignmentId}`,
+      token,
+      { method: "PATCH", body },
+    );
+  },
+
+  /** Rename a class (teacher only) — code, roster and assignments untouched. */
+  renameClassroom(token: string, id: number, name: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}`, token, {
+      method: "PATCH",
+      body: { name },
+    });
+  },
+
+  /** Make a member a co-teacher of this class, or put them back to student.
+   *  Owner only — scoped to this class, not the account-level role. */
+  setMemberRole(
+    token: string,
+    id: number,
+    username: string,
+    role: ClassRole,
+  ): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(
+      `/community/classrooms/${id}/members/${encodeURIComponent(username)}/role`,
+      token,
+      { method: "POST", body: { role } },
+    );
+  },
+
+  /** The private feedback thread on one student's work. A teacher names the
+   *  student; a student omits it and gets their own (naming anyone else is a
+   *  403 — that privacy is the whole point of the channel). */
+  assignmentComments(
+    token: string,
+    id: number,
+    assignmentId: number,
+    student?: string,
+  ): Promise<CommentThread> {
+    const q = student ? `?student=${encodeURIComponent(student)}` : "";
+    return request<CommentThread>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/comments${q}`,
+      token,
+    );
+  },
+
+  /** Say something in that thread — the teacher's reply, or the student's answer. */
+  addAssignmentComment(
+    token: string,
+    id: number,
+    assignmentId: number,
+    body: string,
+    student?: string,
+  ): Promise<CommentThread> {
+    return request<CommentThread>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/comments`,
+      token,
+      { method: "POST", body: { body, ...(student ? { student } : {}) } },
+    );
+  },
+
+  /** Delete a line you wrote (a teacher may delete any in their class). */
+  deleteAssignmentComment(
+    token: string,
+    id: number,
+    assignmentId: number,
+    commentId: number,
+  ): Promise<{ ok: boolean; comments: AssignmentComment[] }> {
+    return request<{ ok: boolean; comments: AssignmentComment[] }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/comments/${commentId}`,
+      token,
+      { method: "DELETE" },
+    );
+  },
+
+  /** Set the teacher's own mark on a turned-in take, with a note saying why.
+   *  `score: null` clears it and the engine's grade stands again. The engine
+   *  score is never overwritten — both numbers stay visible to the student. */
+  overrideSubmissionGrade(
+    token: string,
+    id: number,
+    assignmentId: number,
+    runId: number,
+    score: number | null,
+    note?: string,
+  ): Promise<{
+    ok: boolean;
+    run_id: number;
+    score: number;
+    override_score: number | null;
+    override_note: string | null;
+  }> {
+    return request(
+      `/community/classrooms/${id}/assignments/${assignmentId}/submissions/${runId}/grade`,
+      token,
+      { method: "POST", body: { score, note: note ?? null } },
+    );
+  },
+
   /** Add a Classwork topic heading (teacher only); returns the fresh class view. */
   addTopic(token: string, id: number, name: string): Promise<ClassroomDetail> {
     return request<ClassroomDetail>(`/community/classrooms/${id}/topics`, token, {
@@ -1281,5 +1533,55 @@ export const community = {
     return request<{ ok: boolean }>(`/community/comments/${commentId}`, token, {
       method: "DELETE",
     });
+  },
+
+  // --- Notifications ---------------------------------------------------------
+
+  /** The inbox, newest first. `beforeId` pages backwards from a row you already
+   *  have (keyset, so a notification arriving mid-scroll can't shift the page). */
+  notifications(
+    token: string,
+    opts?: { limit?: number; beforeId?: number },
+  ): Promise<NotificationPage> {
+    const q = new URLSearchParams();
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.beforeId) q.set("before_id", String(opts.beforeId));
+    const qs = q.toString();
+    return request<NotificationPage>(`/community/notifications${qs ? `?${qs}` : ""}`, token);
+  },
+
+  /** Just the badge number — the cheap poll behind the bell. */
+  unreadCount(token: string): Promise<{ unread: number }> {
+    return request<{ unread: number }>("/community/notifications/unread", token);
+  },
+
+  /** Mark rows read; omit `ids` to clear the whole inbox (what opening it does). */
+  markNotificationsRead(token: string, ids?: number[]): Promise<{ unread: number }> {
+    return request<{ unread: number }>("/community/notifications/read", token, {
+      method: "POST",
+      body: { ids: ids ?? null },
+    });
+  },
+
+  /** Claim this device's APNs token for the signed-in account. `push_configured`
+   *  reports whether the server can actually deliver yet (APNs credentials set). */
+  registerPushToken(
+    token: string,
+    deviceToken: string,
+    platform = "ios",
+  ): Promise<{ ok: boolean; push_configured: boolean }> {
+    return request<{ ok: boolean; push_configured: boolean }>("/community/push/register", token, {
+      method: "POST",
+      body: { token: deviceToken, platform },
+    });
+  },
+
+  /** Stop pushing to this device (sign-out, or the switch going off). */
+  unregisterPushToken(token: string, deviceToken: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/push/register?token=${encodeURIComponent(deviceToken)}`,
+      token,
+      { method: "DELETE" },
+    );
   },
 };

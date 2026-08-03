@@ -10,6 +10,57 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
+import { exerciseLabel, type ExerciseFamily } from "../scales/exercises.ts";
+import { ROOTS, SCALE_TYPES, type Root, type ScaleType } from "../scales/scales.ts";
+import { SCALE_SOURCE } from "../api/community.ts";
+
+/** The scale families a teacher can set. Every one of these is something the
+ *  Scales tool already generates and grades, which is the whole reason a scale
+ *  is assignable at all — see `scaleAssignment`. */
+const SCALE_FAMILIES: { value: ExerciseFamily; label: string }[] = [
+  { value: "scales", label: "Scale" },
+  { value: "arpeggios", label: "Arpeggio" },
+  { value: "brokenThirds", label: "Broken 3rds" },
+  { value: "stringCrossing", label: "String crossing" },
+];
+
+/**
+ * The reference we attach for a scale, shaped as a LibraryScore so the composer
+ * can hold one list of attachments.
+ *
+ * `ext_id` is the exercise's LABEL, and it must be byte-identical to the one
+ * `ScalePractice` records — a finished scale run is written to practice history
+ * under the key `scale:<label>`, which is the same `<source>:<ext_id>` shape the
+ * homework reporter matches on. So the label is built by calling the very same
+ * `exerciseLabel` the Scales tool uses rather than being re-spelled here; if that
+ * function ever changes, both sides move together.
+ */
+export function scaleAssignment(
+  family: ExerciseFamily,
+  root: Root,
+  type: ScaleType,
+): LibraryScore {
+  // Only root/type reach the label for these families; the rest of ExerciseParams
+  // is required by the type, not read by it.
+  const label = exerciseLabel(family, {
+    root,
+    type,
+    startOctave: 3,
+    octaves: 2,
+    direction: "updown",
+  });
+  return {
+    uid: `${SCALE_SOURCE}:${label}`,
+    source: SCALE_SOURCE,
+    ext_id: label,
+    title: label,
+    instrument: "Scales",
+    kind: "musicxml",
+    // A scale has no sheet to fetch — it's generated on the device. The server
+    // stores "" for it and the client opens the Scales tool instead.
+    musicxml_url: "",
+  };
+}
 
 interface PiecePickerProps {
   /** `uid`s of the scores already attached — those rows read as picked. */
@@ -24,6 +75,9 @@ interface PiecePickerProps {
 const PER_PAGE = 20;
 
 export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerProps) {
+  // Library scores or scales — a lesson usually sets both, so they share one
+  // sheet with a toggle rather than living behind two different buttons.
+  const [mode, setMode] = useState<"library" | "scales">("library");
   const [q, setQ] = useState("");
   const [results, setResults] = useState<LibraryScore[]>([]);
   const [loading, setLoading] = useState(false);
@@ -87,9 +141,30 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
         <p className="hint" style={{ margin: "2px 0 0" }}>
           {full
             ? "That's the most pieces one assignment can set. Remove one to swap it out."
-            : "Search the Library and pick the pieces for your students to play — tap as many as the assignment needs."}
+            : mode === "library"
+              ? "Search the Library and pick the pieces for your students to play — tap as many as the assignment needs."
+              : "Set a scale or drill. Students play it in the Scales tool and it's graded and turned in the same way a piece is."}
         </p>
 
+        <div className="segmented" role="tablist" style={{ marginTop: 8 }}>
+          {(["library", "scales"] as const).map((m) => (
+            <button
+              key={m}
+              role="tab"
+              aria-selected={mode === m}
+              className={["segment", mode === m ? "segment-active" : ""].join(" ")}
+              onClick={() => setMode(m)}
+            >
+              {m === "library" ? "Library" : "Scales"}
+            </button>
+          ))}
+        </div>
+
+        {mode === "scales" && (
+          <ScaleChooser picked={picked} full={full} onToggle={onToggle} />
+        )}
+
+        {mode === "library" && (
         <form
           className="piece-picker-search"
           onSubmit={(e) => {
@@ -108,10 +183,11 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
             {loading ? "…" : "Search"}
           </button>
         </form>
+        )}
 
-        {error && <p className="form-error">{error}</p>}
+        {mode === "library" && error && <p className="form-error">{error}</p>}
 
-        {!error && searched && results.length === 0 && !loading && (
+        {mode === "library" && !error && searched && results.length === 0 && !loading && (
           <p className="hint">
             {q.trim() === ""
               ? "No pieces are in the Library yet."
@@ -119,7 +195,7 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
           </p>
         )}
 
-        {results.length > 0 && (
+        {mode === "library" && results.length > 0 && (
           <ul className="picker-list">
             {results.map((s) => {
               const on = picked.has(s.uid);
@@ -151,6 +227,81 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+
+/** Pick a scale/drill by root and type — the same choices the Scales tool
+ *  offers, so whatever a teacher sets here is something a student can actually
+ *  open and be graded on. */
+function ScaleChooser({
+  picked,
+  full,
+  onToggle,
+}: {
+  picked: Set<string>;
+  full: boolean;
+  onToggle: (score: LibraryScore) => void;
+}) {
+  const [family, setFamily] = useState<ExerciseFamily>("scales");
+  const [rootName, setRootName] = useState(ROOTS[0].name);
+  const [typeId, setTypeId] = useState(SCALE_TYPES[0].id);
+
+  const root = ROOTS.find((r) => r.name === rootName) ?? ROOTS[0];
+  const type = SCALE_TYPES.find((t) => t.id === typeId) ?? SCALE_TYPES[0];
+  const score = scaleAssignment(family, root, type);
+  const on = picked.has(score.uid);
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+        <select
+          value={family}
+          onChange={(e) => setFamily(e.target.value as ExerciseFamily)}
+          aria-label="Exercise type"
+        >
+          {SCALE_FAMILIES.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+        <select
+          value={rootName}
+          onChange={(e) => setRootName(e.target.value)}
+          aria-label="Key"
+        >
+          {ROOTS.map((r) => (
+            <option key={r.name} value={r.name}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <select value={typeId} onChange={(e) => setTypeId(e.target.value)} aria-label="Scale">
+          {SCALE_TYPES.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <button
+        className={`picker-row${on ? " picker-row-on" : ""}`}
+        disabled={full && !on}
+        aria-pressed={on}
+        onClick={() => onToggle(score)}
+        style={{ marginTop: 8, width: "100%" }}
+      >
+        <span className="picker-row-text">
+          <span className="picker-row-title">{score.title}</span>
+          <span className="picker-row-sub">Played and graded in the Scales tool</span>
+        </span>
+        <span className="picker-row-go">
+          {on && <span aria-hidden="true">✓ </span>}
+          {on ? "Attached" : "Attach"}
+        </span>
+      </button>
     </div>
   );
 }

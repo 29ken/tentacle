@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
+from . import notifications
 
 router = APIRouter()
 
@@ -55,11 +56,25 @@ def follow(
     if _is_blocked(conn, user["id"], target["id"]):
         raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
     _require_verified_email(user)
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?) "
-        "ON CONFLICT DO NOTHING",
+        "ON CONFLICT DO NOTHING RETURNING follower_id",
         (user["id"], target["id"], cdb.utcnow_iso()),
     )
+    # Only a follow that actually landed is news — tapping Follow on someone you
+    # already follow returns the same profile without re-ringing their phone.
+    if cur.fetchone() is not None:
+        who = user["display_name"] or user["username"]
+        notifications.notify(
+            conn,
+            target["id"],
+            "follow",
+            actor_id=user["id"],
+            # No ref: a follow opens the actor's profile, which the client already
+            # has off `actor`. Keeping it empty also keeps the dedup key stable
+            # across a username change.
+            push_text=("New follower", f"{who} started following you"),
+        )
     return _profile(conn, target, user)
 
 

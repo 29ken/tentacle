@@ -39,7 +39,22 @@ export function PeopleTab({
           <strong>Teachers</strong>
         </div>
         {teachers.map((m) => (
-          <PersonRow key={m.user.username} user={m.user} onOpenUser={onOpenUser} />
+          <PersonRow key={m.user.username} user={m.user} onOpenUser={onOpenUser}>
+            {m.user.username === cls.owner.username ? (
+              <span className="chip">Owner</span>
+            ) : (
+              cls.is_owner && (
+                <RoleButton
+                  token={token}
+                  classId={cls.id}
+                  username={m.user.username}
+                  to="student"
+                  label="Make student"
+                  onChanged={onChanged}
+                />
+              )
+            )}
+          </PersonRow>
         ))}
       </div>
 
@@ -63,6 +78,16 @@ export function PeopleTab({
         )}
         {students.map((m) => (
           <PersonRow key={m.user.username} user={m.user} onOpenUser={onOpenUser}>
+            {cls.is_owner && (
+              <RoleButton
+                token={token}
+                classId={cls.id}
+                username={m.user.username}
+                to="teacher"
+                label="Make co-teacher"
+                onChanged={onChanged}
+              />
+            )}
             {isTeacher && (
               <RemoveStudent
                 token={token}
@@ -108,6 +133,52 @@ function PersonRow({
       </button>
       {children}
     </div>
+  );
+}
+
+/** Owner-only: make a member a co-teacher of this class, or put them back.
+ *
+ *  Only the OWNER sees this, not every teacher — otherwise the first co-teacher
+ *  could demote the person whose class it is. It's scoped to this class and has
+ *  nothing to do with the account-level role that gates creating one. */
+function RoleButton({
+  token,
+  classId,
+  username,
+  to,
+  label,
+  onChanged,
+}: {
+  token: string;
+  classId: number;
+  username: string;
+  to: "teacher" | "student";
+  label: string;
+  onChanged: (updated: ClassroomDetail) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <button
+        className="text-btn"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            onChanged(await community.setMemberRole(token, classId, username, to));
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {label}
+      </button>
+      {error && <span className="status-bad">{error}</span>}
+    </>
   );
 }
 

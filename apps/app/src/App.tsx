@@ -37,6 +37,9 @@ import { useCommunityAuth } from "./state/useCommunityAuth.ts";
 import { useFeedEnabled } from "./state/useFeedEnabled.ts";
 import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
+import { useUnreadPoll } from "./notifications/useUnreadPoll.ts";
+import { setPushOpenHandler } from "./notifications/push.ts";
+import { parseNotificationRef, type NotificationTarget } from "./notifications/render.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
@@ -138,6 +141,9 @@ export function App() {
   useGamificationEngine();
   // Arm on-device practice + streak reminders from history/prefs (no-op off iOS).
   useNotificationScheduler();
+  // Keep the bell's unread badge current, and register this device for push
+  // (both no-ops signed out; push is additionally a no-op without the plugin).
+  useUnreadPoll();
   // Mirror XP + unlocked badges up to the community profile while signed in.
   useStatsSync();
   // Record coarse, opt-out-able product-usage events and flush them to our
@@ -202,6 +208,10 @@ export function App() {
   };
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
+  // What Community should drill straight into, when it was opened by tapping a
+  // notification. Cleared by Community once it has consumed it, so backing out
+  // of the profile/class doesn't re-open it.
+  const [communityTarget, setCommunityTarget] = useState<NotificationTarget>(null);
   const [pushed, setPushed] = useState<Push | null>(null);
   // "" idle, "enter" while a pushed view springs in, "leave" while it exits.
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
@@ -324,6 +334,30 @@ export function App() {
     selectTab("library");
     setLibraryFromStudio(true);
   };
+
+  // A tapped notification — from the inbox, or from an OS banner — lands in
+  // Community, drilled into whatever the row was about. Everything a
+  // notification can point at (a profile, a class, a post) lives in that tab, so
+  // this is one hop: select the tab and hand it the target to open on mount.
+  const openNotificationTarget = (target: NotificationTarget) => {
+    if (!target || busy.current) return;
+    setPushed(null);
+    setPushAnim("");
+    setLibraryFromStudio(false);
+    // A post has no screen of its own — the feed is where it lives.
+    setCommunityTab(target.kind === "user" ? "people" : "feed");
+    setCommunityTarget(target);
+    setTab("community");
+    window.scrollTo(0, 0);
+  };
+
+  // Tapping an OS push banner routes through the same door; the payload carries
+  // the same `ref` grammar the inbox rows use.
+  useEffect(() => {
+    setPushOpenHandler((ref) => openNotificationTarget(parseNotificationRef(ref)));
+    return () => setPushOpenHandler(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Account header → your public Community profile (the followers/badges view).
   const openOwnProfile = () => {
@@ -565,6 +599,7 @@ export function App() {
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
+      onOpenNotificationTarget: openNotificationTarget,
     });
     return (
       <>
@@ -626,8 +661,11 @@ export function App() {
         return (
           <CommunityView
             initialTab={communityTab}
+            openTarget={communityTarget}
+            onTargetOpened={() => setCommunityTarget(null)}
             onSignIn={openWelcome}
             onPlayScore={playScore}
+            onOpenScales={() => push("scales")}
           />
         );
       case "karaoke":
@@ -722,6 +760,8 @@ function pushedNode(
     // step of the given kind, so any route to the activity ticks today's set.
     onActivityStarted: (kind?: StepKind) => void;
     onSignedOut: () => void;
+    /** Open what a tapped notification points at (a profile, a class, the feed). */
+    onOpenNotificationTarget: (target: NotificationTarget) => void;
   },
 ): ReactNode {
   switch (p) {
@@ -730,7 +770,7 @@ function pushedNode(
     case "metronome":
       return <Metronome />;
     case "notifications":
-      return <NotificationsView />;
+      return <NotificationsView onOpen={cb.onOpenNotificationTarget} />;
     case "scales":
       return <ScalePractice onStarted={() => cb.onActivityStarted("scales")} />;
     case "bowcheck":

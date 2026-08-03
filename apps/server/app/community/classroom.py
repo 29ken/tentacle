@@ -3,8 +3,35 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
+from . import notifications
 
 router = APIRouter()
+
+
+# --- Who to tell ---------------------------------------------------------------
+#
+# A classroom event has two audiences, and they're opposites: the teacher posts to
+# the students (homework, announcements), the students report back to the teacher
+# (join requests, turned-in takes). Both lists are approved members only — a
+# pending request isn't in the class yet, so it neither receives class news nor
+# counts as a teacher.
+
+
+def _class_student_ids(conn: sqlite3.Connection, class_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT user_id FROM classroom_members WHERE classroom_id = ? "
+        "AND role = 'student' AND status = 'active'",
+        (class_id,),
+    ).fetchall()
+    return [r["user_id"] for r in rows]
+
+
+def _class_teacher_ids(conn: sqlite3.Connection, class_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT user_id FROM classroom_members WHERE classroom_id = ? AND role = 'teacher'",
+        (class_id,),
+    ).fetchall()
+    return [r["user_id"] for r in rows]
 
 
 @router.get("/classrooms")
@@ -93,6 +120,16 @@ def join_classroom(
         "VALUES (?, ?, 'student', 'pending', ?)",
         (classroom["id"], user["id"], cdb.utcnow_iso()),
     )
+    who = user["display_name"] or user["username"]
+    notifications.notify_many(
+        conn,
+        _class_teacher_ids(conn, classroom["id"]),
+        "join_request",
+        actor_id=user["id"],
+        ref=f"class:{classroom['id']}",
+        meta={"class": classroom["name"], "class_id": classroom["id"]},
+        push_text=("Join request", f"{who} wants to join {classroom['name']}"),
+    )
     return _classroom_summary(conn, classroom, "student", "pending")
 
 
@@ -123,6 +160,28 @@ def refresh_class_code(
         "UPDATE classrooms SET code = ?, updated_at = ? WHERE id = ?",
         (_unique_class_code(conn), cdb.utcnow_iso(), class_id),
     )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.patch("/classrooms/{class_id}")
+def edit_classroom(
+    class_id: int,
+    body: ClassroomEdit,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Rename a class (teacher only). The join code, roster and every assignment
+    are untouched — a class named in a hurry on day one shouldn't have to be
+    rebuilt from scratch to get a better name."""
+    _require_teacher(conn, class_id, user)
+    if "name" in body.model_fields_set:
+        name = (body.name or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="give the class a name")
+        conn.execute(
+            "UPDATE classrooms SET name = ?, updated_at = ? WHERE id = ?",
+            (name[:MAX_CLASS_NAME], cdb.utcnow_iso(), class_id),
+        )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
 
@@ -174,12 +233,26 @@ def approve_member(
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="the teacher is already in the class")
+    was_pending = _member_status(member) == "pending"
     conn.execute(
         "UPDATE classroom_members SET status = 'active' "
         "WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
     )
-    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+    classroom = _classroom_or_404(conn, class_id)
+    # Only a request that was actually waiting is news — re-approving an active
+    # member is a no-op, and shouldn't tell them they just got in a second time.
+    if was_pending:
+        notifications.notify(
+            conn,
+            member["user_id"],
+            "join_approved",
+            actor_id=user["id"],
+            ref=f"class:{class_id}",
+            meta={"class": classroom["name"], "class_id": class_id},
+            push_text=("You're in", f"You've joined {classroom['name']}"),
+        )
+    return _classroom_detail(conn, classroom, user)
 
 
 @router.post("/classrooms/{class_id}/members/{username}/deny")
@@ -199,6 +272,96 @@ def deny_member(
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+def _parse_pieces(incoming: list) -> list[tuple]:
+    """Validate the items a teacher attached and put them in storage order.
+
+    Shared by posting an assignment and editing one so the two can't drift on what
+    counts as a valid attachment. Returns rows ready for assignment_pieces:
+    (title, source, ext_id, composer, instrument, kind, musicxml_url).
+
+    An item is either a Library score or a scale (source == SCALE_SOURCE) — the
+    difference is only that a scale has no sheet URL to fetch, so the same
+    play/verify/turn-in path serves both."""
+    if len(incoming) > MAX_ASSIGN_PIECES:
+        raise HTTPException(
+            status_code=400, detail=f"attach at most {MAX_ASSIGN_PIECES} pieces to one assignment"
+        )
+    attached: list[tuple] = []
+    seen: set[tuple[str, str]] = set()
+    for p in incoming:
+        piece_title = p.title.strip() or None
+        src = p.source.strip()
+        ext = p.ext_id.strip()
+        if piece_title is None or not src or not ext:
+            raise HTTPException(status_code=400, detail="the attached piece is incomplete")
+        if (src, ext) in seen:  # the same score twice is a mis-tap, not two jobs
+            continue
+        seen.add((src, ext))
+        attached.append(
+            (
+                piece_title,
+                src,
+                ext,
+                (p.composer or "").strip() or None,
+                (p.instrument or "").strip() or None,
+                (p.kind or "").strip() or None,
+                _piece_musicxml_url(src, ext),
+            )
+        )
+    return attached
+
+
+def _write_pieces(conn: sqlite3.Connection, assignment_id: int, attached: list[tuple]) -> None:
+    """Replace an assignment's attached items with `attached`, in order."""
+    conn.execute("DELETE FROM assignment_pieces WHERE assignment_id = ?", (assignment_id,))
+    for position, (p_title, src, ext, composer, instrument, kind, url) in enumerate(attached):
+        conn.execute(
+            "INSERT INTO assignment_pieces "
+            "(assignment_id, position, title, source, ext_id, "
+            "composer, instrument, kind, musicxml_url) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (assignment_id, position, p_title, src, ext, composer, instrument, kind, url),
+        )
+
+
+@router.post("/classrooms/{class_id}/members/{username}/role")
+def set_member_role(
+    class_id: int,
+    username: str,
+    body: MemberRoleIn,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Promote a member to co-teacher, or put a co-teacher back to student.
+
+    Only the class OWNER may do this, not any teacher — otherwise the first
+    co-teacher could demote the person whose class it is. The owner's own row is
+    refused for the same reason: a class always has at least one teacher.
+
+    This is scoped to this class. It does not touch the account-level role that
+    decides who may create a class in the first place, so promoting a student here
+    doesn't hand them a teacher account."""
+    _require_teacher(conn, class_id, user)
+    classroom = _classroom_or_404(conn, class_id)
+    if classroom["owner_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="only the class owner can change roles")
+    role = body.role.strip().lower()
+    if role not in ("teacher", "student"):
+        raise HTTPException(status_code=400, detail="a member is either a teacher or a student")
+    member = _member_for_username(conn, class_id, username)
+    if member["user_id"] == classroom["owner_id"]:
+        raise HTTPException(status_code=400, detail="the class owner stays a teacher")
+    if _member_status(member) != "active":
+        raise HTTPException(
+            status_code=400, detail="approve their join request before giving them a role"
+        )
+    conn.execute(
+        "UPDATE classroom_members SET role = ? WHERE classroom_id = ? AND user_id = ?",
+        (role, class_id, member["user_id"]),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
@@ -224,40 +387,9 @@ def add_assignment(
     # of them are stored so students can open each score. `pieces` is what the
     # current client sends; `piece` is the single-piece field older ones use.
     # Otherwise fall back to any legacy free-text piece name.
-    incoming = list(
+    attached = _parse_pieces(
         body.pieces if body.pieces is not None else ([body.piece] if body.piece else [])
     )
-    if len(incoming) > MAX_ASSIGN_PIECES:
-        raise HTTPException(
-            status_code=400, detail=f"attach at most {MAX_ASSIGN_PIECES} pieces to one assignment"
-        )
-    attached: list[tuple] = []
-    seen: set[tuple[str, str]] = set()
-    for p in incoming:
-        piece_title = p.title.strip() or None
-        src = p.source.strip()
-        ext = p.ext_id.strip()
-        if piece_title is None or not src or not ext:
-            raise HTTPException(status_code=400, detail="the attached piece is incomplete")
-        if (src, ext) in seen:  # the same score twice is a mis-tap, not two jobs
-            continue
-        seen.add((src, ext))
-        # Rebuild the sheet-music URL from the catalog identity rather than trusting
-        # the client's string: this value is fetched by *other* members' browsers,
-        # so a crafted URL would otherwise let a teacher point students elsewhere.
-        # Mirrors library/api.py:_to_score so it matches what the Library serves.
-        built_url = f"/library/{quote(src, safe='')}/{quote(ext, safe='')}/musicxml"
-        attached.append(
-            (
-                piece_title,
-                src,
-                ext,
-                (p.composer or "").strip() or None,
-                (p.instrument or "").strip() or None,
-                (p.kind or "").strip() or None,
-                built_url,
-            )
-        )
     if attached:
         # The assignments row keeps the FIRST piece so a client that predates
         # multi-piece still sees one; the full list lives in assignment_pieces.
@@ -296,14 +428,100 @@ def add_assignment(
         ),
     )
     assignment_id = cur.fetchone()["id"]
-    for position, (p_title, src, ext, composer, instrument, kind, url) in enumerate(attached):
-        conn.execute(
-            "INSERT INTO assignment_pieces "
-            "(assignment_id, position, title, source, ext_id, "
-            "composer, instrument, kind, musicxml_url) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (assignment_id, position, p_title, src, ext, composer, instrument, kind, url),
+    _write_pieces(conn, assignment_id, attached)
+    classroom = _classroom_or_404(conn, class_id)
+    notifications.notify_many(
+        conn,
+        _class_student_ids(conn, class_id),
+        "assignment",
+        actor_id=user["id"],
+        # The assignment id is in the ref so each one is its own inbox line — a ref
+        # of just the class would collapse every assignment onto one row.
+        ref=f"class:{class_id}:assignment:{assignment_id}",
+        meta={
+            "class": classroom["name"],
+            "class_id": class_id,
+            "title": title[:MAX_ASSIGN_TITLE],
+            "due_at": due or "",
+            "piece": piece_title or "",
+        },
+        push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
+    )
+    return _classroom_detail(conn, classroom, user)
+
+
+@router.patch("/classrooms/{class_id}/assignments/{assignment_id}")
+def edit_assignment(
+    class_id: int,
+    assignment_id: int,
+    body: AssignmentEdit,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Change a posted assignment (teacher only), keeping every attempt, turned-in
+    take and recording attached to it.
+
+    That is the whole point: before this, fixing a typo or moving a deadline meant
+    deleting the assignment and posting it again, which cascaded away all the work
+    students had already done on it. Only the fields the client SENDS are written,
+    so a due-date change can't clobber a body edited in another window.
+
+    Editing the attached pieces keeps the runs too — a run naming a piece that has
+    since been detached simply stops matching the list, which is already how
+    `_run_piece` treats anything off-list, so nothing has to be rewritten."""
+    _require_teacher(conn, class_id, user)
+    assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
+    sent = body.model_fields_set
+    sets: list[str] = []
+    params: list = []
+    if "title" in sent:
+        title = (body.title or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="the assignment needs a title")
+        sets.append("title = ?")
+        params.append(title[:MAX_ASSIGN_TITLE])
+    if "body" in sent:
+        sets.append("body = ?")
+        params.append((body.body or "")[:MAX_ASSIGN_BODY])
+    if "due_at" in sent:
+        # Explicit null clears the deadline; that's why this reads model_fields_set
+        # rather than testing the value for None.
+        sets.append("due_at = ?")
+        params.append((body.due_at or "").strip() or None)
+    if "topic_id" in sent:
+        if body.topic_id is not None:
+            topic = conn.execute(
+                "SELECT 1 FROM classroom_topics WHERE id = ? AND classroom_id = ?",
+                (body.topic_id, class_id),
+            ).fetchone()
+            if topic is None:
+                raise HTTPException(status_code=400, detail="that topic isn't in this class")
+        sets.append("topic_id = ?")
+        params.append(body.topic_id)
+    attached = _parse_pieces(list(body.pieces)) if "pieces" in sent else None
+    if attached is not None:
+        # Keep the denormalised first piece on the assignment row in step, so a
+        # client that predates multi-piece still shows the right one.
+        first = attached[0] if attached else None
+        sets.extend(
+            [
+                "piece_title = ?",
+                "piece_source = ?",
+                "piece_ext_id = ?",
+                "piece_composer = ?",
+                "piece_instrument = ?",
+                "piece_kind = ?",
+                "piece_musicxml_url = ?",
+            ]
         )
+        params.extend(list(first) if first else [None] * 7)
+    if sets:
+        conn.execute(
+            f"UPDATE assignments SET {', '.join(sets)} WHERE id = ?",
+            (*params, assignment["id"]),
+        )
+    if attached is not None:
+        _write_pieces(conn, assignment["id"], attached)
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
 
@@ -391,12 +609,22 @@ def add_class_post(
     ).fetchone()[0]
     if count >= MAX_STREAM_POSTS:
         raise HTTPException(status_code=400, detail="this class has too many announcements")
-    conn.execute(
+    post_id = conn.execute(
         "INSERT INTO classroom_posts (classroom_id, author_id, body, created_at) "
-        "VALUES (?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?) RETURNING id",
         (class_id, user["id"], text[:MAX_STREAM_POST], cdb.utcnow_iso()),
+    ).fetchone()["id"]
+    classroom = _classroom_or_404(conn, class_id)
+    notifications.notify_many(
+        conn,
+        _class_student_ids(conn, class_id),
+        "announcement",
+        actor_id=user["id"],
+        ref=f"class:{class_id}:post:{post_id}",
+        meta={"class": classroom["name"], "class_id": class_id, "text": text[:140]},
+        push_text=(f"{classroom['name']}", text[:140]),
     )
-    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+    return _classroom_detail(conn, classroom, user)
 
 
 @router.delete("/classrooms/{class_id}/posts/{post_id}")
@@ -696,6 +924,20 @@ def submit_assignment_take(
         "ON CONFLICT(assignment_id, user_id) DO NOTHING",
         (assignment_id, user["id"], now),
     )
+    who = user["display_name"] or user["username"]
+    notifications.notify_many(
+        conn,
+        _class_teacher_ids(conn, class_id),
+        "submission",
+        actor_id=user["id"],
+        ref=f"class:{class_id}:assignment:{assignment_id}",
+        meta={
+            "class_id": class_id,
+            "title": assignment["title"],
+            "score": round(score),
+        },
+        push_text=("Homework turned in", f"{who} submitted {assignment['title']} · {round(score)}"),
+    )
     stats = _run_stats(conn, assignment_id, user["id"])
     return {
         "ok": True,
@@ -745,6 +987,189 @@ def assignment_submission_audio(
     )
 
 
+def _thread_owner(
+    conn: sqlite3.Connection,
+    class_id: int,
+    member: sqlite3.Row,
+    user: sqlite3.Row,
+    username: str | None,
+) -> sqlite3.Row:
+    """Whose feedback thread a request is about, or raise.
+
+    A teacher names the student; anyone else gets their own thread and naming
+    somebody else is a 403 — the whole value of a private comment is that the rest
+    of the class can't read it."""
+    named = (username or "").strip().lower()
+    if member["role"] != "teacher":
+        if named and named != (user["username"] or "").lower():
+            raise HTTPException(status_code=403, detail="that isn't your feedback")
+        return user
+    if not named:
+        raise HTTPException(status_code=400, detail="say which student's feedback you mean")
+    target = conn.execute("SELECT * FROM users WHERE username = ?", (named,)).fetchone()
+    if target is None or _membership(conn, class_id, target["id"]) is None:
+        raise HTTPException(status_code=404, detail="that student isn't in this class")
+    return target
+
+
+def _comment_thread(
+    conn: sqlite3.Connection, assignment_id: int, student_id: int
+) -> list[dict]:
+    """One private thread, oldest line first — it reads as a conversation."""
+    return [
+        {
+            "id": r["id"],
+            "body": r["body"],
+            "created_at": r["created_at"],
+            "author": _mini_user(r),
+            # Whether the teacher or the student wrote it, so the client can side
+            # the bubble without comparing ids it would have to be told.
+            "from_teacher": r["author_id"] != student_id,
+        }
+        for r in conn.execute(
+            "SELECT c.id, c.body, c.created_at, c.author_id, "
+            "u.username, u.display_name, u.instrument, u.avatar "
+            "FROM assignment_comments c JOIN users u ON u.id = c.author_id "
+            "WHERE c.assignment_id = ? AND c.student_id = ? ORDER BY c.id ASC",
+            (assignment_id, student_id),
+        )
+    ]
+
+
+@router.get("/classrooms/{class_id}/assignments/{assignment_id}/comments")
+def assignment_comments(
+    class_id: int,
+    assignment_id: int,
+    student: str | None = None,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The private feedback thread on one student's work for this assignment.
+
+    Private means private: the teacher of the class and that one student, nobody
+    else — this is the channel for "your third finger is flat in bar 12", which is
+    exactly the thing a student shouldn't have to read in front of the class."""
+    _, member = _require_member(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    owner = _thread_owner(conn, class_id, member, user, student)
+    return {
+        "student": _mini_user(owner),
+        "comments": _comment_thread(conn, assignment_id, owner["id"]),
+    }
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/comments")
+def add_assignment_comment(
+    class_id: int,
+    assignment_id: int,
+    body: AssignmentCommentNew,
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Say something back about a student's work — the teacher's reply, or the
+    student answering in the same thread. Until this existed the grading loop ran
+    one way only: a student could send a take and a score, and hear nothing."""
+    _, member = _require_member(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    owner = _thread_owner(conn, class_id, member, user, body.student)
+    text = body.body.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="write something first")
+    depth = conn.execute(
+        "SELECT COUNT(*) FROM assignment_comments WHERE assignment_id = ? AND student_id = ?",
+        (assignment_id, owner["id"]),
+    ).fetchone()[0]
+    if depth >= MAX_COMMENTS_PER_THREAD:
+        raise HTTPException(status_code=400, detail="this feedback thread is full")
+    conn.execute(
+        "INSERT INTO assignment_comments "
+        "(assignment_id, student_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
+        (assignment_id, owner["id"], user["id"], text[:MAX_COMMENT_BODY], cdb.utcnow_iso()),
+    )
+    return {
+        "student": _mini_user(owner),
+        "comments": _comment_thread(conn, assignment_id, owner["id"]),
+    }
+
+
+@router.delete("/classrooms/{class_id}/assignments/{assignment_id}/comments/{comment_id}")
+def delete_assignment_comment(
+    class_id: int,
+    assignment_id: int,
+    comment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Delete a line you wrote (the teacher may also delete one in their class)."""
+    _, member = _require_member(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    row = conn.execute(
+        "SELECT * FROM assignment_comments WHERE id = ? AND assignment_id = ?",
+        (comment_id, assignment_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such comment")
+    if row["author_id"] != user["id"] and member["role"] != "teacher":
+        raise HTTPException(status_code=403, detail="that comment isn't yours")
+    conn.execute("DELETE FROM assignment_comments WHERE id = ?", (comment_id,))
+    return {
+        "ok": True,
+        "comments": _comment_thread(conn, assignment_id, row["student_id"]),
+    }
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/submissions/{run_id}/grade")
+def override_submission_grade(
+    class_id: int,
+    assignment_id: int,
+    run_id: int,
+    body: GradeOverrideIn,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Set the teacher's own mark on a turned-in take (teacher only), with an
+    optional note saying why. Sending a null score clears it again.
+
+    The engine's grade is NOT rewritten — the override is stored beside it and the
+    student sees both numbers and the note. An auto-assessed grade a teacher can
+    neither correct nor explain is the thing musicians distrust about automatic
+    marking; being able to say "the machine missed your rubato, this is an 85"
+    without the original quietly disappearing is the point."""
+    _require_teacher(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    run = conn.execute(
+        "SELECT * FROM assignment_runs WHERE id = ? AND assignment_id = ?",
+        (run_id, assignment_id),
+    ).fetchone()
+    if run is None:
+        raise HTTPException(status_code=404, detail="no such take")
+    if run["submitted_at"] is None:
+        raise HTTPException(
+            status_code=400, detail="only a turned-in take can be graded by hand"
+        )
+    clearing = body.score is None
+    note = (body.note or "").strip() or None
+    conn.execute(
+        "UPDATE assignment_runs SET override_score = ?, override_note = ?, "
+        "override_by = ?, override_at = ? WHERE id = ?",
+        (
+            None if clearing else body.score,
+            None if clearing else note[:MAX_OVERRIDE_NOTE] if note else None,
+            None if clearing else user["id"],
+            None if clearing else cdb.utcnow_iso(),
+            run_id,
+        ),
+    )
+    return {
+        "ok": True,
+        "run_id": run_id,
+        # What the engine said, always — the override never replaces it in storage.
+        "score": run["score"],
+        "override_score": None if clearing else body.score,
+        "override_note": None if clearing else note,
+    }
+
+
 @router.get("/classrooms/{class_id}/assignments/{assignment_id}/progress")
 def assignment_progress(
     class_id: int,
@@ -792,6 +1217,7 @@ def assignment_progress(
     for r in conn.execute(
         "SELECT r.id, r.user_id, r.score, r.notes_hit, r.notes_total, r.duration_s, "
         "r.piece_source, r.piece_ext_id, r.submitted_at, "
+        "r.override_score, r.override_note, r.override_at, "
         "rec.mime, rec.size_bytes "
         "FROM assignment_runs r "
         "LEFT JOIN assignment_recordings rec ON rec.run_id = r.id "
@@ -802,11 +1228,18 @@ def assignment_progress(
         submissions.setdefault(r["user_id"], []).append(
             {
                 "id": r["id"],
-                "score": r["score"],
+                # The mark that counts, and the engine's beside it — they differ
+                # only when the teacher has overridden this take.
+                "score": _effective_score(r),
+                "engine_score": r["score"],
+                "override_score": r["override_score"],
+                "override_note": r["override_note"],
+                "override_at": r["override_at"],
                 "notes_hit": r["notes_hit"],
                 "notes_total": r["notes_total"],
                 "duration_s": r["duration_s"],
                 "submitted_at": r["submitted_at"],
+                "late": _is_late(assignment["due_at"], r["submitted_at"]),
                 "piece_title": attached.get((r["piece_source"], r["piece_ext_id"])),
                 # False once pruned — the row stays as a score with no audio.
                 "has_audio": r["mime"] is not None,
@@ -814,6 +1247,17 @@ def assignment_progress(
                 "size_bytes": r["size_bytes"],
             }
         )
+    # How much has been said to each student about this assignment, so the roster
+    # can show the teacher at a glance who they've replied to and who they haven't.
+    comment_counts = {
+        r["student_id"]: r
+        for r in conn.execute(
+            "SELECT student_id, COUNT(*) AS n, MAX(created_at) AS last_at, "
+            "COUNT(*) FILTER (WHERE author_id = ?) AS from_me "
+            "FROM assignment_comments WHERE assignment_id = ? GROUP BY student_id",
+            (user["id"], assignment_id),
+        )
+    }
     rows = []
     for s in students:
         uid = s["user_id"]
@@ -839,6 +1283,24 @@ def assignment_progress(
                 "submissions": mine,
                 "submitted_best": max((x["score"] for x in mine), default=None),
                 "submitted_at": mine[0]["submitted_at"] if mine else None,
+                # Late is judged on the FIRST turn-in: re-recording to improve a
+                # mark shouldn't make work that arrived on time count as late.
+                "late": _is_late(
+                    assignment["due_at"], mine[-1]["submitted_at"] if mine else None
+                ),
+                "overridden": any(x["override_score"] is not None for x in mine),
+                # The private thread with this student on this assignment.
+                "comment_count": (
+                    comment_counts[uid]["n"] if uid in comment_counts else 0
+                ),
+                "comment_last_at": (
+                    comment_counts[uid]["last_at"] if uid in comment_counts else None
+                ),
+                # False when they've turned something in and the teacher hasn't
+                # written back yet — the roster's "still owes a reply" signal.
+                "replied": bool(
+                    uid in comment_counts and comment_counts[uid]["from_me"]
+                ),
             }
         )
     # Turned in first (best submitted score high-to-low), then students who have
@@ -860,6 +1322,7 @@ def assignment_progress(
             "piece_titles": list(attached.values()),
             "pieces_total": len(attached),
             "due_at": assignment["due_at"],
+            "due_state": _due_state(assignment["due_at"], done=False),
             # With a piece attached, turning in means submitting a take.
             "requires_recording": bool(attached),
         },
@@ -869,6 +1332,12 @@ def assignment_progress(
             "verified": sum(1 for r in rows if r["verified"]),
             "done": sum(1 for r in rows if r["done"]),
             "submitted": sum(1 for r in rows if r["submitted"]),
+            "late": sum(1 for r in rows if r["late"]),
+            # Turned something in but hasn't been written back to yet — the
+            # teacher's actual to-do list for this assignment.
+            "awaiting_reply": sum(
+                1 for r in rows if r["submitted"] and not r["replied"]
+            ),
         },
     }
 
@@ -922,9 +1391,15 @@ def class_grades(
     stats = {
         (r["assignment_id"], r["user_id"]): r
         for r in conn.execute(
+            # The gradebook cell is the EFFECTIVE mark — the teacher's override
+            # where they set one — with the engine's kept beside it.
             "SELECT ar.assignment_id, ar.user_id, COUNT(*) AS attempts, "
             "MAX(ar.score) AS best, "
-            "MAX(ar.score) FILTER (WHERE ar.submitted_at IS NOT NULL) AS submitted_best "
+            "MAX(COALESCE(ar.override_score, ar.score)) "
+            "  FILTER (WHERE ar.submitted_at IS NOT NULL) AS submitted_best, "
+            "MAX(ar.score) FILTER (WHERE ar.submitted_at IS NOT NULL) AS engine_best, "
+            "COUNT(*) FILTER (WHERE ar.override_score IS NOT NULL) AS overrides, "
+            "MIN(ar.submitted_at) AS first_submitted_at "
             "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
             "WHERE a.classroom_id = ? GROUP BY ar.assignment_id, ar.user_id",
             (class_id,),
@@ -940,10 +1415,17 @@ def class_grades(
                     "assignment_id": a["id"],
                     # The grade in the book: their best turned-in take.
                     "score": run["submitted_best"] if run is not None else None,
+                    # The engine's own best, and whether a teacher moved it — the
+                    # cell marks an overridden grade rather than passing it off as
+                    # the machine's.
+                    "engine_score": run["engine_best"] if run is not None else None,
+                    "overridden": run is not None and bool(run["overrides"]),
                     # Practice context — best ungraded-run score and tries.
                     "best_score": run["best"] if run is not None else None,
                     "attempts": run["attempts"] if run is not None else 0,
                     "submitted": run is not None and run["submitted_best"] is not None,
+                    "late": run is not None
+                    and _is_late(a["due_at"], run["first_submitted_at"]),
                     "done": (a["id"], s["user_id"]) in done_pairs,
                 }
             )
@@ -965,6 +1447,7 @@ def class_grades(
                 "id": a["id"],
                 "title": a["title"],
                 "due_at": a["due_at"],
+                "due_state": _due_state(a["due_at"], done=False),
                 "topic_id": a["topic_id"],
                 "requires_recording": _requires_recording(a),
                 "average": (sum(scores) / len(scores)) if scores else None,

@@ -97,8 +97,23 @@ export function GradesTab({ token, classId }: { token: string; classId: number }
                     <td
                       key={cell.assignment_id}
                       className={["mono", cell.score != null ? "gradebook-graded" : ""].join(" ")}
+                      // Spelled out for a screen reader, since the marks the
+                      // glyphs carry (hand-marked, late) are the ones that most
+                      // need explaining.
+                      title={[
+                        cell.overridden && cell.engine_score != null
+                          ? `Marked by hand — the engine gave ${Math.round(cell.engine_score)}`
+                          : null,
+                        cell.late ? "Turned in late" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     >
                       {cellText(cell, col?.requires_recording ?? true)}
+                      {/* A hand-marked grade never passes itself off as the
+                          engine's, and late work is visible in the book. */}
+                      {cell.overridden && <span aria-label="Marked by hand"> ✎</span>}
+                      {cell.late && <span aria-label="Late"> !</span>}
                     </td>
                   );
                 })}
@@ -109,7 +124,8 @@ export function GradesTab({ token, classId }: { token: string; classId: number }
       </div>
       <p className="hint" style={{ margin: "8px 0 0" }}>
         A number is the student's best turned-in take. “n×” counts practice runs
-        that weren't turned in; ✓ is a ticked-off checklist assignment.
+        that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a
+        grade you set by hand, ! one turned in after the due date.
       </p>
     </div>
   );
