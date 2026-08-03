@@ -35,6 +35,9 @@ import { useCommunityAuth } from "./state/useCommunityAuth.ts";
 import { useFeedEnabled } from "./state/useFeedEnabled.ts";
 import { useLessonsEnabled } from "./state/useLessonsEnabled.ts";
 import { useNotificationScheduler } from "./notifications/useNotificationScheduler.ts";
+import { useUnreadPoll } from "./notifications/useUnreadPoll.ts";
+import { setPushOpenHandler } from "./notifications/push.ts";
+import { parseNotificationRef, type NotificationTarget } from "./notifications/render.ts";
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
@@ -132,6 +135,9 @@ export function App() {
   useGamificationEngine();
   // Arm on-device practice + streak reminders from history/prefs (no-op off iOS).
   useNotificationScheduler();
+  // Keep the bell's unread badge current, and register this device for push
+  // (both no-ops signed out; push is additionally a no-op without the plugin).
+  useUnreadPoll();
   // Mirror XP + unlocked badges up to the community profile while signed in.
   useStatsSync();
   // Record coarse, opt-out-able product-usage events and flush them to our
@@ -163,9 +169,16 @@ export function App() {
   // player onto other tabs). Only flips on enter/leave, not every clock tick.
   const studioActive = useStudioSession((s) => s.session !== null);
   // "Lock into practice" (Settings): while a session is live, drive the device
-  // lock (Assessment Mode / Guided Access) plus a screen wake lock.
+  // lock (Assessment Mode / Guided Access) plus a screen wake lock. Ambient
+  // sessions (auto-started by a graded run — see ensureAmbient) don't engage
+  // it: locking the device is the deliberate studio's contract, not a side
+  // effect of tapping a scale. Walking into the room adopts the session and
+  // arms the lock from then on.
+  const studioAdopted = useStudioSession(
+    (s) => s.session !== null && s.session.origin !== "ambient",
+  );
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
-  useStudioLock(studioActive && lockDuringPractice);
+  useStudioLock(studioAdopted && lockDuringPractice);
   const [tab, setTab] = useState<RootTab>("home");
   // The Library tab was opened from inside the studio ("Play a piece") rather than
   // from the nav — it then belongs to the studio flow and hides the tab bar.
@@ -189,6 +202,10 @@ export function App() {
   };
   // Opening tab for Community — "profile" when arriving from the Account header.
   const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
+  // What Community should drill straight into, when it was opened by tapping a
+  // notification. Cleared by Community once it has consumed it, so backing out
+  // of the profile/class doesn't re-open it.
+  const [communityTarget, setCommunityTarget] = useState<NotificationTarget>(null);
   const [pushed, setPushed] = useState<Push | null>(null);
   // "" idle, "enter" while a pushed view springs in, "leave" while it exits.
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
@@ -270,6 +287,30 @@ export function App() {
     selectTab("library");
     setLibraryFromStudio(true);
   };
+
+  // A tapped notification — from the inbox, or from an OS banner — lands in
+  // Community, drilled into whatever the row was about. Everything a
+  // notification can point at (a profile, a class, a post) lives in that tab, so
+  // this is one hop: select the tab and hand it the target to open on mount.
+  const openNotificationTarget = (target: NotificationTarget) => {
+    if (!target || busy.current) return;
+    setPushed(null);
+    setPushAnim("");
+    setLibraryFromStudio(false);
+    // A post has no screen of its own — the feed is where it lives.
+    setCommunityTab(target.kind === "user" ? "people" : "feed");
+    setCommunityTarget(target);
+    setTab("community");
+    window.scrollTo(0, 0);
+  };
+
+  // Tapping an OS push banner routes through the same door; the payload carries
+  // the same `ref` grammar the inbox rows use.
+  useEffect(() => {
+    setPushOpenHandler((ref) => openNotificationTarget(parseNotificationRef(ref)));
+    return () => setPushOpenHandler(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Account header → your public Community profile (the followers/badges view).
   const openOwnProfile = () => {
@@ -511,6 +552,7 @@ export function App() {
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
+      onOpenNotificationTarget: openNotificationTarget,
     });
     return (
       <>
@@ -572,6 +614,8 @@ export function App() {
         return (
           <CommunityView
             initialTab={communityTab}
+            openTarget={communityTarget}
+            onTargetOpened={() => setCommunityTarget(null)}
             onSignIn={openWelcome}
             onPlayScore={playScore}
           />
@@ -610,16 +654,18 @@ export function App() {
   // way back. Guarded on a live session: if the studio ends while you're
   // browsing, the nav returns rather than leaving you with no chrome at all.
   const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
-  // Once you're *in* a studio the Karaoke tab becomes that room (StudioView), a
-  // focused practice space with its own "Leave studio" control — so the nav gets
-  // out of the way. The door itself (no session yet) is an ordinary root tab like
-  // Home or Community and keeps its tab bar.
-  const studioRoom = tab === "karaoke" && studioActive;
-  const hideNav = studioRoom || studioLibrary;
+  // The Karaoke tab is full-screen end to end: the door is an edge-to-edge ink
+  // page with its own back arrow, and once a studio is open it becomes the room
+  // (StudioView) with its own "Leave studio" control — so the nav stays out of
+  // the way for the whole tab.
+  const hideNav = tab === "karaoke" || studioLibrary;
   return (
     <>
       {veil}
-      <div className={["app-shell", studioLibrary ? "no-nav" : ""].join(" ")}>
+      {/* The shell carries the tab too, not just <main>: the page tone is painted
+          on the shell so it fills the viewport even when the tab's content is
+          shorter than the screen (see .app-shell.shell-* in styles.css). */}
+      <div className={["app-shell", `shell-${tab}`, studioLibrary ? "no-nav" : ""].join(" ")}>
         <OfflineBar />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
@@ -631,9 +677,9 @@ export function App() {
         {studioActive && tab !== "karaoke" && (
           <StudioMiniBar onReturn={() => selectTab("karaoke")} />
         )}
-        {/* The nav shows on every root tab, the Karaoke door included — it hides
-            only once a studio is open (see studioRoom), and on the studio's own
-            trip to the Library, where the mini-bar pins to the bottom instead. */}
+        {/* The nav shows on every root tab except Karaoke (a full-screen flow,
+            door included) and on the studio's own trip to the Library, where
+            the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
@@ -666,6 +712,8 @@ function pushedNode(
     // step of the given kind, so any route to the activity ticks today's set.
     onActivityStarted: (kind?: StepKind) => void;
     onSignedOut: () => void;
+    /** Open what a tapped notification points at (a profile, a class, the feed). */
+    onOpenNotificationTarget: (target: NotificationTarget) => void;
   },
 ): ReactNode {
   switch (p) {
@@ -674,7 +722,7 @@ function pushedNode(
     case "metronome":
       return <Metronome />;
     case "notifications":
-      return <NotificationsView />;
+      return <NotificationsView onOpen={cb.onOpenNotificationTarget} />;
     case "scales":
       return <ScalePractice onStarted={() => cb.onActivityStarted("scales")} />;
     case "bowcheck":

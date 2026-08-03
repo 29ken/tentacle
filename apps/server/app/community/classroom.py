@@ -3,8 +3,35 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
+from . import notifications
 
 router = APIRouter()
+
+
+# --- Who to tell ---------------------------------------------------------------
+#
+# A classroom event has two audiences, and they're opposites: the teacher posts to
+# the students (homework, announcements), the students report back to the teacher
+# (join requests, turned-in takes). Both lists are approved members only — a
+# pending request isn't in the class yet, so it neither receives class news nor
+# counts as a teacher.
+
+
+def _class_student_ids(conn: sqlite3.Connection, class_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT user_id FROM classroom_members WHERE classroom_id = ? "
+        "AND role = 'student' AND status = 'active'",
+        (class_id,),
+    ).fetchall()
+    return [r["user_id"] for r in rows]
+
+
+def _class_teacher_ids(conn: sqlite3.Connection, class_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT user_id FROM classroom_members WHERE classroom_id = ? AND role = 'teacher'",
+        (class_id,),
+    ).fetchall()
+    return [r["user_id"] for r in rows]
 
 
 @router.get("/classrooms")
@@ -93,6 +120,16 @@ def join_classroom(
         "VALUES (?, ?, 'student', 'pending', ?)",
         (classroom["id"], user["id"], cdb.utcnow_iso()),
     )
+    who = user["display_name"] or user["username"]
+    notifications.notify_many(
+        conn,
+        _class_teacher_ids(conn, classroom["id"]),
+        "join_request",
+        actor_id=user["id"],
+        ref=f"class:{classroom['id']}",
+        meta={"class": classroom["name"], "class_id": classroom["id"]},
+        push_text=("Join request", f"{who} wants to join {classroom['name']}"),
+    )
     return _classroom_summary(conn, classroom, "student", "pending")
 
 
@@ -174,12 +211,26 @@ def approve_member(
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="the teacher is already in the class")
+    was_pending = _member_status(member) == "pending"
     conn.execute(
         "UPDATE classroom_members SET status = 'active' "
         "WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
     )
-    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+    classroom = _classroom_or_404(conn, class_id)
+    # Only a request that was actually waiting is news — re-approving an active
+    # member is a no-op, and shouldn't tell them they just got in a second time.
+    if was_pending:
+        notifications.notify(
+            conn,
+            member["user_id"],
+            "join_approved",
+            actor_id=user["id"],
+            ref=f"class:{class_id}",
+            meta={"class": classroom["name"], "class_id": class_id},
+            push_text=("You're in", f"You've joined {classroom['name']}"),
+        )
+    return _classroom_detail(conn, classroom, user)
 
 
 @router.post("/classrooms/{class_id}/members/{username}/deny")
@@ -304,7 +355,25 @@ def add_assignment(
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (assignment_id, position, p_title, src, ext, composer, instrument, kind, url),
         )
-    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+    classroom = _classroom_or_404(conn, class_id)
+    notifications.notify_many(
+        conn,
+        _class_student_ids(conn, class_id),
+        "assignment",
+        actor_id=user["id"],
+        # The assignment id is in the ref so each one is its own inbox line — a ref
+        # of just the class would collapse every assignment onto one row.
+        ref=f"class:{class_id}:assignment:{assignment_id}",
+        meta={
+            "class": classroom["name"],
+            "class_id": class_id,
+            "title": title[:MAX_ASSIGN_TITLE],
+            "due_at": due or "",
+            "piece": piece_title or "",
+        },
+        push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
+    )
+    return _classroom_detail(conn, classroom, user)
 
 
 @router.delete("/classrooms/{class_id}/assignments/{assignment_id}")
@@ -391,12 +460,22 @@ def add_class_post(
     ).fetchone()[0]
     if count >= MAX_STREAM_POSTS:
         raise HTTPException(status_code=400, detail="this class has too many announcements")
-    conn.execute(
+    post_id = conn.execute(
         "INSERT INTO classroom_posts (classroom_id, author_id, body, created_at) "
-        "VALUES (?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?) RETURNING id",
         (class_id, user["id"], text[:MAX_STREAM_POST], cdb.utcnow_iso()),
+    ).fetchone()["id"]
+    classroom = _classroom_or_404(conn, class_id)
+    notifications.notify_many(
+        conn,
+        _class_student_ids(conn, class_id),
+        "announcement",
+        actor_id=user["id"],
+        ref=f"class:{class_id}:post:{post_id}",
+        meta={"class": classroom["name"], "class_id": class_id, "text": text[:140]},
+        push_text=(f"{classroom['name']}", text[:140]),
     )
-    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+    return _classroom_detail(conn, classroom, user)
 
 
 @router.delete("/classrooms/{class_id}/posts/{post_id}")
@@ -695,6 +774,20 @@ def submit_assignment_take(
         "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?) "
         "ON CONFLICT(assignment_id, user_id) DO NOTHING",
         (assignment_id, user["id"], now),
+    )
+    who = user["display_name"] or user["username"]
+    notifications.notify_many(
+        conn,
+        _class_teacher_ids(conn, class_id),
+        "submission",
+        actor_id=user["id"],
+        ref=f"class:{class_id}:assignment:{assignment_id}",
+        meta={
+            "class_id": class_id,
+            "title": assignment["title"],
+            "score": round(score),
+        },
+        push_text=("Homework turned in", f"{who} submitted {assignment['title']} · {round(score)}"),
     )
     stats = _run_stats(conn, assignment_id, user["id"])
     return {

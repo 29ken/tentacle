@@ -1,25 +1,117 @@
+import { useEffect } from "react";
+
 import { BellIcon } from "../ui/icons.tsx";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { Avatar } from "../community/CommunityView.tsx";
+import { timeAgo } from "../community/timeago.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useNotifications } from "./useNotifications.ts";
+import { notificationText, notificationTarget, type NotificationTarget } from "./render.ts";
+import type { AppNotification } from "../api/community.ts";
 
 /**
- * Notifications inbox — the home for likes, comments, follows and practice
- * reminders. No server feed exists yet, so this shows a clean empty state; the
- * surface is in place for activity to land here as it comes online.
+ * Notifications inbox — likes, comments, follows, and everything a classroom
+ * raises (homework posted, a join request, a take turned in).
+ *
+ * Opening the inbox IS reading it: the rows are marked read on mount, which is
+ * what clears the bell's badge. The rows that were unread stay visually marked
+ * for the rest of the visit (the store flips `read` locally but the dot is drawn
+ * from the fetched value), so you can still see what was new.
+ *
+ * Signed out there is no server-side inbox to show — the practice reminders are
+ * OS notifications, not rows — so it says so instead of showing an empty list
+ * that would never fill.
  */
-export function NotificationsView() {
+export function NotificationsView({ onOpen }: { onOpen?: (target: NotificationTarget) => void }) {
+  const token = useCommunityAuth((s) => s.token);
+  const { items, loading, loaded, error, hasMore, refresh, loadMore, markAllRead } =
+    useNotifications();
+
+  useEffect(() => {
+    if (!token) return;
+    void refresh(token).then(() => markAllRead(token));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  if (!token) {
+    return (
+      <div className="panel">
+        <div className="row">
+          <strong>Notifications</strong>
+        </div>
+        <EmptyState icon={<BellIcon />}>
+          Sign in to see likes, comments, follows and anything your teacher posts.
+          Practice reminders arrive as phone notifications either way — turn them on
+          in Settings.
+        </EmptyState>
+      </div>
+    );
+  }
+
   return (
     <div className="panel">
       <div className="row">
         <strong>Notifications</strong>
       </div>
-      <div className="notif-empty">
-        <span className="notif-empty-icon" aria-hidden="true">
-          <BellIcon />
-        </span>
-        <p className="hint" style={{ margin: 0 }}>
-          You're all caught up. Likes, comments and follows from the community —
-          plus practice reminders — will show up here.
-        </p>
-      </div>
+
+      {error && items.length === 0 && <p className="hint">{error}</p>}
+
+      {loaded && items.length === 0 && !error && (
+        <EmptyState icon={<BellIcon />}>
+          You're all caught up. Likes, comments and follows from the community — plus
+          anything your classes post — will show up here.
+        </EmptyState>
+      )}
+
+      {items.length > 0 && (
+        <ul className="notif-list">
+          {items.map((n) => (
+            <NotificationRow key={n.id} n={n} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+
+      {hasMore && items.length > 0 && (
+        <button className="text-btn" disabled={loading} onClick={() => void loadMore(token)}>
+          {loading ? "Loading…" : "Show older"}
+        </button>
+      )}
     </div>
+  );
+}
+
+function NotificationRow({
+  n,
+  onOpen,
+}: {
+  n: AppNotification;
+  onOpen?: (target: NotificationTarget) => void;
+}) {
+  const { title, detail } = notificationText(n);
+  const target = notificationTarget(n);
+  const name = n.actor?.display_name || n.actor?.username || "?";
+
+  const inner = (
+    <>
+      <Avatar name={name} size={36} url={n.actor?.avatar} />
+      <span className="notif-body">
+        <span className="notif-title">{title}</span>
+        {detail && <span className="notif-detail">{detail}</span>}
+      </span>
+      <span className="notif-when">{timeAgo(n.created_at)}</span>
+    </>
+  );
+
+  return (
+    <li className={`notif-row${n.read ? "" : " unread"}`}>
+      {target && onOpen ? (
+        <button className="notif-hit" onClick={() => onOpen(target)}>
+          {inner}
+        </button>
+      ) : (
+        // Nothing to open — a plain row, not a button that leads nowhere.
+        <span className="notif-hit">{inner}</span>
+      )}
+    </li>
   );
 }

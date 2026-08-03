@@ -1,0 +1,456 @@
+"""The notification inbox: who gets told what, and what the bell's badge says.
+
+The write side has no endpoint of its own — a notification only exists because
+something else happened — so every test here performs the real act (follow, like,
+post homework, turn a take in) and then reads the recipient's inbox.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.community import posts as posts_api
+from app.community import push
+
+GOOD_PW = "violin-sunrise-meadow-7"
+
+
+@pytest.fixture()
+def client(pg_db, monkeypatch):
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    # Likes/comments live behind the deferred-feed gate; two of the kinds below are
+    # feed events, so the tests turn it on the same way test_community does.
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, username, role=None, display_name=None):
+    body = {
+        "username": username,
+        "email": f"{username}@example.com",
+        "password": GOOD_PW,
+        "display_name": display_name,
+        "birth_year": 1995,
+        "accepted_terms": True,
+    }
+    if role is not None:
+        body["role"] = role
+    r = client.post("/community/register", json=body)
+    assert r.status_code == 200, r.text
+    v = client.post(
+        "/community/verify-email", json={"username": username, "code": r.json()["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}, v.json()["user"]
+
+
+def inbox(client, auth):
+    r = client.get("/community/notifications", headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def kinds(client, auth):
+    return [n["kind"] for n in inbox(client, auth)["notifications"]]
+
+
+def make_post(client, auth, caption="a take"):
+    r = client.post("/community/posts", json={"caption": caption, "score": 80}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def make_class(client, auth, name="Strings 101"):
+    r = client.post("/community/classrooms", json={"name": name}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# --- Follows -------------------------------------------------------------------
+
+def test_follow_notifies_the_followed_not_the_follower(client):
+    a_auth, _ = register(client, "anna", display_name="Anna K")
+    b_auth, _ = register(client, "bruno")
+
+    assert client.put("/community/users/bruno/follow", headers=a_auth).status_code == 200
+
+    got = inbox(client, b_auth)
+    assert got["unread"] == 1
+    (n,) = got["notifications"]
+    assert n["kind"] == "follow"
+    assert n["actor"]["username"] == "anna"
+    assert n["actor"]["display_name"] == "Anna K"
+    assert n["read"] is False
+    # A follow opens the actor's profile, so it carries no ref of its own.
+    assert n["ref"] == ""
+    # The person who did it hears nothing.
+    assert inbox(client, a_auth)["notifications"] == []
+
+
+def test_refollowing_does_not_ring_twice(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    client.put("/community/users/bruno/follow", headers=a_auth)
+    client.post("/community/notifications/read", json={}, headers=b_auth)
+    # Tapping Follow again on someone you already follow is a no-op…
+    client.put("/community/users/bruno/follow", headers=a_auth)
+    assert inbox(client, b_auth)["unread"] == 0
+
+    # …but a genuine re-follow after an unfollow is news again, and REUSES the
+    # existing row rather than stacking a second one.
+    client.delete("/community/users/bruno/follow", headers=a_auth)
+    client.put("/community/users/bruno/follow", headers=a_auth)
+    got = inbox(client, b_auth)
+    assert len(got["notifications"]) == 1
+    assert got["unread"] == 1
+
+
+def test_you_never_notify_yourself(client):
+    a_auth, _ = register(client, "anna")
+    post_id = make_post(client, a_auth)
+    client.put(f"/community/posts/{post_id}/like", headers=a_auth)
+    client.post(f"/community/posts/{post_id}/comments", json={"text": "nice"}, headers=a_auth)
+    assert inbox(client, a_auth)["notifications"] == []
+
+
+def test_a_block_silences_the_notification(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    # Bruno blocks Anna, so nothing Anna does reaches his inbox.
+    client.put("/community/users/anna/block", headers=b_auth)
+    client.put("/community/users/bruno/follow", headers=a_auth)
+    assert inbox(client, b_auth)["notifications"] == []
+
+
+# --- Feed events ---------------------------------------------------------------
+
+def test_like_and_comment_notify_the_poster(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno", display_name="Bruno M")
+    post_id = make_post(client, a_auth)
+
+    client.put(f"/community/posts/{post_id}/like", headers=b_auth)
+    client.post(f"/community/posts/{post_id}/comments", json={"text": "lovely tone"}, headers=b_auth)
+
+    got = inbox(client, a_auth)
+    assert got["unread"] == 2
+    by_kind = {n["kind"]: n for n in got["notifications"]}
+    assert by_kind["like"]["ref"] == f"post:{post_id}"
+    assert by_kind["comment"]["ref"] == f"post:{post_id}"
+    # The comment carries its words, so the inbox can show them without a fetch.
+    assert by_kind["comment"]["meta"]["text"] == "lovely tone"
+    assert by_kind["comment"]["actor"]["username"] == "bruno"
+
+
+def test_relike_bumps_the_same_row_back_to_unread(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    post_id = make_post(client, a_auth)
+    client.put(f"/community/posts/{post_id}/like", headers=b_auth)
+    client.post("/community/notifications/read", json={}, headers=a_auth)
+
+    client.delete(f"/community/posts/{post_id}/like", headers=b_auth)
+    client.put(f"/community/posts/{post_id}/like", headers=b_auth)
+
+    got = inbox(client, a_auth)
+    assert [n["kind"] for n in got["notifications"]] == ["like"]  # one row, not two
+    assert got["unread"] == 1
+
+
+# --- Classroom events ----------------------------------------------------------
+
+def test_homework_reaches_the_class_and_not_the_teacher(client):
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student")
+    pending_auth, _ = register(client, "waiting")
+    cls = make_class(client, t_auth)
+    cid, code = cls["id"], cls["code"]
+    client.post("/community/classrooms/join", json={"code": code}, headers=s_auth)
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+    # This one asked but was never approved — not in the class, so not told.
+    client.post("/community/classrooms/join", json={"code": code}, headers=pending_auth)
+    client.post("/community/notifications/read", json={}, headers=s_auth)
+
+    r = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Minuet in G", "body": "slowly"},
+        headers=t_auth,
+    )
+    assert r.status_code == 200, r.text
+
+    (n,) = [x for x in inbox(client, s_auth)["notifications"] if x["kind"] == "assignment"]
+    assert n["meta"]["title"] == "Minuet in G"
+    assert n["meta"]["class"] == "Strings 101"
+    assert n["ref"].startswith(f"class:{cid}:assignment:")
+    assert "assignment" not in kinds(client, t_auth)
+    assert "assignment" not in kinds(client, pending_auth)
+
+
+def test_two_assignments_are_two_inbox_lines(client):
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student")
+    cls = make_class(client, t_auth)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+
+    for title in ("Scales", "Etude 3"):
+        client.post(
+            f"/community/classrooms/{cid}/assignments", json={"title": title}, headers=t_auth
+        )
+
+    assert kinds(client, s_auth).count("assignment") == 2
+
+
+def test_announcement_reaches_the_class(client):
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student")
+    cls = make_class(client, t_auth)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+
+    client.post(
+        f"/community/classrooms/{cid}/posts", json={"body": "No lesson Friday"}, headers=t_auth
+    )
+
+    (n,) = [x for x in inbox(client, s_auth)["notifications"] if x["kind"] == "announcement"]
+    assert n["meta"]["text"] == "No lesson Friday"
+    assert n["ref"].startswith(f"class:{cid}:post:")
+
+
+def test_join_request_reaches_the_teacher_and_approval_comes_back(client):
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student", display_name="Sam")
+    cls = make_class(client, t_auth)
+    cid = cls["id"]
+
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    (req,) = [x for x in inbox(client, t_auth)["notifications"] if x["kind"] == "join_request"]
+    assert req["actor"]["username"] == "student"
+    assert req["ref"] == f"class:{cid}"
+
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+    (ok,) = [x for x in inbox(client, s_auth)["notifications"] if x["kind"] == "join_approved"]
+    assert ok["meta"]["class"] == "Strings 101"
+
+    # Re-approving an already-active member says nothing new.
+    client.post("/community/notifications/read", json={}, headers=s_auth)
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+    assert inbox(client, s_auth)["unread"] == 0
+
+
+def test_turned_in_homework_reaches_the_teacher(client):
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student", display_name="Sam")
+    cls = make_class(client, t_auth)
+    cid = cls["id"]
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    client.post(f"/community/classrooms/{cid}/members/student/approve", headers=t_auth)
+    r = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Minuet in G",
+            "pieces": [
+                {
+                    "title": "Minuet in G",
+                    "source": "imslp",
+                    "ext_id": "123",
+                    "musicxml_url": "/library/imslp/123/musicxml",
+                }
+            ],
+        },
+        headers=t_auth,
+    )
+    assert r.status_code == 200, r.text
+    aid = r.json()["assignments"][0]["id"]
+    client.post("/community/notifications/read", json={}, headers=t_auth)
+
+    sub = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions",
+        files={"audio": ("take.m4a", b"not really audio", "audio/mp4")},
+        data={"score": "88.4"},
+        headers=s_auth,
+    )
+    assert sub.status_code == 200, sub.text
+
+    (n,) = [x for x in inbox(client, t_auth)["notifications"] if x["kind"] == "submission"]
+    assert n["actor"]["username"] == "student"
+    assert n["meta"]["score"] == 88
+    assert n["ref"] == f"class:{cid}:assignment:{aid}"
+
+
+# --- Reading -------------------------------------------------------------------
+
+def test_read_all_and_read_some(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    c_auth, _ = register(client, "cleo")
+    client.put("/community/users/anna/follow", headers=b_auth)
+    client.put("/community/users/anna/follow", headers=c_auth)
+    assert inbox(client, a_auth)["unread"] == 2
+
+    first = inbox(client, a_auth)["notifications"][0]["id"]
+    r = client.post("/community/notifications/read", json={"ids": [first]}, headers=a_auth)
+    assert r.json()["unread"] == 1
+
+    r = client.post("/community/notifications/read", json={}, headers=a_auth)
+    assert r.json()["unread"] == 0
+    assert client.get("/community/notifications/unread", headers=a_auth).json()["unread"] == 0
+    # Read rows stay in the inbox — they just stop counting.
+    assert len(inbox(client, a_auth)["notifications"]) == 2
+
+
+def test_you_cannot_read_someone_elses_inbox(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    client.put("/community/users/anna/follow", headers=b_auth)
+    target = inbox(client, a_auth)["notifications"][0]["id"]
+    # Bruno marking Anna's row read does nothing — the UPDATE is scoped to him.
+    client.post("/community/notifications/read", json={"ids": [target]}, headers=b_auth)
+    assert inbox(client, a_auth)["unread"] == 1
+
+
+def test_paging_walks_backwards(client):
+    a_auth, _ = register(client, "anna")
+    for name in ("bruno", "cleo", "dee"):
+        auth, _ = register(client, name)
+        client.put("/community/users/anna/follow", headers=auth)
+
+    page = client.get("/community/notifications?limit=2", headers=a_auth).json()["notifications"]
+    assert len(page) == 2
+    rest = client.get(
+        f"/community/notifications?limit=2&before_id={page[-1]['id']}", headers=a_auth
+    ).json()["notifications"]
+    assert len(rest) == 1
+    assert rest[0]["id"] < page[-1]["id"]
+
+
+def test_notification_endpoints_require_auth(client):
+    assert client.get("/community/notifications").status_code == 401
+    assert client.get("/community/notifications/unread").status_code == 401
+    assert client.post("/community/notifications/read", json={}).status_code == 401
+    assert client.post("/community/push/register", json={"token": "a" * 64}).status_code == 401
+
+
+# --- Device tokens --------------------------------------------------------------
+
+def test_registering_a_device_moves_it_between_accounts(client):
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    token = "f" * 64
+
+    assert client.post("/community/push/register", json={"token": token}, headers=a_auth).json()[
+        "ok"
+    ]
+    # Same phone, next person to sign in: the token MOVES rather than duplicating,
+    # so Anna's pushes stop landing on Bruno's lock screen.
+    assert client.post("/community/push/register", json={"token": token}, headers=b_auth).json()[
+        "ok"
+    ]
+
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    try:
+        rows = conn.execute(
+            "SELECT u.username, d.enabled FROM device_tokens d JOIN users u ON u.id = d.user_id "
+            "WHERE d.token = ?",
+            (token,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [(r["username"], r["enabled"]) for r in rows] == [("bruno", 1)]
+
+    # Anna can't silence a token that is no longer hers…
+    client.request("DELETE", f"/community/push/register?token={token}", headers=a_auth)
+    conn = cdb.connect()
+    try:
+        still = conn.execute(
+            "SELECT enabled FROM device_tokens WHERE token = ?", (token,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert still["enabled"] == 1
+    # …but Bruno can.
+    client.request("DELETE", f"/community/push/register?token={token}", headers=b_auth)
+    conn = cdb.connect()
+    try:
+        off = conn.execute("SELECT enabled FROM device_tokens WHERE token = ?", (token,)).fetchone()
+    finally:
+        conn.close()
+    assert off["enabled"] == 0
+
+
+def test_the_apns_provider_token_is_a_valid_es256_jwt(monkeypatch):
+    """The one piece of this that can't be checked by reading it: JWS wants the raw
+    r||s signature pair, and `cryptography` hands back a DER envelope. Sign a token
+    with a throwaway key and verify it the way Apple would."""
+    crypto = pytest.importorskip("cryptography")  # optional wheel
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    from cryptography.hazmat.primitives.hashes import SHA256
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+    )
+    import base64
+    import json
+
+    assert crypto  # silence the unused-name lint; importorskip is the real assert
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+    ).decode("ascii")
+    monkeypatch.setenv("TENTACLE_APNS_KEY", pem)
+    monkeypatch.setenv("TENTACLE_APNS_KEY_ID", "ABC1234567")
+    monkeypatch.setenv("TENTACLE_APNS_TEAM_ID", "TEAM123456")
+    monkeypatch.setenv("TENTACLE_APNS_TOPIC", "com.tentacle.app")
+    push.reset_token_cache()
+
+    assert push.is_configured() is True
+    token = push._provider_token()
+
+    header_b64, claims_b64, sig_b64 = token.split(".")
+
+    def unb64(s: str) -> bytes:
+        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+    assert json.loads(unb64(header_b64)) == {"alg": "ES256", "kid": "ABC1234567"}
+    claims = json.loads(unb64(claims_b64))
+    assert claims["iss"] == "TEAM123456"
+    assert isinstance(claims["iat"], int)
+
+    raw = unb64(sig_b64)
+    assert len(raw) == 64  # r||s, 32 bytes each — not DER
+    der = encode_dss_signature(
+        int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")
+    )
+    # Raises InvalidSignature if we signed or encoded any of it wrong.
+    key.public_key().verify(der, f"{header_b64}.{claims_b64}".encode("ascii"), ec.ECDSA(SHA256()))
+
+    # The token is reused rather than re-minted on every push (Apple throttles).
+    assert push._provider_token() == token
+    push.reset_token_cache()
+
+
+def test_push_is_off_until_apns_is_configured(client, monkeypatch):
+    for var in (
+        "TENTACLE_APNS_KEY",
+        "TENTACLE_APNS_KEY_FILE",
+        "TENTACLE_APNS_KEY_ID",
+        "TENTACLE_APNS_TEAM_ID",
+        "TENTACLE_APNS_TOPIC",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    assert push.is_configured() is False
+
+    # And an unconfigured server still records the inbox row — the doorbell is
+    # optional, the durable record is not.
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    client.post("/community/push/register", json={"token": "a" * 64}, headers=a_auth)
+    client.put("/community/users/anna/follow", headers=b_auth)
+    assert kinds(client, a_auth) == ["follow"]

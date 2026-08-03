@@ -50,6 +50,40 @@ export interface Profile extends CommunityUser {
   role?: ClassRole;
 }
 
+/** Everything the inbox knows how to render. The server stores the FACTS, not a
+ *  sentence — the app writes the words (see notifications/render.ts) so they can
+ *  be localized and deep-linked. An unrecognised kind is dropped rather than shown
+ *  blank, which is what lets the server add kinds an older app hasn't learned. */
+export type NotificationKind =
+  | "follow"
+  | "like"
+  | "comment"
+  | "assignment"
+  | "announcement"
+  | "submission"
+  | "join_request"
+  | "join_approved";
+
+/** One line of the inbox. `ref` is what tapping it should open — "" (the actor's
+ *  profile), "post:<id>", "class:<id>", "class:<id>:assignment:<id>" or
+ *  "class:<id>:post:<id>". `meta` carries the extra words a kind needs (class
+ *  name, assignment title, the comment itself). */
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  /** Who did it — null for anything the system raised on its own. */
+  actor: CommunityUser | null;
+  ref: string;
+  meta: Record<string, string | number>;
+  created_at: string;
+  read: boolean;
+}
+
+export interface NotificationPage {
+  notifications: AppNotification[];
+  unread: number;
+}
+
 /** One row of the practice-time leaderboard. */
 export interface LeaderboardEntry extends CommunityUser {
   /** Practised minutes in the requested window. */
@@ -1281,5 +1315,55 @@ export const community = {
     return request<{ ok: boolean }>(`/community/comments/${commentId}`, token, {
       method: "DELETE",
     });
+  },
+
+  // --- Notifications ---------------------------------------------------------
+
+  /** The inbox, newest first. `beforeId` pages backwards from a row you already
+   *  have (keyset, so a notification arriving mid-scroll can't shift the page). */
+  notifications(
+    token: string,
+    opts?: { limit?: number; beforeId?: number },
+  ): Promise<NotificationPage> {
+    const q = new URLSearchParams();
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.beforeId) q.set("before_id", String(opts.beforeId));
+    const qs = q.toString();
+    return request<NotificationPage>(`/community/notifications${qs ? `?${qs}` : ""}`, token);
+  },
+
+  /** Just the badge number — the cheap poll behind the bell. */
+  unreadCount(token: string): Promise<{ unread: number }> {
+    return request<{ unread: number }>("/community/notifications/unread", token);
+  },
+
+  /** Mark rows read; omit `ids` to clear the whole inbox (what opening it does). */
+  markNotificationsRead(token: string, ids?: number[]): Promise<{ unread: number }> {
+    return request<{ unread: number }>("/community/notifications/read", token, {
+      method: "POST",
+      body: { ids: ids ?? null },
+    });
+  },
+
+  /** Claim this device's APNs token for the signed-in account. `push_configured`
+   *  reports whether the server can actually deliver yet (APNs credentials set). */
+  registerPushToken(
+    token: string,
+    deviceToken: string,
+    platform = "ios",
+  ): Promise<{ ok: boolean; push_configured: boolean }> {
+    return request<{ ok: boolean; push_configured: boolean }>("/community/push/register", token, {
+      method: "POST",
+      body: { token: deviceToken, platform },
+    });
+  },
+
+  /** Stop pushing to this device (sign-out, or the switch going off). */
+  unregisterPushToken(token: string, deviceToken: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/push/register?token=${encodeURIComponent(deviceToken)}`,
+      token,
+      { method: "DELETE" },
+    );
   },
 };

@@ -6,6 +6,7 @@ import re
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
+from . import notifications
 
 router = APIRouter()
 
@@ -188,12 +189,24 @@ def like_post(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _require_feed(user["id"])
-    _post_or_404(conn, post_id)  # 404 before we touch anything
-    conn.execute(
+    post = _post_or_404(conn, post_id)  # 404 before we touch anything
+    cur = conn.execute(
         "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
-        "ON CONFLICT DO NOTHING",
+        "ON CONFLICT DO NOTHING RETURNING post_id",
         (post_id, user["id"], cdb.utcnow_iso()),
     )
+    # Only a like that actually landed is news (a repeat tap is a no-op).
+    if cur.fetchone() is not None:
+        who = user["display_name"] or user["username"]
+        notifications.notify(
+            conn,
+            post["user_id"],
+            "like",
+            actor_id=user["id"],
+            ref=f"post:{post_id}",
+            meta={"piece": post["piece_title"] or ""},
+            push_text=("New like", f"{who} liked your post"),
+        )
     # Re-read AFTER the write: the counts now ride along on the row (_POST_SELECT), so a
     # row fetched before the insert would report the pre-like count.
     return _post_payload(conn, _post_or_404(conn, post_id), user["id"])
@@ -247,15 +260,27 @@ def add_comment(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     _require_feed(user["id"])
-    _post_or_404(conn, post_id)
+    post = _post_or_404(conn, post_id)
     content_filter.assert_clean(comment.text, field="comment")
     _require_verified_email(user)
-    cur = conn.execute(
+    comment_id = conn.execute(
         "INSERT INTO comments (post_id, user_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id",
         (post_id, user["id"], comment.text.strip(), cdb.utcnow_iso()),
+    ).fetchone()["id"]
+    who = user["display_name"] or user["username"]
+    notifications.notify(
+        conn,
+        post["user_id"],
+        "comment",
+        actor_id=user["id"],
+        ref=f"post:{post_id}",
+        # The words themselves, trimmed — a comment notification that doesn't show
+        # the comment is a wasted trip back into the app.
+        meta={"piece": post["piece_title"] or "", "text": comment.text.strip()[:140]},
+        push_text=(f"{who} commented", comment.text.strip()[:140]),
     )
     return {
-        "id": cur.fetchone()["id"],
+        "id": comment_id,
         "author": _mini_user(user),
         "text": comment.text.strip(),
         "created_at": cdb.utcnow_iso(),

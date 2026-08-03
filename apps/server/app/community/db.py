@@ -418,6 +418,48 @@ def init_db(conn: db_pg.Conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_classroom_posts_class
             ON classroom_posts(classroom_id, id DESC);
+        -- The notification inbox: one row per thing that happened TO you. Written by
+        -- notifications.notify() at the moment of the act (follow, like, comment, a
+        -- teacher posting homework), read by GET /notifications. Rendering is the
+        -- CLIENT's job — we store the structured facts (kind + actor + ref + meta)
+        -- rather than a sentence, so the app can localize and deep-link. `ref` is the
+        -- thing to open ("classroom:12", "post:7", "user:anna"); '' when there's
+        -- nothing to open. `meta` is a JSON object of extra render data (class name,
+        -- piece title). NULL read_at = unread.
+        CREATE TABLE IF NOT EXISTS notifications (
+            id         SERIAL PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            actor_id   INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            ref        TEXT NOT NULL DEFAULT '',
+            meta       TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            read_at    TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_notifications_user
+            ON notifications(user_id, id DESC);
+        -- Collapse repeats instead of stacking them: one row per (recipient, kind,
+        -- actor, ref), so unlike→relike or a second comment on the same post bumps
+        -- the existing row back to the top (and back to unread) rather than adding
+        -- another line to the inbox. `ref` is NOT NULL ('' for none) precisely so it
+        -- participates in this key — a NULL would defeat the UNIQUE.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedup
+            ON notifications(user_id, kind, actor_id, ref);
+        -- Where to deliver an OS push for the rows above. One row per install: the
+        -- APNs device token, who is signed in on it, and whether that person still
+        -- wants pushes (the app un-registers when the Notifications switch goes off).
+        -- The token is the primary key because Apple hands the SAME token to whoever
+        -- signs in next on that device — re-registering must MOVE it, not duplicate.
+        CREATE TABLE IF NOT EXISTS device_tokens (
+            token      TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            platform   TEXT NOT NULL DEFAULT 'ios',
+            enabled    INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            seen_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_tokens_user
+            ON device_tokens(user_id) WHERE enabled = 1;
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes
