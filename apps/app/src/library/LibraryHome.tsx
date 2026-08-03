@@ -28,6 +28,8 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useImports } from "../state/useImports.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { BookIcon, SearchIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
@@ -400,7 +402,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       )}
 
       {empty ? (
-        <EmptyState
+        <LibraryEmpty
           inFolder={!!current}
           filtered={!!q}
           onAdd={() => setNewMode("choose")}
@@ -999,7 +1001,13 @@ function NewMusicChoice({
   );
 }
 
-function EmptyState({
+/**
+ * Which of the three empty libraries you're looking at: a filter that matched
+ * nothing, an empty folder, or a library with nothing in it yet. Renamed off
+ * `EmptyState` so the shared block from ui/ can keep that name — this is the
+ * chooser, that's the presentation.
+ */
+function LibraryEmpty({
   inFolder,
   filtered,
   onAdd,
@@ -1010,29 +1018,37 @@ function EmptyState({
   onAdd: () => void;
   onNewFolder: () => void;
 }) {
-  if (filtered) return <p className="hint library-empty">Nothing matches that filter.</p>;
+  if (filtered)
+    return (
+      <EmptyState className="library-empty" icon={<SearchIcon />}>
+        Nothing matches that filter.
+      </EmptyState>
+    );
   if (inFolder)
     return (
-      <p className="hint library-empty">
+      <EmptyState className="library-empty" icon={<BookIcon />}>
         This folder is empty. Back in the library, press and hold a document and drag it onto this folder — or open
         its ⋯ menu and choose <strong>Move to folder…</strong>.
-      </p>
+      </EmptyState>
     );
   return (
-    <div className="library-empty">
-      <p className="hint">
-        Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
-        MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
-      </p>
-      <div className="library-empty-actions">
-        <button className="primary" onClick={onAdd}>
-          + New Music
-        </button>
-        <button className="tonal" onClick={onNewFolder}>
-          New folder
-        </button>
-      </div>
-    </div>
+    <EmptyState
+      className="library-empty"
+      icon={<BookIcon />}
+      actions={
+        <>
+          <button className="primary" onClick={onAdd}>
+            + New Music
+          </button>
+          <button className="tonal" onClick={onNewFolder}>
+            New folder
+          </button>
+        </>
+      }
+    >
+      Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
+      MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+    </EmptyState>
   );
 }
 
