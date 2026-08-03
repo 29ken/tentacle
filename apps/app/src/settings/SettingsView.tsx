@@ -269,7 +269,10 @@ const NOTIFICATION_ROWS: { key: keyof NotificationPrefs; title: string; sub: str
   {
     key: "community",
     title: "Community activity",
-    sub: "Likes, comments and new followers on your posts.",
+    // This switch now does more than colour the inbox: it is what registers the
+    // device for push, so turning it off genuinely stops the phone buzzing (the
+    // notifications still collect in the inbox for when you look).
+    sub: "Followers, comments and class news — on your phone as they happen.",
   },
 ];
 
