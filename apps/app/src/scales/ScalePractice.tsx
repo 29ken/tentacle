@@ -6,6 +6,7 @@ import { useWakeLock } from "../live/useWakeLock.ts";
 import { countInBeatsFor, exerciseToTimeline } from "../live/timeline.ts";
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { LivePlayView } from "../live/LivePlayView.tsx";
+import { PerformStage } from "../live/PerformStage.tsx";
 import { LiveSettingsBar, useLiveSettings } from "../live/LiveSettings.tsx";
 import { TapTempo } from "../components/TapTempo.tsx";
 import { InfoButton } from "../components/InfoButton.tsx";
@@ -209,6 +210,8 @@ export function ScalePractice({
   const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  /** Is the full-screen sheet (`PerformStage`) showing? A scale is played on it, not on this page. */
+  const [stageOpen, setStageOpen] = useState(false);
   // Recording-playback position in beats, to drive the annotated-sheet cursor as
   // you hear your live take back. null = not playing.
   const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
@@ -302,6 +305,22 @@ export function ScalePractice({
   // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
   const displayXml = useMemo(() => exerciseToMusicXml(slots, bpm, label, fifths, false), [slots, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
   const timeline = useMemo(() => exerciseToTimeline(label, bpm, slots), [label, bpm, slots]);
+
+  /**
+   * Press Play: put the sheet on screen and start the count-in. `live.start` stays SYNCHRONOUS
+   * in the gesture (a React state set does not await) so the AudioContext is still born inside
+   * the tap — the recurring iOS rule, without which the count-in plays late or silent.
+   */
+  const startLiveRun = useCallback(() => {
+    setStageOpen(true);
+    void live.start(timeline, { accompaniment: settings.accompaniment, expressive });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeline, settings.accompaniment, expressive]);
+
+  // A finished take hands the screen back to the score + report on this page.
+  useEffect(() => {
+    if (live.phase === "done") setStageOpen(false);
+  }, [live.phase]);
 
   // Record completed scale runs into practice history (live + upload). The
   // generated notation is stored alongside so history can re-show the run's
@@ -749,18 +768,17 @@ export function ScalePractice({
           live={live}
           title={label}
           wrapperClass=""
-          // The moment you press Play live the sheet + metronome take over the
-          // whole screen (a `.live-stage` fixed overlay), so the scale is right
-          // there hands-free — exactly like a piece play-along. Collapses back to
-          // the inline view, with the score + report, when the run ends.
-          stageOnPlay
+          // The take is played on the full-screen sheet, so bring the result back into view
+          // when that closes.
+          scrollToScoreOnDone
           controls={
             <>
-              {/* Notation fills the stage above the metronome; the cursor follows
-                  the live player (or the Listen preview when idle). It lives inside
-                  the live view so the takeover can expand it without remounting OSMD.
-                  Once the deep report loads it gives way to the graded annotated
-                  sheet below, so the two sheets don't stack. */}
+              {/* The reference sheet for SETTING UP: tap a note to hear the scale from there
+                  (the Listen preview), with the cursor following it. The RUN happens on the
+                  full-screen stage below — a scale is one system, so keeping this one mounted
+                  alongside costs almost nothing and keeps tap-to-listen where it has always
+                  been. Once the deep report loads both give way to the graded annotated sheet,
+                  so no two sheets stack. */}
               {!fullReport && (
                 <div className="play-notation">
                   <Suspense
@@ -773,20 +791,35 @@ export function ScalePractice({
                     <ScoreView
                       musicXml={displayXml}
                       flaggedMeasures={[]}
-                      // On the live stage, scale the scale (sic) up to fill the
-                      // taken-over notation section instead of sitting tiny at the top.
-                      autoFit={active}
-                      cursorBeat={
-                        active
-                          ? live.index >= 0
-                            ? (timeline.notes[live.index]?.beatStart ?? null)
-                            : null
-                          : listenBeat
-                      }
+                      cursorBeat={active ? null : listenBeat}
                       onSeekBeat={active ? undefined : (b) => listenRef.current?.playFrom(b)}
                     />
                   </Suspense>
                 </div>
+              )}
+
+              {/* The screen the scale is actually played on: the library reader, full screen,
+                  with the count-in and the metronome over the page. Mounted as soon as there is
+                  notation (not on Play) so the engraving is ready on the beat. */}
+              {!fullReport && (
+                <PerformStage
+                  live={live}
+                  musicXml={displayXml}
+                  title={label}
+                  subtitle={`${slots.length} beats · ${bpm} bpm`}
+                  // A generated drill is a few bars, not a page of music — fit the NOTES to the
+                  // screen, or the whole scale would sit in the top eighth of a blank A4.
+                  fit="content"
+                  open={stageOpen || active}
+                  onClose={() => setStageOpen(false)}
+                  onPlay={startLiveRun}
+                  canPlay={!previewing}
+                  cursorBeat={
+                    active && live.index >= 0
+                      ? (timeline.notes[live.index]?.beatStart ?? null)
+                      : null
+                  }
+                />
               )}
               <div className="row play-transport" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
@@ -814,15 +847,18 @@ export function ScalePractice({
                     )}
                   </>
                 ) : (
-                  <button
-                    className="primary"
-                    disabled={previewing}
-                    onClick={() =>
-                      void live.start(timeline, { accompaniment: settings.accompaniment, expressive })
-                    }
-                  >
-                    Play live
-                  </button>
+                  <>
+                    {/* Read the scale full screen without grading anything — the same sheet the
+                        take is played on, just with nothing running on it yet. */}
+                    {!fullReport && (
+                      <button className="tonal" onClick={() => setStageOpen(true)}>
+                        Open the sheet
+                      </button>
+                    )}
+                    <button className="primary" disabled={previewing} onClick={startLiveRun}>
+                      Play live
+                    </button>
+                  </>
                 )}
               </div>
               {/* Post-run: hear your take, then optionally send it to the server
