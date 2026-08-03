@@ -1067,13 +1067,23 @@ html.dark button.tonal {
   font-size: 0.85rem;
   font-weight: 600;
   border-radius: var(--shape-full);
-  transition: background 140ms;
+  transition: background 140ms, border-radius 240ms var(--spring), transform 240ms var(--spring);
 }
 
 @media (hover: hover) {
   .text-btn:hover {
     background: color-mix(in srgb, var(--md-primary) 8%, transparent);
   }
+}
+
+/* The app's most-used button was also its only silent one: the tint above sits
+   behind `hover: hover`, which never matches on iOS, so on the device a text
+   button did nothing at all when pressed. Same scale + shape morph as .primary
+   and .tonal, over a press-weight state layer (12% to hover's 8%). */
+.text-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  transform: scale(0.97);
+  border-radius: var(--shape-l);
 }
 
 .zoom-btn,
@@ -8716,6 +8726,11 @@ button.assignment-piece:active {
   .text-btn.danger:hover {
     background: color-mix(in srgb, var(--md-error) 10%, transparent);
   }
+}
+/* Re-tint the press layer: .text-btn:active is mint, and a delete button that
+   flashes the primary colour reads as the wrong kind of action. */
+.text-btn.danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error) 14%, transparent);
 }
 
 /* ============================================================================
