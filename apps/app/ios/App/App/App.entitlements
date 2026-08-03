@@ -2,5 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Remote push. Without this key iOS refuses to hand the app a device token
+	     at all (registerForRemoteNotifications fails), so it is the one native
+	     change the notification system needs. "development" is what a locally
+	     signed build wants — it registers against the APNs SANDBOX, which is why
+	     the server's TENTACLE_APNS_ENV must be `sandbox` to reach this build.
+	     Xcode rewrites it to "production" when archiving for TestFlight/the App
+	     Store, and the same .p8 key serves both hosts. -->
+	<key>aps-environment</key>
+	<string>development</string>
 </dict>
 </plist>
