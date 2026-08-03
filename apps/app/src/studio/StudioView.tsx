@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { PauseIcon } from "../ui/icons.tsx";
+import { ChevronRightIcon, PauseIcon } from "../ui/icons.tsx";
 import { TOOLS, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
@@ -27,6 +27,43 @@ const VIS_LABEL: Record<StudioVisibility, string> = {
   friends: "Friends only",
   private: "Private studio",
 };
+
+/**
+ * One entry on the tool shelf, shaped by its rank: a wide blurbed row, a
+ * half-width tile, or a bare chip. Module-scope on purpose — the studio clock
+ * re-renders the lobby every second, and a component declared inside the parent
+ * would remount each tick and replay the entrance animation.
+ */
+function ToolButton({
+  tool,
+  delayMs,
+  onLaunch,
+}: {
+  tool: Tool;
+  delayMs: number;
+  onLaunch: (tool: Tool) => void;
+}) {
+  return (
+    <button
+      className={`studio-tool is-${tool.size} hue-${tool.hue}`}
+      /* Staggered by shelf position, so the tools deal themselves out in
+         importance order when the lobby opens. */
+      style={{ animationDelay: `${delayMs}ms` }}
+      onClick={() => onLaunch(tool)}
+    >
+      <span className="studio-tool-icon" aria-hidden="true">
+        {tool.icon}
+      </span>
+      <span className="studio-tool-text">
+        <span className="studio-tool-label">{tool.label}</span>
+        {tool.size !== "chip" && tool.blurb && (
+          <span className="studio-tool-blurb">{tool.blurb}</span>
+        )}
+      </span>
+      {tool.size === "row" && <ChevronRightIcon />}
+    </button>
+  );
+}
 
 /**
  * The Studio — your personal practice room, opened from the Karaoke tab. It
@@ -87,49 +124,65 @@ export function StudioView(props: StudioViewProps) {
         }
       : undefined;
 
+  // The shelf, split by rank (see studioTools). Lessons is deferred pre-revenue,
+  // so it only joins the list for allowed accounts.
+  const visible = TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn);
+  const bySize = (size: Tool["size"]) => visible.filter((t) => t.size === size);
+  const tile = (t: Tool) => (
+    <ToolButton key={t.label} tool={t} delayMs={visible.indexOf(t) * 45} onLaunch={launch} />
+  );
+
   return (
     <div className="studio">
       <header className="studio-head">
-        <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>
-        <div className="studio-clock-wrap">
-          <span className="studio-clock-label">Practised today</span>
-          <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
-            {formatDuration(today)}
-          </span>
-          <span className="studio-clock-sub">
-            {formatDuration(week)} this week · {formatDuration(totals.lifetimeMs)} all-time
-          </span>
-        </div>
-        {onBreak ? (
-          /* Normally unseen — BreakScreen covers the lobby while the clock is
-             paused; kept so the header still reads right for that instant. */
-          <p className="studio-break" role="status">
-            On a break — the practice clock is paused.
-          </p>
-        ) : (
-          <>
-            <p className="studio-live" role="status">
-              <span className="studio-live-dot" aria-hidden="true" /> Studio open · counting your
-              practice
+        <div className="studio-head-status">
+          <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>
+          {onBreak ? (
+            /* Normally unseen — BreakScreen covers the lobby while the clock is
+               paused; kept so the header still reads right for that instant. */
+            <p className="studio-break" role="status">
+              On a break
             </p>
-            {/* Step away on purpose, rather than waiting out the idle detector. */}
+          ) : (
+            <p className="studio-live" role="status">
+              <span className="studio-live-dot" aria-hidden="true" /> Counting your practice
+            </p>
+          )}
+        </div>
+
+        <div className="studio-head-main">
+          <div className="studio-clock-wrap">
+            <span className="studio-clock-label">Practised today</span>
+            <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
+              {formatDuration(today)}
+            </span>
+          </div>
+          {/* Step away on purpose, rather than waiting out the idle detector. */}
+          {!onBreak && (
             <button className="studio-break-btn" onClick={startBreak}>
               <PauseIcon />
-              Take a break
+              Break
             </button>
-          </>
-        )}
+          )}
+        </div>
+
+        <div className="studio-head-totals">
+          <span className="studio-total">
+            <b>{formatDuration(week)}</b>this week
+          </span>
+          <span className="studio-total">
+            <b>{formatDuration(totals.lifetimeMs)}</b>all-time
+          </span>
+        </div>
       </header>
 
-      <div className="studio-tools">
-        {TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn).map((t) => (
-          <button key={t.label} className={`studio-tool hue-${t.hue}`} onClick={() => launch(t)}>
-            <span className="studio-tool-icon" aria-hidden="true">
-              {t.icon}
-            </span>
-            <span className="studio-tool-label">{t.label}</span>
-          </button>
-        ))}
+      <div className="studio-shelf">
+        <h2 className="studio-shelf-head">What are you working on?</h2>
+        <div className="studio-rows">{bySize("row").map(tile)}</div>
+        <div className="studio-grid">{bySize("tile").map(tile)}</div>
+
+        <h2 className="studio-shelf-head">Set up</h2>
+        <div className="studio-chips">{bySize("chip").map(tile)}</div>
       </div>
 
       {shared &&
