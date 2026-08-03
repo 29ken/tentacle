@@ -19,6 +19,7 @@ import { Mascot, streakTier } from "../quests/widgets.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
+import { useNotifications } from "../notifications/useNotifications.ts";
 import {
   BellIcon,
   CheckIcon,
@@ -108,6 +109,9 @@ export function HomeView({
 }: HomeViewProps) {
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
+  // The bell's badge. The count is polled by useUnreadPoll (mounted at the app
+  // root) — Home only reads it, so arriving here never costs a request.
+  const unread = useNotifications((s) => s.unread);
   const recent = groupByPiece(runs).slice(0, 8);
   const layout = useHomeLayout((s) => s.layout);
   const frozenDays = useGamification((s) => s.frozenDays);
@@ -158,13 +162,18 @@ export function HomeView({
             <MetronomeIcon />
           </button>
           <button
-            className="corner-btn"
+            className={`corner-btn${unread > 0 ? " has-badge" : ""}`}
             data-tour="notifications"
-            aria-label="Notifications"
+            aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
             title="Notifications"
             onClick={onOpenNotifications}
           >
             <BellIcon />
+            {unread > 0 && (
+              <span className="notif-badge" aria-hidden="true">
+                {unread > 99 ? "99+" : unread}
+              </span>
+            )}
           </button>
           <button className="corner-btn" data-tour="settings" aria-label="Settings" onClick={onOpenSettings}>
             <GearIcon />
