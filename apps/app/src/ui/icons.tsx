@@ -134,12 +134,16 @@ export function ArrowLeftIcon(_: IconProps) {
   );
 }
 
-export function PeopleIcon(_: IconProps) {
+/** Community — two people, the nearer one in front. */
+export function PeopleIcon({ filled }: IconProps) {
+  // Heads fill, shoulders stay stroked — the same split PersonIcon uses, so the
+  // two tabs that show a person read as one family in both states.
+  const head = filled ? "currentColor" : "none";
   return (
     <svg {...base} aria-hidden="true">
-      <circle cx="9" cy="8" r="3.2" />
+      <circle cx="9" cy="8" r="3.2" fill={head} />
       <path d="M3.5 19c.7-3 2.9-4.6 5.5-4.6s4.8 1.6 5.5 4.6" />
-      <circle cx="16.8" cy="9.5" r="2.4" />
+      <circle cx="16.8" cy="9.5" r="2.4" fill={head} />
       <path d="M15.7 14.6c2.3.2 4.1 1.6 4.8 4.4" />
     </svg>
   );
@@ -183,11 +187,15 @@ export function MicIcon({ filled }: IconProps) {
 }
 
 /** Library — a stack of books on a shelf. */
-export function BookIcon(_: IconProps) {
+export function BookIcon({ filled }: IconProps) {
+  // Only the two upright spines fill. The leaning book overlaps the second one,
+  // so filling it too would merge them into one blob at 24px — same reason
+  // MicIcon fills its capsule but not the stand.
+  const spine = filled ? "currentColor" : "none";
   return (
     <svg {...base} aria-hidden="true">
-      <rect x="4" y="4" width="5" height="16" rx="1" />
-      <rect x="11" y="4" width="5" height="16" rx="1" />
+      <rect x="4" y="4" width="5" height="16" rx="1" fill={spine} />
+      <rect x="11" y="4" width="5" height="16" rx="1" fill={spine} />
       <path d="M17.5 5.2l2.8.7-3.3 14.6-2.8-.7" />
     </svg>
   );

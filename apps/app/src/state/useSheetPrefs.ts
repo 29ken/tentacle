@@ -12,8 +12,8 @@ import { parseEngravingSize } from "../library/layout/scoreSize.ts";
  *  - `sizeIdx`: index into the fullscreen reader's note-size presets (A / AA / AAA).
  *    Persisted so the size the player picks becomes their default next time.
  *  - `direction`: page-turn axis. Default horizontal (←→) per the onboarding choice.
- *    NOTE: the reader still pages vertically until that feature lands — the store
- *    holds the choice; honoring it in FullscreenScore is a separate change.
+ *    Honoured by the PDF reader and, since the turn-axis work, by BOTH score readers:
+ *    the pages are arranged along this axis and a flick turns along it.
  *  - `engravingSize`: the frozen reader's engraving size (S/M/L/XL — a true re-flow, see
  *    `frozenLayout.ENGRAVING_SIZES`). The USER-DEFAULT half of the resolution: a score the
  *    user has sized keeps its own size (`scoreSize.ts`); every other score opens at this.

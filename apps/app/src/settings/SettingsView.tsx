@@ -23,6 +23,7 @@ import { Select } from "../ui/Select.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
+import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
 import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
@@ -785,6 +786,8 @@ export function SettingsView({
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
+  const autoSession = useStudioPrefs((s) => s.autoSession);
+  const setAutoSession = useStudioPrefs((s) => s.setAutoSession);
   const colorblind = useTheme((s) => s.colorblind);
   const setColorblind = useTheme((s) => s.setColorblind);
   const textScale = useTheme((s) => s.textScale);
@@ -924,6 +927,21 @@ export function SettingsView({
             </span>
           </div>
           <CalibrateLatencyButton />
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Automatic practice sessions</span>
+            <span className="settings-row-sub">
+              Starting a graded activity — scales, a piece, an assignment — quietly opens a
+              practice session in the background, so the time counts without opening the Studio
+              first.
+            </span>
+          </div>
+          <Toggle
+            checked={autoSession}
+            onChange={setAutoSession}
+            label="Automatic practice sessions"
+          />
         </div>
         <div className="settings-row">
           <div className="settings-row-text">

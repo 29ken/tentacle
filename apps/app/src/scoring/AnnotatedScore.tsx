@@ -324,20 +324,17 @@ export function AnnotatedScore({
     };
   }, []);
 
-  // Note onsets (quarter-note beats), ascending — to snap the playback cursor to
-  // the note currently SOUNDING so it dwells there for the note's full length.
-  const noteStarts = useMemo(
-    () =>
-      [...new Set(notes.map((n) => n.beat_start ?? 0))].sort((a, b) => a - b),
-    [notes],
-  );
-
-  // Playback cursor: follow the recording as it plays back over the graded sheet.
-  // The playback beat increases continuously; snapping it back to the current
-  // note's onset keeps the cursor ON that note until the next note begins (so a
-  // half note holds the cursor for its 2 beats) instead of jumping ahead the
-  // instant the note starts. Auto-scroll only when the user hasn't scrolled in the
-  // last ~2.5s, so they can scroll up mid-playback; following resumes once they stop.
+  // Playback cursor: follow the recording as it plays back over the graded sheet. The
+  // playback beat increases continuously and is handed over as-is: `placeCursorAtBeat`
+  // resolves it against the SCORE's own entries, so the line still dwells on a note for
+  // its full length (a half note holds it for its 2 beats) without jumping ahead.
+  //
+  // It used to be snapped here to the nearest graded-note onset instead, which cost the
+  // ties: a tie is two noteheads sounding as one note, and grading — like the rest of the
+  // pipeline — sees the merged note only, so its onsets can never name the second head and
+  // the line sat on the tie's first note through the whole sustain. The score has both.
+  // Auto-scroll only when the user hasn't scrolled in the last ~2.5s, so they can scroll up
+  // mid-playback; following resumes once they stop.
   useEffect(() => {
     const osmd = osmdRef.current;
     if (!osmd || !loadedRef.current || loading) return;
@@ -345,14 +342,9 @@ export function AnnotatedScore({
       hideCursor(osmd);
       return;
     }
-    let snapped = noteStarts.length ? noteStarts[0] : cursorBeat;
-    for (const s of noteStarts) {
-      if (s <= cursorBeat + 1e-3) snapped = s;
-      else break;
-    }
     const follow = performance.now() - lastGestureRef.current > 2500;
-    placeCursorAtBeat(osmd, snapped, follow);
-  }, [cursorBeat, noteStarts, zoom, loading]);
+    placeCursorAtBeat(osmd, cursorBeat, follow);
+  }, [cursorBeat, zoom, loading]);
 
   return (
     <div className="annotated-score">

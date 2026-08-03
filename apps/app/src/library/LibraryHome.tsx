@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { LibraryScore } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
@@ -7,17 +7,29 @@ import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
-import { useFolderDrag } from "./useFolderDrag.ts";
+import { liveParentId } from "./folderNest.ts";
+import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
+import {
+  applyOrder,
+  folderIdOf,
+  folderItemId,
+  moveWithin,
+  nudgeWithin,
+  orderScope,
+} from "./libraryOrder.ts";
 import {
   FOLDER_COLORS,
   useLibraryFolders,
   type FolderColor,
   type LibraryFolder,
 } from "../state/useLibraryFolders.ts";
+import { useLibraryView, type LibraryView } from "../state/useLibraryView.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useImports } from "../state/useImports.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { BookIcon, SearchIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
@@ -41,20 +53,43 @@ interface LibraryHomeProps {
   onPractice: (score: LibraryScore, mode: ScoreMode) => void;
 }
 
+/** One tile in the grid. Folders and documents share a single hand-sortable sequence,
+ *  keyed by the same item ids the stored order uses (see libraryOrder.ts). */
+type GridItem =
+  | { id: string; kind: "folder"; folder: LibraryFolder }
+  | { id: string; kind: "doc"; doc: LibraryDoc };
+
 /**
  * The Library tab — a GoodNotes-style home for the player's saved sheet music:
- * folders and documents in a grid. Tapping a folder drills in; tapping a document
+ * folders and documents in one grid. Tapping a folder drills in; tapping a document
  * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New Music"
  * is where music comes from — it first asks how you want to add (search the catalogue,
  * import a file, or scan a paper page), then opens the matching screen. Folders are a local organisation layer
  * (see useLibraryFolders); a document can be filed into one without moving the underlying file.
+ *
+ * Folders and documents share ONE hand-sortable sequence rather than sitting in separate
+ * bands, so a folder can live between two scores — press and hold any tile to drag it
+ * where you want it (or use its ⋯ menu). Dropping onto the middle of a folder files the
+ * dragged tile into it instead — a document is shelved there, a folder nests inside it
+ * (see folderNest.ts); the order is persisted per view (see libraryOrder.ts).
+ *
+ * The same items draw two ways — the board of covers, or a compact one-per-row list (see
+ * useLibraryView; the toggle sits beside "New folder"). It is one sequence and one set of
+ * gestures either way: the list is the board's tiles re-shaped by CSS, so a drag files and
+ * re-sorts exactly as it does on the board.
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const { docs, loading, refresh } = useLibraryDocs();
   const folders = useLibraryFolders((s) => s.folders);
   const membership = useLibraryFolders((s) => s.membership);
+  const order = useLibraryFolders((s) => s.order);
   const createFolder = useLibraryFolders((s) => s.create);
   const assign = useLibraryFolders((s) => s.assign);
+  const moveFolder = useLibraryFolders((s) => s.moveFolder);
+  const reorder = useLibraryFolders((s) => s.reorder);
+  // Board of covers, or the compact one-per-row list — a saved, device-local preference.
+  const view = useLibraryView((s) => s.view);
+  const setView = useLibraryView((s) => s.setView);
 
   // Which folder is open (null = the library root, showing folders + loose docs).
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -83,16 +118,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const openReader = useReaderSession((s) => s.openReader);
   const closeReader = useReaderSession((s) => s.closeReader);
 
-  // Drag a document tile onto a folder to file it there — or onto the "← Library"
-  // breadcrumb (registered as the root target) to move it back out of a folder.
-  const drag = useFolderDrag((docKey, targetId) =>
-    assign(docKey, targetId === ROOT_TARGET ? null : targetId),
-  );
-  const setRootTarget = useCallback(
-    (n: HTMLElement | null) => drag.setTarget(ROOT_TARGET, n),
-    [drag.setTarget],
-  );
-
   // A deleted folder shouldn't strand us inside it.
   useEffect(() => {
     if (folderId && !folders.some((f) => f.id === folderId)) setFolderId(null);
@@ -104,6 +129,13 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     const id = membership[doc.key];
     return id && folders.some((f) => f.id === id) ? id : null;
   };
+  // …and where each folder lives (folders nest — same stale-link-reads-as-root rule).
+  const parentOf = (f: LibraryFolder): string | null => liveParentId(folders, f);
+
+  // The open folder, and the view one level up — where the "←" breadcrumb navigates,
+  // and where a tile dropped on it is filed.
+  const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
+  const upId = current ? parentOf(current) : null;
 
   const counts = useMemo(() => {
     const m = new Map<string, number>();
@@ -111,25 +143,85 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       const id = membership[d.key];
       if (id) m.set(id, (m.get(id) ?? 0) + 1);
     }
+    // Subfolders count as items too — the tile's badge says what's inside it, not just
+    // how many documents.
+    for (const f of folders) {
+      const p = liveParentId(folders, f);
+      if (p) m.set(p, (m.get(p) ?? 0) + 1);
+    }
     return m;
-  }, [docs, membership]);
+  }, [docs, membership, folders]);
 
   const q = query.trim().toLowerCase();
   const matches = (text: string | null | undefined) => !q || (text ?? "").toLowerCase().includes(q);
 
-  const visibleFolders = useMemo(() => {
-    if (folderId) return [];
-    return [...folders]
-      .filter((f) => matches(f.name))
-      .sort((a, b) => Number(b.favorite ?? false) - Number(a.favorite ?? false) || a.createdAt - b.createdAt);
+  // One sequence for the whole view: folders and documents interleaved in whatever order
+  // the user dragged them into. Until the view has been sorted by hand the natural order
+  // stands — folders (favourites first), then documents newest-first. Each view — the
+  // root and every folder — keeps its own order, and lists its own child folders.
+  const scope = orderScope(folderId);
+  const { entries, orderedIds } = useMemo(() => {
+    const byId = new Map<string, GridItem>();
+    const natural: string[] = [];
+    const sorted = folders
+      .filter((f) => parentOf(f) === folderId)
+      .sort(
+        (a, b) => Number(b.favorite ?? false) - Number(a.favorite ?? false) || a.createdAt - b.createdAt,
+      );
+    for (const folder of sorted) {
+      const id = folderItemId(folder.id);
+      byId.set(id, { id, kind: "folder", folder });
+      natural.push(id);
+    }
+    for (const doc of docs) {
+      if (folderOf(doc) !== folderId) continue;
+      byId.set(doc.key, { id: doc.key, kind: "doc", doc });
+      natural.push(doc.key);
+    }
+    return { entries: byId, orderedIds: applyOrder(natural, order[scope]) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [folders, folderId, q]);
+  }, [docs, folders, membership, folderId, order, scope]);
 
-  const visibleDocs = useMemo(
-    () => docs.filter((d) => folderOf(d) === folderId && (matches(d.title) || matches(d.composer))),
+  // The filter narrows what's on screen but never the stored order — so a drag while
+  // filtering is spliced back into the full sequence (see moveWithin).
+  const items = useMemo(
+    () =>
+      orderedIds
+        // applyOrder only ever returns ids it was given, so every lookup resolves.
+        .map((id) => entries.get(id)!)
+        .filter((item) =>
+          item.kind === "folder" ? matches(item.folder.name) : matches(item.doc.title) || matches(item.doc.composer),
+        ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [docs, membership, folders, folderId, q],
+    [orderedIds, entries, q],
   );
+  const itemIds = useMemo(() => items.map((i) => i.id), [items]);
+
+  // Press and hold a tile to drag it: onto the middle of a folder to file it there — a
+  // document is shelved, a folder nests (or onto the "←" breadcrumb, registered as the
+  // root target, to move it up a level) — or anywhere else in the grid to re-sort it.
+  const drag = useFolderDrag(
+    itemIds,
+    {
+      onFile: (itemId, targetId) => {
+        const dest = targetId === ROOT_TARGET ? upId : folderIdOf(targetId);
+        const draggedFolder = folderIdOf(itemId);
+        if (draggedFolder) moveFolder(draggedFolder, dest);
+        else assign(itemId, dest);
+      },
+      onReorder: (itemId, index) => reorder(scope, moveWithin(orderedIds, itemIds, itemId, index)),
+    },
+    // Rows stack downward, so a drop lands above or below the row under the finger —
+    // not left or right of it, the way the board's covers read.
+    view === "list" ? "list" : "grid",
+  );
+  const setRootTarget = useCallback(
+    (n: HTMLElement | null) => drag.setTarget(ROOT_TARGET, n),
+    [drag.setTarget],
+  );
+  // The ⋯ menus' keyboard-reachable equivalent of a drag: shuffle a tile one place.
+  const onNudge = (itemId: string, delta: -1 | 1) =>
+    reorder(scope, nudgeWithin(orderedIds, itemIds, itemId, delta));
 
   const openDoc = (doc: LibraryDoc) => {
     setMenu(null);
@@ -258,9 +350,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     );
   }
 
-  const current = folderId ? folders.find((f) => f.id === folderId) ?? null : null;
   const folderItemCount = current ? counts.get(current.id) ?? 0 : 0;
-  const empty = visibleFolders.length === 0 && visibleDocs.length === 0;
+  const empty = items.length === 0;
 
   return (
     <div className="panel library-home">
@@ -271,8 +362,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
               <button
                 ref={setRootTarget}
                 className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
-                onClick={() => setFolderId(null)}
-                aria-label="Back to Library"
+                onClick={() => setFolderId(upId)}
+                aria-label={`Back to ${upId ? folders.find((f) => f.id === upId)?.name ?? "Library" : "Library"}`}
               >
                 ←
               </button>
@@ -290,6 +381,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           </div>
         </div>
         <div className="library-home-actions">
+          <ViewToggle view={view} onChange={setView} />
           <button className="tonal" onClick={onNewFolder}>
             New folder
           </button>
@@ -310,57 +402,72 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       )}
 
       {empty ? (
-        <EmptyState
+        <LibraryEmpty
           inFolder={!!current}
           filtered={!!q}
           onAdd={() => setNewMode("choose")}
           onNewFolder={onNewFolder}
         />
       ) : (
-        <>
-          {/* Folders and documents get their own grids so the shorter folder tiles
-              never share a row with the taller paper document covers. */}
-          {visibleFolders.length > 0 && (
-            <div className="library-grid">
-              {visibleFolders.map((f) => (
-                <FolderTile
-                  key={f.id}
-                  folder={f}
-                  count={counts.get(f.id) ?? 0}
-                  menuOpen={menu === `folder:${f.id}`}
-                  dropOver={drag.overId === f.id}
-                  setTarget={drag.setTarget}
-                  onOpen={() => setFolderId(f.id)}
-                  onMenu={() => setMenu(menu === `folder:${f.id}` ? null : `folder:${f.id}`)}
-                  closeMenu={() => setMenu(null)}
-                />
-              ))}
-            </div>
-          )}
-          {visibleDocs.length > 0 && (
-            <div className="library-grid">
-              {visibleDocs.map((d) => (
-                <DocTile
-                  key={d.key}
-                  doc={d}
-                  menuOpen={menu === `doc:${d.key}`}
-                  dragging={drag.dragDoc?.key === d.key}
-                  onLift={drag.startPress}
-                  onOpen={() => openDoc(d)}
-                  onMenu={() => setMenu(menu === `doc:${d.key}` ? null : `doc:${d.key}`)}
-                  onMove={() => {
-                    setMenu(null);
-                    setMoving(d);
-                  }}
-                  onRemove={() => {
-                    setMenu(null);
-                    void removeDoc(d, refresh);
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </>
+        // One grid for both kinds, in the user's own order — a folder can sit between two
+        // scores. Every tile is draggable (press and hold), and the caret classes show
+        // where a dragged tile would land. In list view the same tiles re-shape into
+        // full-width rows (`is-row`), so nothing about the order or the gestures changes.
+        <div className={["library-grid", view === "list" ? "is-list" : ""].filter(Boolean).join(" ")}>
+          {items.map((item, i) => {
+            const chrome: TileChrome = {
+              itemId: item.id,
+              view,
+              setTile: drag.setTile,
+              dragging: drag.item?.id === item.id,
+              insert:
+                drag.insertAt === i
+                  ? "before"
+                  : drag.insertAt === items.length && i === items.length - 1
+                    ? "after"
+                    : null,
+              first: i === 0,
+              last: i === items.length - 1,
+              onNudge: (delta) => {
+                setMenu(null);
+                onNudge(item.id, delta);
+              },
+            };
+            return item.kind === "folder" ? (
+              <FolderTile
+                key={item.id}
+                chrome={chrome}
+                folder={item.folder}
+                count={counts.get(item.folder.id) ?? 0}
+                menuOpen={menu === item.id}
+                dropOver={drag.overId === item.id}
+                setTarget={drag.setTarget}
+                onLift={drag.startPress}
+                onOpen={() => setFolderId(item.folder.id)}
+                onMenu={() => setMenu(menu === item.id ? null : item.id)}
+                closeMenu={() => setMenu(null)}
+              />
+            ) : (
+              <DocTile
+                key={item.id}
+                chrome={chrome}
+                doc={item.doc}
+                menuOpen={menu === item.id}
+                onLift={drag.startPress}
+                onOpen={() => openDoc(item.doc)}
+                onMenu={() => setMenu(menu === item.id ? null : item.id)}
+                onMove={() => {
+                  setMenu(null);
+                  setMoving(item.doc);
+                }}
+                onRemove={() => {
+                  setMenu(null);
+                  void removeDoc(item.doc, refresh);
+                }}
+              />
+            );
+          })}
+        </div>
       )}
 
       {/* Click-away layer so an open card menu closes on the next tap anywhere. */}
@@ -381,16 +488,23 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
         </Suspense>
       )}
 
-      {/* The lifted document, floating under the finger while it's dragged onto a folder.
-          Positioned imperatively by the hook, so this doesn't re-render as it moves. */}
-      {drag.dragDoc && (
+      {/* The lifted tile, floating under the finger while it's dragged into a folder or to
+          a new spot. Positioned imperatively by the hook, so this doesn't re-render as it
+          moves. */}
+      {drag.item && (
         <div className="lib-drag-ghost" ref={drag.setGhostRef} aria-hidden="true">
-          <span className="lib-face lib-doc lib-drag-cover" data-kind={drag.dragDoc.kind}>
-            <span className="lib-doc-cover">
-              {drag.dragDoc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
+          {drag.item.face === "folder" ? (
+            <span className="lib-face lib-folder lib-drag-cover" data-color={drag.item.color}>
+              <FolderArt hasPapers />
             </span>
-          </span>
-          <span className="lib-drag-name">{drag.dragDoc.title}</span>
+          ) : (
+            <span className="lib-face lib-doc lib-drag-cover" data-kind={drag.item.face}>
+              <span className="lib-doc-cover">
+                {drag.item.face === "pdf" ? <PageGlyph /> : <NoteGlyph />}
+              </span>
+            </span>
+          )}
+          <span className="lib-drag-name">{drag.item.title}</span>
         </div>
       )}
     </div>
@@ -419,21 +533,144 @@ async function removeDoc(doc: LibraryDoc, refresh: () => void): Promise<void> {
   folders.forget(doc.key);
 }
 
+/** Everything a tile needs to take part in the shared, hand-sortable grid. */
+interface TileChrome {
+  /** Grid-order identity — a doc key, or `folder:<id>`. */
+  itemId: string;
+  /** Draw as a cover on the board, or as a full-width row in the list. */
+  view: LibraryView;
+  setTile: (id: string, node: HTMLElement | null) => void;
+  /** This tile is the one being carried (its ghost is under the finger). */
+  dragging: boolean;
+  /** Draw the "it lands here" caret on this side, if the drop point is next to us. */
+  insert: "before" | "after" | null;
+  first: boolean;
+  last: boolean;
+  onNudge: (delta: -1 | 1) => void;
+}
+
+/** The tile's outer box: grid classes, the drop caret, and the rect the reorder gesture
+ *  measures against. Shared by folders and documents so both sort the same way — and by
+ *  both views, since a row is the same tile under `is-row` (see the list-view CSS).
+ *
+ *  `onNode` gets the same element as the reorder gesture does, so a folder in list view
+ *  can claim the whole row as its drop target. */
+function TileShell({
+  chrome,
+  extra,
+  onNode,
+  children,
+}: {
+  chrome: TileChrome;
+  extra?: string;
+  onNode?: (node: HTMLElement | null) => void;
+  children: ReactNode;
+}) {
+  const { setTile, itemId } = chrome;
+  const ref = useCallback(
+    (node: HTMLDivElement | null) => {
+      setTile(itemId, node);
+      onNode?.(node);
+    },
+    [setTile, itemId, onNode],
+  );
+  return (
+    <div
+      ref={ref}
+      className={[
+        "lib-tile",
+        chrome.view === "list" ? "is-row" : "",
+        chrome.dragging ? "dragging" : "",
+        chrome.insert ? `insert-${chrome.insert}` : "",
+        extra ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The tile's name. On the board it's a caption under the cover, which is already the tap
+ *  target; in a row the cover shrinks to a 46px chip, so the name earns its own tap —
+ *  it opens and lifts exactly like the face, which is what makes a row feel like a row. */
+function TileName({
+  list,
+  label,
+  onOpen,
+  onLift,
+}: {
+  list: boolean;
+  label: string;
+  onOpen: () => void;
+  onLift: (e: ReactPointerEvent) => void;
+}) {
+  if (!list)
+    return (
+      <span className="lib-name" title={label}>
+        {label}
+      </span>
+    );
+  return (
+    <button className="lib-name lib-name-btn" title={label} onClick={onOpen} onPointerDown={onLift}>
+      {label}
+    </button>
+  );
+}
+
+/** Menu rows that shuffle a tile one place — the reachable equivalent of dragging it,
+ *  for VoiceOver and for when a long-press drag is fiddly. */
+function ReorderItems({ chrome }: { chrome: TileChrome }) {
+  return (
+    <>
+      {!chrome.first && (
+        <button role="menuitem" onClick={() => chrome.onNudge(-1)}>
+          Move earlier
+        </button>
+      )}
+      {!chrome.last && (
+        <button role="menuitem" onClick={() => chrome.onNudge(1)}>
+          Move later
+        </button>
+      )}
+    </>
+  );
+}
+
+/** The folder silhouette: a shaded back panel with a raised tab, sheets of music paper
+ *  peeking out, and a lit front pocket over them — all decorative, see `.lib-folder`.
+ *  An empty folder drops the paper and its front closes flat over the back
+ *  (`.is-empty`), so it reads as a shut, empty folder. */
+function FolderArt({ hasPapers }: { hasPapers: boolean }) {
+  return (
+    <>
+      <span className="lib-folder-back" aria-hidden="true" />
+      {hasPapers && <span className="lib-folder-papers" aria-hidden="true" />}
+      <span className="lib-folder-front" aria-hidden="true" />
+    </>
+  );
+}
+
 function FolderTile({
+  chrome,
   folder,
   count,
   menuOpen,
   dropOver,
   setTarget,
+  onLift,
   onOpen,
   onMenu,
   closeMenu,
 }: {
+  chrome: TileChrome;
   folder: LibraryFolder;
   count: number;
   menuOpen: boolean;
   dropOver: boolean;
   setTarget: (id: string, node: HTMLElement | null) => void;
+  onLift: (e: ReactPointerEvent, item: DragItem) => void;
   onOpen: () => void;
   onMenu: () => void;
   closeMenu: () => void;
@@ -443,37 +680,47 @@ function FolderTile({
   const toggleFav = useLibraryFolders((s) => s.toggleFavorite);
   const remove = useLibraryFolders((s) => s.remove);
 
-  // Register the folder face as a drop target so a dragged document can be filed here.
+  const itemId = chrome.itemId;
+  const list = chrome.view === "list";
+  const lift = (e: ReactPointerEvent) =>
+    onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color });
+
+  // Where a dragged tile has to be released to be filed in here. On the board that's the
+  // cover's centre (its outer band belongs to reordering — see DRAG.FOLDER_CORE). In a row
+  // the cover is only 46px, which would be a mean target on a moving finger, so the whole
+  // row takes the job: same centred-core rule, applied to a box you can actually hit.
   const faceRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    setTarget(folder.id, faceRef.current);
-    return () => setTarget(folder.id, null);
-  }, [folder.id, setTarget]);
+    if (list) return; // the row registers itself below
+    setTarget(itemId, faceRef.current);
+    return () => setTarget(itemId, null);
+  }, [itemId, setTarget, list]);
+  const onNode = useCallback(
+    (node: HTMLElement | null) => {
+      if (list) setTarget(itemId, node);
+    },
+    [list, itemId, setTarget],
+  );
 
   return (
-    <div className={["lib-tile", dropOver ? "drop-over" : ""].join(" ")}>
-      <button
-        ref={faceRef}
-        className={["lib-face", "lib-folder", count === 0 ? "is-empty" : ""].join(" ")}
-        data-color={folder.color}
-        onClick={onOpen}
-        aria-label={`Open folder ${folder.name}`}
-      >
-        {/* A folder drawn in layers so it reads with real depth: a shaded back
-            panel with a raised tab, sheets of music paper peeking out, and a
-            lit front pocket over the top. All decorative — see `.lib-folder`.
-            An empty folder drops the paper and the front closes flat over the
-            back (`.is-empty`), so it reads as a shut, empty folder; adding the
-            first item reveals the paper peeking out of an open pocket. */}
-        <span className="lib-folder-back" aria-hidden="true" />
-        {count > 0 && <span className="lib-folder-papers" aria-hidden="true" />}
-        <span className="lib-folder-front" aria-hidden="true" />
-        {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
-      </button>
+    <TileShell chrome={chrome} extra={dropOver ? "drop-over" : ""} onNode={onNode}>
+      <span className="lib-slot">
+        <button
+          ref={faceRef}
+          className={["lib-face", "lib-folder", count === 0 ? "is-empty" : ""].join(" ")}
+          data-color={folder.color}
+          onClick={onOpen}
+          // A folder is draggable too — between two tiles it reorders (it shares one
+          // sequence with the documents), and onto another folder's centre it nests.
+          onPointerDown={lift}
+          aria-label={`Open folder ${folder.name}`}
+        >
+          <FolderArt hasPapers={count > 0} />
+          {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
+        </button>
+      </span>
       <div className="lib-cap">
-        <span className="lib-name" title={folder.name}>
-          {folder.name}
-        </span>
+        <TileName list={list} label={folder.name} onOpen={onOpen} onLift={lift} />
         <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
           ⋯
         </button>
@@ -492,6 +739,7 @@ function FolderTile({
           >
             Rename
           </button>
+          <ReorderItems chrome={chrome} />
           <button
             role="menuitem"
             onClick={() => {
@@ -520,7 +768,7 @@ function FolderTile({
             className="lib-menu-danger"
             onClick={() => {
               closeMenu();
-              if (window.confirm(`Delete the folder “${folder.name}”? Its documents move back to the library.`))
+              if (window.confirm(`Delete the folder “${folder.name}”? Everything inside it moves up a level.`))
                 remove(folder.id);
             }}
           >
@@ -528,52 +776,57 @@ function FolderTile({
           </button>
         </div>
       )}
-    </div>
+    </TileShell>
   );
 }
 
 function DocTile({
+  chrome,
   doc,
   menuOpen,
-  dragging,
   onLift,
   onOpen,
   onMenu,
   onMove,
   onRemove,
 }: {
+  chrome: TileChrome;
   doc: LibraryDoc;
   menuOpen: boolean;
-  dragging: boolean;
-  onLift: (e: ReactPointerEvent, doc: LibraryDoc) => void;
+  onLift: (e: ReactPointerEvent, item: DragItem) => void;
   onOpen: () => void;
   onMenu: () => void;
   onMove: () => void;
   onRemove: () => void;
 }) {
+  const list = chrome.view === "list";
+  const lift = (e: ReactPointerEvent) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind });
+  // A row's cover is too small to carry the "Scan"/"Score" and "Offline" corner tags the
+  // board paints on it (the CSS hides them), so the subtitle says it in words instead.
+  const sub = list
+    ? [doc.kind === "pdf" ? "Scan" : "Score", doc.composer, doc.offline ? "Offline" : null]
+        .filter(Boolean)
+        .join(" · ")
+    : doc.composer;
+
   return (
-    <div className={["lib-tile", dragging ? "dragging" : ""].join(" ")}>
-      <button
-        className="lib-face lib-doc"
-        data-kind={doc.kind}
-        onClick={onOpen}
-        onPointerDown={(e) => onLift(e, doc)}
-      >
-        <span className="lib-doc-cover" aria-hidden="true">
-          {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
-        </span>
-        <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
-        {doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>}
-      </button>
+    <TileShell chrome={chrome}>
+      <span className="lib-slot">
+        <button className="lib-face lib-doc" data-kind={doc.kind} onClick={onOpen} onPointerDown={lift}>
+          <span className="lib-doc-cover" aria-hidden="true">
+            {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
+          </span>
+          <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
+          {doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>}
+        </button>
+      </span>
       <div className="lib-cap">
-        <span className="lib-name" title={doc.title}>
-          {doc.title}
-        </span>
+        <TileName list={list} label={doc.title} onOpen={onOpen} onLift={lift} />
         <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
           ⋯
         </button>
       </div>
-      {doc.composer && <span className="lib-sub">{doc.composer}</span>}
+      {sub && <span className="lib-sub">{sub}</span>}
 
       {menuOpen && (
         <div className="lib-menu" role="menu">
@@ -583,11 +836,45 @@ function DocTile({
           <button role="menuitem" onClick={onMove}>
             Move to folder…
           </button>
+          <ReorderItems chrome={chrome} />
           <button role="menuitem" className="lib-menu-danger" onClick={onRemove}>
             {doc.origin === "scan" || doc.origin === "import" ? "Delete" : "Remove"}
           </button>
         </div>
       )}
+    </TileShell>
+  );
+}
+
+/**
+ * Board ⇄ list, sitting to the left of "New folder". Two icon buttons in one segmented
+ * pill: covers on a board, or one row per item. Icons rather than words because this shares
+ * a header row with two text buttons on a phone-width screen — each carries its name in
+ * `aria-label`/`title`, and the pressed state is announced.
+ */
+function ViewToggle({ view, onChange }: { view: LibraryView; onChange: (v: LibraryView) => void }) {
+  return (
+    <div className="library-view-toggle" role="group" aria-label="Library layout">
+      <button
+        type="button"
+        className={["library-view-btn", view === "board" ? "on" : ""].filter(Boolean).join(" ")}
+        aria-pressed={view === "board"}
+        aria-label="Board view"
+        title="Board view"
+        onClick={() => onChange("board")}
+      >
+        <BoardGlyph />
+      </button>
+      <button
+        type="button"
+        className={["library-view-btn", view === "list" ? "on" : ""].filter(Boolean).join(" ")}
+        aria-pressed={view === "list"}
+        aria-label="List view"
+        title="List view"
+        onClick={() => onChange("list")}
+      >
+        <ListGlyph />
+      </button>
     </div>
   );
 }
@@ -714,7 +1001,13 @@ function NewMusicChoice({
   );
 }
 
-function EmptyState({
+/**
+ * Which of the three empty libraries you're looking at: a filter that matched
+ * nothing, an empty folder, or a library with nothing in it yet. Renamed off
+ * `EmptyState` so the shared block from ui/ can keep that name — this is the
+ * chooser, that's the presentation.
+ */
+function LibraryEmpty({
   inFolder,
   filtered,
   onAdd,
@@ -725,29 +1018,37 @@ function EmptyState({
   onAdd: () => void;
   onNewFolder: () => void;
 }) {
-  if (filtered) return <p className="hint library-empty">Nothing matches that filter.</p>;
+  if (filtered)
+    return (
+      <EmptyState className="library-empty" icon={<SearchIcon />}>
+        Nothing matches that filter.
+      </EmptyState>
+    );
   if (inFolder)
     return (
-      <p className="hint library-empty">
+      <EmptyState className="library-empty" icon={<BookIcon />}>
         This folder is empty. Back in the library, press and hold a document and drag it onto this folder — or open
         its ⋯ menu and choose <strong>Move to folder…</strong>.
-      </p>
+      </EmptyState>
     );
   return (
-    <div className="library-empty">
-      <p className="hint">
-        Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
-        MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
-      </p>
-      <div className="library-empty-actions">
-        <button className="primary" onClick={onAdd}>
-          + New Music
-        </button>
-        <button className="tonal" onClick={onNewFolder}>
-          New folder
-        </button>
-      </div>
-    </div>
+    <EmptyState
+      className="library-empty"
+      icon={<BookIcon />}
+      actions={
+        <>
+          <button className="primary" onClick={onAdd}>
+            + New Music
+          </button>
+          <button className="tonal" onClick={onNewFolder}>
+            New folder
+          </button>
+        </>
+      }
+    >
+      Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
+      MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+    </EmptyState>
   );
 }
 
@@ -768,6 +1069,28 @@ function PageGlyph() {
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" opacity="0.9" />
       <path d="M14 3v4h4" fill="none" stroke="var(--md-surface-container-low)" strokeWidth="1.4" />
+    </svg>
+  );
+}
+// The two layouts, drawn as what they are: a 2×2 board of covers, and stacked rows each
+// with a leading chip (the small cover) and a line of text.
+function BoardGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="8" height="8" rx="1.6" />
+      <rect x="13" y="3" width="8" height="8" rx="1.6" />
+      <rect x="3" y="13" width="8" height="8" rx="1.6" />
+      <rect x="13" y="13" width="8" height="8" rx="1.6" />
+    </svg>
+  );
+}
+function ListGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="4" width="5" height="5" rx="1.4" />
+      <rect x="3" y="14" width="5" height="5" rx="1.4" />
+      <rect x="10" y="5" width="11" height="2.2" rx="1.1" />
+      <rect x="10" y="15" width="11" height="2.2" rx="1.1" />
     </svg>
   );
 }

@@ -311,4 +311,49 @@ describe("migratePixelMarks scalar units", () => {
     expect((marks[0] as unknown as { payload: unknown }).payload).toBe(payload);
     expect(marks[0].id).toBe("f1");
   });
+
+  it("migrates against the RESOLVED PAGE's staff space, not the scalar (the per-page reader)", () => {
+    // The per-page reader engraves each page at its own note size, so page 1's staff space here is
+    // 1.5x page 0's. The stored offsets are divided by that page's staff space and the renderer
+    // multiplies the SAME per-page value back — using the scalar would mis-scale the stroke on
+    // every page not at the base size.
+    const SS1 = SS * 1.5;
+    const perPageSnapshot: LayoutSnapshot = { ...snapshot, staffSpacePxByPage: [SS, SS1] };
+    const perPageG: RenderGeometry = { ...G, staffSpacePxByPage: [SS, SS1] };
+    // A stroke on PAGE 1 (host y is past that page's origin at 1040).
+    const host: MarkPt[] = [
+      { x: 150, y: 1250 },
+      { x: 250, y: 1255 },
+    ];
+    const widthFraction = (INK_WIDTH_STAFF_SPACES.pen * SS1) / PAGE.width;
+    const [seg] = splitStrokeToPixelInk(host, perPageG);
+    const pixel: InkMark = {
+      kind: "ink",
+      id: "pp-0",
+      anchor: { kind: "pixel", page: seg.page, x: seg.anchor.x, y: seg.anchor.y },
+      layer: "student",
+      at: 7,
+      tool: "pen",
+      points: seg.points,
+      color: "#c12d23",
+      width: widthFraction,
+    };
+    expect(seg.page).toBe(1);
+    const { marks, migrated, dropped } = migratePixelMarks([pixel], perPageSnapshot, perPageG);
+    expect({ migrated, dropped }).toEqual({ migrated: 1, dropped: 0 });
+    const moved = asInk(marks[0]);
+    // Render it back through the per-page path and land on the original host pixels.
+    const { placed, skipped } = placeAnchored([moved], perPageSnapshot);
+    expect(skipped).toEqual([]);
+    const pt = placed[0].point;
+    const o = perPageG.pageOrigins[pt.page]!;
+    const ss = pt.page === 1 ? SS1 : SS;
+    const back = moved.points.map((q) => ({ x: o.x + pt.x + q.x * ss, y: o.y + pt.y + q.y * ss }));
+    back.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(host[i].x, 6);
+      expect(p.y).toBeCloseTo(host[i].y, 6);
+    });
+    // The width must reproduce the identical on-screen px at THIS page's staff space.
+    expect(moved.width * ss).toBeCloseTo(widthFraction * PAGE.width, 6);
+  });
 });

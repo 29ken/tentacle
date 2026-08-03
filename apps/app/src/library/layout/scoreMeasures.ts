@@ -17,6 +17,7 @@
  * down pagination on a score that renders perfectly well.
  */
 import type { MeasureInfo } from "./pageBreaks.ts";
+import { printedMeasureNumber } from "./printedNumber.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -144,8 +145,10 @@ export function readSheetFacts(sheet: unknown): SheetFacts {
     const m = dict(raw);
     const number = num(pick(m, "MeasureNumber", "measureNumber"));
     if (number === null) continue;
+    const xml = num(pick(m, "MeasureNumberXML", "measureNumberXML"));
     measures.push({
       number,
+      printed: printedMeasureNumber(number, xml),
       beats: beatsOf(pick(m, "Duration", "duration")),
       restBeatsAtEnd: trailingRestBeats(m),
       isSectionEnd: isSectionEnd(m),

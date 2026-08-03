@@ -3,10 +3,12 @@ import {
   DRAG,
   ROOT_TARGET,
   folderAtPoint,
+  insertionIndex,
   mouseShouldDrag,
   touchIntent,
   travel,
   type DropTarget,
+  type GridTile,
 } from "./dragToFolder.ts";
 
 const rect = (left: number, top: number, right: number, bottom: number): DropTarget["rect"] => ({
@@ -76,5 +78,84 @@ describe("folderAtPoint", () => {
   it("has a stable root sentinel distinct from any real id", () => {
     expect(ROOT_TARGET).not.toBe("");
     expect(folderAtPoint(50, 50, [{ id: ROOT_TARGET, rect: rect(0, 0, 100, 100) }], 0)).toBe(ROOT_TARGET);
+  });
+
+  it("accepts only a folder's centre, leaving its outer band to reordering", () => {
+    // Core 0.5 of a 100px box = the middle 50px, i.e. 25…75.
+    const core: DropTarget[] = [{ id: "a", rect: rect(0, 0, 100, 100), core: 0.5 }];
+    expect(folderAtPoint(50, 50, core)).toBe("a");
+    expect(folderAtPoint(30, 50, core)).toBe("a");
+    expect(folderAtPoint(10, 50, core)).toBe(null); // inside the tile, outside its core
+    expect(folderAtPoint(50, 90, core)).toBe(null);
+  });
+
+  it("does not pad a core target — the padding would eat the reorder band", () => {
+    const core: DropTarget[] = [{ id: "a", rect: rect(0, 0, 100, 100), core: 0.5 }];
+    expect(folderAtPoint(80, 50, core)).toBe(null); // 5px outside the core, under the pad
+  });
+});
+
+describe("insertionIndex", () => {
+  // Two rows of two 100px tiles, 20px apart.
+  const tiles: GridTile[] = [
+    { id: "a", rect: rect(0, 0, 100, 100) },
+    { id: "b", rect: rect(120, 0, 220, 100) },
+    { id: "c", rect: rect(0, 120, 100, 220) },
+    { id: "d", rect: rect(120, 120, 220, 220) },
+  ];
+
+  it("inserts before or after a tile depending on which half is under the pointer", () => {
+    expect(insertionIndex(20, 50, tiles)).toBe(0); // left half of 'a'
+    expect(insertionIndex(80, 50, tiles)).toBe(1); // right half of 'a'
+    expect(insertionIndex(140, 50, tiles)).toBe(1); // left half of 'b'
+    expect(insertionIndex(200, 50, tiles)).toBe(2); // right half of 'b'
+  });
+
+  it("resolves the gutter between two tiles to the seam between them", () => {
+    expect(insertionIndex(110, 50, tiles)).toBe(1);
+  });
+
+  it("reads the right row, so a wrapped grid inserts where it looks like it will", () => {
+    expect(insertionIndex(20, 170, tiles)).toBe(2); // before 'c', on the second row
+    expect(insertionIndex(200, 170, tiles)).toBe(4); // past 'd' — the end of the grid
+  });
+
+  it("still answers past the ragged tail of the last row", () => {
+    expect(insertionIndex(400, 170, tiles)).toBe(4);
+    expect(insertionIndex(20, 400, tiles)).toBe(2); // below the grid, under 'c'
+  });
+
+  it("puts the first tile of an empty grid at index 0", () => {
+    expect(insertionIndex(50, 50, [])).toBe(0);
+  });
+
+  describe("list axis", () => {
+    // Three full-width 56px rows, stacked — the list view's layout.
+    const rows: GridTile[] = [
+      { id: "a", rect: rect(0, 0, 360, 56) },
+      { id: "b", rect: rect(0, 56, 360, 112) },
+      { id: "c", rect: rect(0, 112, 360, 168) },
+    ];
+
+    it("splits a row across its middle, so a drop lands above or below it", () => {
+      expect(insertionIndex(180, 10, rows, "list")).toBe(0); // top half of 'a'
+      expect(insertionIndex(180, 46, rows, "list")).toBe(1); // bottom half of 'a'
+      expect(insertionIndex(180, 66, rows, "list")).toBe(1); // top half of 'b'
+      expect(insertionIndex(180, 160, rows, "list")).toBe(3); // past 'c' — end of the list
+    });
+
+    it("ignores which side of a row the finger is on", () => {
+      // A row spans the screen, so the board's left/right rule would put the seam in the
+      // middle of the title — same y must give the same answer either side.
+      expect(insertionIndex(10, 10, rows, "list")).toBe(0);
+      expect(insertionIndex(350, 10, rows, "list")).toBe(0);
+      expect(insertionIndex(10, 46, rows, "list")).toBe(1);
+      expect(insertionIndex(350, 46, rows, "list")).toBe(1);
+    });
+
+    it("leaves the board's left/right rule alone", () => {
+      expect(insertionIndex(350, 10, rows)).toBe(1); // right half of 'a', grid axis
+      expect(insertionIndex(10, 10, rows)).toBe(0);
+    });
   });
 });

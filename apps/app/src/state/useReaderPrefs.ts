@@ -1,12 +1,20 @@
 import { create } from "zustand";
 
 /**
- * PDF reader display preferences — device-local, like `useSheetPrefs`.
+ * Sheet reader display preferences — device-local, like `useSheetPrefs`.
  *
  * These change how the sheet is DRAWN and how it PAGES, not what the document is, so they
  * are the player's per-device taste rather than document data: a big iPad wants a two-page
  * spread and a warm tint at night; a phone does not. They live in localStorage, unsynced,
  * and are read by `PdfReader` (and honoured on export where they change pixels).
+ *
+ * SHARED BY BOTH READERS. `warmColors`, `miniPreview` and `hideStatusBar` are also read by
+ * `FullscreenScore`, the engraved-score reader — how this player likes to read is a property of
+ * the player, not of which kind of file is open, so a scan and a score must not disagree about
+ * them. The rest are still the scan reader's alone, because they describe things only a raster
+ * document has: `spreadMode`/`coverAlone` pair up FIXED pages (a score re-flows, and pairs its
+ * own via `useSheetPrefs.landscapeSpread`), and `pageAnim` drives PdfReader's synthetic
+ * page-turn navigator, which the score readers do not have.
  *
  *  - `warmColors`: tint the paper toward warm cream instead of stark white (an amber
  *    multiply layer over the pages — see PdfReader's warm overlay — so black notation stays
@@ -17,10 +25,18 @@ import { create } from "zustand";
  *    page. Restored when the reader closes.
  *  - `spreadMode`: `auto` shows a two-page spread in landscape (the default, matching a music
  *    stand); `single` forces one page at a time even sideways.
- *  - `pageAnim`: how a PROGRAMMATIC page turn (an arrow, a bookmark jump, a filmstrip tap,
- *    an edge auto-turn) animates. `slide` is the smooth scroll the reader has always used;
- *    `book` adds a page-flip; `instant` jumps with no animation. A manual swipe is direct
- *    manipulation and always tracks the finger regardless.
+ *  - `coverAlone`: how the spread PAIRS UP. Off (the default) pairs from the first page —
+ *    [1,2] [3,4] … — so an odd page count leaves the LAST page standing alone. On gives page 1 a
+ *    screen to itself and pairs the rest — [1] [2,3] [4,5] … — the way a printed book opens, which
+ *    is what a player wants when page 1 is a title/cover and the music proper starts on page 2.
+ *    Only bites while a spread is actually showing; one page per screen is unaffected.
+ *  - `pageAnim`: how a page turn animates — a swipe's settle as much as a bookmark jump or a
+ *    filmstrip tap. `slide` is the smooth scroll the reader has always used; `book` jumps under a
+ *    page-flip leaf; `instant` jumps with no animation. The DRAG is always direct manipulation
+ *    (the pages track the finger in every mode); only the turn it commits to is animated. Note
+ *    that anything but `slide` makes the reader drive the finger's turn by hand instead of leaving
+ *    it to native scroll-snap, because a native turn offers no release to animate — see
+ *    `handTurn` in PdfReader.
  */
 export type SpreadMode = "auto" | "single";
 export type PageAnim = "slide" | "book" | "instant";
@@ -29,6 +45,7 @@ const WARM_KEY = "tentacle.reader.warmColors";
 const MINI_KEY = "tentacle.reader.miniPreview";
 const HIDE_STATUS_KEY = "tentacle.reader.hideStatusBar";
 const SPREAD_KEY = "tentacle.reader.spread";
+const COVER_KEY = "tentacle.reader.coverAlone";
 const ANIM_KEY = "tentacle.reader.pageAnim";
 
 function loadBool(key: string, dflt: boolean): boolean {
@@ -67,11 +84,13 @@ interface ReaderPrefsState {
   miniPreview: boolean;
   hideStatusBar: boolean;
   spreadMode: SpreadMode;
+  coverAlone: boolean;
   pageAnim: PageAnim;
   setWarmColors: (v: boolean) => void;
   setMiniPreview: (v: boolean) => void;
   setHideStatusBar: (v: boolean) => void;
   setSpreadMode: (m: SpreadMode) => void;
+  setCoverAlone: (v: boolean) => void;
   setPageAnim: (a: PageAnim) => void;
 }
 
@@ -80,6 +99,7 @@ export const useReaderPrefs = create<ReaderPrefsState>((set) => ({
   miniPreview: loadBool(MINI_KEY, true),
   hideStatusBar: loadBool(HIDE_STATUS_KEY, false),
   spreadMode: loadSpread(),
+  coverAlone: loadBool(COVER_KEY, false),
   pageAnim: loadAnim(),
   setWarmColors: (warmColors) => {
     saveBool(WARM_KEY, warmColors);
@@ -100,6 +120,10 @@ export const useReaderPrefs = create<ReaderPrefsState>((set) => ({
       /* storage unavailable */
     }
     set({ spreadMode });
+  },
+  setCoverAlone: (coverAlone) => {
+    saveBool(COVER_KEY, coverAlone);
+    set({ coverAlone });
   },
   setPageAnim: (pageAnim) => {
     try {

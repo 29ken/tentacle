@@ -1,14 +1,19 @@
+import { useEffect } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, PeopleIcon, PersonIcon, ShareIcon } from "../ui/icons.tsx";
-import { Mascot } from "../quests/widgets.tsx";
+import { Mascot, StreakFlame, streakTier } from "../quests/widgets.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { formatDuration, todayMs } from "../state/studioTime.ts";
+import { formatDuration, formatPractisedTime, todayMs, weekMs } from "../state/studioTime.ts";
+import { streakDays } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { StudioView } from "../studio/StudioView.tsx";
 
 interface KaraokeViewProps {
   /** Leave the full-screen studio flow (back arrow → previous tab). */
   onExit: () => void;
-  /** "Find a piece" → the Library tab (used inside the Studio). */
+  /** "Play a piece" → the Library, opened studio-style (no bottom nav). */
   onFindMusic: () => void;
   /** Open strings & bow control warm-up (used inside the Studio). */
   onWarmup: () => void;
@@ -25,13 +30,41 @@ interface KaraokeViewProps {
 }
 
 /**
- * Karaoke — the Studio door. A full-screen, isolated "get ready to practice"
- * screen (the bottom nav is hidden the whole time this tab is active — see
- * App.tsx). It's built in the home screen's language: a dark hero with Inky,
- * then a warm bento of "rooms". Tapping a room opens the studio in that
- * visibility, forking the whole tab into StudioView (tools + the sheet-music
- * funnel). The session lives in useStudioSession so it survives launching a
- * tool, which unmounts this tab.
+ * Public/friends studios are deferred on a backend budget (see the matching flag
+ * in community/CommunityView.tsx, which hides the "Live now" browse list). With
+ * nowhere to be discovered from, going live would only burn the 12s presence
+ * heartbeat, so the door offers the private room alone. Flip to `true` to bring
+ * the Friends/Everyone rooms back — presence and the room UI are untouched.
+ */
+const SOCIAL_STUDIOS_ENABLED = false;
+
+/** One motivational line a day, rotating with the local calendar (stable for
+ *  the whole day, fresh the next) — the door greets you, not a config screen. */
+const MOTTOS = [
+  "Make today count",
+  "Small steps, big sound",
+  "Every note counts",
+  "Show up and play",
+  "Your future self is listening",
+  "Practice makes progress",
+];
+
+function dailyMotto(d: Date = new Date()): string {
+  // Mixed-radix day stamp: distinct for consecutive days, constant within one.
+  const stamp = d.getFullYear() * 372 + d.getMonth() * 31 + (d.getDate() - 1);
+  return MOTTOS[stamp % MOTTOS.length];
+}
+
+/**
+ * Karaoke — the Studio door. A "get ready to practice" screen that sits on a
+ * root tab like Home or Community, so the bottom nav stays put underneath it
+ * (App.tsx). One integrated ink page (no hero-card-plus-tile split): the
+ * motivation lives up top — Inky, a rotating motto, streak/practice-time
+ * chips — and "Start Studio" is pinned at the foot of the screen. Tapping it
+ * opens the studio, forking the whole tab into StudioView (tools + the
+ * sheet-music funnel) — and *that* is when the nav goes away, so the room is
+ * full-screen and "Leave studio" is the way out. The session lives in
+ * useStudioSession so it survives launching a tool, which unmounts this tab.
  */
 export function KaraokeView({
   onExit,
@@ -46,7 +79,40 @@ export function KaraokeView({
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
   const today = useStudioSession((s) => todayMs(s.totals));
+  const week = useStudioSession((s) => weekMs(s.totals));
   const signedIn = useCommunityAuth((s) => s.token !== null);
+  const runs = useHistory((s) => s.runs);
+  const frozenDays = useGamification((s) => s.frozenDays);
+  const streakOverride = useStreakOverride((s) => s.value);
+  const streak =
+    streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
+
+  // The door is edge-to-edge ink, all the way under the iOS status bar — flip
+  // the status text light while it shows, and put it back on the way out (same
+  // mount/unmount pattern as the PDF reader's hideStatusBar). No-op on web.
+  useEffect(() => {
+    if (inStudio) return; // the room (StudioView) keeps the normal status bar
+    let alive = true;
+    (async () => {
+      try {
+        const { StatusBar, Style } = await import("@capacitor/status-bar");
+        if (alive) await StatusBar.setStyle({ style: Style.Dark });
+      } catch {
+        /* StatusBar plugin not available (e.g. web) — ignore. */
+      }
+    })();
+    return () => {
+      alive = false;
+      (async () => {
+        try {
+          const { StatusBar, Style } = await import("@capacitor/status-bar");
+          await StatusBar.setStyle({ style: Style.Default });
+        } catch {
+          /* ignore */
+        }
+      })();
+    };
+  }, [inStudio]);
 
   if (inStudio) {
     return (
@@ -64,76 +130,118 @@ export function KaraokeView({
 
   return (
     <div className="studio-door">
-      <div className="studio-door-top">
-        <button className="studio-door-back" onClick={onExit} aria-label="Back">
-          <ArrowLeftIcon />
-        </button>
-      </div>
-
-      {/* Dark ink hero — the home screen's focal motif: kicker, big title, Inky
-          lounging over the concentric "sound rings". */}
+      {/* One ink surface for the whole page — rings behind, back arrow on top,
+          the motivation block centred, and the start CTA at the foot. */}
       <div className="studio-door-hero">
         <span className="studio-door-rings" aria-hidden="true" />
-        <span className="studio-door-hero-body">
+
+        <div className="studio-door-top">
+          <button className="studio-door-back" onClick={onExit} aria-label="Back">
+            <ArrowLeftIcon />
+          </button>
+        </div>
+
+        <div className="studio-door-main">
           <span className="studio-door-kicker">Studio</span>
-          <span className="studio-door-title">Let&apos;s practice</span>
+          <span className="studio-door-mascot">
+            <Mascot
+              happy={today > 0 || runs.length > 0}
+              size={140}
+              interactive
+              fireEyes={streakTier(streak) >= 3}
+            />
+          </span>
+          <span className="studio-door-title">{dailyMotto()}</span>
           <span className="studio-door-sub">
             {today > 0
               ? `${formatDuration(today)} practised today — back for more?`
               : "Your room for the tuner, metronome, scales and pieces — all in one place."}
           </span>
-        </span>
-        <span className="studio-door-mascot" aria-hidden="true">
-          <Mascot happy size={104} />
-        </span>
+
+          {(streak > 0 || today > 0 || week > today) && (
+            <div className="studio-door-stats">
+              {streak > 0 && (
+                <span className="studio-door-stat">
+                  <StreakFlame streak={streak} size={20} />
+                  <b>{streak}</b>
+                  <em>day streak</em>
+                </span>
+              )}
+              {today > 0 && (
+                <span className="studio-door-stat">
+                  <b>{formatDuration(today)}</b>
+                  <em>today</em>
+                </span>
+              )}
+              {week > today && (
+                <span className="studio-door-stat">
+                  <b>{formatPractisedTime(Math.floor(week / 60000))}</b>
+                  <em>this week</em>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="studio-door-start">
+          {SOCIAL_STUDIOS_ENABLED ? (
+            <>
+              <span className="studio-door-label">Choose your room</span>
+              <div className="studio-door-rooms">
+                <button className="studio-room-tile" onClick={() => enterStudio("private")}>
+                  <span className="studio-room-ico" aria-hidden="true">
+                    <PersonIcon />
+                  </span>
+                  <span className="studio-room-name">Just me</span>
+                  <span className="studio-room-desc">A private room — no one watching.</span>
+                </button>
+
+                <button
+                  className="studio-room-tile"
+                  disabled={!signedIn}
+                  onClick={() => enterStudio("friends")}
+                >
+                  <span className="studio-room-ico" aria-hidden="true">
+                    <PeopleIcon />
+                  </span>
+                  <span className="studio-room-name">Friends</span>
+                  <span className="studio-room-desc">Let friends drop in and cheer you on.</span>
+                </button>
+
+                <button
+                  className="studio-room-tile wide"
+                  disabled={!signedIn}
+                  onClick={() => enterStudio("public")}
+                >
+                  <span className="studio-room-ico" aria-hidden="true">
+                    <ShareIcon />
+                  </span>
+                  <span className="studio-room-text">
+                    <span className="studio-room-name">Everyone</span>
+                    <span className="studio-room-desc">
+                      Go live — anyone in the community can watch you play.
+                    </span>
+                  </span>
+                  <ChevronRightIcon />
+                </button>
+              </div>
+              {!signedIn && (
+                <p className="studio-door-hint">
+                  Sign in (Account tab) to practise with friends or go live.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="studio-door-start-hint">A private room — no one watching.</span>
+              <button className="studio-door-start-btn" onClick={() => enterStudio("private")}>
+                Start Studio
+                <ChevronRightIcon />
+              </button>
+            </>
+          )}
+        </div>
       </div>
-
-      <span className="studio-door-label">Choose your room</span>
-
-      <div className="studio-door-rooms">
-        <button className="studio-room-tile" onClick={() => enterStudio("private")}>
-          <span className="studio-room-ico" aria-hidden="true">
-            <PersonIcon />
-          </span>
-          <span className="studio-room-name">Just me</span>
-          <span className="studio-room-desc">A private room — no one watching.</span>
-        </button>
-
-        <button
-          className="studio-room-tile"
-          disabled={!signedIn}
-          onClick={() => enterStudio("friends")}
-        >
-          <span className="studio-room-ico" aria-hidden="true">
-            <PeopleIcon />
-          </span>
-          <span className="studio-room-name">Friends</span>
-          <span className="studio-room-desc">Let friends drop in and cheer you on.</span>
-        </button>
-
-        <button
-          className="studio-room-tile wide"
-          disabled={!signedIn}
-          onClick={() => enterStudio("public")}
-        >
-          <span className="studio-room-ico" aria-hidden="true">
-            <ShareIcon />
-          </span>
-          <span className="studio-room-text">
-            <span className="studio-room-name">Everyone</span>
-            <span className="studio-room-desc">
-              Go live — anyone in the community can watch you play.
-            </span>
-          </span>
-          <ChevronRightIcon />
-        </button>
-      </div>
-
-      {!signedIn && (
-        <p className="studio-door-hint">
-          Sign in (Account tab) to practise with friends or go live.
-        </p>
-      )}
     </div>
   );
 }

@@ -139,6 +139,16 @@ interface RecordingsState {
   rename: (id: string, title: string, storage?: RecordingStorage) => void;
   /** Delete a take: drop the metadata AND its audio blob. */
   remove: (id: string, storage?: RecordingStorage) => Promise<void>;
+  /**
+   * Forget every take's remembered PAGE, keeping the takes themselves.
+   *
+   * A page number is only meaningful against the pagination it was captured on. A PDF's is part of
+   * the file and never moves, but an engraved score re-flows — a note-size preset, a page-turn
+   * edit, a switch between the readers — and a stale number would send the player to different
+   * music while still claiming `p.5`. Dropping it to 0 makes the panel show no jump chip, which is
+   * the honest answer: the take is intact, we just no longer know where it was played.
+   */
+  clearPages: (storage?: RecordingStorage) => void;
 }
 
 export const useRecordings = create<RecordingsState>((set, get) => ({
@@ -170,6 +180,13 @@ export const useRecordings = create<RecordingsState>((set, get) => ({
     storage.setItem(recordingsKey(scoreId), serializeRecordings(next));
     set({ list: next });
     return rec;
+  },
+  clearPages: (storage = defaultStorage) => {
+    const { scoreId, list } = get();
+    if (!scoreId || !list.some((r) => r.page > 0)) return; // nothing to forget — no write, no render
+    const next = list.map((r) => (r.page > 0 ? { ...r, page: 0 } : r));
+    storage.setItem(recordingsKey(scoreId), serializeRecordings(next));
+    set({ list: next });
   },
   rename: (id, title, storage = defaultStorage) => {
     const { scoreId, list } = get();

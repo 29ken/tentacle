@@ -20,6 +20,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { tapLight } from "./haptics.ts";
 
 export interface SelectOption {
   value: string;
@@ -90,7 +91,12 @@ export function Select({
   const choose = useCallback(
     (opt: SelectOption) => {
       close(true);
-      if (opt.value !== current) onChange(opt.value);
+      // Only when the value moves — re-picking what's already selected just
+      // dismisses the menu, and a tick there would report a change that isn't.
+      if (opt.value !== current) {
+        tapLight();
+        onChange(opt.value);
+      }
     },
     [close, current, onChange],
   );

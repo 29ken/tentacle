@@ -60,15 +60,16 @@ import { useDockDrag } from "./useDockDrag.ts";
 export type PenStyle = "ball" | "fountain";
 
 /**
- * The tools the bar can offer.
+ * The tools the bar can offer — every `penRouting.AnnotTool`, `text` included.
  *
- * A superset of `penRouting.AnnotTool` by exactly one member: `text`. Free text is only
- * placeable on a surface with a stable pixel page (a scan), because a text mark on engraved
- * notation needs a re-layout-proof anchor and a place to type that is not under the keyboard —
- * so `ScoreView` passes `allowText={false}` and the button is not rendered rather than being
- * rendered inert. Everything else routes straight through `penRouting.routePointer`.
+ * `text` was once palette-only, because free text needs a re-layout-proof anchor and a place to
+ * type that is not under the keyboard, and only a fixed raster page (a scan) offered both. The
+ * FROZEN engraving now offers the first (it is laid out once and zoomed by transform, so a pixel
+ * anchor holds) and the score shells dock a composer panel clear of the keyboard for the second —
+ * so the score readers pass `allowText` too. A surface that still wants it hidden omits the prop
+ * and the button is not rendered, rather than rendered inert.
  */
-export type PaletteTool = AnnotTool | "text";
+export type PaletteTool = AnnotTool;
 
 /**
  * Minimum tap target, in CSS pixels.
