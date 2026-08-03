@@ -665,6 +665,7 @@ export function App() {
             onTargetOpened={() => setCommunityTarget(null)}
             onSignIn={openWelcome}
             onPlayScore={playScore}
+            onOpenScales={() => push("scales")}
           />
         );
       case "karaoke":

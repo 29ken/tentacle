@@ -62,6 +62,7 @@ export function CommunityView({
   onTargetOpened,
   onSignIn,
   onPlayScore,
+  onOpenScales,
 }: {
   /** Opening tab — "profile" when arriving from the Account header. */
   initialTab?: "feed" | "people" | "profile";
@@ -76,6 +77,9 @@ export function CommunityView({
   /** Open a library score in the play view — used when a repertoire piece is
    *  tapped through into its sheet music (Play along live / Score a recording). */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Open the Scales tool. A class assignment can set a scale, and a scale has
+   *  no sheet to open — the Scales tool is what generates and grades it. */
+  onOpenScales?: () => void;
 }) {
   const { token, user, setUser, signOut } = useCommunityAuth();
   const [tab, setTab] = useState<"feed" | "people" | "studios" | "classes" | "profile">(initialTab);
@@ -161,6 +165,7 @@ export function CommunityView({
         onBack={() => setViewingClass(null)}
         onOpenUser={openUser}
         onPlayScore={onPlayScore}
+        onOpenScales={onOpenScales}
       />
     );
   }

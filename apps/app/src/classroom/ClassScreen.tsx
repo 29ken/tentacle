@@ -27,6 +27,7 @@ export function ClassroomScreen({
   onBack,
   onOpenUser,
   onPlayScore,
+  onOpenScales,
 }: {
   token: string;
   classId: number;
@@ -34,10 +35,13 @@ export function ClassroomScreen({
   onOpenUser: (username: string) => void;
   /** Open an attached piece's sheet music in the play view. */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Open the Scales tool — where an assigned scale is played and graded. */
+  onOpenScales?: () => void;
 }) {
   const [cls, setCls] = useState<ClassroomDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<ClassTab>("stream");
+  const [renaming, setRenaming] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,10 +89,32 @@ export function ClassroomScreen({
           <strong>{cls.name}</strong>
         </div>
         <div className="class-banner">
-          <span className="class-banner-name">{cls.name}</span>
+          {renaming ? (
+            <ClassRename
+              token={token}
+              classId={cls.id}
+              current={cls.name}
+              onDone={(updated) => {
+                if (updated) setCls(updated);
+                setRenaming(false);
+              }}
+            />
+          ) : (
+            <span className="class-banner-name">{cls.name}</span>
+          )}
           <span className="class-banner-sub">
             {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
             {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
+            {/* A class named in a hurry on day one shouldn't have to be rebuilt
+                to get a better name. */}
+            {isTeacher && !renaming && (
+              <>
+                {" · "}
+                <button className="text-btn" onClick={() => setRenaming(true)}>
+                  Rename
+                </button>
+              </>
+            )}
           </span>
         </div>
         <div className="segmented class-tabs" role="tablist">
@@ -126,6 +152,7 @@ export function ClassroomScreen({
           isTeacher={isTeacher}
           onChanged={setCls}
           onPlayScore={onPlayScore}
+          onOpenScales={onOpenScales}
         />
       )}
       {tab === "people" && (
@@ -140,5 +167,63 @@ export function ClassroomScreen({
       )}
       {tab === "grades" && isTeacher && <GradesTab token={token} classId={cls.id} />}
     </>
+  );
+}
+
+/** Rename the class in place (teacher only). The code, roster and every
+ *  assignment are untouched — only the name moves. */
+function ClassRename({
+  token,
+  classId,
+  current,
+  onDone,
+}: {
+  token: string;
+  classId: number;
+  current: string;
+  onDone: (updated: ClassroomDetail | null) => void;
+}) {
+  const [name, setName] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    const next = name.trim();
+    if (!next || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await community.renameClassroom(token, classId, next));
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <span className="row" style={{ gap: 6 }}>
+        <input
+          type="text"
+          value={name}
+          maxLength={60}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save();
+            if (e.key === "Escape") onDone(null);
+          }}
+          style={{ flex: 1, minWidth: 0 }}
+          aria-label="Class name"
+          autoFocus
+        />
+        <button className="primary" onClick={() => void save()} disabled={busy || !name.trim()}>
+          Save
+        </button>
+        <button className="text-btn" onClick={() => onDone(null)} disabled={busy}>
+          Cancel
+        </button>
+      </span>
+      {error && <span className="status-bad">{error}</span>}
+    </span>
   );
 }

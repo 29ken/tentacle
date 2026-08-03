@@ -15,6 +15,8 @@ import {
   pieceKey,
   playedPieceKeys,
   requiresRecording,
+  isScalePiece,
+  SCALE_SOURCE,
   type Assignment,
   type AssignmentPiece,
   type AssignmentProgress,
@@ -23,6 +25,7 @@ import {
   type ClassroomDetail,
 } from "../api/community.ts";
 import { armHomework } from "./homeworkReporter.ts";
+import { FeedbackThread } from "./Feedback.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
@@ -44,7 +47,9 @@ function pieceToScore(piece: AssignmentPiece): LibraryScore {
   };
 }
 
-/** Map a Library search result into the reference we attach to an assignment. */
+/** Map a Library search result into the reference we attach to an assignment.
+ *  A scale is marked as one by its `kind`, since a LibraryScore's own kind only
+ *  spans the sheet formats — what identifies it either way is `source`. */
 function scoreToPiece(score: LibraryScore): AssignmentPiece {
   return {
     source: score.source,
@@ -52,7 +57,7 @@ function scoreToPiece(score: LibraryScore): AssignmentPiece {
     title: score.title,
     composer: score.composer ?? null,
     instrument: score.instrument ?? null,
-    kind: score.kind ?? "musicxml",
+    kind: score.source === SCALE_SOURCE ? "scale" : (score.kind ?? "musicxml"),
     musicxml_url: score.musicxml_url,
   };
 }
@@ -67,12 +72,15 @@ export function ClassworkTab({
   isTeacher,
   onChanged,
   onPlayScore,
+  onOpenScales,
 }: {
   token: string;
   cls: ClassroomDetail;
   isTeacher: boolean;
   onChanged: (updated: ClassroomDetail) => void;
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Open the Scales tool — where an assigned scale is played and graded. */
+  onOpenScales?: () => void;
 }) {
   // Which composer the teacher's "+ Create" bar has open, if any.
   const [creating, setCreating] = useState<"assignment" | "topic" | null>(null);
@@ -98,7 +106,9 @@ export function ClassworkTab({
         classId={cls.id}
         token={token}
         isTeacher={isTeacher}
+        topics={topics}
         onPlayScore={onPlayScore}
+        onOpenScales={onOpenScales}
         onChanged={onChanged}
         onDoneToggled={(done) =>
           onChanged({
@@ -148,8 +158,8 @@ export function ClassworkTab({
           token={token}
           classId={cls.id}
           topics={topics}
-          onPosted={(updated) => {
-            onChanged(updated);
+          onDone={(updated) => {
+            if (updated) onChanged(updated);
             setCreating(null);
           }}
         />
@@ -293,23 +303,31 @@ function TopicComposer({
 /** Teacher's "post an assignment" form — a titled card with labelled fields and
  *  the Library pieces you attach (not type), echoing Google Classroom's composer.
  *  One assignment can set several pieces: a scale, an etude, the repertoire. */
+/** Posts a new assignment, or — given `editing` — changes one that's already up.
+ *  Both go through the same form because they're the same decision; the only
+ *  difference is that saving an edit PATCHes, which keeps every attempt and
+ *  turned-in take attached to the assignment instead of cascading them away. */
 function AssignmentComposer({
   token,
   classId,
   topics,
-  onPosted,
+  editing,
+  onDone,
 }: {
   token: string;
   classId: number;
   topics: ClassTopic[];
-  onPosted: (updated: ClassroomDetail) => void;
+  editing?: Assignment;
+  onDone: (updated: ClassroomDetail | null) => void;
 }) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [pieces, setPieces] = useState<LibraryScore[]>([]);
+  const [title, setTitle] = useState(editing?.title ?? "");
+  const [body, setBody] = useState(editing?.body ?? "");
+  const [pieces, setPieces] = useState<LibraryScore[]>(
+    editing ? assignmentPieces(editing).map(pieceToScore) : [],
+  );
   const [picking, setPicking] = useState(false);
-  const [due, setDue] = useState("");
-  const [topicId, setTopicId] = useState<number | null>(null);
+  const [due, setDue] = useState(editing?.due_at ?? "");
+  const [topicId, setTopicId] = useState<number | null>(editing?.topic_id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -327,19 +345,32 @@ function AssignmentComposer({
     setBusy(true);
     setError(null);
     try {
-      const updated = await community.addAssignment(token, classId, {
-        title: title.trim(),
-        body: body.trim(),
-        pieces: pieces.map(scoreToPiece),
-        due_at: due || null,
-        topic_id: topicId,
-      });
-      setTitle("");
-      setBody("");
-      setPieces([]);
-      setDue("");
-      setTopicId(null);
-      onPosted(updated);
+      // The teacher is looking at the whole form, so an edit sends the whole
+      // form — the server's "only write what's sent" rule is what protects a
+      // caller that deliberately sends a subset, not this one.
+      const updated = editing
+        ? await community.editAssignment(token, classId, editing.id, {
+            title: title.trim(),
+            body: body.trim(),
+            pieces: pieces.map(scoreToPiece),
+            due_at: due || null,
+            topic_id: topicId,
+          })
+        : await community.addAssignment(token, classId, {
+            title: title.trim(),
+            body: body.trim(),
+            pieces: pieces.map(scoreToPiece),
+            due_at: due || null,
+            topic_id: topicId,
+          });
+      if (!editing) {
+        setTitle("");
+        setBody("");
+        setPieces([]);
+        setDue("");
+        setTopicId(null);
+      }
+      onDone(updated);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -351,7 +382,7 @@ function AssignmentComposer({
     <div className="panel">
       <div className="composer-head">
         <span className="composer-rail" aria-hidden="true" />
-        <strong>New assignment</strong>
+        <strong>{editing ? "Edit assignment" : "New assignment"}</strong>
       </div>
 
       <label className="composer-field">
@@ -434,8 +465,13 @@ function AssignmentComposer({
 
       {error && <p className="form-error">{error}</p>}
       <div className="composer-actions">
+        {editing && (
+          <button className="text-btn" onClick={() => onDone(null)} disabled={busy}>
+            Cancel
+          </button>
+        )}
         <button className="primary" disabled={busy || !title.trim()} onClick={post}>
-          {busy ? "Posting…" : "Post assignment"}
+          {busy ? "Saving…" : editing ? "Save changes" : "Post assignment"}
         </button>
       </div>
 
@@ -456,31 +492,49 @@ function AssignmentCard({
   classId,
   token,
   isTeacher,
+  topics,
   onChanged,
   onDoneToggled,
   onPlayScore,
+  onOpenScales,
 }: {
   assignment: Assignment;
   classId: number;
   token: string;
   isTeacher: boolean;
+  /** The class's topics, so the edit form can re-file this assignment. */
+  topics: ClassTopic[];
   onChanged: (updated: ClassroomDetail) => void;
   onDoneToggled: (done: boolean) => void;
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  onOpenScales?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [showProgress, setShowProgress] = useState(false);
+  // The student's own feedback thread, and the teacher's edit form.
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [editing, setEditing] = useState(false);
   const pieces = assignmentPieces(assignment);
   const playedKeys = playedPieceKeys(assignment);
   // With a piece set, turning in means submitting a graded take from the play
   // view — there is no box to tick (and the server would refuse one).
   const byRecording = requiresRecording(assignment);
-  // Past-due and not handed in: Google Classroom's "Missing".
+  // Past-due and not handed in: Google Classroom's "Missing". The server now
+  // computes this (`due_state`), which is the number that counts — every surface
+  // then agrees on it. The local date comparison stays as the fallback for a
+  // server that predates the field.
   const missing =
     !isTeacher &&
-    assignment.due_at != null &&
-    assignment.due_at < localToday() &&
-    (byRecording ? !assignment.submitted : !assignment.done);
+    (assignment.due_state != null
+      ? assignment.due_state === "overdue"
+      : assignment.due_at != null &&
+        assignment.due_at < localToday() &&
+        (byRecording ? !assignment.submitted : !assignment.done));
+  // Due soon but not yet late — the nudge before the nag.
+  const dueSoon =
+    !isTeacher && (assignment.due_state === "today" || assignment.due_state === "soon");
+  // A reply the student hasn't opened.
+  const hasReply = !isTeacher && (assignment.comments_from_others ?? 0) > 0;
 
   const toggleDone = async () => {
     if (busy) return;
@@ -541,9 +595,16 @@ function AssignmentCard({
                     // piece. Teachers previewing their own assignment shouldn't
                     // count as a turn-in.
                     if (!isTeacher) armHomework(classId, assignment, piece);
-                    onPlayScore(pieceToScore(piece), "live");
+                    // A scale has no sheet to open — it's generated by the Scales
+                    // tool, which is also what grades it, so send them there.
+                    if (isScalePiece(piece)) onOpenScales?.();
+                    else onPlayScore(pieceToScore(piece), "live");
                   }}
-                  aria-label={`Open sheet music for ${piece.title}`}
+                  aria-label={
+                    isScalePiece(piece)
+                      ? `Practise ${piece.title} in Scales`
+                      : `Open sheet music for ${piece.title}`
+                  }
                 >
                   <span className="assignment-piece-icon" aria-hidden="true">
                     <NoteIcon />
@@ -551,8 +612,10 @@ function AssignmentCard({
                   <span className="assignment-piece-text">
                     <span className="assignment-piece-title">{piece.title}</span>
                     <span className="assignment-piece-sub">
-                      {[piece.composer, piece.instrument].filter(Boolean).join(" · ") ||
-                        "Tap to open & play along"}
+                      {isScalePiece(piece)
+                        ? "Tap to practise it in Scales"
+                        : [piece.composer, piece.instrument].filter(Boolean).join(" · ") ||
+                          "Tap to open & play along"}
                     </span>
                   </span>
                   {/* Per piece, so a multi-piece assignment shows what's left. */}
@@ -581,7 +644,21 @@ function AssignmentCard({
           )}
 
           <span className="assignment-meta hint">
-            {assignment.due_at && <span className="chip">Due {assignment.due_at}</span>}
+            {assignment.due_at && (
+              <span
+                className="chip"
+                // Due soon reads warm rather than alarming — the nudge before the
+                // "Missing" nag, which is the only thing that goes red.
+                style={
+                  dueSoon
+                    ? { background: "var(--grade-yellow-container)", borderColor: "transparent" }
+                    : undefined
+                }
+              >
+                Due {assignment.due_at}
+                {assignment.due_state === "today" && " · today"}
+              </span>
+            )}
             {missing && <span className="chip chip-missing">Missing</span>}
             {/* Turned in: the take AND its grade are with the teacher. */}
             {!isTeacher && byRecording && assignment.submitted && (
@@ -589,8 +666,15 @@ function AssignmentCard({
                 ✓ Turned in
                 {assignment.submitted_best != null &&
                   ` · ${Math.round(assignment.submitted_best)}`}
+                {/* A hand-marked grade says so, and shows what the engine gave —
+                    the student is never left wondering why a number moved. */}
+                {assignment.overridden && " ✎"}
               </span>
             )}
+            {!isTeacher && assignment.overridden && assignment.engine_best != null && (
+              <span className="hint">marked by your teacher (engine gave {Math.round(assignment.engine_best)})</span>
+            )}
+            {!isTeacher && assignment.late && <span className="chip chip-missing">Turned in late</span>}
             {!isTeacher && assignment.verified && (
               <span className="chip">
                 {/* With several pieces set, say how many are behind you. */}
@@ -614,6 +698,19 @@ function AssignmentCard({
             ) : (
               <span>{timeAgo(assignment.created_at)}</span>
             )}
+            {/* The student's private thread with their teacher about this work. */}
+            {!isTeacher && (
+              <button
+                className="text-btn"
+                onClick={() => setShowFeedback((v) => !v)}
+                aria-expanded={showFeedback}
+              >
+                {assignment.comment_count
+                  ? `Feedback (${assignment.comment_count})`
+                  : "Ask your teacher"}
+                {hasReply && " •"}
+              </button>
+            )}
           </span>
           {/* Say what turning this in takes, so the missing checkbox reads as a
               different flow rather than a broken one. */}
@@ -625,14 +722,49 @@ function AssignmentCard({
             </span>
           )}
 
+          {!isTeacher && showFeedback && (
+            <FeedbackThread
+              token={token}
+              classId={classId}
+              assignmentId={assignment.id}
+              placeholder="Ask about this homework…"
+            />
+          )}
+
           {isTeacher && showProgress && (
             <ProgressPanel token={token} classId={classId} assignmentId={assignment.id} />
           )}
+
+          {/* Editing keeps every attempt and turned-in take on the assignment —
+              before this, fixing a typo meant delete-and-repost, which took all
+              of that with it. */}
+          {isTeacher && editing && (
+            <AssignmentComposer
+              token={token}
+              classId={classId}
+              topics={topics}
+              editing={assignment}
+              onDone={(updated) => {
+                setEditing(false);
+                if (updated) onChanged(updated);
+              }}
+            />
+          )}
         </div>
         {isTeacher && (
-          <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
-            Delete
-          </button>
+          <span className="row" style={{ gap: 4, alignItems: "flex-start" }}>
+            <button
+              className="text-btn"
+              onClick={() => setEditing((v) => !v)}
+              aria-expanded={editing}
+              aria-label="Edit this assignment"
+            >
+              Edit
+            </button>
+            <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
+              Delete
+            </button>
+          </span>
         )}
       </div>
     </div>
@@ -649,18 +781,27 @@ function SubmittedTake({
   assignmentId,
   take,
   showPiece,
+  onRegraded,
 }: {
   token: string;
   classId: number;
   assignmentId: number;
   take: AssignmentSubmission;
   showPiece: boolean;
+  /** Re-reads the roster after the teacher moves a mark. */
+  onRegraded?: () => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // The regrade form, open only when the teacher asks for it.
+  const [regrading, setRegrading] = useState(false);
+  const [mark, setMark] = useState("");
+  const [why, setWhy] = useState("");
+  const [saving, setSaving] = useState(false);
   // Held in a ref as well so unmount can revoke it without reading state.
   const urlRef = useRef<string | null>(null);
+  const overridden = take.override_score != null;
 
   useEffect(
     () => () => {
@@ -684,10 +825,45 @@ function SubmittedTake({
     }
   };
 
+  const saveMark = async (clear: boolean) => {
+    if (saving) return;
+    const value = clear ? null : Number(mark);
+    if (!clear && (!Number.isFinite(value) || value! < 0 || value! > 100)) {
+      setError("Give a mark between 0 and 100.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await community.overrideSubmissionGrade(
+        token,
+        classId,
+        assignmentId,
+        take.id,
+        value,
+        why.trim() || undefined,
+      );
+      setRegrading(false);
+      onRegraded?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div style={{ padding: "2px 0 2px 36px" }}>
       <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <span className="mono">{Math.round(take.score)}</span>
+        {/* An overridden mark shows the engine's beside it rather than replacing
+            it — a grade that silently changed is the thing teachers and students
+            both distrust about automatic marking. */}
+        {overridden && take.engine_score != null && (
+          <span className="hint" style={{ margin: 0 }}>
+            (engine {Math.round(take.engine_score)})
+          </span>
+        )}
         <span className="hint" style={{ margin: 0 }}>
           {[
             showPiece && take.piece_title,
@@ -697,6 +873,7 @@ function SubmittedTake({
             .filter(Boolean)
             .join(" · ")}
         </span>
+        {take.late && <span className="chip chip-missing">Late</span>}
         {!take.has_audio ? (
           <span className="hint" style={{ margin: 0 }}>
             recording no longer stored
@@ -706,7 +883,55 @@ function SubmittedTake({
             {loading ? "Loading…" : "▶ Listen"}
           </button>
         )}
+        {onRegraded && (
+          <button
+            className="text-btn"
+            onClick={() => {
+              setMark(take.override_score != null ? String(take.override_score) : "");
+              setWhy(take.override_note ?? "");
+              setRegrading((v) => !v);
+            }}
+            aria-expanded={regrading}
+          >
+            {overridden ? "Change mark" : "Mark by hand"}
+          </button>
+        )}
       </div>
+      {take.override_note && !regrading && (
+        <p className="hint" style={{ margin: "2px 0 0" }}>
+          “{take.override_note}”
+        </p>
+      )}
+      {regrading && (
+        <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            value={mark}
+            placeholder="0–100"
+            onChange={(e) => setMark(e.target.value)}
+            style={{ width: 90 }}
+            aria-label="Your mark for this take"
+          />
+          <input
+            type="text"
+            value={why}
+            placeholder="Why (the student sees this)"
+            onChange={(e) => setWhy(e.target.value)}
+            style={{ flex: 1, minWidth: 140 }}
+            aria-label="Why you moved the mark"
+          />
+          <button className="primary" onClick={() => void saveMark(false)} disabled={saving}>
+            Save
+          </button>
+          {overridden && (
+            <button className="text-btn" onClick={() => void saveMark(true)} disabled={saving}>
+              Use engine grade
+            </button>
+          )}
+        </div>
+      )}
       {url && <audio controls src={url} style={{ width: "100%", marginTop: 4 }} />}
       {error && <p className="status-bad">{error}</p>}
     </div>
@@ -728,6 +953,10 @@ function ProgressPanel({
 }) {
   const [progress, setProgress] = useState<AssignmentProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Whose feedback thread is open, if any — one at a time keeps the roster short.
+  const [openThread, setOpenThread] = useState<string | null>(null);
+  // Bumped to re-read the roster after a mark moves, so the totals agree with it.
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -738,7 +967,7 @@ function ProgressPanel({
     return () => {
       cancelled = true;
     };
-  }, [token, classId, assignmentId]);
+  }, [token, classId, assignmentId, reload]);
 
   if (error) {
     return (
@@ -764,10 +993,18 @@ function ProgressPanel({
   // Several pieces set? Then "verified" is a fraction, not a yes/no — show how
   // far through the set each student is.
   const total = progress.assignment.pieces_total ?? 0;
+  const awaiting = progress.counts.awaiting_reply ?? 0;
   return (
     <div style={{ marginTop: 6 }}>
+      {/* The teacher's actual to-do list on this assignment. */}
+      {awaiting > 0 && (
+        <p className="hint" style={{ margin: "0 0 4px" }}>
+          {awaiting} turned in and waiting on your feedback.
+        </p>
+      )}
       {progress.students.map((s) => {
         const takes = s.submissions ?? [];
+        const threadOpen = openThread === s.user.username;
         return (
           <div key={s.user.username}>
             <div className="row" style={{ gap: 8, alignItems: "center", padding: "4px 0" }}>
@@ -786,6 +1023,7 @@ function ProgressPanel({
                         : "Not started"}
                 </span>
               </span>
+              {s.late && <span className="chip chip-missing">Late</span>}
               {takes.length > 0 ? (
                 <span
                   className="chip"
@@ -802,6 +1040,20 @@ function ProgressPanel({
               ) : (
                 s.done && <span className="chip">Done</span>
               )}
+              <button
+                className="text-btn"
+                onClick={() => setOpenThread(threadOpen ? null : s.user.username)}
+                aria-expanded={threadOpen}
+              >
+                {/* Unanswered work is called out, so the roster says who's owed a
+                    reply rather than making the teacher remember. */}
+                {s.comment_count
+                  ? `Feedback (${s.comment_count})`
+                  : takes.length > 0
+                    ? "Reply"
+                    : "Feedback"}
+                {takes.length > 0 && !s.replied ? " •" : ""}
+              </button>
             </div>
             {/* Each turned-in take: the grade, and the take that earned it. */}
             {takes.map((take) => (
@@ -812,8 +1064,21 @@ function ProgressPanel({
                 assignmentId={assignmentId}
                 take={take}
                 showPiece={total > 1}
+                onRegraded={() => setReload((n) => n + 1)}
               />
             ))}
+            {threadOpen && (
+              <div style={{ padding: "2px 0 8px 36px" }}>
+                <FeedbackThread
+                  token={token}
+                  classId={classId}
+                  assignmentId={assignmentId}
+                  student={s.user.username}
+                  placeholder={`Tell ${s.user.display_name} what to work on…`}
+                  onCountChanged={() => setReload((n) => n + 1)}
+                />
+              </div>
+            )}
           </div>
         );
       })}
