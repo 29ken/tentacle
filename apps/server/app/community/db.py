@@ -460,6 +460,30 @@ def init_db(conn: db_pg.Conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_device_tokens_user
             ON device_tokens(user_id) WHERE enabled = 1;
+        -- The teacher's reply to one student's work: a private thread per
+        -- (assignment, student), like Google Classroom's private comments. NOT the
+        -- Stream — nobody else in the class can read it. `student_id` is whose
+        -- thread it is; `author_id` is who wrote the line, so the student can
+        -- answer back in the same thread ("bar 12 keeps slipping").
+        CREATE TABLE IF NOT EXISTS assignment_comments (
+            id            SERIAL PRIMARY KEY,
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            student_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            author_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body          TEXT NOT NULL,
+            created_at    TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assignment_comments_thread
+            ON assignment_comments(assignment_id, student_id, id);
+        -- The teacher's override of a turned-in take's automatic score. The engine
+        -- grade in `score` is never rewritten — the override sits beside it, so the
+        -- student always sees both numbers and what the teacher said about the gap.
+        -- That transparency is deliberate: an opaque adjustment is exactly the
+        -- distrust that dogs auto-assessment elsewhere. NULL = no override.
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_score REAL;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_note TEXT;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_by INTEGER;
+        ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS override_at TEXT;
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

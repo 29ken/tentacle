@@ -2462,7 +2462,16 @@ def test_teacher_progress_roster_orders_submitted_then_practising(client):
     assert prog.status_code == 200, prog.text
     body = prog.json()
     assert body["assignment"]["id"] == aid
-    assert body["counts"] == {"students": 3, "verified": 2, "done": 1, "submitted": 1}
+    assert body["counts"] == {
+        "students": 3,
+        "verified": 2,
+        "done": 1,
+        "submitted": 1,
+        # Nothing is overdue (this assignment has no due date) and anna's take is
+        # still waiting on the teacher's reply.
+        "late": 0,
+        "awaiting_reply": 1,
+    }
     # anna leads on having TURNED IN, even though ben's practice score is higher.
     names = [r["user"]["username"] for r in body["students"]]
     assert names == ["anna", "ben", "cora"]
@@ -2819,3 +2828,421 @@ def test_gradebook_matrix(client):
 
     # Students can't open the gradebook.
     assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+
+
+# --- Feedback, grade override, editing, due dates, scales ---------------------
+
+def _thread(client, cid, aid, auth, student=None):
+    q = f"?student={student}" if student else ""
+    return client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/comments{q}", headers=auth
+    )
+
+
+def _say(client, cid, aid, auth, body, student=None):
+    payload = {"body": body}
+    if student:
+        payload["student"] = student
+    return client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/comments", json=payload, headers=auth
+    )
+
+
+def _class_with_students(client, *names):
+    """A class plus approved students, returning (auth_t, cid, [student auths])."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    auths = []
+    for n in names:
+        a, _ = register(client, n, role="student")
+        _join(client, a, cls["code"])
+        _approve(client, auth_t, cid, n)
+        auths.append(a)
+    return auth_t, cid, auths
+
+
+def test_teacher_replies_privately_to_a_students_work(client):
+    """The loop runs both ways now: the teacher writes back about one student's
+    take, that student reads it and can answer — and nobody else in the class can
+    read a word of it."""
+    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    aid = _piece_assignment(client, auth_t, cid)
+    _take(client, cid, aid, auth_a, score=74.0)
+
+    said = _say(client, cid, aid, auth_t, "Third finger is flat in bar 12.", student="anna")
+    assert said.status_code == 200, said.text
+    thread = said.json()["comments"]
+    assert [c["body"] for c in thread] == ["Third finger is flat in bar 12."]
+    assert thread[0]["from_teacher"] is True
+
+    # Anna reads her own thread without naming herself, and answers in it.
+    mine = _thread(client, cid, aid, auth_a)
+    assert mine.status_code == 200
+    assert [c["body"] for c in mine.json()["comments"]] == ["Third finger is flat in bar 12."]
+    replied = _say(client, cid, aid, auth_a, "I'll drill it slowly, thanks.")
+    assert replied.status_code == 200
+    bodies = [(c["body"], c["from_teacher"]) for c in replied.json()["comments"]]
+    assert bodies == [
+        ("Third finger is flat in bar 12.", True),
+        ("I'll drill it slowly, thanks.", False),
+    ]
+
+    # Ben's thread is his own and empty; he cannot read or write into Anna's.
+    assert _thread(client, cid, aid, auth_b).json()["comments"] == []
+    assert _thread(client, cid, aid, auth_b, student="anna").status_code == 403
+    assert _say(client, cid, aid, auth_b, "nosy", student="anna").status_code == 403
+
+    # The class payload badges the student's own thread, not anyone else's.
+    anna_view = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert anna_view["comment_count"] == 2 and anna_view["comments_from_others"] == 1
+    ben_view = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_b).json()["assignments"]
+    }[aid]
+    assert ben_view["comment_count"] == 0
+
+    # The roster tells the teacher who is still owed a reply.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    by_name = {r["user"]["username"]: r for r in prog["students"]}
+    assert by_name["anna"]["comment_count"] == 2 and by_name["anna"]["replied"] is True
+    assert prog["counts"]["awaiting_reply"] == 0
+
+
+def test_teacher_must_name_a_student_and_deleting_is_author_only(client):
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    # A teacher has no thread of their own — they must say whose work they mean.
+    assert _say(client, cid, aid, auth_t, "who?").status_code == 400
+    assert _thread(client, cid, aid, auth_t).status_code == 400
+
+    cid_comment = _say(client, cid, aid, auth_t, "Nice bow hold.", student="anna").json()
+    comment_id = cid_comment["comments"][0]["id"]
+    mine = _say(client, cid, aid, auth_a, "Thanks!").json()["comments"][-1]["id"]
+
+    # A student can delete their own line but not the teacher's.
+    assert client.delete(
+        f"/community/classrooms/{cid}/assignments/{aid}/comments/{comment_id}", headers=auth_a
+    ).status_code == 403
+    assert client.delete(
+        f"/community/classrooms/{cid}/assignments/{aid}/comments/{mine}", headers=auth_a
+    ).status_code == 200
+    # The teacher may remove anything in their own class.
+    assert client.delete(
+        f"/community/classrooms/{cid}/assignments/{aid}/comments/{comment_id}", headers=auth_t
+    ).status_code == 200
+    assert _thread(client, cid, aid, auth_a).json()["comments"] == []
+
+
+def test_teacher_overrides_an_automatic_grade(client):
+    """The teacher's mark replaces the engine's for reporting, and the engine's
+    number never disappears — both travel together, with the reason."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_a, score=61.0).json()["submission_id"]
+
+    graded = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/grade",
+        json={"score": 85.0, "note": "The machine missed your rubato."},
+        headers=auth_t,
+    )
+    assert graded.status_code == 200, graded.text
+    assert graded.json()["score"] == 61.0 and graded.json()["override_score"] == 85.0
+
+    # The roster shows the effective mark with the engine's beside it.
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    sub = prog["students"][0]["submissions"][0]
+    assert sub["score"] == 85.0 and sub["engine_score"] == 61.0
+    assert sub["override_note"] == "The machine missed your rubato."
+    assert prog["students"][0]["submitted_best"] == 85.0
+    assert prog["students"][0]["overridden"] is True
+
+    # So does the gradebook…
+    book = client.get(f"/community/classrooms/{cid}/grades", headers=auth_t).json()
+    cell = book["students"][0]["cells"][0]
+    assert cell["score"] == 85.0 and cell["engine_score"] == 61.0 and cell["overridden"] is True
+    assert book["assignments"][0]["average"] == 85.0
+
+    # …and the student's own view, which shows both numbers rather than a grade
+    # that silently changed under them.
+    view = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert view["submitted_best"] == 85.0 and view["engine_best"] == 61.0
+    assert view["overridden"] is True
+
+    # Clearing it puts the engine's grade back in charge.
+    cleared = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/grade",
+        json={"score": None},
+        headers=auth_t,
+    )
+    assert cleared.status_code == 200 and cleared.json()["override_score"] is None
+    book = client.get(f"/community/classrooms/{cid}/grades", headers=auth_t).json()
+    assert book["students"][0]["cells"][0]["score"] == 61.0
+    assert book["students"][0]["cells"][0]["overridden"] is False
+
+
+def test_only_a_teacher_can_override_and_only_a_turned_in_take(client):
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    # A practice attempt is not a turn-in, so it can't be marked by hand.
+    client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 50.0},
+        headers=auth_a,
+    )
+    practice = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert practice["students"][0]["submissions"] == []
+
+    run_id = _take(client, cid, aid, auth_a, score=61.0).json()["submission_id"]
+    # Students can't grade themselves.
+    assert client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/grade",
+        json={"score": 100.0},
+        headers=auth_a,
+    ).status_code == 403
+
+
+def test_editing_an_assignment_keeps_the_work_on_it(client):
+    """Editing used to mean delete-and-repost, which took every attempt and
+    turned-in take with it. A PATCH keeps them."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    _take(client, cid, aid, auth_a, score=77.0)
+    topic = client.post(
+        f"/community/classrooms/{cid}/topics", json={"name": "Week 3"}, headers=auth_t
+    ).json()["topics"][0]["id"]
+
+    edited = client.patch(
+        f"/community/classrooms/{cid}/assignments/{aid}",
+        json={"title": "Play the Gavotte (from the repeat)", "due_at": "2030-05-01",
+              "topic_id": topic},
+        headers=auth_t,
+    )
+    assert edited.status_code == 200, edited.text
+    a = {x["id"]: x for x in edited.json()["assignments"]}[aid]
+    assert a["title"] == "Play the Gavotte (from the repeat)"
+    assert a["due_at"] == "2030-05-01" and a["topic_id"] == topic
+    # The turned-in take survived the edit.
+    assert a["submitted_count"] == 1
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["students"][0]["submissions"][0]["score"] == 77.0
+
+    # Only what's SENT is written: the body is untouched by a due-date-only edit,
+    # and an explicit null clears the deadline.
+    client.patch(
+        f"/community/classrooms/{cid}/assignments/{aid}", json={"due_at": None}, headers=auth_t
+    )
+    a = {
+        x["id"]: x
+        for x in client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["assignments"]
+    }[aid]
+    assert a["due_at"] is None
+    assert a["title"] == "Play the Gavotte (from the repeat)"
+
+    # Students can't edit.
+    assert client.patch(
+        f"/community/classrooms/{cid}/assignments/{aid}", json={"title": "mine now"},
+        headers=auth_a,
+    ).status_code == 403
+
+
+def test_editing_the_attached_pieces_swaps_them_out(client):
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    edited = client.patch(
+        f"/community/classrooms/{cid}/assignments/{aid}",
+        json={"pieces": [
+            {"source": "pdmx", "ext_id": "zzz999", "title": "Bourrée",
+             "kind": "musicxml", "musicxml_url": "ignored"},
+        ]},
+        headers=auth_t,
+    )
+    assert edited.status_code == 200, edited.text
+    a = {x["id"]: x for x in edited.json()["assignments"]}[aid]
+    assert [p["title"] for p in a["pieces"]] == ["Bourrée"]
+    # The URL is rebuilt from the identity, never taken from the client.
+    assert a["pieces"][0]["musicxml_url"] == "/library/pdmx/zzz999/musicxml"
+    # The denormalised first piece on the row keeps step for older clients.
+    assert a["piece"]["ext_id"] == "zzz999"
+
+    # Detaching everything leaves a text-only assignment, tickable again.
+    client.patch(
+        f"/community/classrooms/{cid}/assignments/{aid}", json={"pieces": []}, headers=auth_t
+    )
+    a = {
+        x["id"]: x
+        for x in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert a["pieces"] == [] and a["requires_recording"] is False
+
+
+def test_teacher_renames_a_class(client):
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    code = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"]
+    renamed = client.patch(
+        f"/community/classrooms/{cid}", json={"name": "Strings 201"}, headers=auth_t
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Strings 201"
+    # The code and roster are untouched by a rename.
+    assert renamed.json()["code"] == code
+    assert renamed.json()["member_count"] == 2
+    assert client.patch(
+        f"/community/classrooms/{cid}", json={"name": "  "}, headers=auth_t
+    ).status_code == 400
+    assert client.patch(
+        f"/community/classrooms/{cid}", json={"name": "mine"}, headers=auth_a
+    ).status_code == 403
+
+
+def test_owner_promotes_a_co_teacher(client):
+    """A co-teacher gets teacher powers over this class — and only the owner can
+    hand them out, so the first co-teacher can't demote the class's owner."""
+    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    aid = _piece_assignment(client, auth_t, cid)
+    # Before promotion Anna is a student: no gradebook.
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+
+    promoted = client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"},
+        headers=auth_t,
+    )
+    assert promoted.status_code == 200, promoted.text
+    roles = {m["user"]["username"]: m["role"] for m in promoted.json()["members"]}
+    assert roles["anna"] == "teacher"
+
+    # She can now do teacher things…
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 200
+    assert _say(client, cid, aid, auth_a, "Good work", student="ben").status_code == 200
+    # …but not change roles, and not touch the owner.
+    assert client.post(
+        f"/community/classrooms/{cid}/members/ben/role", json={"role": "teacher"}, headers=auth_a
+    ).status_code == 403
+    assert client.post(
+        f"/community/classrooms/{cid}/members/teacher/role", json={"role": "student"},
+        headers=auth_t,
+    ).status_code == 400
+
+    # Demotion puts her back.
+    client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "student"}, headers=auth_t
+    )
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+    assert client.post(
+        f"/community/classrooms/{cid}/members/ben/role", json={"role": "principal"},
+        headers=auth_t,
+    ).status_code == 400
+
+
+def test_turning_in_after_the_due_day_is_late(client):
+    """Late is judged on the day, and on the FIRST turn-in — re-recording to
+    improve a mark doesn't retroactively make on-time work late."""
+    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Overdue etude",
+            "due_at": "2020-01-01",
+            "piece": {"source": "pdmx", "ext_id": "abc123", "title": "Etude",
+                      "kind": "musicxml", "musicxml_url": "/library/pdmx/abc123/musicxml"},
+        },
+        headers=auth_t,
+    ).json()["assignments"][0]
+    aid = posted["id"]
+    # Nobody has turned it in and the day has passed.
+    assert posted["due_state"] == "overdue"
+
+    _take(client, cid, aid, auth_a, score=70.0)
+    view = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert view["late"] is True
+    # Having turned it in, the deadline stops nagging her.
+    assert view["due_state"] == "done"
+
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    by_name = {r["user"]["username"]: r for r in prog["students"]}
+    assert by_name["anna"]["late"] is True and by_name["ben"]["late"] is False
+    assert prog["counts"]["late"] == 1
+    book = client.get(f"/community/classrooms/{cid}/grades", headers=auth_t).json()
+    assert book["students"][0]["cells"][0]["late"] is True
+
+    # An assignment with no due date is never late and never overdue.
+    plain = _piece_assignment(client, auth_t, cid, title="No deadline")
+    _take(client, cid, plain, auth_b, score=80.0)
+    other = {
+        a["id"]: a
+        for a in client.get(f"/community/classrooms/{cid}", headers=auth_b).json()["assignments"]
+    }[plain]
+    assert other["late"] is False and other["due_state"] == "none"
+
+
+def test_assignment_can_set_a_scale(client):
+    """A scale is assignable like a piece. It rides the same attachment table, so
+    the graded run a student's Scales practice already writes ("scale:<label>")
+    verifies and turns in through the untouched path — it just carries no
+    sheet-music URL, because the score is generated on the device."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "Scales for Tuesday",
+            "pieces": [
+                {"source": "scale", "ext_id": "G major, 2 octaves",
+                 "title": "G major, 2 octaves", "kind": "scale", "musicxml_url": "x"},
+                {"source": "pdmx", "ext_id": "abc123", "title": "Gavotte",
+                 "kind": "musicxml", "musicxml_url": "/library/pdmx/abc123/musicxml"},
+            ],
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    a = posted.json()["assignments"][0]
+    aid = a["id"]
+    assert [p["source"] for p in a["pieces"]] == ["scale", "pdmx"]
+    # No Library URL is invented for a scale; the piece does carry one.
+    assert a["pieces"][0]["musicxml_url"] == ""
+    assert a["pieces"][1]["musicxml_url"] == "/library/pdmx/abc123/musicxml"
+    # It still needs a recording — a scale is played, not ticked off.
+    assert a["requires_recording"] is True
+
+    # A graded scale run is attributed to the scale, not guessed at.
+    ran = client.post(
+        f"/community/classrooms/{cid}/assignments/{aid}/runs",
+        json={"score": 88.0, "piece_source": "scale", "piece_ext_id": "G major, 2 octaves"},
+        headers=auth_a,
+    )
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["pieces_played"] == 1 and ran.json()["pieces_total"] == 2
+
+    view = {
+        x["id"]: x
+        for x in client.get(f"/community/classrooms/{cid}", headers=auth_a).json()["assignments"]
+    }[aid]
+    assert view["played_pieces"] == ["scale:G major, 2 octaves"]
+
+    # And turning in a scale take lands like any other.
+    turned = _take(client, cid, aid, auth_a, score=88.0,
+                   piece_source="scale", piece_ext_id="G major, 2 octaves")
+    assert turned.status_code == 200, turned.text
+    prog = client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).json()
+    assert prog["students"][0]["submissions"][0]["piece_title"] == "G major, 2 octaves"

@@ -15,6 +15,7 @@ import sqlite3  # kept only for the nominal Row/Connection type hints below
 import threading
 import time
 from contextlib import closing
+from datetime import date
 from typing import Iterator
 from urllib.parse import quote
 
@@ -238,6 +239,23 @@ MAX_TOPIC_NAME = 60
 MAX_TOPICS = 50
 MAX_STREAM_POST = 2000
 MAX_STREAM_POSTS = 500
+# One line of feedback on a student's work, and how many a single thread keeps.
+# The thread is a teaching conversation about one assignment, not a chat room.
+MAX_COMMENT_BODY = 2000
+MAX_COMMENTS_PER_THREAD = 200
+# Why a teacher moved a grade. Short on purpose: it sits next to the number in the
+# student's view, so it reads as a remark, not an essay.
+MAX_OVERRIDE_NOTE = 500
+# The `source` that marks an attached item as a SCALE rather than a Library score.
+# A scale assignment reuses assignment_pieces wholesale — the student's graded
+# scale run already lands in practice history under the key "scale:<label>", the
+# very "<source>:<ext_id>" shape the homework reporter matches — so the whole
+# verify/turn-in path works on it untouched. It just has no sheet-music URL: the
+# client opens the Scales tool instead of the Library reader.
+SCALE_SOURCE = "scale"
+# How many days ahead still counts as "due soon". A lesson-to-lesson week is the
+# rhythm here, so three days is the point where a student should feel it coming.
+DUE_SOON_DAYS = 3
 # Containers MediaRecorder actually produces (iOS Safari: mp4/aac; Chrome and
 # Android: webm/opus), plus what an import might carry. Parameters are stripped
 # before the check ("audio/webm;codecs=opus" -> "audio/webm"). Anything else is
@@ -541,6 +559,61 @@ class AssignmentNew(BaseModel):
     # The Classwork topic to file this under (one of the class's topics), or None
     # for no topic. Checked against the class server-side.
     topic_id: int | None = None
+
+
+class AssignmentEdit(BaseModel):
+    """Fields of a posted assignment the teacher can change.
+
+    Every field is optional and only what's PRESENT is written — a client that
+    sends just `{"due_at": …}` moves the deadline and touches nothing else. That
+    matters because the alternative to editing was delete-and-repost, which took
+    every attempt, submission and recording down with it.
+
+    Two fields need an explicit "clear" that is distinguishable from "leave
+    alone": `due_at` and `topic_id`. Sending null clears them, which Pydantic
+    can't tell from an absent key on its own — hence `model_fields_set` at the
+    call site rather than a None check.
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=MAX_ASSIGN_TITLE)
+    body: str | None = Field(default=None, max_length=MAX_ASSIGN_BODY)
+    due_at: str | None = Field(default=None, max_length=40)
+    topic_id: int | None = None
+    # Replaces the whole attached list when present (the picker always sends the
+    # full set). Absent leaves the pieces alone; an empty list detaches them all.
+    pieces: list[AssignmentPieceIn] | None = None
+
+
+class ClassroomEdit(BaseModel):
+    """Rename a class. Its own model rather than reusing ClassroomCreate so a
+    future editable field (description, say) doesn't force `name` on every call."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_CLASS_NAME)
+
+
+class MemberRoleIn(BaseModel):
+    """Change what a member of the class is. 'teacher' makes them a co-teacher —
+    full teacher powers over this class only; it has nothing to do with the
+    account-level role that gates creating classes in the first place."""
+
+    role: str = Field(min_length=1, max_length=20)
+
+
+class AssignmentCommentNew(BaseModel):
+    """A line in the private feedback thread on one student's work."""
+
+    body: str = Field(min_length=1, max_length=MAX_COMMENT_BODY)
+    # Whose thread. The teacher must name the student; a student may only ever
+    # write in their own, so they omit it (and naming someone else is a 403).
+    student: str | None = Field(default=None, max_length=60)
+
+
+class GradeOverrideIn(BaseModel):
+    """The teacher's own mark for a turned-in take, replacing the engine's for
+    reporting. `score` null clears the override and the engine grade stands."""
+
+    score: float | None = Field(default=None, ge=0, le=100)
+    note: str | None = Field(default=None, max_length=MAX_OVERRIDE_NOTE)
 
 
 class TopicNew(BaseModel):
@@ -1169,6 +1242,73 @@ def _unique_class_code(conn: sqlite3.Connection) -> str:
     return cdb.new_class_code(8)
 
 
+def _due_day(due_at: str | None) -> str | None:
+    """The calendar day an assignment is due, as 'YYYY-MM-DD'.
+
+    `due_at` is stored exactly as the client sent it and is normally a bare date,
+    but the column is wide enough to hold a full timestamp, so take the date part
+    either way. Comparing days (not instants) is deliberate: work due "Tuesday" is
+    on time all Tuesday, wherever the student is — an instant would make the
+    deadline land at a different wall-clock time for each of them."""
+    day = (due_at or "").strip()[:10]
+    return day if len(day) == 10 else None
+
+
+def _is_late(due_at: str | None, submitted_at: str | None) -> bool:
+    """Was this take turned in after its due day ended? False when either date is
+    missing — an assignment with no deadline is never late."""
+    due = _due_day(due_at)
+    on = _due_day(submitted_at)
+    return bool(due and on and on > due)
+
+
+def _due_state(due_at: str | None, *, done: bool, today: str | None = None) -> str:
+    """How a not-yet-turned-in assignment stands against its deadline, as a word
+    the client renders directly: 'none' (no due date), 'done' (already turned in,
+    so the deadline is moot), 'overdue', 'today', 'soon' (within DUE_SOON_DAYS) or
+    'later'. Computed server-side so every surface agrees on what "soon" means."""
+    due = _due_day(due_at)
+    if due is None:
+        return "none"
+    if done:
+        return "done"
+    now = today or cdb.utcnow_iso()[:10]
+    if now > due:
+        return "overdue"
+    if now == due:
+        return "today"
+    try:
+        gap = (date.fromisoformat(due) - date.fromisoformat(now)).days
+    except ValueError:
+        return "later"
+    return "soon" if gap <= DUE_SOON_DAYS else "later"
+
+
+def _piece_musicxml_url(source: str, ext_id: str) -> str:
+    """The sheet-music URL for an attached item.
+
+    Rebuilt from the catalog identity rather than trusting the client's string:
+    this value is fetched by *other* members' browsers, so a crafted URL would
+    otherwise let a teacher point students at anything. Mirrors library/api.py's
+    _to_score so it matches what the Library serves.
+
+    A scale has no Library score to fetch — it's generated on the device from the
+    scale's own label — so it gets an empty URL and the client opens the Scales
+    tool instead of the reader."""
+    if source == SCALE_SOURCE:
+        return ""
+    return f"/library/{quote(source, safe='')}/{quote(ext_id, safe='')}/musicxml"
+
+
+def _effective_score(row: sqlite3.Row | dict) -> float | None:
+    """The mark that counts for a run: the teacher's override when they set one,
+    otherwise the engine's. The engine score is never overwritten in the database,
+    so both numbers stay visible — see the assignment_runs override columns."""
+    keys = row.keys() if hasattr(row, "keys") else row
+    override = row["override_score"] if "override_score" in keys else None
+    return override if override is not None else row["score"]
+
+
 def _assignments_payload(
     conn: sqlite3.Connection, class_id: int, user_id: int
 ) -> list[dict]:
@@ -1237,12 +1377,40 @@ def _assignments_payload(
     my_submissions = {
         r["assignment_id"]: r
         for r in conn.execute(
-            "SELECT ar.assignment_id, COUNT(*) AS n, MAX(ar.score) AS best, "
-            "MAX(ar.submitted_at) AS last_at "
+            # The best mark is the EFFECTIVE one — the teacher's override where they
+            # set one, the engine's otherwise (see _effective_score). `engine_best`
+            # keeps the machine's number beside it so the student can see both.
+            "SELECT ar.assignment_id, COUNT(*) AS n, "
+            "MAX(COALESCE(ar.override_score, ar.score)) AS best, "
+            "MAX(ar.score) AS engine_best, "
+            "COUNT(*) FILTER (WHERE ar.override_score IS NOT NULL) AS overridden, "
+            "MIN(ar.submitted_at) AS first_at, MAX(ar.submitted_at) AS last_at "
             "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
             "WHERE a.classroom_id = ? AND ar.user_id = ? AND ar.submitted_at IS NOT NULL "
             "GROUP BY ar.assignment_id",
             (class_id, user_id),
+        )
+    }
+    # Feedback on the viewer's own work: how many lines are in their private
+    # thread on each assignment and when the last one landed. A teacher sees the
+    # class-wide totals instead (their own thread is nobody's), so both are read.
+    my_comments = {
+        r["assignment_id"]: r
+        for r in conn.execute(
+            "SELECT c.assignment_id, COUNT(*) AS n, MAX(c.created_at) AS last_at, "
+            "COUNT(*) FILTER (WHERE c.author_id <> ?) AS from_others "
+            "FROM assignment_comments c JOIN assignments a ON a.id = c.assignment_id "
+            "WHERE a.classroom_id = ? AND c.student_id = ? GROUP BY c.assignment_id",
+            (user_id, class_id, user_id),
+        )
+    }
+    class_comments = {
+        r["assignment_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT c.assignment_id, COUNT(*) AS n "
+            "FROM assignment_comments c JOIN assignments a ON a.id = c.assignment_id "
+            "WHERE a.classroom_id = ? GROUP BY c.assignment_id",
+            (class_id,),
         )
     }
     # Every attached piece for the whole class in one read, grouped per assignment
@@ -1317,9 +1485,45 @@ def _assignments_payload(
             "submitted_best": (
                 my_submissions[r["id"]]["best"] if r["id"] in my_submissions else None
             ),
+            # The engine's own best, kept beside the effective one: when the
+            # teacher has overridden a take these differ, and the student is shown
+            # both rather than a number that silently changed.
+            "engine_best": (
+                my_submissions[r["id"]]["engine_best"] if r["id"] in my_submissions else None
+            ),
+            "overridden": bool(
+                r["id"] in my_submissions and my_submissions[r["id"]]["overridden"]
+            ),
             "submitted_at": (
                 my_submissions[r["id"]]["last_at"] if r["id"] in my_submissions else None
             ),
+            # Where this assignment stands against its deadline for the VIEWER —
+            # 'overdue'/'today'/'soon'/'later'/'done'/'none'. One server-side word
+            # so the class screen, the Stream and Home can't disagree about it.
+            "due_state": _due_state(
+                r["due_at"], done=(r["id"] in mine or r["id"] in my_submissions)
+            ),
+            # Did the viewer's first turn-in land after the due day? Judged on the
+            # FIRST submission, not the latest: re-recording to improve a mark
+            # shouldn't retroactively make on-time work late.
+            "late": (
+                _is_late(r["due_at"], my_submissions[r["id"]]["first_at"])
+                if r["id"] in my_submissions
+                else False
+            ),
+            # The private feedback thread on the viewer's own work: how many lines
+            # and when the last arrived, so the card can badge a reply they haven't
+            # opened. `comment_total` is the class-wide count the teacher sees.
+            "comment_count": (
+                my_comments[r["id"]]["n"] if r["id"] in my_comments else 0
+            ),
+            "comment_last_at": (
+                my_comments[r["id"]]["last_at"] if r["id"] in my_comments else None
+            ),
+            "comments_from_others": (
+                my_comments[r["id"]]["from_others"] if r["id"] in my_comments else 0
+            ),
+            "comment_total": class_comments.get(r["id"], 0),
         }
         for r in rows
     ]
