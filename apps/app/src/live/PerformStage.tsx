@@ -24,10 +24,19 @@ const ScoreView = lazy(() => import("../omr/ScoreView.tsx").then((m) => ({ defau
  *
  * SO THIS IS THAT READER. `ScoreView` in `immersive` mode — the same component `FullscreenScore`
  * mounts, at the same engraving size the player reads this very piece at in the library
- * (`loadScoreSize` → their default), with the same two-page landscape spread, the same warm paper,
- * the same page cards and the same page turns. What is added is only what a live run needs and a
- * reader does not: a count-in numeral over the page, the metronome under it, the note strip, and a
- * transport that stops the take.
+ * (`loadScoreSize` → their default), with the same two-page landscape spread, the same page cards
+ * and the same page turns. What is added is only what a live run needs and a reader does not: a
+ * count-in numeral over the page, the metronome under it, the note strip, and a transport that
+ * stops the take. What is deliberately NOT taken from the reader is the warm-paper tint — see the
+ * white-paper note at the render site.
+ *
+ * ALWAYS THE PAGE FIT — never `autoFit`. A generated drill that only half-fills a page wants
+ * BIGGER NOTES, and the way to get them is a narrower page (`engravingUnits`), not a bigger
+ * transform: scaling cannot re-break a line, so a blown-up scale runs off the side of the glass
+ * while its page stays A4 and taller than the screen. Re-engraving narrower makes OSMD wrap to the
+ * next line by itself, and the contained page fit then guarantees the whole thing is on screen.
+ * (`autoFit` is also the one mode `ScoreView` reasons about as mutually exclusive with `immersive`
+ * — it lays pages in a sideways row for horizontal turns and disables the turn gate.)
  *
  * MOUNTED EARLY, SHOWN LATE. The overlay exists from the moment the screen has a sheet, and `open`
  * only flips its VISIBILITY. That is deliberate: a fresh engraving costs a real layout pass, and
@@ -61,19 +70,16 @@ export interface PerformStageProps {
    */
   scoreId?: string;
   /**
-   * How the sheet is sized to the glass.
+   * Override the engraving size (page width in units — FEWER units = BIGGER notes, so fewer bars
+   * per line and more lines). Omit for a real piece: it opens at the size the player reads that
+   * piece at in the library.
    *
-   * `"page"` (the default) is the library reader's own fit: one whole page contained, or a
-   * two-page spread sideways. Right for real music, where a page is full of it.
-   *
-   * `"content"` fits the DRAWN NOTES instead, enlarging past the page fit until they fill the
-   * screen. Right for a GENERATED EXERCISE: a two-octave scale is four bars on an A4 page, so
-   * containing that page would put the whole drill in the top eighth of the screen and leave
-   * seven eighths of blank paper — "postage-stamp sized", the exact failure `fitContentScale`
-   * was written for. Page turns stand down in this mode (there is one page), and the fit only
-   * ever enlarges, so a long score would still be left at reading size.
+   * This is how a GENERATED DRILL gets big notes. It is deliberately a re-ENGRAVE and not a
+   * zoom, because the two do different things: scaling a layout up cannot re-break a line, so a
+   * blown-up scale runs off the side of the glass, while a narrower page makes OSMD wrap to the
+   * next line on its own — which is the behaviour a player expects and asks for by name.
    */
-  fit?: "page" | "content";
+  engravingUnits?: number;
   /** Is the stage on screen? (the player opened it, or a run is under way — see the caller). */
   open: boolean;
   /** Leave the stage. Never offered while a run is sounding — Reset/Stop end the take first. */
@@ -93,7 +99,7 @@ export function PerformStage({
   title,
   subtitle,
   scoreId,
-  fit = "page",
+  engravingUnits,
   open,
   onClose,
   onPlay,
@@ -108,9 +114,10 @@ export function PerformStage({
   // sheet under the player mid-take.
   const defaultSize = useSheetPrefs((s) => s.engravingSize);
   const landscapeSpread = useSheetPrefs((s) => s.landscapeSpread);
-  const warmColors = useReaderPrefs((s) => s.warmColors);
   const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
-  const [units] = useState(() => unitsForSize((scoreId ? loadScoreSize(scoreId) : null) ?? defaultSize));
+  const [units] = useState(
+    () => engravingUnits ?? unitsForSize((scoreId ? loadScoreSize(scoreId) : null) ?? defaultSize),
+  );
 
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
   const [chrome, setChrome] = useState(true);
@@ -208,16 +215,18 @@ export function PerformStage({
             cursorBeat={cursorBeat}
             seekOnTap={false}
             immersive
-            autoFit={fit === "content"}
             spreadInLandscape={landscapeSpread}
             onPageInfo={setPageInfo}
           />
         </Suspense>
       </div>
 
-      {/* Warm paper — the readers' amber multiply layer, which warms the white ground while the
-          black notation stays black. */}
-      {warmColors && <div style={warmOverlayStyle} aria-hidden />}
+      {/* NO warm-paper layer here, deliberately — this surface is always WHITE.
+          The library reader's amber tint is a READING comfort (long sessions, dim rooms) and it
+          stays there, on its own pref. Playing is a different job: you are looking for noteheads
+          and accidentals at speed from playing distance, and Ken's call after seeing it on glass
+          is that the yellow cast hurts more than it soothes. So the stage does not read
+          `useReaderPrefs.warmColors` at all rather than fighting the reader over one pref. */}
 
       {/* The count-in, over the page. Big enough to read from playing position, and placed on the
           music rather than under it because it is the one thing you are looking at in those four
@@ -358,15 +367,6 @@ const scoreFillStyle: CSSProperties = {
 const loadingStyle: CSSProperties = {
   margin: "auto",
   color: "#fff",
-};
-
-const warmOverlayStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  zIndex: 1001,
-  pointerEvents: "none",
-  background: "#ffe7bf",
-  mixBlendMode: "multiply",
 };
 
 const topBarStyle: CSSProperties = {
