@@ -2356,9 +2356,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       }
     }
 
-    const osmd =
-      osmdRef.current ??
-      new OpenSheetMusicDisplay(host, {
+    let osmd = osmdRef.current;
+    if (!osmd) {
+      osmd = new OpenSheetMusicDisplay(host, {
         // autoResize off: the layout is frozen, so a container resize changes only the
         // viewport transform — there is nothing for OSMD to re-do.
         autoResize: false,
@@ -2369,6 +2369,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // because `applyCursorStyle` has to re-assert it after every setOptions anyway.
         cursorsOptions: CURSOR_OPTIONS,
       });
+      // Every render this instance ever does engraves ONE page wide, whatever the arrangement
+      // (a two-page spread) has made the host — see `pinEngravingWidth` for the overflow that
+      // fixes. Installed once, with the instance, so no render path can miss it.
+      pinEngravingWidth(osmd, host, () => frozenPageWidthPx(effectiveUnitsRef.current));
+    }
     osmdRef.current = osmd;
 
     (async () => {
@@ -3021,6 +3026,55 @@ export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   } catch {
     /* an older OSMD without one of these — the reader still works, just unpaginated */
   }
+}
+
+/**
+ * Make the width OSMD engraves against the ENGRAVING's page width — never whatever the current
+ * ARRANGEMENT did to the host — on every render, ours and the progressive renderer's alike.
+ *
+ * WHAT GOES WRONG WITHOUT IT. OSMD takes its page width from the DOM at the top of every render:
+ *
+ *     sheet.pageWidth = container.offsetWidth / zoom / UnitInPixels        (1.9.9, verified)
+ *
+ * The host is normally exactly one page wide, so that IS the frozen page — the invariant the
+ * host's own style comment states. But the two-page SPREAD widens the host to two pages (its
+ * leaves are inline-blocks and can only sit side by side inside a two-page box), and the spread is
+ * decided in `refit`, which runs from `afterRender` — that is, BETWEEN the progressive renderer's
+ * viewport-fill pass and its whole-score finish. The finish then measured a doubled host and
+ * engraved ONE page twice as wide, while `applySpreadStyles` kept the white page cards one page
+ * wide. Measured on a 50-bar drill at 48 units (a generated scale engraves narrow, so even the
+ * 8-bar fill window already spills onto page 2 and arms the spread): OSMD page width 96 units
+ * instead of 48, and 862px of notation drawn past the right edge of the card, onto the reader
+ * grey — systems breaking at twice the card width and the pages that should have caught the
+ * overflow never created. A generated exercise hits it hardest, but nothing about it is specific
+ * to one: any score whose fill pass lands on page 2 in landscape does the same.
+ *
+ * WHY WRAP THE METHOD rather than pin at our own call sites: the render that reads the poisoned
+ * width is inside `renderProgressively`, and a future one could be somewhere else again. The
+ * method is the one place every render passes through. The swap is synchronous around a
+ * synchronous layout — nothing paints at the pinned width, and the arrangement is put straight
+ * back, so the spread's own two-page box survives untouched.
+ */
+export function pinEngravingWidth(
+  osmd: OpenSheetMusicDisplay,
+  host: HTMLElement,
+  widthPx: () => number,
+): void {
+  const draw = osmd.render.bind(osmd);
+  osmd.render = () => {
+    const want = widthPx();
+    if (!(want > 0)) {
+      draw();
+      return;
+    }
+    const arrangement = host.style.width;
+    host.style.width = `${want}px`;
+    try {
+      draw();
+    } finally {
+      host.style.width = arrangement;
+    }
+  };
 }
 
 /**
