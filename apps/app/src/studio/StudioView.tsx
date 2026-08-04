@@ -48,6 +48,19 @@ const VIS_LABEL: Record<StudioVisibility, string> = {
   private: "Private studio",
 };
 
+/**
+ * A warm line for the top of the room. Read off what's actually true — steps
+ * ticked, time on the clock — so it never congratulates you for nothing; the
+ * studio should feel like somewhere you're welcome, not a dashboard.
+ */
+function greeting(done: number, total: number, practisedMs: number): string {
+  if (!total) return "Your room. Play whatever you like.";
+  if (done >= total) return "That's the whole set — lovely playing.";
+  if (done > 0) return `${done} down, ${total - done} to go. Keep it rolling.`;
+  if (practisedMs > 0) return "Back for more — pick up where you like.";
+  return "Take your time. Start whenever you're ready.";
+}
+
 /** What a step is, in one line — mirrors the practice-set screen's wording. */
 function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
@@ -181,12 +194,24 @@ function TodaySet({
  * would remount each tick and replay the entrance animation.
  */
 function ToolButton({ tool, onLaunch }: { tool: Tool; onLaunch: (tool: Tool) => void }) {
+  // Quick tools are pills; an Anytime activity is a card you can read.
+  if (tool.group === "quick") {
+    return (
+      <button className={`studio-tool hue-${tool.hue}`} onClick={() => onLaunch(tool)}>
+        <span className="studio-tool-icon" aria-hidden="true">
+          {tool.icon}
+        </span>
+        {tool.label}
+      </button>
+    );
+  }
   return (
-    <button className={`studio-tool hue-${tool.hue}`} onClick={() => onLaunch(tool)}>
-      <span className="studio-tool-icon" aria-hidden="true">
+    <button className={`studio-card hue-${tool.hue}`} onClick={() => onLaunch(tool)}>
+      <span className="studio-card-icon" aria-hidden="true">
         {tool.icon}
       </span>
-      {tool.label}
+      <span className="studio-card-label">{tool.label}</span>
+      {tool.blurb && <span className="studio-card-blurb">{tool.blurb}</span>}
     </button>
   );
 }
@@ -290,6 +315,9 @@ export function StudioView(props: StudioViewProps) {
           <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
             {formatDuration(today)}
           </span>
+          <p className="studio-greeting">
+            {greeting(steps.filter((s) => doneToday.includes(s.id)).length, steps.length, today)}
+          </p>
           <span className="studio-head-meta">
             {onBreak ? (
               /* Normally unseen — BreakScreen covers the lobby while the clock
@@ -327,15 +355,17 @@ export function StudioView(props: StudioViewProps) {
         </div>
       </header>
 
-      {/* Above the path on purpose: it answers "can I just tune, or play
-          something?" before the routine makes its case — and as one strip of
-          small pills it can't outweigh the trail below. */}
+      {/* Above the path on purpose: it answers "I'd rather just play something"
+          before the routine makes its case. Two real choices, so they're cards
+          you can read rather than another row of pills. */}
       <div className="studio-anytime">
         <h2 className="studio-sec">Anytime</h2>
-        <div className="studio-chips">
-          {visible.map((t) => (
-            <ToolButton key={t.label} tool={t} onLaunch={launch} />
-          ))}
+        <div className="studio-cards">
+          {visible
+            .filter((t) => t.group === "anytime")
+            .map((t) => (
+              <ToolButton key={t.label} tool={t} onLaunch={launch} />
+            ))}
         </div>
       </div>
 
@@ -347,6 +377,19 @@ export function StudioView(props: StudioViewProps) {
         onStart={startStep}
         onEdit={props.onOpenPracticeSet}
       />
+
+      {/* Setup you reach for mid-practice — parked at the foot, where a tool you
+          use for ten seconds belongs. */}
+      <div className="studio-quick">
+        <h2 className="studio-sec">Quick tools</h2>
+        <div className="studio-chips">
+          {visible
+            .filter((t) => t.group === "quick")
+            .map((t) => (
+              <ToolButton key={t.label} tool={t} onLaunch={launch} />
+            ))}
+        </div>
+      </div>
 
       {shared &&
         (room ? (

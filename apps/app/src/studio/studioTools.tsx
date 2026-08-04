@@ -12,50 +12,94 @@ import type { StepKind } from "../state/usePracticeSet.ts";
 import type { StudioToolProps } from "./StudioView.tsx";
 
 /**
- * The studio's "Anytime" strip — everything you can reach outside today's
- * routine. Shared so the strip and the leave summary agree on names and icons;
- * the `label` is also what gets journaled into the session timeline, which is
- * how the summary looks an icon back up.
+ * Every name the studio has ever journaled, with its icon. Kept separate from
+ * TOOLS because the session timeline has to render labels we no longer offer as
+ * buttons ("Bow control", "Scales & arpeggios" and "Daily practice set" all
+ * predate the current shelf) — an old session's summary still has to look right.
+ */
+const ICONS: Record<string, ReactNode> = {
+  "Play a piece": <SearchIcon />,
+  Fundamentals: <TargetIcon />,
+  Lessons: <MicIcon />,
+  Tuner: <TuneIcon />,
+  Metronome: <MetronomeIcon />,
+  // Retired as buttons, still journaled by older sessions and by set steps.
+  "Bow control": <TuningForkIcon />,
+  "Scales & arpeggios": <TargetIcon />,
+  "Daily practice set": <ScoreIcon />,
+};
+
+/**
+ * What the studio offers outside today's routine, in two groups:
  *
- * All one size, deliberately. The path (today's set) is what the room is
- * asking you to do, so the alternatives are a single strip of small pills that
- * can't outweigh it — "Daily practice set" isn't in here at all, because it
- * isn't one tool among several any more, it's the page. Order is by weight,
- * which is why the tuner and metronome come last: they're ten-second setup.
+ *   • "anytime" — a whole practice activity you might choose instead of the
+ *     set. Big cards, because these are real decisions.
+ *   • "quick"   — ten-second setup you reach for mid-practice. Small pills,
+ *     parked below the path.
+ *
+ * Scales and bow control are gone as separate entries: they're both technique
+ * work, so they read as one idea — **Fundamentals** — which is also what the
+ * app already calls that screen (scales/ScalePractice.tsx). "Daily practice
+ * set" isn't here at all; it isn't one option among several, it's the page.
  */
 export interface Tool {
   label: string;
   icon: ReactNode;
   hue: string;
+  group: "anytime" | "quick";
+  /** One line under the label — the big Anytime cards show it, pills don't. */
+  blurb?: string;
   onOpen: keyof StudioToolProps;
 }
 
 export const TOOLS: Tool[] = [
-  { label: "Play a piece", icon: <SearchIcon />, hue: "green", onOpen: "onFindMusic" },
-  { label: "Scales & arpeggios", icon: <TargetIcon />, hue: "pink", onOpen: "onOpenScales" },
-  { label: "Bow control", icon: <TuningForkIcon />, hue: "green", onOpen: "onOpenBowcheck" },
-  { label: "Lessons", icon: <MicIcon />, hue: "violet", onOpen: "onOpenLessons" },
-  { label: "Tuner", icon: <TuneIcon />, hue: "violet", onOpen: "onOpenTuner" },
-  { label: "Metronome", icon: <MetronomeIcon />, hue: "cyan", onOpen: "onOpenMetronome" },
+  {
+    label: "Play a piece",
+    icon: ICONS["Play a piece"],
+    hue: "green",
+    group: "anytime",
+    blurb: "Anything in your library",
+    onOpen: "onFindMusic",
+  },
+  {
+    label: "Fundamentals",
+    icon: ICONS.Fundamentals,
+    hue: "pink",
+    group: "anytime",
+    blurb: "Scales, arpeggios & bow work",
+    onOpen: "onOpenScales",
+  },
+  {
+    label: "Lessons",
+    icon: ICONS.Lessons,
+    hue: "violet",
+    group: "anytime",
+    blurb: "Record one, get the notes",
+    onOpen: "onOpenLessons",
+  },
+  { label: "Tuner", icon: ICONS.Tuner, hue: "violet", group: "quick", onOpen: "onOpenTuner" },
+  {
+    label: "Metronome",
+    icon: ICONS.Metronome,
+    hue: "cyan",
+    group: "quick",
+    onOpen: "onOpenMetronome",
+  },
 ];
 
-const BY_LABEL = new Map(TOOLS.map((t) => [t.label, t]));
-
-/** The tool's own icon for a journaled name, or null for one we no longer show
- *  in the strip — an old session's timeline still has to render. (Sessions
- *  journaled before this carry "Daily practice set"; it resolves to null and
- *  the summary's generic score icon, which is the icon it always had.) */
+/** The icon for a journaled tool name, or null for one we've never shipped —
+ *  an old session's timeline still has to render. */
 export function toolIcon(label: string): ReactNode | null {
-  return BY_LABEL.get(label)?.icon ?? null;
+  return ICONS[label] ?? null;
 }
 
 /**
- * The tool a practice-set step actually opens. Two jobs:
- *   • presence + the session journal report the tool's own name, so a step run
- *     from the path reads the same as the tool opened straight from the strip
- *     (and the leave summary can find an icon for it);
- *   • the path's dots borrow that tool's icon, so "Tune up" on the trail and
- *     the "Tuner" pill above it are the same picture on the same screen.
+ * The tool a practice-set step actually opens. Presence and the session journal
+ * report this name, so a step run from the path reads the same as the activity
+ * opened any other way — and the summary can find an icon for it.
+ *
+ * `warmup` still reports "Bow control": it opens the bow-control screen, and
+ * calling it "Fundamentals" in the timeline would hide which one you did.
  */
 export const STEP_TOOL: Record<StepKind, string> = {
   tuning: "Tuner",
@@ -64,9 +108,9 @@ export const STEP_TOOL: Record<StepKind, string> = {
   piece: "Play a piece",
 };
 
-/** The icon for a practice-set step, taken from the tool it opens — except a
- *  `piece` step, which already HAS its music: the strip's magnifying glass means
- *  "go find something", which is the opposite of what the step is asking. */
+/** The icon for a practice-set step. A `piece` step is the exception: it already
+ *  HAS its music, and the "Play a piece" magnifying glass means "go find
+ *  something", which is the opposite of what the step is asking. */
 export function stepIcon(kind: StepKind): ReactNode | null {
   return kind === "piece" ? <ScoreIcon /> : toolIcon(STEP_TOOL[kind]);
 }
