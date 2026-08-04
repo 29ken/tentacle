@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, PeopleIcon, PersonIcon, ShareIcon } from "../ui/icons.tsx";
 import { Mascot, StreakFlame, streakTier } from "../quests/widgets.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
+import type { PracticeStep } from "../state/usePracticeSet.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { formatDuration, formatPractisedTime, todayMs, weekMs } from "../state/studioTime.ts";
 import { streakDays } from "../state/history.ts";
@@ -27,6 +28,9 @@ interface KaraokeViewProps {
   onOpenPracticeSet: () => void;
   /** Lessons — record → transcribe → summarize (used inside the Studio). */
   onOpenLessons: () => void;
+  /** Run one step of today's set straight from the studio (a `piece` step needs
+   *  the router to load its MusicXML; the rest are just their tool). */
+  onStartStep?: (step: PracticeStep) => void;
 }
 
 /**
@@ -75,6 +79,7 @@ export function KaraokeView({
   onOpenMetronome,
   onOpenPracticeSet,
   onOpenLessons,
+  onStartStep,
 }: KaraokeViewProps) {
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
@@ -124,6 +129,7 @@ export function KaraokeView({
         onOpenPracticeSet={onOpenPracticeSet}
         onFindMusic={onFindMusic}
         onOpenLessons={onOpenLessons}
+        onStartStep={onStartStep}
       />
     );
   }

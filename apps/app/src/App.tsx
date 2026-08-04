@@ -679,6 +679,7 @@ export function App() {
             onOpenMetronome={() => push("metronome")}
             onOpenPracticeSet={() => push("practiceset")}
             onOpenLessons={() => push("lessons")}
+            onStartStep={startStep}
           />
         );
       case "library":
