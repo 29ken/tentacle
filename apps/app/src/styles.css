@@ -8967,6 +8967,8 @@ html.dark {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  /* Square tiles: the column width is set by the grid, the height follows it. */
+  aspect-ratio: 1;
   padding: 0;
   border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
   border-radius: var(--shape-medium, 14px);
@@ -8977,8 +8979,12 @@ html.dark {
   text-align: left;
   cursor: pointer;
 }
+/* The colour takes the height the square gains, so the info row stays pinned to
+   the bottom edge rather than floating in the middle of an empty card. */
 .class-card-banner {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
   gap: 2px;
   padding: 14px 14px 18px;
