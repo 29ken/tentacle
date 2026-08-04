@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { CheckIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { StreakFlame } from "../quests/widgets.tsx";
+import { StudioProgress } from "./StudioProgress.tsx";
+import { clockParts, weekBars } from "./studioStats.ts";
 import { STEP_TOOL, TOOLS, stepIcon, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
@@ -13,7 +15,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { community } from "../api/community.ts";
-import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
+import { formatSpan, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
 
 /** The shelf's openers — every one a bare `() => void`, so a Tool can name one. */
@@ -47,6 +49,19 @@ const VIS_LABEL: Record<StudioVisibility, string> = {
   friends: "Friends only",
   private: "Private studio",
 };
+
+/**
+ * A warm line for the top of the room. Read off what's actually true — steps
+ * ticked, time on the clock — so it never congratulates you for nothing; the
+ * studio should feel like somewhere you're welcome, not a dashboard.
+ */
+function greeting(done: number, total: number, practisedMs: number): string {
+  if (!total) return "Your room. Play whatever you like.";
+  if (done >= total) return "That's the whole set — lovely playing.";
+  if (done > 0) return `${done} down, ${total - done} to go. Keep it rolling.`;
+  if (practisedMs > 0) return "Back for more — pick up where you like.";
+  return "Take your time. Start whenever you're ready.";
+}
 
 /** What a step is, in one line — mirrors the practice-set screen's wording. */
 function stepSub(step: PracticeStep): string {
@@ -191,6 +206,28 @@ function ToolButton({ tool, onLaunch }: { tool: Tool; onLaunch: (tool: Tool) => 
   );
 }
 
+/** The week's practice, one column a day — Monday to Sunday, today ringed. */
+function WeekBars({ bars }: { bars: ReturnType<typeof weekBars> }) {
+  const peak = Math.max(...bars.map((b) => b.ms), 1);
+  return (
+    <div className="studio-week">
+      <span className="studio-week-label">This week</span>
+      <div className="studio-bars">
+        {bars.map((b) => (
+          <span
+            key={b.key}
+            className={["studio-bar", b.ms ? "" : "is-empty", b.isToday ? "is-today" : ""].join(" ")}
+            title={`${b.letter}: ${Math.round(b.ms / 60000)} min`}
+          >
+            <i style={{ height: b.ms ? `${Math.max(6, (b.ms / peak) * 100)}%` : "3px" }} />
+            <span>{b.letter}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The Studio — your personal practice room, opened from the Karaoke tab. It
  * tracks how long you practise (pausing on a break when you go quiet — see
@@ -218,6 +255,9 @@ export function StudioView(props: StudioViewProps) {
   const runs = useHistory((s) => s.runs);
   const frozenDays = useGamification((s) => s.frozenDays);
   const streakOverride = useStreakOverride((s) => s.value);
+  // Achievements unlocked, straight off the badge map the gamification engine
+  // already maintains (id → unlock date).
+  const achievements = useGamification((s) => Object.keys(s.unlocked).length);
 
   // Showing the lobby = not inside a tool right now; clear what we report.
   useEffect(() => {
@@ -281,57 +321,67 @@ export function StudioView(props: StudioViewProps) {
   // Lessons is deferred pre-revenue — the pill shows only for accounts the
   // server allows (internal/demo). Everyone else never sees this entry point.
   const visible = TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn);
+  const clock = clockParts(today);
+  const bars = weekBars(totals);
+  const completedSteps = steps.filter((s) => doneToday.includes(s.id)).length;
 
   return (
     <div className="studio">
+      {/* Stat header: the clock, then the week, then the streak. Bars sit
+          between the number and the flame so the eye runs time → trend →
+          reward, and the streak lands last as the payoff. */}
       <header className="studio-head">
-        <div className="studio-clock-wrap">
-          <span className="studio-clock-label">Practised today</span>
-          <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
-            {formatDuration(today)}
-          </span>
-          <span className="studio-head-meta">
-            {onBreak ? (
-              /* Normally unseen — BreakScreen covers the lobby while the clock
-                 is paused; kept so the header still reads right for that
-                 instant. */
-              <span className="studio-break" role="status">
-                On a break
-              </span>
-            ) : (
-              <span className="studio-live" role="status">
-                <span className="studio-live-dot" aria-hidden="true" /> Counting your practice
-              </span>
-            )}
-            <span>{formatDuration(week)} this week</span>
-            {shared && (
-              <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>
-            )}
-          </span>
+        <div className="studio-head-top">
+          <div className="studio-clock-wrap">
+            <span className="studio-clock-label">Practised today</span>
+            <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
+              <b>{clock.h > 0 ? clock.h : clock.m}</b>
+              <small>{clock.h > 0 ? "h" : "m"}</small>
+              <b>{clock.h > 0 ? String(clock.m).padStart(2, "0") : clock.s}</b>
+              <small>{clock.h > 0 ? "m" : "s"}</small>
+            </span>
+            <span className="studio-head-meta">
+              {formatSpan(week)} this week · {formatSpan(totals.lifetimeMs)} all-time
+            </span>
+          </div>
+
+          <WeekBars bars={bars} />
+
+          {streak > 0 && (
+            <div className="studio-streak" title={`${streak} day practice streak`}>
+              <StreakFlame streak={streak} size={24} />
+              <b>{streak}</b>
+              <span>day streak</span>
+            </div>
+          )}
         </div>
 
-        <div className="studio-head-right">
-          {streak > 0 && (
-            <span className="studio-streak" title={`${streak} day practice streak`}>
-              <StreakFlame streak={streak} size={20} />
-              {streak}
+        <div className="studio-head-bottom">
+          {onBreak ? (
+            /* Normally unseen — BreakScreen covers the lobby while the clock is
+               paused; kept so the header still reads right for that instant. */
+            <span className="studio-break" role="status">
+              On a break
+            </span>
+          ) : (
+            <span className="studio-live" role="status">
+              <span className="studio-live-dot" aria-hidden="true" />
+              {greeting(completedSteps, steps.length, today)}
             </span>
           )}
+          {shared && <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>}
           {/* Step away on purpose, rather than waiting out the idle detector. */}
           {!onBreak && (
             <button className="studio-break-btn" onClick={startBreak}>
               <PauseIcon />
-              Break
+              Take a break
             </button>
           )}
         </div>
       </header>
 
-      {/* Above the path on purpose: it answers "can I just tune, or play
-          something?" before the routine makes its case — and as one strip of
-          small pills it can't outweigh the trail below. */}
       <div className="studio-anytime">
-        <h2 className="studio-sec">Anytime</h2>
+        <h2 className="studio-sec">Tools</h2>
         <div className="studio-chips">
           {visible.map((t) => (
             <ToolButton key={t.label} tool={t} onLaunch={launch} />
@@ -347,6 +397,8 @@ export function StudioView(props: StudioViewProps) {
         onStart={startStep}
         onEdit={props.onOpenPracticeSet}
       />
+
+      <StudioProgress runs={runs} weekMs={week} achievements={achievements} />
 
       {shared &&
         (room ? (
