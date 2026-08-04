@@ -4,8 +4,8 @@
  * Nothing here is new bookkeeping — it all reads what the app already stores:
  *   • per-day practice time from StudioTotals.daily (kept 800 days, see
  *     state/studioTime.ts — the weekly view it was always meant for);
- *   • graded runs from practice history, which carry an `overall` score and a
- *     date, so "how well did I play this week" is a mean, not a new metric.
+ *   • graded runs from practice history, which carry an `overall` score, so
+ *     "how well did I play this week" is a mean, not a new metric.
  *
  * Deliberately NOT invented here: a "focus score". What we can honestly show is
  * the average grade of recorded runs, so that is what it is called.
@@ -52,19 +52,6 @@ export interface WeekScore {
   avg: number | null;
   /** How many graded takes went on the record this week. */
   takes: number;
-}
-
-/** Scores from the last 7 days (today last). Days with no run are null so the
- *  trend line can skip them rather than plot a fake zero. */
-export function scoreTrend(runs: PracticeRun[], now: Date = new Date()): (number | null)[] {
-  const out: (number | null)[] = [];
-  for (let back = 6; back >= 0; back--) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-    const key = dayKey(d);
-    const day = runs.filter((r) => dayOf(r.date) === key);
-    out.push(day.length ? day.reduce((s, r) => s + r.overall, 0) / day.length : null);
-  }
-  return out;
 }
 
 /** This week's grade average and take count, over the same 7 days. */
