@@ -740,17 +740,17 @@ export function PdfReader({
    * does not exist yet.
    */
   const [pageGeom, setPageGeom] = useState<PageBox[]>([]);
-  // Always opens in READ mode. A Pencil having been seen earlier this session does NOT pre-arm a
-  // writer: a reader that lets the pen draw the instant it is opened — with no annotation UI
-  // showing — is what the user hit ("it writes even when the annotation tool isn't on"). Writing is
-  // now gated on the annotation tools being explicitly opened (see `setTools`).
+  // Always opens in READ mode. A Pencil having been seen before does NOT pre-arm a writer: a reader
+  // that lets the pen draw the instant it is opened — with no annotation UI showing — is what the
+  // user hit ("it writes even when the annotation tool isn't on"). Writing is gated on the tools
+  // being explicitly opened (see `setTools`) — iPadOS's "tool picker not visible ⇒ Pencil only".
   const [tool, setTool] = useState<Tool>("select");
-  // A Pencil is a SESSION-global fact, not a per-document one (see penPresence.ts): opening a new
+  // A Pencil is a DEVICE-global fact, not a per-document one (see penPresence.ts): opening a new
   // scan must not forget that a Pencil is in use. `penMode` — "is the FINGER demoted to navigation
   // right now (the Pencil writes)" — is what every ROUTING decision keys off; it is the INVERSE of
-  // the "Draw with finger" toggle, set when the tools open (`syncPenModeForOpen`) and by the user,
-  // never by a stray sighting, because no web API reports a Pencil connecting or leaving.
-  // Synchronous handlers read `penModeNow()`.
+  // the "Draw with finger" toggle, re-read from the user's REMEMBERED preference when the tools
+  // open (`syncPenModeForOpen`) and set by the user, never by a stray sighting, because no web API
+  // reports a Pencil connecting or leaving. Synchronous handlers read `penModeNow()`.
   const penMode = usePenPresence((s) => s.penMode);
   const setPenMode = usePenPresence((s) => s.setPenMode);
   const [stampSymbol, setStampSymbol] = useState<StampSymbol>(DEFAULT_STAMP);
@@ -937,8 +937,9 @@ export function PdfReader({
    * move together, which is what keeps "is the pen allowed to write" answerable by one visible fact.
    */
   const setTools = (open: boolean): void => {
-    // Opening (re)sets the "Draw with finger" default from whether a Pencil is in hand right now;
-    // from then until the tools close it is the user's toggle alone (see `syncPenModeForOpen`).
+    // Opening restores the user's remembered "Draw with finger" preference — iPadOS's "if the tool
+    // picker is visible, respect the pencil interaction setting"; from then until the tools close
+    // it is the user's toggle alone (see `syncPenModeForOpen`).
     if (open) syncPenModeForOpen();
     setToolsOpen(open);
     setTool(open ? WRITER_DEFAULT_TOOL : "select");
@@ -3116,8 +3117,9 @@ export function PdfReader({
       const { tool: cur, toolsOpen: wasOpen } = latestToolRef.current;
       if (cur === "eraser") return; // already erasing — nothing to toggle into
       eraserReturnToRef.current = { tool: cur, toolsOpen: wasOpen };
-      // A double-tap is unambiguous Pencil contact — refresh presence so an open it triggers
-      // defaults the finger to navigation (the Pencil is plainly in hand).
+      // A double-tap is unambiguous Pencil contact — latch it, so a device that had never seen a
+      // Pencil seeds the finger to navigation on the open this triggers. (If the user has already
+      // chosen, their preference still wins: the latch only ever seeds an unset one.)
       notePenPointer("pen");
       if (!wasOpen) syncPenModeForOpen();
       setTool("eraser");

@@ -89,7 +89,8 @@ import {
 import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
-import { PAGES_PER_ROW } from "../library/layout/spreadRows.ts";
+import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
+import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
@@ -567,12 +568,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   /** Parse+first-layout progress behind the immersive render cover (inline keeps the skeleton). */
   const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
   /**
-   * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
-   * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
-   * finger the instant a Pencil first lands. One-way and per-session — see `penRouting.ts` for
-   * why the latch is the right shape and why there is no earlier signal to use.
+   * Has a Pencil ever touched this device? Reactive state (not a ref) precisely so the tool bar
+   * can hide its ✋ read button and the marks overlay can hand scrolling back to the finger the
+   * instant a Pencil first lands. One-way and persisted — see `penRouting.ts` for why the latch is
+   * the right shape and why there is no earlier signal to use.
    */
-  // A Pencil is a session-global fact (see penPresence.ts), not a per-open one — otherwise opening
+  // A Pencil is a device-global fact (see penPresence.ts), not a per-open one — otherwise opening
   // each new piece re-shows the ✋ button even with a Pencil already in use.
   const penSeen = usePenPresence((s) => s.seen);
   // Routing asks "is the Pencil the writing tool right now", which is `penMode` — user-revocable,
@@ -1293,6 +1294,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       pxPerUnit: frozenStaffSpacePx(),
       pageOrigins,
       pageSizePx: pageBox,
+      // The written beat on every note — what the playback follow reads to know which PAGE is
+      // sounding (`cursorPaging`). The line itself is OSMD's own and needs none of this; the page
+      // it lives on is not something OSMD will answer, and asking the DOM for it per beat means a
+      // forced layout ~30×/s against the very scroll animation the turn is trying to run.
+      captureBeats: true,
     });
     frozenRef.current = built;
     setFrozen(built);
@@ -1582,6 +1588,23 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   // ---- playback cursor line + tap/drag-to-seek -------------------------------
   const seekDragRef = useRef<{ pointerId: number; beat: number | null } | null>(null);
   const suppressClickRef = useRef(false);
+  /** The page the playback follow last TURNED to — see the page-turn effect below. */
+  const followPageRef = useRef<number | null>(null);
+  /**
+   * Does playback follow by TURNING PAGES (rather than by nudging the line into view)?
+   *
+   * Exactly where a page is a thing you can turn to: the immersive readers, at the reading fit.
+   * The inline surfaces (detail preview, live stage `autoFit`, the practice sheets) show one
+   * continuous strip and scroll it freely — the complement of `zoomedPanActive`, and stated once so
+   * the placement effect and the turn effect can never disagree about which of them is following.
+   */
+  const pageTurnFollow = useCallback(
+    (): boolean =>
+      immersive &&
+      !autoFitRef.current &&
+      viewRef.current <= fitRef.current * (1 + AT_FIT_TOLERANCE),
+    [immersive],
+  );
 
   // Place/hide the line whenever the beat changes, or a new layout replaces the geometry it
   // is positioned against. NOT on zoom — the cursor lives inside the transformed layer and
@@ -1591,13 +1614,89 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     if (!osmd || !loadedRef.current || loading) return;
     if (cursorBeat == null) {
       hideCursor(osmd);
+      // Nothing is sounding, so the next beat that arrives starts a fresh follow — pressing play
+      // turns to the page the music begins on even if the reader was left somewhere else.
+      followPageRef.current = null;
       return;
     }
-    // Follow only while the user is not driving the scroll: a per-beat scrollIntoView landing
-    // mid-turn (or mid-settle) would fight the gesture for the scroller. The hold is written by
-    // the wrap's turn handlers; the first beat after it expires resumes the follow.
-    placeCursorAtBeat(osmd, cursorBeat, performance.now() >= followHoldUntilRef.current);
-  }, [cursorBeat, frozen, loading]);
+    // WHERE A PAGE IS THE SCREEN, OSMD's own `scrollIntoView` follow is switched OFF and the
+    // page-turn effect below does the following instead. `block: "nearest"` scrolls by the MINIMUM
+    // that reveals the line, so crossing onto a new page never turned it — it crept the next page's
+    // first system up to the bottom edge, then nudged again for the second system, and again: a page
+    // turn stuttering into place a system at a time instead of one clean turn.
+    //
+    // Everywhere else — a continuous inline sheet, or a page zoomed bigger than the port, where
+    // there is no page to turn TO — the per-entry nudge is still the only thing that keeps the line
+    // in sight, and it is kept exactly as it was. The two regimes are complementary, so they can
+    // never pull at the same scroller.
+    //
+    // Either way, follow only while the user is not driving the scroll: a follow landing mid-turn
+    // (or mid-settle) would fight the gesture. The hold is written by the wrap's turn handlers; the
+    // first beat after it expires resumes the follow.
+    const free = performance.now() >= followHoldUntilRef.current && seekDragRef.current == null;
+    placeCursorAtBeat(osmd, cursorBeat, free && !pageTurnFollow());
+  }, [cursorBeat, frozen, loading, pageTurnFollow]);
+
+  /**
+   * The page-turn boundaries of the current layout — the first written beat on each page. Rebuilt
+   * only when the engraving is (a re-render, a resize, a break edit), never per beat.
+   */
+  const pageStarts = useMemo(
+    () => (frozen ? pageStartBeats(frozen.snapshot.notes, frozen.snapshot.measures) : []),
+    [frozen],
+  );
+  /** The page sounding right now — see `cursorPaging.pageAtBeat` for why it is resolved at-or-BEFORE
+   *  the beat, exactly as the line itself is placed. A number, so the effect below only re-runs when
+   *  the music has actually changed page. */
+  const cursorPage = useMemo(
+    () => (cursorBeat == null ? null : pageAtBeat(pageStarts, cursorBeat)),
+    [cursorBeat, pageStarts],
+  );
+
+  /**
+   * TURN THE PAGE with the music. One smooth scroll to the new page's own slot — the same target
+   * `scrollToPage` jumps to and a finger flick settles on — fired once per page, keyed on the page
+   * index rather than the beat, so the reader turns cleanly instead of being nudged every entry.
+   *
+   * Only at the reading fit, where one page (or open-book row) IS the screen and "turn" means
+   * something; zoomed in the sheet free-scrolls and the effect above keeps the line visible instead.
+   * Never over a hand: a live turn gesture, a seek drag or a pen stroke each own the viewport, and
+   * `followPageRef` is committed ONLY when a scroll actually follows, so a page first reached while
+   * one of them was in flight is still turned to on the next beat.
+   *
+   * ONLY THE MUSIC TURNS THE PAGE. The line stays put as a place-marker when playback stops (the
+   * shell keeps the last beat deliberately), so a REPAGINATION under a parked cursor — a rotation, a
+   * size preset, a page-turn edit — can move that beat onto a different page index without anything
+   * having been played. Turning then would fling a reader who is quietly rotating their iPad to
+   * wherever they last pressed stop, and fight the rotation's own page-restore for the scroller.
+   * A moved beat is the only thing that counts as the music having crossed a page.
+   */
+  const lastFollowBeatRef = useRef<number | null>(null);
+  useEffect(() => {
+    const beat = cursorBeat ?? null;
+    const beatMoved = beat !== lastFollowBeatRef.current;
+    lastFollowBeatRef.current = beat;
+    if (!beatMoved) return;
+    if (cursorPage == null || cursorPage === followPageRef.current || loading) return;
+    const wrap = wrapRef.current;
+    const origins = frozenRef.current?.pageOrigins;
+    if (!wrap || !origins || origins.length === 0) return;
+    if (!pageTurnFollow()) return;
+    if (performance.now() < followHoldUntilRef.current) return;
+    if (seekDragRef.current != null) return;
+    if (penStrokeLive || fingerWrites) return;
+    const horiz = horizontalRef.current;
+    // A spread turns by the OPEN BOOK, not by the leaf: laid out across the screen the right leaf
+    // has an `x` of its own, and scrolling to it would park the book half off the screen. Stacked,
+    // the two leaves share a `y` and the correction is a no-op — but it is applied on both axes so
+    // the follow can never disagree with the flick's stop list, which is built from row starts too.
+    const stop = spreadRef.current ? leftPageOfRow(rowOfPage(cursorPage)) : cursorPage;
+    const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
+    if (!o) return;
+    followPageRef.current = cursorPage; // commit only now that a real turn follows
+    const to = (horiz ? Math.max(0, o.x - horizLeadIn()) : o.y) * viewRef.current;
+    wrap.scrollTo(horiz ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" });
+  }, [cursorBeat, cursorPage, loading, penStrokeLive, fingerWrites, horizLeadIn, pageTurnFollow]);
 
   const geometry: RenderGeometry | null = useMemo(() => {
     if (!frozen) return null;
@@ -2356,9 +2455,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       }
     }
 
-    const osmd =
-      osmdRef.current ??
-      new OpenSheetMusicDisplay(host, {
+    let osmd = osmdRef.current;
+    if (!osmd) {
+      osmd = new OpenSheetMusicDisplay(host, {
         // autoResize off: the layout is frozen, so a container resize changes only the
         // viewport transform — there is nothing for OSMD to re-do.
         autoResize: false,
@@ -2369,6 +2468,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // because `applyCursorStyle` has to re-assert it after every setOptions anyway.
         cursorsOptions: CURSOR_OPTIONS,
       });
+      // Every render this instance ever does engraves ONE page wide, whatever the arrangement
+      // (a two-page spread) has made the host — see `pinEngravingWidth` for the overflow that
+      // fixes. Installed once, with the instance, so no render path can miss it.
+      pinEngravingWidth(osmd, host, () => frozenPageWidthPx(effectiveUnitsRef.current));
+    }
     osmdRef.current = osmd;
 
     (async () => {
@@ -3021,6 +3125,55 @@ export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
   } catch {
     /* an older OSMD without one of these — the reader still works, just unpaginated */
   }
+}
+
+/**
+ * Make the width OSMD engraves against the ENGRAVING's page width — never whatever the current
+ * ARRANGEMENT did to the host — on every render, ours and the progressive renderer's alike.
+ *
+ * WHAT GOES WRONG WITHOUT IT. OSMD takes its page width from the DOM at the top of every render:
+ *
+ *     sheet.pageWidth = container.offsetWidth / zoom / UnitInPixels        (1.9.9, verified)
+ *
+ * The host is normally exactly one page wide, so that IS the frozen page — the invariant the
+ * host's own style comment states. But the two-page SPREAD widens the host to two pages (its
+ * leaves are inline-blocks and can only sit side by side inside a two-page box), and the spread is
+ * decided in `refit`, which runs from `afterRender` — that is, BETWEEN the progressive renderer's
+ * viewport-fill pass and its whole-score finish. The finish then measured a doubled host and
+ * engraved ONE page twice as wide, while `applySpreadStyles` kept the white page cards one page
+ * wide. Measured on a 50-bar drill at 48 units (a generated scale engraves narrow, so even the
+ * 8-bar fill window already spills onto page 2 and arms the spread): OSMD page width 96 units
+ * instead of 48, and 862px of notation drawn past the right edge of the card, onto the reader
+ * grey — systems breaking at twice the card width and the pages that should have caught the
+ * overflow never created. A generated exercise hits it hardest, but nothing about it is specific
+ * to one: any score whose fill pass lands on page 2 in landscape does the same.
+ *
+ * WHY WRAP THE METHOD rather than pin at our own call sites: the render that reads the poisoned
+ * width is inside `renderProgressively`, and a future one could be somewhere else again. The
+ * method is the one place every render passes through. The swap is synchronous around a
+ * synchronous layout — nothing paints at the pinned width, and the arrangement is put straight
+ * back, so the spread's own two-page box survives untouched.
+ */
+export function pinEngravingWidth(
+  osmd: OpenSheetMusicDisplay,
+  host: HTMLElement,
+  widthPx: () => number,
+): void {
+  const draw = osmd.render.bind(osmd);
+  osmd.render = () => {
+    const want = widthPx();
+    if (!(want > 0)) {
+      draw();
+      return;
+    }
+    const arrangement = host.style.width;
+    host.style.width = `${want}px`;
+    try {
+      draw();
+    } finally {
+      host.style.width = arrangement;
+    }
+  };
 }
 
 /**
