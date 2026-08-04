@@ -10,20 +10,26 @@ import { formatDuration, todayMs } from "../state/studioTime.ts";
  *
  * A paused clock used to be a one-line caption that was easy to miss, so people
  * kept "practising" against a stopped timer. Now the break is unmissable and has
- * an explicit way out: Resume. That button matters most in the lobby, where the
- * mic is released on break (see useLobbyPlayingMonitor) and playing therefore
- * can't end the break by itself.
+ * an explicit way out: Resume. That button is the only way out of an idle break,
+ * because the mic is released once the clock stops (useStudioPlayingMonitor) —
+ * so playing again cannot end it by itself.
  *
  * Two ways in (see useStudioSession):
  *   • the idle detector — a minute of silence (useStudioTicker). Playing again
  *     clears it on the next tick, so this screen also dismisses itself.
  *   • the player choosing "Take a break" — holds until Resume, whatever the mic
  *     hears.
+ *
+ * A third pause deliberately does NOT come here: parking on a browse screen to
+ * pick what to play next (`browsing`). Taking over the Library with a full-screen
+ * break would destroy the search that stopped the clock in the first place, so
+ * StudioBrowseBar states it in a slim bar instead.
  */
 export function BreakScreen() {
   const session = useStudioSession((s) => s.session);
   const onBreak = useStudioSession((s) => s.onBreak);
   const manual = useStudioSession((s) => s.breakManual);
+  const browsing = useStudioSession((s) => s.browsing);
   const since = useStudioSession((s) => s.breakSince);
   const today = useStudioSession((s) => todayMs(s.totals));
   const resume = useStudioSession((s) => s.resume);
@@ -35,6 +41,10 @@ export function BreakScreen() {
   // full-screen takeover would be an ambush. The mini-bar shows "On a break"
   // instead; walking into the room adopts the session and restores this screen.
   if (!session || !onBreak || session.origin === "ambient") return null;
+  // Browsing for something to play: the slim bar has it (see StudioBrowseBar).
+  // A break the player *chose* still takes over — they asked to stop, and the
+  // only way back out of that one is the Resume button below.
+  if (browsing && !manual) return null;
 
   return (
     <div className="break-screen" role="dialog" aria-modal="true" aria-label="On a break">

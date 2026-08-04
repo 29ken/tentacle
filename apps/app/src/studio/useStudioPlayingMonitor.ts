@@ -18,30 +18,42 @@ const PLAYING_RMS_MIN = 0.02;
 const SUSTAIN_POSTS = 8;
 
 /**
- * Studio lobby "is the user actually playing?" monitor.
+ * Studio "is the user actually playing?" monitor.
  *
  * The practice clock (useStudioTicker) accrues time only while something has
- * recently called markPlaying(). Inside a tool that's usePitch; in the bare lobby
- * no mic is open, so without this the clock always drops into break mode after 60s
- * even while the user is playing without opening an activity.
+ * recently called markPlaying(). Inside a grading tool that's usePitch; on every
+ * other screen no mic is open, so without this the clock drops into break mode
+ * after 60s even while the user is playing.
  *
  * This opens the *cheapest* mic path — an RMS (loudness) AudioWorklet, no pitch
  * detection — and marks "playing" on sustained loudness above a threshold. It is
- * entirely on-device (zero server cost) and only runs while the lobby is showing
- * and the app is foregrounded. StudioView unmounts the instant a tool opens, so
- * this releases the mic and the tool's own usePitch takes over — never two mics.
+ * entirely on-device (zero server cost).
+ *
+ * Mounted once at the app root (App.tsx) rather than inside StudioView, because
+ * the screens that need it most are the ones you leave the lobby for: the picker
+ * for today's set, and the Library. `enabled` is the caller's promise that the
+ * screen on show owns no mic of its own — pass false for anything running
+ * usePitch or a recorder, since two concurrent mic sessions fight on iOS.
  *
  * A pure loudness gate can't tell a violin from a loud TV; the threshold + sustain
  * window reject typical room noise, and the 60s grace window absorbs brief dips.
  */
-export function useLobbyPlayingMonitor(): void {
+export function useStudioPlayingMonitor(enabled: boolean): void {
+  const active = useStudioSession((s) => s.session !== null);
   // Once the practice clock goes on break (60s of no sound), the user is demonstrably
   // idle — so RELEASE the mic (and its iOS orange indicator) instead of holding it open
-  // and RMS-checking every ~32ms forever. A tool's own mic, or resumed sound that a tool
-  // reports, ends the break and this reopens.
+  // and RMS-checking every ~32ms forever; the break screen's Resume is the way back.
   const onBreak = useStudioSession((s) => s.onBreak);
+  // A *browse* pause is the exception, and the reason this hook now lives at the
+  // root: there the clock stopped because of where you navigated, not because you
+  // stopped playing, so picking the violin back up has to be able to restart it on
+  // its own. Nothing else can — the browse bar is deliberately not a takeover with
+  // a Resume button on it.
+  const browsing = useStudioSession((s) => s.browsing);
+  const on = enabled && active && (!onBreak || browsing);
+
   useEffect(() => {
-    if (onBreak) return; // idle — don't hold the mic; the effect cleanup released it
+    if (!on) return; // no session, wrong screen, or idle — hold no mic
     let ctx: AudioContext | null = null;
     let stream: MediaStream | null = null;
     let node: AudioWorkletNode | null = null;
@@ -119,5 +131,5 @@ export function useLobbyPlayingMonitor(): void {
       document.removeEventListener?.("visibilitychange", onVisibility);
       teardown();
     };
-  }, [onBreak]);
+  }, [on]);
 }

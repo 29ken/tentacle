@@ -17,7 +17,7 @@
  */
 import { create } from "zustand";
 import { recordStudioSession, type StudioTimelineEvent } from "../api/student.ts";
-import { markPlaying } from "../audio/playingSignal.ts";
+import { markPlaying, resetPlaying } from "../audio/playingSignal.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -148,14 +148,33 @@ function buildSummary(s: StudioState, session: StudioSession): StudioLeaveSummar
 
 interface StudioState {
   session: StudioSession | null;
-  /** True while the practice clock is paused — either the idle detector tripped
-   *  (see useStudioTicker) or the player took a break themselves. Whenever this
-   *  is set the full-screen BreakScreen is up. */
+  /** True while the practice clock is paused — the idle detector tripped (see
+   *  useStudioTicker), the player took a break themselves, or they walked onto a
+   *  browse screen. The full-screen BreakScreen is up for the first two; a browse
+   *  pause shows the slim bar instead (see `browsing`). */
   onBreak: boolean;
   /** The break was the player's choice, not the idle detector's. A manual break
    *  outranks the detector: it holds until resume(), so playing a stray note
    *  doesn't silently restart the clock behind the break screen. */
   breakManual: boolean;
+  /**
+   * The session is parked on a screen you use to *find* something to practise —
+   * today's set, or the Library reached from the studio — rather than one you
+   * play on. Browsing is not practice, so the clock stops the moment such a
+   * screen opens (not 60s later, which used to bill a minute of searching as
+   * practice). It is a distinct pause from an idle break in two ways:
+   *
+   *   • it never raises the full-screen BreakScreen — a takeover would wipe out
+   *     the search you came here to do. The slim StudioBrowseBar says so instead,
+   *     and stays on screen the whole time, so "am I being timed?" is never a
+   *     guess (it used to be invisible: pushed screens rendered no studio chrome
+   *     at all, so the clock stopped silently mid-search);
+   *   • it does NOT release the mic. The loudness monitor keeps listening, so if
+   *     you start playing while the picker is up the clock resumes on its own —
+   *     an idle break can only be cleared by tapping Resume, which is right when
+   *     you have walked away and wrong when you are standing here playing.
+   */
+  browsing: boolean;
   /** Date.now() when the current break began — the break screen counts up from
    *  here. Null whenever the clock is running. */
   breakSince: number | null;
@@ -203,6 +222,8 @@ interface StudioState {
   setVisibility: (v: StudioVisibility) => void;
   /** Idle detector only (useStudioTicker) — starts/ends an *automatic* break. */
   setBreak: (b: boolean) => void;
+  /** App routing only: the session moved onto (or off) a browse screen. */
+  setBrowsing: (b: boolean) => void;
   /** The player stepped away on purpose; the clock holds until resume(). */
   startBreak: () => void;
   /** End the break and start counting again (the break screen's button). */
@@ -242,6 +263,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
       session: { startedAt: new Date().toISOString(), visibility, origin },
       onBreak: false,
       breakManual: false,
+      browsing: false,
       breakSince: null,
       activeTool: "",
       sessionMs: 0,
@@ -256,6 +278,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
     session: null,
     onBreak: false,
     breakManual: false,
+    browsing: false,
     breakSince: null,
     totals: loadTotals(),
     activeTool: "",
@@ -318,6 +341,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         session: null,
         onBreak: false,
         breakManual: false,
+        browsing: false,
         breakSince: null,
         activeTool: "",
         sessionMs: 0,
@@ -345,6 +369,41 @@ export const useStudioSession = create<StudioState>((set, get) => {
           breakSince: onBreak ? Date.now() : null,
           sessionBreakMs: onBreak ? s.sessionBreakMs : bankBreak(s),
           sessionEvents: journal(s, onBreak ? "break_start" : "break_end"),
+        };
+      }),
+
+    setBrowsing: (browsing) =>
+      set((s) => {
+        if (!s.session || s.browsing === browsing) return s;
+        if (browsing) {
+          // Stop the clock as the screen opens, not a minute into the search.
+          // Clearing the activity signal is what makes it immediate: the ticker
+          // reads "silent since forever", so only sound heard from HERE ON — via
+          // the loudness monitor, which stays open through a browse pause — can
+          // start it again.
+          resetPlaying();
+          // Already paused (idle, or the player's own break): keep that break's
+          // clock and reason, just note that we're browsing now.
+          if (s.onBreak) return { browsing };
+          return {
+            browsing,
+            onBreak: true,
+            breakManual: false,
+            breakSince: Date.now(),
+            sessionEvents: journal(s, "break_start", "browsing"),
+          };
+        }
+        // Back on a screen you play on. Re-seed the signal so the ticker doesn't
+        // instantly re-break on the silence we just declared.
+        markPlaying();
+        // A break the player chose outlives the search — only Resume ends that.
+        if (!s.onBreak || s.breakManual) return { browsing };
+        return {
+          browsing,
+          onBreak: false,
+          breakSince: null,
+          sessionBreakMs: bankBreak(s),
+          sessionEvents: journal(s, "break_end"),
         };
       }),
 

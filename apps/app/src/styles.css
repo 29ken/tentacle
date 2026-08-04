@@ -7731,6 +7731,100 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 
+/* --- Studio browse bar (studio/StudioBrowseBar.tsx) -----------------------
+   What the studio says while you're picking what to play next, on the screens
+   where the clock stopping used to be silent (today's set, the Library). It
+   pins to the TOP edge and stays there: being scrollable-past would give back
+   exactly the "am I still being timed?" doubt it exists to remove. The screen's
+   own app bar gives up `sticky` while it's here (.with-studio-bar) so the two
+   don't fight over that edge. --- */
+.studio-browse-bar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: calc(9px + env(safe-area-inset-top, 0px)) 16px 9px;
+  border: none;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+  animation: studio-browse-in 260ms var(--spring);
+}
+.studio-browse-bar:active {
+  filter: brightness(0.97);
+}
+.studio-browse-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  flex: none;
+}
+.studio-browse-mark svg {
+  width: 18px;
+  height: 18px;
+}
+/* Live again — the loudness monitor heard playing, so the clock is running even
+   though you're still on the picker. Same pulsing dot the mini-bar uses. */
+.studio-browse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+.studio-browse-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.studio-browse-label {
+  font-weight: 700;
+  font-size: 0.92rem;
+  line-height: 1.25;
+}
+.studio-browse-sub {
+  font-size: 0.78rem;
+  opacity: 0.85;
+}
+.studio-browse-sub strong {
+  font-variant-numeric: tabular-nums;
+}
+.studio-browse-bar > svg {
+  margin-left: auto;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  opacity: 0.7;
+}
+.with-studio-bar .m3-top-app-bar {
+  position: static;
+}
+/* The bar already clears the notch, so the tab below it must not clear it twice. */
+.app-shell.with-studio-bar .tab-main {
+  padding-top: 14px;
+}
+@keyframes studio-browse-in {
+  from {
+    transform: translateY(-8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-browse-bar {
+    animation: none;
+  }
+}
+
 /* "Take a break" — a quiet pill on the mint studio header (StudioView.tsx). */
 .studio-break-btn {
   display: inline-flex;
