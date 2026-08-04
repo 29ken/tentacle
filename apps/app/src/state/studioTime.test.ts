@@ -10,6 +10,8 @@ import {
   formatSpan,
   LOBBY_LABEL,
   pruneDaily,
+  type StudioSegment,
+  tallyStudioActivity,
   todayMs,
   weekDayKeys,
   weekMs,
@@ -166,5 +168,66 @@ describe("studioTime — session timeline", () => {
     expect(formatSpan(240_000)).toBe("4m");
     expect(formatSpan(3_900_000)).toBe("1h 05m");
     expect(formatSpan(7_200_000)).toBe("2h");
+  });
+});
+
+describe("studioTime — activity tally", () => {
+  const seg = (
+    kind: StudioSegment["kind"],
+    label: string,
+    atMs: number,
+    durationMs: number,
+  ): StudioSegment => ({ kind, label, atMs, durationMs });
+
+  it("adds up every visit to a tool into one line", () => {
+    const out = tallyStudioActivity([
+      seg("lobby", LOBBY_LABEL, 0, 60_000),
+      seg("tool", "Tuner", 60_000, 120_000),
+      seg("tool", "Play a piece", 180_000, 300_000),
+      seg("tool", "Tuner", 480_000, 60_000),
+    ]);
+    expect(out.map((a) => [a.label, a.totalMs])).toEqual([
+      ["Play a piece", 300_000],
+      ["Tuner", 180_000], // both visits, one row
+      [LOBBY_LABEL, 60_000],
+    ]);
+  });
+
+  it("folds two doors into the same room onto one line", () => {
+    const rename = (l: string) =>
+      l === "Fundamentals" || l === "Scales & arpeggios" ? "Scales" : l;
+    const out = tallyStudioActivity(
+      [
+        seg("tool", "Fundamentals", 0, 300_000),
+        seg("tool", "Scales & arpeggios", 300_000, 600_000),
+      ],
+      rename,
+    );
+    expect(out).toEqual([
+      { kind: "tool", label: "Scales", iconKey: "Scales & arpeggios", totalMs: 900_000 },
+    ]);
+  });
+
+  it("drops breaks — they are their own headline number", () => {
+    const out = tallyStudioActivity([
+      seg("tool", "Tuner", 0, 60_000),
+      seg("break", "Break", 60_000, 600_000),
+    ]);
+    expect(out).toEqual([{ kind: "tool", label: "Tuner", iconKey: "Tuner", totalMs: 60_000 }]);
+  });
+
+  it("orders longest first", () => {
+    const out = tallyStudioActivity([
+      seg("tool", "Metronome", 0, 30_000),
+      seg("tool", "Lessons", 30_000, 900_000),
+      seg("tool", "Tuner", 930_000, 120_000),
+    ]);
+    expect(out.map((a) => a.label)).toEqual(["Lessons", "Tuner", "Metronome"]);
+  });
+
+  it("a session that never left the lobby is one free-practice line", () => {
+    expect(tallyStudioActivity(buildStudioTimeline([], 600_000))).toEqual([
+      { kind: "lobby", label: LOBBY_LABEL, iconKey: LOBBY_LABEL, totalMs: 600_000 },
+    ]);
   });
 });

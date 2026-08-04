@@ -60,6 +60,27 @@ export function toolIcon(label: string): ReactNode | null {
 }
 
 /**
+ * What the leave summary calls a stretch of time. The journal records the
+ * *door* you went through; the report is about the *work* — twenty minutes
+ * behind "Play a piece" was repertoire, and the scales screen is the same
+ * scales screen whether you reached it from the Fundamentals pill or from a
+ * practice-set step, so both fold onto one line. Anything absent keeps its own
+ * name, which is why old sessions still read correctly.
+ */
+const ACTIVITY: Record<string, string> = {
+  "Play a piece": "Repertoire",
+  Fundamentals: "Scales",
+  "Scales & arpeggios": "Scales",
+  Tuner: "Tuning",
+  "Daily practice set": "Practice set",
+};
+
+/** The activity a journaled tool name belongs to (see ACTIVITY). */
+export function activityLabel(label: string): string {
+  return ACTIVITY[label] ?? label;
+}
+
+/**
  * The tool a practice-set step actually opens. Presence and the session journal
  * report this name, so a step run from the path reads the same as the activity
  * opened any other way — and the summary can find an icon for it.

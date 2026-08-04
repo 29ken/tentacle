@@ -163,6 +163,63 @@ export function buildStudioTimeline(
   return out;
 }
 
+/** One activity's whole share of a session, as the leave summary reports it. */
+export interface StudioActivity {
+  kind: "lobby" | "tool";
+  /** What to call it — already folded (e.g. "Scales", "Repertoire"). */
+  label: string;
+  /** The journal name behind it, to look an icon up by: the longest-running of
+   *  the names that folded into this row. */
+  iconKey: string;
+  /** Every stretch of it, added up, in wall ms. */
+  totalMs: number;
+}
+
+/**
+ * Fold the session's stretches into one line per activity — how the summary
+ * reports a visit. Nobody wants a blow-by-blow of eleven tool switches; they
+ * want "scales 20m, repertoire 35m, tuning 2m".
+ *
+ * `rename` maps a journaled tool name onto the activity it belongs to, so two
+ * doors into the same room (a "Fundamentals" tap and a "Scales & arpeggios"
+ * practice-set step) come out as one row. Breaks are dropped: they aren't work,
+ * and the summary already reports them as their own headline number — which
+ * also makes these rows add up to the session total.
+ *
+ * Longest first, since "where did the time go" is the question being asked.
+ */
+export function tallyStudioActivity(
+  segments: readonly StudioSegment[],
+  rename: (label: string) => string = (l) => l,
+): StudioActivity[] {
+  const byLabel = new Map<string, StudioActivity & { iconMs: number }>();
+  for (const seg of segments) {
+    if (seg.kind === "break") continue;
+    const label = rename(seg.label);
+    const row = byLabel.get(label);
+    if (!row) {
+      byLabel.set(label, {
+        kind: seg.kind,
+        label,
+        iconKey: seg.label,
+        iconMs: seg.durationMs,
+        totalMs: seg.durationMs,
+      });
+      continue;
+    }
+    row.totalMs += seg.durationMs;
+    // The row wears the face of whichever stretch it mostly was.
+    if (seg.durationMs > row.iconMs) {
+      row.kind = seg.kind;
+      row.iconKey = seg.label;
+      row.iconMs = seg.durationMs;
+    }
+  }
+  return [...byLabel.values()]
+    .sort((a, b) => b.totalMs - a.totalMs)
+    .map(({ iconMs: _iconMs, ...row }) => row);
+}
+
 /** Coarse total for profiles / the leaderboard: "45m", "3h", "12h 30m". Whole
  *  minutes (seconds don't matter for a lifetime/weekly total). */
 export function formatPractisedTime(totalMinutes: number): string {
