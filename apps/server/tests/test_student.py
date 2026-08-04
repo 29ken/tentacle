@@ -303,24 +303,122 @@ def test_low_coverage_take_still_feeds_note_accuracy_at_reduced_weight():
     assert extract_observations(ses2) == {}
 
 
+def test_accidental_take_of_room_noise_teaches_nothing():
+    """The case this gate exists for: record gets bumped, or the mic runs through a
+    chat, and the grader still returns a report. Almost nothing is heard where the
+    score's notes are, so the numbers describe silence — folding them would drag
+    an EWMA that weeks of real practice built. Nothing is observed at all, and the
+    session says why."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    notes = ([{"target_hz": 440.0, "detected_hz": None, "cents_off": None, "grade": "missing"}] * 9
+             + [{"target_hz": 440.0, "detected_hz": 300.0, "cents_off": -640.0, "grade": "red"}])
+    ses.analyses = [analysis({"pitch_score": 6.0, "rhythm_score": 4.0, "notes": notes})]
+    assert extract_observations(ses) == {}
+
+    upd = BaselineUpdater().update(StudentModel(user_id=1), ses)
+    assert upd.skill_estimates == {}
+    assert any("nothing played" in n for n in upd.notes)
+
+
+def test_note_count_floor_rejects_an_empty_report_not_a_short_drill():
+    """The row count is the SCORE's length (or the prefix a 'Stop & analyze' take
+    was truncated to), so it can only reject a report with nothing in it to
+    average — a real two-chord double-stop drill (val_ds_detune, val_ds_octave)
+    must still be graded. Whether anyone actually played is coverage's job."""
+    row = {"target_hz": 440.0, "detected_hz": 441.0, "cents_off": 2.0, "grade": "green"}
+
+    def obs(n):
+        ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+        ses.analyses = [analysis({"pitch_score": 99.0, "notes": [dict(row) for _ in range(n)]})]
+        return extract_observations(ses)
+
+    assert obs(0) == {}
+    assert obs(1) == {}
+    assert obs(2)["note_accuracy"][0] == pytest.approx(100.0)  # a two-note drill counts
+
+
+def test_a_bad_but_real_take_is_never_censored():
+    """The gate must not punish struggling. Half the notes missed and the rest
+    scattered wrong is a real (bad) take: it still feeds note accuracy, because
+    missed and wrong notes ARE that skill's signal."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    notes = ([{"target_hz": 440.0, "detected_hz": None, "cents_off": None, "grade": "missing"}] * 5
+             + [{"target_hz": 440.0, "detected_hz": 415.0, "cents_off": c, "grade": "red"}
+                for c in (-100.0, 210.0, -95.0)]
+             + [{"target_hz": 440.0, "detected_hz": 441.0, "cents_off": 3.0, "grade": "green"}] * 2)
+    ses.analyses = [analysis({"pitch_score": 30.0, "notes": notes})]
+    obs = extract_observations(ses)
+    assert obs["note_accuracy"][0] == pytest.approx(20.0)  # 2 of 10 right
+    assert obs["note_accuracy"][1] == pytest.approx(10.0)  # full weight, not discounted
+
+
+def test_broken_grid_censors_rhythm_and_tempo_stability_too():
+    """A slipped grid makes every timing_ms_off measure the misalignment, not the
+    player — so rhythm and tempo stability are censored with note accuracy.
+    Intonation survives: misgraded notes aren't 'correct', so they self-exclude."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    good = [{"target_hz": 440.0, "detected_hz": 441.0, "cents_off": c, "grade": "green",
+             "timing_ms_off": 10.0} for c in (4.0, -6.0, 8.0, 2.0)]
+    slipped = [{"target_hz": 440.0, "detected_hz": 392.0, "cents_off": c, "grade": "red",
+                "timing_ms_off": 240.0} for c in (-196.0, -191.0, -203.0, -88.0, -198.0)]
+    ses.analyses = [analysis({"rhythm_score": 41.0, "notes": good + slipped})]
+    obs = extract_observations(ses)
+    assert "note_accuracy" not in obs
+    assert "rhythm" not in obs
+    assert "tempo_stability" not in obs
+    assert obs["intonation"][1] == pytest.approx(4.0)
+
+
+def test_short_bow_take_does_not_seed_bow_control():
+    """A bow take has no score to disagree with, so length is the only thing
+    separating a warm-up from a knock against the mic. Under the client's own
+    3-second floor the server refuses it too; missing seconds still fold (older
+    clients cleared that gate on-device)."""
+    def bow(**payload):
+        ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+        ses.analyses = [AnalysisRecord(id="b", kind="bow_report", created_at=now_iso(),
+                                       summary={}, payload=payload)]
+        return extract_observations(ses)
+
+    assert bow(bow=40.0, sounding_seconds=0.6) == {}
+    assert bow(bow=84.0, sounding_seconds=12.0)["bow_control"][0] == pytest.approx(84.0)
+    assert bow(bow=84.0)["bow_control"][1] == pytest.approx(4.0)  # no seconds -> default weight
+
+
+def test_censored_take_cannot_set_a_personal_best():
+    """A take that taught the skill model nothing must not set the headline best
+    score either, or the two disagree about which takes counted."""
+    ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), duration_minutes=1.0)
+    ses.analyses = [analysis(
+        {"overall_score": 97.0, "notes": [{"target_hz": 440.0, "detected_hz": None,
+                                           "cents_off": None, "grade": "missing"}] * 8},
+        summary={"overall": 97.0},
+    )]
+    stats = BaselineUpdater().update(StudentModel(user_id=1), ses).stats
+    assert stats.best_overall_score is None
+    assert stats.sessions_count == 1  # the session still happened; only the numbers are dropped
+
+
 def test_double_stops_ignores_abstained_voice():
     """A chord where the analyzer heard one voice but ABSTAINED on the other
     (detected_hz None) must be graded on the heard voice, not hard-zeroed."""
     ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
+    # Two chord rows, not one: a report with fewer has nothing to average and is
+    # censored before any skill is read (see the accidental-take gate below).
     ses.analyses = [analysis({"notes": [
-        {"index": 0, "grade": "missing", "chord_notes": [
+        {"index": i, "grade": "missing", "detected_hz": 293.0, "chord_notes": [
             {"pitch_name": "D4", "detected_hz": 293.0, "grade": "green"},
             {"pitch_name": "A4", "detected_hz": None, "grade": "missing"},
-        ]},
+        ]} for i in range(2)
     ]})]
     assert extract_observations(ses)["double_stops"][0] == 100.0  # the one heard voice
 
     # But a chord with NO assessed voice produces no observation (not a 0).
     ses.analyses = [analysis({"notes": [
-        {"index": 0, "grade": "missing", "chord_notes": [
+        {"index": i, "grade": "missing", "detected_hz": 293.0, "chord_notes": [
             {"detected_hz": None, "grade": "missing"},
             {"detected_hz": None, "grade": "missing"},
-        ]},
+        ]} for i in range(2)
     ]})]
     assert "double_stops" not in extract_observations(ses)
 
@@ -328,7 +426,11 @@ def test_double_stops_ignores_abstained_voice():
 def test_tempo_stability_jitter_and_scale_adherence():
     """tempo_stability = pulse steadiness (jitter) AND, for scales, playing at the
     student's intended tempo (catching uniform rush the onset-fit would hide)."""
-    notes = [{"index": i, "timing_ms_off": v} for i, v in enumerate([5, -5, 5, -5, 5, -5])]
+    # Report-shaped rows (pitch target + a heard pitch): the accidental-take gate
+    # reads those to tell an attempt from room noise before any skill is folded.
+    notes = [{"index": i, "timing_ms_off": v, "target_hz": 440.0, "detected_hz": 441.0,
+              "cents_off": 2.0, "grade": "green"}
+             for i, v in enumerate([5, -5, 5, -5, 5, -5])]
     ses = PracticeSession(id="s", user_id=1, started_at=now_iso(), source="scales")
 
     ses.analyses = [analysis({"notes": notes, "score_bpm": 100.0, "tempo_bpm": 100.0})]
@@ -463,7 +565,7 @@ def test_flagged_takes_do_not_move_estimates():
     assert delta.skill_estimates == {}
     assert delta.stats.best_overall_score is None
     assert delta.stats.sessions_count == 1          # the session itself still counts
-    assert any("flagged" in n for n in delta.notes)  # audit trail says why
+    assert any("audio quality" in n for n in delta.notes)  # audit trail says why
 
 
 def test_passive_studio_observation_does_not_fold_intonation():
