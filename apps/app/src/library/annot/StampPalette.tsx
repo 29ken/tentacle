@@ -483,9 +483,10 @@ export function StampPalette({
         {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
             old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only
             what the FINGER does. Highlighted: the finger draws too. Off: the finger navigates and
-            only the Pencil writes. Its default is set when the tools open, from whether a Pencil is
-            in hand (see `penPresence.syncPenModeForOpen`); after that it is the user's alone. Shown
-            whenever the surface manages pen mode — it is the read/navigate switch even on a phone. */}
+            only the Pencil writes. This is our `prefersPencilOnlyDrawing`, and like Apple's it is
+            REMEMBERED device-wide: tapping it writes the preference the next tools-open reads back
+            (see `penPresence`), so a user only ever has to say it once. Shown whenever the surface
+            manages pen mode — it is the read/navigate switch even on a phone. */}
         {onPenModeChange && (
           <button
             type="button"

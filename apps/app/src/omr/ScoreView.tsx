@@ -567,12 +567,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   /** Parse+first-layout progress behind the immersive render cover (inline keeps the skeleton). */
   const [progress, setProgress] = useState<RenderProgress>({ value: 0 });
   /**
-   * Has a Pencil touched this reader this session? Reactive state (not a ref) precisely so the
-   * tool bar can hide its ✋ read button and the marks overlay can hand scrolling back to the
-   * finger the instant a Pencil first lands. One-way and per-session — see `penRouting.ts` for
-   * why the latch is the right shape and why there is no earlier signal to use.
+   * Has a Pencil ever touched this device? Reactive state (not a ref) precisely so the tool bar
+   * can hide its ✋ read button and the marks overlay can hand scrolling back to the finger the
+   * instant a Pencil first lands. One-way and persisted — see `penRouting.ts` for why the latch is
+   * the right shape and why there is no earlier signal to use.
    */
-  // A Pencil is a session-global fact (see penPresence.ts), not a per-open one — otherwise opening
+  // A Pencil is a device-global fact (see penPresence.ts), not a per-open one — otherwise opening
   // each new piece re-shows the ✋ button even with a Pencil already in use.
   const penSeen = usePenPresence((s) => s.seen);
   // Routing asks "is the Pencil the writing tool right now", which is `penMode` — user-revocable,

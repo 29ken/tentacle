@@ -680,10 +680,11 @@ export function FullscreenScore({
 
   const enterAnnotating = () => {
     if (!confirmSizeLock()) return;
-    // Set the "Draw with finger" default from whether a Pencil is in hand RIGHT NOW — `PdfReader`'s
-    // `setTools(true)`. Without it `penMode` stayed wherever the raster reader last left it (false
-    // on a fresh launch), so opening the tools with the Pencil in hand made the FINGER the writer:
-    // a resting palm drew, and the finger lost its pan/turn. From here it is the ✐ toggle's alone.
+    // Restore the user's remembered "Draw with finger" preference — `PdfReader`'s `setTools(true)`,
+    // and iPadOS's "if the tool picker is visible, respect the pencil interaction setting". Without
+    // it `penMode` stayed wherever the raster reader last left it (false on a fresh launch), so
+    // opening the tools on a Pencil device made the FINGER the writer: a resting palm drew on the
+    // score, and the finger lost its pan/turn. From here it is the ✐ toggle's alone.
     syncPenModeForOpen();
     setAnnotating(true);
     // Marking needs the top bar (✎/✕), and it is pinned while the mode is on — so a performance

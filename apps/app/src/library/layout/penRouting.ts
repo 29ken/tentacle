@@ -19,10 +19,10 @@
  *   arrives as an ordinary `touch` pointer, indistinguishable from a deliberate finger. Once
  *   this device has produced a `pen` pointer we know a Pencil is in the room, so the honest
  *   reading of a touch is "that is the hand holding the iPad" and it scrolls. The latch is
- *   per-session and one-way: a user who puts the Pencil down mid-session keeps finger-panning,
- *   which is the right error — a stray line drawn by a palm is work destroyed and hunted for,
- *   whereas a finger that pans when the user wanted to draw is instantly obvious and instantly
- *   retried.
+ *   device-wide and remembered: a user who puts the Pencil down mid-session keeps finger-panning
+ *   until they say otherwise, which is the right error — a stray line drawn by a palm is work
+ *   destroyed and hunted for, whereas a finger that pans when the user wanted to draw is instantly
+ *   obvious, instantly retried, and one tap away from being remembered for good.
  *
  *   Finger draws when NO pen has been seen. Without this, every phone user and every iPad user
  *   without a Pencil would find the annotation tools completely inert, which is a far worse
@@ -150,7 +150,9 @@ function actionFor(tool: AnnotTool): PointerAction {
 export interface RouteInput {
   tool: AnnotTool;
   pointerType: string | undefined;
-  /** Has a `pen` pointer been observed on this surface at any point this session? */
+  /** Is the Pencil the writing tool right now — i.e. is the finger demoted to navigation? Every
+   *  caller passes `penMode` (see `penPresence.ts`), not the raw sighting latch: the sighting only
+   *  decides whether the toggle is worth showing, whereas THIS is the answer the user can revoke. */
   penSeen: boolean;
 }
 
